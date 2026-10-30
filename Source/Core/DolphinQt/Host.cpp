@@ -211,7 +211,7 @@ void Host::ResizeSurface(int new_width, int new_height, float scale)
 {
   g_controller_interface.SetRenderSurfaceSize(new_width, new_height, scale);
   if (g_presenter)
-    g_presenter->ResizeSurface();
+    g_presenter->ResizeSurface(new_width, new_height);
 }
 
 std::vector<std::string> Host_GetPreferredLocales()

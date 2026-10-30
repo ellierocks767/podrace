@@ -373,7 +373,10 @@ bool Gfx::BindBackbuffer(const ClearColor& clear_color)
   if (!m_swap_chain->HasBuffers())
   {
     if (m_swap_chain->ResizeRetryDue())
-      g_presenter->ResizeSurface();
+    {
+      const auto [width, height] = g_presenter->GetNewSurfaceSize();
+      g_presenter->ResizeSurface(width, height);
+    }
     return false;
   }
   SetAndClearFramebuffer(m_swap_chain->GetCurrentFramebuffer(), clear_color);
