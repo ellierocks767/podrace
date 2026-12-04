@@ -4141,14 +4141,14 @@ TEST_F(OrcaRoomRuntime, RealExpiredTicketBodyKeepsTheKnownNetworkCode)
 TEST_F(OrcaRoomRuntime, RefusalBodiesKeepTheSiteCodeAndDistinguishVersionsFromGameOrMode)
 {
   const std::string mismatch = RefusalReason("WebSocket connect failed: ... (HTTP 403)");
-  const std::string older = "Your friend is on an older YG Dolphin. Ask them to press Play to update it and send you a new invite.";
-  const std::string newer = "Your friend is on a newer YG Dolphin. Press Play to update, then join again.";
+  const std::string older = "Your friend is on an older Podrace. Ask them to press Play to update it and send you a new invite.";
+  const std::string newer = "Your friend is on a newer Podrace. Press Play to update, then join again.";
   const std::vector<std::pair<std::string, std::string>> cases{
-      {R"({"error":"Your friend is on an older YG Dolphin. Ask them to press Play to update it and send you a new invite.","code":"host_older","host_version":"0.3.47","your_version":"0.3.48"})",
-       "Your friend is on an older YG Dolphin (0.3.47). Ask them to press Play to update it and send you a new invite."},
-      {R"({"error":"Your friend is on an older YG Dolphin. Ask them to press Play to update it and send you a new invite.","code":"host_older","your_version":"0.3.48"})", older},
-      {R"({"error":"Your friend is on a newer YG Dolphin. Press Play to update yours.","code":"host_newer","host_version":"0.3.49","your_version":"0.3.48"})", newer},
-      {R"({"error":"Your friend is on a newer YG Dolphin. Press Play to update yours.","code":"host_newer"})", newer},
+      {R"({"error":"Your friend is on an older Podrace. Ask them to press Play to update it and send you a new invite.","code":"host_older","host_version":"0.3.47","your_version":"0.3.48"})",
+       "Your friend is on an older Podrace (0.3.47). Ask them to press Play to update it and send you a new invite."},
+      {R"({"error":"Your friend is on an older Podrace. Ask them to press Play to update it and send you a new invite.","code":"host_older","your_version":"0.3.48"})", older},
+      {R"({"error":"Your friend is on a newer Podrace. Press Play to update yours.","code":"host_newer","host_version":"0.3.49","your_version":"0.3.48"})", newer},
+      {R"({"error":"Your friend is on a newer Podrace. Press Play to update yours.","code":"host_newer"})", newer},
       {R"({"error":"This room uses a different lobby protocol or configuration","code":"lobby_mismatch"})",
        "That room is set up for a different game or mode, so your game opened its own room."},
       {R"({"error":"This room uses a different lobby protocol or configuration"})", mismatch},

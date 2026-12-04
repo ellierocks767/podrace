@@ -75,6 +75,7 @@ public:
 
 protected:
   void UpdateRunningFlag();
+  void PollResetHotkey();
   // On the main loop's thread: runs commands read from stdin and sends "ready" once.
   void ProcessEmbedCommands();
   // Ends a solo pause when drop-in needs the game running (a friend arriving, an invite, a join or
@@ -124,6 +125,7 @@ private:
   std::string m_shown_title;
   std::chrono::steady_clock::time_point m_next_title_check{};
   std::chrono::steady_clock::time_point m_next_room_watch{};
+  std::chrono::steady_clock::time_point m_next_hotkey_poll{};
   bool m_room_watch_lost = false;
   // `orca alive` to the app on the stdio bridge (Orca/Bridge.h Heartbeat): UpdateRunningFlag.
   Orca::Bridge::Heartbeat m_heartbeat;

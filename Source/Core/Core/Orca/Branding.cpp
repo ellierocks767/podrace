@@ -50,8 +50,9 @@ std::string WindowTitle()
 
 std::string BrandWords(std::string_view text)
 {
-  // The names this fork had before 0.3.42. Dolphin keeps its own name.
-  static constexpr std::array<std::string_view, 2> WORDS = {"YG Baiji", "Orca"};
+  // Upstream's names for this fork (YG Dolphin; YG Baiji and Orca before 0.3.42). Dolphin keeps
+  // its own name.
+  static constexpr std::array<std::string_view, 3> WORDS = {"YG Dolphin", "YG Baiji", "Orca"};
   std::string branded;
   branded.reserve(text.size());
   std::size_t at = 0;

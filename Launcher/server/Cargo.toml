@@ -1,0 +1,21 @@
+[package]
+name = "podrace-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pairs Podrace players into rooms and passes their link signalling"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "podrace-server"
+path = "src/main.rs"
+
+[dependencies]
+podrace-proto = { path = "../proto" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+fastrand = "2"

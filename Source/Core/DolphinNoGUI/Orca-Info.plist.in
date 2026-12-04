@@ -6,9 +6,9 @@
          the bundle id and the icon keep the name Orca: installed YouGame apps let only <app>/Contents/MacOS/Orca run in their
          sandbox, and macOS ties the Local Network permission to the bundle id. -->
     <key>CFBundleName</key>
-    <string>YG Dolphin</string>
+    <string>Podrace</string>
     <key>CFBundleDisplayName</key>
-    <string>YG Dolphin</string>
+    <string>Podrace</string>
     <key>CFBundleExecutable</key>
     <string>Orca</string>
     <key>CFBundleIdentifier</key>

@@ -332,7 +332,7 @@ TEST(OrcaMod, MinOrcaAboveThisBuildRefuses)
   const std::string next =
       running.substr(0, dot + 1) + std::to_string(std::stoull(running.substr(dot + 1)) + 1);
   const std::string message =
-      fmt::format("This pack needs YG Dolphin {} or newer. Update the YouGame app and try again.",
+      fmt::format("This pack needs Podrace {} or newer. Update the YouGame app and try again.",
                   next);
   for (const auto& [json, api] : std::vector<std::pair<std::string, double>>{
            {BRAWL_MOD, 1}, {BRAWL_MOD, 2}, {BrawlWith("laterKey", "1"), 1},
@@ -348,7 +348,7 @@ TEST(OrcaMod, MinOrcaAboveThisBuildRefuses)
   }
   EXPECT_FALSE(Orca::Mod::ParseManifest(
       BrawlWith("engine", R"({"api": 1, "minOrca": "999999999999.0.0"})"), &error));
-  EXPECT_EQ(error, "This pack needs YG Dolphin 999999999999.0.0 or newer. Update the YouGame app "
+  EXPECT_EQ(error, "This pack needs Podrace 999999999999.0.0 or newer. Update the YouGame app "
                    "and try again.");
   // A malformed one is still a form error, not an update.
   EXPECT_FALSE(

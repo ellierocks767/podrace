@@ -17,6 +17,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/HW/ProcessorInterface.h"
+#include "Core/HotkeyManager.h"
 #include "Core/IOS/IOS.h"
 #include "Core/IOS/STM/STM.h"
 #include "Core/Orca/Activity.h"
@@ -37,6 +38,7 @@
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/ReplayStream.h"
 #include "Core/System.h"
+#include "InputCommon/ControlReference/ControlReference.h"
 #include "InputCommon/Shortcuts.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "VideoCommon/FrameDumper.h"
@@ -51,6 +53,28 @@ bool Platform::Init()
 
 void Platform::SetTitle(const std::string& title)
 {
+}
+
+// The Reset hotkey (Hotkeys.ini, General/Reset): the console's reset button. In a session the press
+// travels with this player's pad and lands on every machine (Rollback::RequestSyncedReset). Polled
+// from the window's loop, only while the window has focus; the app's embed has its own command.
+void Platform::PollResetHotkey()
+{
+  if (m_embed.enabled || !g_controller_interface.IsInit())
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now < m_next_hotkey_poll)
+    return;
+  m_next_hotkey_poll = now + std::chrono::milliseconds(4);
+  Core::System& system = Core::System::GetInstance();
+  if (Core::GetState(system) != Core::State::Running)
+    return;
+  g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::Host);
+  g_controller_interface.UpdateInput();
+  ControlReference::SetInputGate(IsWindowFocused());
+  HotkeyManagerEmu::GetStatus(false);
+  if (HotkeyManagerEmu::IsPressed(HK_RESET, false))
+    system.GetProcessorInterface().ResetButton_Tap();
 }
 
 void Platform::UpdateRunningFlag()
@@ -69,6 +93,7 @@ void Platform::UpdateRunningFlag()
   if (InputCommon::Shortcuts::Get().UsesPolling() && g_controller_interface.IsInit())
     g_controller_interface.UpdateInput();
   EndSoloPauseForDropIn();
+  PollResetHotkey();
   WatchRoomWhilePaused();
   UpdateTitle();
   if (m_shutdown_requested.TestAndClear())

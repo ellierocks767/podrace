@@ -1,0 +1,114 @@
+# Podrace
+
+Rollback co-op for **LEGO Star Wars: The Video Game** (GameCube, USA, `GL5E4F`), made for co-op
+speedruns. Each player runs the game on their own computer. Inputs travel straight between the two
+machines, and rollback hides the delay, so both games stay frame-for-frame identical.
+
+- Two players, P1 and P2, as in the game's own drop-in co-op.
+- A shared memory card in slot A. You can save in Dex's Diner the way you would on a console.
+- A synced **Reset** button: either player presses it and both games reset on the same frame, which
+  skips episode-end cutscenes.
+- A launcher that finds your partner through a room code, checks that you both have the same
+  game and version, then starts both games together.
+
+## What you need
+
+- Your own disc image of the game (ISO, RVZ, WIA or CISO), USA release `GL5E4F`. Podrace never
+  downloads or shares it.
+- Windows 10 or later, or Linux on x86-64 (glibc 2.35 or newer: Ubuntu 22.04, Debian 12, SteamOS 3
+  and later).
+- A controller. Your Dolphin mappings can be imported.
+
+## Racing
+
+1. Unzip Podrace and start **podrace** (`podrace.exe` on Windows).
+2. Enter your name and choose your disc image.
+3. Choose who hosts the room (see [Connecting](#connecting)).
+4. One player clicks **Host a race** and sends the four-letter room code. The other enters the
+   code and clicks **Join**.
+5. Both players click **Ready**. The host picks the input delay and clicks **Start race**.
+
+The first start compiles the game's shaders, which takes about a minute. The launcher shows
+progress. Later starts are quick.
+
+In the game:
+
+| Key | Does |
+|---|---|
+| **R** | Reset both games (the console's reset button). Hold it briefly. |
+| Your controller | P1 or P2, as the lobby shows |
+
+Each player's game window shows only their own controller. Your partner's inputs come over the link.
+
+To end a race, click **Stop the game** in the launcher or close the game window. Your partner's
+game stops too, and you both return to the lobby to start the next one.
+
+### Saving
+
+Runs start from New Game on a blank shared card in slot A. It is a fresh card for each race and
+never touches your own Dolphin cards. To save quickly, buy something in Dex's Diner. After a
+purchase the game opens its save menu.
+
+### Input delay
+
+Delay 2 suits most connections. With lower delay the game is more responsive but rolls back more.
+Raise it if the game stutters on a long-distance link.
+
+## Connecting
+
+The launcher needs a **room server** to swap room codes and set up the link. The game itself then
+connects **directly** between the two computers, peer to peer over UDP, with NAT traversal (ICE
+and STUN). The room server never carries any game traffic.
+
+Pick one:
+
+- **A community room server.** Everyone enters its address under *Room server*. This is the easiest
+  option.
+- **The host runs it.** Tick *Host the room on this computer*. Your partner enters your address
+  as their room server. They have to reach TCP port 47800 on your computer: on the same network,
+  through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
+- **Run `podrace-server` yourself** on any small server (`podrace-server 0.0.0.0:47800`). Put it
+  behind a TLS proxy such as Caddy and give players a `wss://` address, so the link's key
+  exchange is encrypted.
+
+### When the direct link won't connect
+
+Most home connections link directly. Two players who are both behind strict NAT (some mobile
+networks, CGNAT, campus networks) can't, and the launcher stays on "Finding a path to your partner…". Then:
+
+- Connect through Tailscale or another VPN. The games then see each other on the VPN's addresses.
+- Or set a TURN relay under *Advanced*. Game traffic then goes through the relay.
+
+Once the race is running, the launcher shows the path: "Connected directly" or "Connected through a relay",
+with the round trip.
+
+## Settings
+
+- **Controls:** import your Dolphin GameCube controller config, or reset to Podrace's defaults.
+- **Video:** backend, internal resolution, fullscreen, and an optional frame meter.
+- **Advanced:** STUN and TURN servers, the hosting port, and a custom emulator path.
+
+Settings live in `%APPDATA%\Podrace\config` on Windows and `~/.config/podrace` on Linux. The
+emulator's folder, with controller mappings, logs and the shader cache, is `%APPDATA%\Podrace\data\User`
+or `~/.local/share/podrace/User`. **Open folder** in each section takes you there.
+
+## Building
+
+```sh
+# Emulator
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_NOGUI=ON
+ninja -C build dolphin-emu-nogui
+# Launcher and room server
+cargo build --release --manifest-path Launcher/Cargo.toml
+```
+
+`Tools/podrace-package-linux.sh` builds the release zip. `.github/workflows/podrace-release.yml`
+builds the Linux and Windows releases on a `podrace-v*` tag. [LSW1.md](../LSW1.md) covers how
+the rollback works for this game.
+
+## License
+
+GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin)
+(Orca), a rollback fork of the [Dolphin](https://dolphin-emu.org) emulator. Podrace is an
+unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
+Nintendo.

@@ -3,10 +3,10 @@
 <assemblyIdentity
     version="1.0.0.0"
     processorArchitecture="amd64"
-    name="YouGame.Orca"
+    name="Podrace.Emu"
     type="win32"
 />
-<description>YG Dolphin</description>
+<description>Podrace</description>
 <dependency>
     <dependentAssembly>
         <assemblyIdentity

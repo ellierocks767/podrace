@@ -1,0 +1,198 @@
+# Podrace release builds: the Linux and Windows zips (launcher, emulator, room server).
+#
+# A tag podrace-vX.Y.Z (matching Launcher/Cargo.toml's version) builds both and publishes them as a
+# draft GitHub release. Run it by hand to build the zips as workflow artifacts only.
+name: podrace release
+
+on:
+  push:
+    tags: ["podrace-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: podrace-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04 # glibc 2.35: the oldest the zip runs on
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Submodules (all but Qt and FFmpeg-bin)
+        run: |
+          for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
+            case "$m" in Externals/Qt|Externals/FFmpeg-bin) continue ;; esac
+            git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
+          done
+
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build pkg-config zip binutils ccache \
+            gcc-12 g++-12 libx11-dev libxi-dev libxext-dev libxrandr-dev libegl-dev libgl-dev \
+            libpulse-dev libasound2-dev libudev-dev libvulkan-dev libxkbcommon-dev libwayland-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cargo/registry
+            Launcher/target
+          key: podrace-linux-${{ github.sha }}
+          restore-keys: podrace-linux-
+
+      - name: Build and package
+        env:
+          CC: gcc-12
+          CXX: g++-12
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          PODRACE_GLIBC_MAX: "2.35"
+        run: |
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip > SHA256SUMS-linux
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-linux-x64
+          path: |
+            ${{ runner.temp }}/out/podrace-*-linux-x64.zip
+            ${{ runner.temp }}/out/SHA256SUMS-linux
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025 # Visual Studio 2026, the CMake preset's generator
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Submodules (all but Qt and FFmpeg-bin)
+        shell: bash
+        run: |
+          for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
+            case "$m" in Externals/Qt|Externals/FFmpeg-bin) continue ;; esac
+            git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
+          done
+
+      - name: Version
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Launcher/Cargo.toml | head -n 1)
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no version in Launcher/Cargo.toml"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Configure the emulator
+        run: |
+          $switches = [ordered]@{
+            ENABLE_QT = 'OFF'; ENABLE_NOGUI = 'ON'; USE_SYSTEM_LIBS = 'OFF'; ENCODE_FRAMEDUMPS = 'OFF'
+            ENABLE_LLVM = 'OFF'; ENABLE_ANALYTICS = 'OFF'; ENABLE_AUTOUPDATE = 'OFF'; USE_DISCORD_PRESENCE = 'OFF'
+            USE_RETRO_ACHIEVEMENTS = 'OFF'; USE_MGBA = 'OFF'; USE_UPNP = 'OFF'; ENABLE_VULKAN = 'ON'
+            ENABLE_CLI_TOOL = 'OFF'; USE_SANITIZERS = 'OFF'; ORCA_BUILD_DISC_TOOLS = 'OFF'
+            ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
+          }
+          $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
+          cmake --preset visualstudio-release-x64 @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the emulator
+        run: |
+          cmake --build --preset visualstudio-build-release-x64 --target dolphin-nogui --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the launcher and room server
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package
+        run: |
+          $out = "$env:RUNNER_TEMP\out"; New-Item -ItemType Directory -Force $out | Out-Null
+          $pkg = "$env:RUNNER_TEMP\stage\podrace"; New-Item -ItemType Directory -Force $pkg | Out-Null
+          $bin = 'build\release\x64\Binaries'
+          Copy-Item "$bin\DolphinNoGUI.exe" "$pkg\podrace-emu.exe"
+          Copy-Item 'Launcher\target\release\podrace.exe' "$pkg\podrace.exe"
+          Copy-Item 'Launcher\target\release\podrace-server.exe' "$pkg\podrace-server.exe"
+          # Source Sys, not build output: no generated or test files.
+          Copy-Item -Recurse 'Data\Sys' "$pkg\Sys"
+          Remove-Item -Recurse -Force "$pkg\Sys\Themes" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$pkg\Sys\Orca\GL5E4F.ini")) { throw 'no Sys\Orca\GL5E4F.ini' }
+          # The pinned D3D shader compiler and the MSVC runtime, so it runs without installers.
+          $d3d = '.github\windows-runtime\d3dcompiler_47.dll'
+          if ((Get-FileHash -Algorithm SHA256 $d3d).Hash.ToLower() -ne 'a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb') { throw 'D3D compiler checksum mismatch' }
+          Copy-Item $d3d $pkg
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $crt) { throw 'x64 Microsoft CRT redistributables unavailable' }
+          foreach ($name in 'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            Copy-Item (Join-Path $crt.FullName $name) $pkg
+          }
+          Copy-Item 'Launcher\README.md' "$pkg\README.md"
+          Copy-Item 'COPYING' "$pkg\COPYING.txt"
+          Copy-Item -Recurse 'LICENSES' "$pkg\LICENSES"
+          Copy-Item 'Externals\licenses.md' "$pkg\THIRD_PARTY.md"
+          @(
+            "Podrace $env:VERSION is free software under the GNU GPL v2 or later."
+            "Source: https://github.com/ellierocks/lsw1-rollback/tree/podrace-v$env:VERSION"
+            ""
+            "Built for Windows (x64) from commit $env:GITHUB_SHA. Podrace's emulator is based on YG Dolphin (Orca)"
+            "and the Dolphin emulator (https://github.com/dolphin-emu/dolphin)."
+          ) | Set-Content "$pkg\SOURCE.txt" -Encoding utf8
+          $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path "$env:RUNNER_TEMP\stage\podrace" -DestinationPath $zip
+          $h = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$h  $(Split-Path -Leaf $zip)" | Set-Content "$out\SHA256SUMS-windows" -Encoding ascii
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-windows-x64
+          path: |
+            ${{ runner.temp }}/out/podrace-*-windows-x64.zip
+            ${{ runner.temp }}/out/SHA256SUMS-windows
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/podrace-v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat dist/SHA256SUMS-* > dist/SHA256SUMS
+          rm dist/SHA256SUMS-*
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Podrace ${TAG#podrace-v}" --generate-notes

@@ -48,6 +48,7 @@
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/InputGate.h"
+#include "Core/Rollback/LinkMatch.h"
 #include "Core/Rollback/OnlineMatch.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/State.h"
@@ -103,7 +104,7 @@ void ApplySyncedReset(Core::System& system)
   if (pi.ResetButtonHeld() == held)
     return;
   pi.SetSyncedResetButton(held);
-  INFO_LOG_FMT(ROLLBACK, "Synced reset button {}", held ? "held" : "released");
+  NOTICE_LOG_FMT(ROLLBACK, "Synced reset button {}", held ? "held" : "released");
 }
 
 // The emulated length of the frame that just ended, past one video frame, if it was shown.
@@ -540,7 +541,7 @@ std::optional<GCPadStatus> InputOverride(int port)
 
 void RequestSyncedReset()
 {
-  if (!Orca::Online::Enabled())
+  if (!Orca::Online::Enabled() && !LinkMatch::Enabled())
   {
     WARN_LOG_FMT(ROLLBACK, "Reset ignored: only an online match can press it on every machine");
     return;
@@ -741,6 +742,30 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     };
     if (const auto rewound_to =
             OnlineMatch::OnBoundary(guard.GetSystem(), local_pad, on_frame, local_pad_waiting))
+      Harness::RewindTo(*rewound_to);
+  }
+
+  else if (LinkMatch::Enabled())
+  {
+    // A launcher's two-player match: a test script's pad, else the first controller, plus this
+    // player's reset press.
+    const auto local_pad = [](int local_seat) {
+      Orca::Net::Pad pad;
+      if (const auto scripted = Harness::InputOverride(local_seat))
+      {
+        pad = Orca::Net::EncodePad(*scripted);
+      }
+      else
+      {
+        g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
+        g_controller_interface.UpdateInput();
+        pad = Orca::Net::EncodePad(Pad::GetStatus(0));
+      }
+      if (LocalResetHeld() && !Orca::Net::IsUnplugged(pad))
+        pad[0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
+      return pad;
+    };
+    if (const auto rewound_to = LinkMatch::OnBoundary(guard.GetSystem(), local_pad))
       Harness::RewindTo(*rewound_to);
   }
 
