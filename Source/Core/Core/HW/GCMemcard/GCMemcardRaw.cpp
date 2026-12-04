@@ -81,6 +81,25 @@ MemoryCard::MemoryCard(std::string filename, ExpansionInterface::Slot card_slot,
   m_flush_thread = std::thread(&MemoryCard::FlushThread, this);
 }
 
+MemoryCard::MemoryCard(ExpansionInterface::Slot card_slot, u16 size_mbits,
+                       const Memcard::HeaderData& header)
+    : MemoryCardBase(card_slot, size_mbits)
+{
+  m_nintendo_card_id = size_mbits;
+  m_memory_card_size = size_mbits * SIZE_TO_Mb;
+  m_memcard_data = std::make_unique<u8[]>(m_memory_card_size);
+  const Memcard::Header header_block(header);
+  const Memcard::Directory dir;
+  const Memcard::BlockAlloc bat(size_mbits);
+  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 0], &header_block, Memcard::BLOCK_SIZE);
+  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 1], &dir, Memcard::BLOCK_SIZE);
+  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 2], &dir, Memcard::BLOCK_SIZE);
+  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 3], &bat, Memcard::BLOCK_SIZE);
+  std::memcpy(&m_memcard_data[Memcard::BLOCK_SIZE * 4], &bat, Memcard::BLOCK_SIZE);
+  std::memset(&m_memcard_data[MC_HDR_SIZE], 0xFF, m_memory_card_size - MC_HDR_SIZE);
+  // No flush thread: m_filename stays empty and nothing is ever written to the host.
+}
+
 MemoryCard::~MemoryCard()
 {
   if (m_flush_thread.joinable())

@@ -23,7 +23,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Linux `dolphin-emu-nogui` build | done |
 | Boot LSW1 in a session (`ORCA_SESSION=1`); two runs give the same hashlog | done |
 | Sync test (`YG_SYNCTEST=7`) from boot through the Diner load and fuzzed co-op: 7200 frames, 49,931 re-run frames, 0 RAM mismatches | done |
-| Memory card in a session (saving mid-run) | todo |
+| Memory card in a session: buy a hint in the Diner, create the file, save to Game 1; sync test from boot through the save (4200 frames, 28,931 re-run frames, 0 RAM mismatches) | done |
 | Synced reset button (reset on an episode's status screen to skip its ending) | todo |
 | Sync test into a story level and across an episode-end save and reset | todo |
 | Two local instances, loopback (`YG_LOOPBACK`) with simulated lag | todo |
@@ -52,8 +52,10 @@ loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 
 These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each may matter for LSW1:
 
-- **No memory cards** (EXI slots off). Runs start from New Game. Categories that need a save
-  file need a seeded, hashed card image, which is not built yet.
+- **Memory card.** Upstream turns the EXI slots off. The LSW1 profile sets `MemoryCard = A`:
+  slot A gets a blank 59-block card that is built in memory the same way on both machines
+  (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
+  in every rollback snapshot. Runs start from New Game on it.
 - **Real disc speed** (`FastDiscSpeed` off) and a pinned RTC, the same on both machines.
 - **EFB and XFB copies stay on the GPU.** If LSW1 reads an EFB copy back into RAM for game logic,
   that would desync. Nothing suggests it does; the sync test will show it.
@@ -88,6 +90,19 @@ ORCA_SESSION=1 ORCA_MUSIC=off YG_INPUT=Tools/orca/inputs/lsw1-diner-coop.txt \
   snapshot. Dolphin's `CEXIMemoryCard::DoState` stores card contents only while a movie plays,
   and a newly created card is formatted with the host's local time.
 
+## Saving in the Diner
+
+The GameCube version has no autosave. When the shop closes after a purchase, the game opens the
+save menu: on a blank card it offers to create the file, then asks for a slot and a confirmation.
+Script route (`Tools/orca/inputs/lsw1-diner-save.txt`): poke 100 studs into `gTotalStudsBalance`
+(`0x803E049C`), walk into the floor rectangle in front of the shop, open Hints, move right three
+times to a locked hint and buy it (20 studs), leave with **Y** (Back), then UP and A to create the
+file, A for Game 1, UP and A to confirm. The game's card state (`0x8040A434`) goes 9 (create), 13
+(write), 15 (set status) and back to 11 (idle).
+
+Harness script lines added for this: `poke <frame> <address> <value>` writes a RAM word, and
+`peek <from> <to> <address>` logs a RAM word whenever it changes.
+
 ## Transport
 
 Upstream rooms run on YouGame's servers, which are not ours to use. The plan:
@@ -100,6 +115,5 @@ Upstream rooms run on YouGame's servers, which are not ours to use. The plan:
 
 ## Open questions
 
-1. **Save files.** Do co-op runs start from a blank card, or from a specific save?
-2. **Speedrun rules.** Input delay (upstream fixes it at 2-3 frames), and whether timing uses
+1. **Speedrun rules.** Input delay (upstream fixes it at 2-3 frames), and whether timing uses
    the host's frames or wall time.

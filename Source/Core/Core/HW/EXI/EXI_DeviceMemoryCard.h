@@ -67,6 +67,7 @@ public:
 private:
   void SetupGciFolder(const Memcard::HeaderData& header_data);
   void SetupRawMemcard(u16 size_mb);
+  void SetupSessionMemcard(const Memcard::HeaderData& header_data);
   static void EventCompleteFindInstance(Core::System& system, u64 userdata,
                                         const std::function<void(CEXIMemoryCard*)>& callback);
 

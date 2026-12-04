@@ -29,6 +29,7 @@
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "Common/StringUtil.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
@@ -237,6 +238,11 @@ struct InputRule
   int visit = 0;      // nonzero: only on that entry into the scene (1 is the first)
   u16 buttons = 0;
   int sx = -1, sy = -1, cx = -1, cy = -1;
+  // poke: write poke_value to poke_address at the end of frame `from` (no pad input).
+  bool poke = false;
+  u32 poke_address = 0, poke_value = 0;
+  // peek: log the RAM word at poke_address whenever it changes during [from, to] (first pass).
+  bool peek = false;
 };
 
 std::mutex s_stdin_rules_mutex;
@@ -272,6 +278,29 @@ std::vector<InputRule> LoadInputScript(const std::string& path, bool* loaded = n
       }
       if (!(words >> first))
         continue;
+    }
+    if (first == "poke")
+    {
+      std::string address, value;
+      words >> r.from >> address >> value;
+      r.to = r.from;
+      r.poke = TryParse(address, &r.poke_address) && TryParse(value, &r.poke_value);
+      if (r.poke)
+        rules.push_back(r);
+      else
+        WARN_LOG_FMT(ROLLBACK, "Harness input: bad poke line: {}", line);
+      continue;
+    }
+    if (first == "peek")
+    {
+      std::string address;
+      words >> r.from >> r.to >> address;
+      r.peek = TryParse(address, &r.poke_address);
+      if (r.peek)
+        rules.push_back(r);
+      else
+        WARN_LOG_FMT(ROLLBACK, "Harness input: bad peek line: {}", line);
+      continue;
     }
     if (first == "mash")
       words >> r.from >> r.to >> r.port >> r.period;
@@ -1184,7 +1213,7 @@ std::optional<GCPadStatus> InputOverride(int port)
   int sx = 128, sy = 128, cx = 128, cy = 128;
   for (const InputRule& r : rules)
   {
-    if (r.port != rules_port)
+    if (r.poke || r.peek || r.port != rules_port)
       continue;
     int rf = f;  // frame in the rule's from/to terms
     if (!r.scene.empty())
@@ -1288,6 +1317,24 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 
   const int frame_here = s_frame;
   const bool first_pass_here = frame_here > s_max_frame;  // false on re-runs
+  // Script pokes land at the end of their frame on every pass, so a re-run matches the first.
+  for (const InputRule& r : Input())
+  {
+    if (r.poke && r.from == frame_here)
+      PowerPC::MMU::HostWrite<u32>(guard, r.poke_value, r.poke_address);
+    if (r.peek && first_pass_here && frame_here >= r.from && frame_here <= r.to)
+    {
+      static std::map<u32, u32> s_peeked;
+      const u32 value = PowerPC::MMU::HostRead<u32>(guard, r.poke_address);
+      const auto [it, added] = s_peeked.try_emplace(r.poke_address, value);
+      if (added || it->second != value)
+      {
+        it->second = value;
+        NOTICE_LOG_FMT(ROLLBACK, "Peek frame {}: [{:08x}] = {:08x}", frame_here, r.poke_address,
+                       value);
+      }
+    }
+  }
   if (first_pass_here)
     s_shown_frame.store(frame_here, std::memory_order_relaxed);
   // Call the in-game UI's frame hook as an online match would, before any save and on re-runs too.

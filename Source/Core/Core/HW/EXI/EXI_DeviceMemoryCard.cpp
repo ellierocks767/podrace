@@ -25,6 +25,7 @@
 #include "Core/HW/EXI/EXI.h"
 #include "Core/HW/EXI/EXI_Channel.h"
 #include "Core/HW/EXI/EXI_Device.h"
+#include "Core/HW/EXI/EXI_DeviceIPL.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
 #include "Core/HW/GCMemcard/GCMemcardDirectory.h"
 #include "Core/HW/GCMemcard/GCMemcardRaw.h"
@@ -32,6 +33,7 @@
 #include "Core/HW/Sram.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
+#include "Core/Orca/Profile.h"
 #include "Core/System.h"
 #include "DiscIO/Enums.h"
 
@@ -130,7 +132,11 @@ CEXIMemoryCard::CEXIMemoryCard(Core::System& system, const Slot slot, bool gci_f
   // card_id = 0xc243;
   m_card_id = 0xc221;  // It's a Nintendo brand memcard
 
-  if (gci_folder)
+  if (Orca::SessionActive())
+  {
+    SetupSessionMemcard(header_data);
+  }
+  else if (gci_folder)
   {
     SetupGciFolder(header_data);
   }
@@ -233,6 +239,24 @@ void CEXIMemoryCard::SetupRawMemcard(u16 size_mb)
   m_memory_card = std::make_unique<MemoryCard>(filename, m_card_slot, size_mb);
 }
 
+// Orca: a card only the profile inserts (MemoryCard = A). Both players must boot the same card, so
+// it is blank, in memory only, the smallest size (59 blocks, which keeps snapshots small), and
+// formatted at the session's pinned clock instead of the host's. The flash ID, RTC bias and
+// language come from the session SRAM, as header_data's do.
+void CEXIMemoryCard::SetupSessionMemcard(const Memcard::HeaderData& header_data)
+{
+  const auto& sram = m_system.GetSRAM();
+  const u64 format_time = static_cast<u64>(Config::Get(Config::MAIN_CUSTOM_RTC_VALUE)) -
+                          ExpansionInterface::CEXIIPL::GC_EPOCH;
+  Memcard::HeaderData session_header;
+  Memcard::InitializeHeaderData(&session_header, sram.settings_ex.flash_id[Memcard::SLOT_A],
+                                Memcard::MBIT_SIZE_MEMORY_CARD_59, header_data.m_encoding != 0,
+                                header_data.m_sram_bias, header_data.m_sram_language, format_time);
+  m_memory_card = std::make_unique<MemoryCard>(m_card_slot, Memcard::MBIT_SIZE_MEMORY_CARD_59,
+                                               session_header);
+  INFO_LOG_FMT(EXPANSIONINTERFACE, "Orca: blank session memory card in slot {}", m_card_slot);
+}
+
 CEXIMemoryCard::~CEXIMemoryCard()
 {
   auto& core_timing = m_system.GetCoreTiming();
@@ -288,6 +312,8 @@ void CEXIMemoryCard::SetCS(int cs)
       if (m_position > 2)
       {
         m_memory_card->ClearBlock(m_address & (m_memory_card_size - 1));
+        INFO_LOG_FMT(EXPANSIONINTERFACE, "Slot {} erase sector {:#x}", m_card_slot,
+                     m_address & (m_memory_card_size - 1));
         m_status |= MC_STATUS_BUSY;
         m_status &= ~MC_STATUS_READY;
 
@@ -301,6 +327,7 @@ void CEXIMemoryCard::SetCS(int cs)
       if (m_position > 2)
       {
         m_memory_card->ClearAll();
+        INFO_LOG_FMT(EXPANSIONINTERFACE, "Slot {} chip erase", m_card_slot);
         m_status &= ~MC_STATUS_BUSY;
       }
       break;
@@ -311,6 +338,8 @@ void CEXIMemoryCard::SetCS(int cs)
         int count = m_position - 5;
         int i = 0;
         m_status &= ~MC_STATUS_BUSY;
+        INFO_LOG_FMT(EXPANSIONINTERFACE, "Slot {} page program {:#x}, {} bytes", m_card_slot,
+                     m_address, count);
 
         while (count--)
         {
@@ -501,7 +530,9 @@ void CEXIMemoryCard::DoState(PointerWrap& p)
   // otherwise, we'll assume the user wants to keep their memcards and saves separate,
   // unless we're loading (in which case we let the savestate contents decide, in order to stay
   // aligned with them).
-  bool storeContents = m_system.GetMovie().IsMovieActive();
+  // An Orca session card is game state like RAM: every snapshot carries it, so a rollback undoes a
+  // save the game made in a frame that is being re-run.
+  bool storeContents = m_system.GetMovie().IsMovieActive() || Orca::SessionActive();
   p.Do(storeContents);
 
   if (storeContents)

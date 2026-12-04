@@ -10,6 +10,9 @@
 //                           <from> <to> <port 1-4> <buttons/axes...>            hold
 //                           mash <from> <to> <port> <period> <buttons/axes...>  3 of every period
 //                           fuzz <from> <to> <port> <seed>      pseudo-random, new every 8 frames
+//                           poke <frame> <address> <value>  write a RAM word at the end of that
+//                                                 frame, on every pass (test setup, e.g. money)
+//                           peek <from> <to> <address>  log a RAM word whenever it changes
 //                         @<scene> before a rule counts from/to from entering that scene;
 //                         @<scene>:<n> applies only on the n-th entry (1 is the first).
 //                         Buttons A B X Y Z L R START UP DOWN LEFT RIGHT; axes SX= SY= CX= CY=

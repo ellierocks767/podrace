@@ -138,7 +138,8 @@ void ForEachUniversalSetting(F&& f)
   f(Config::MAIN_EMULATE_WII_SPEAK, false);
   for (const auto& mic : Config::MAIN_EMULATE_LOGITECH_MIC)
     f(mic, false);
-  // No memory cards or other EXI devices (netplay forces these too).
+  // No memory cards or other EXI devices (netplay forces these too), unless the profile inserts
+  // the session card (MemoryCard = A).
   for (const auto slot : {ExpansionInterface::Slot::A, ExpansionInterface::Slot::B,
                           ExpansionInterface::Slot::SP1})
   {
@@ -314,6 +315,12 @@ public:
     layer->Set(Config::GFX_SHADER_COMPILER_THREADS, m_shader_threads);
     for (const auto& [location, value] : m_profile.forced)
       layer->Set(location, value);
+    // The session card (see Profile::memory_card_a); every other slot stays empty.
+    if (m_profile.memory_card_a)
+    {
+      layer->Set(Config::GetInfoForEXIDevice(ExpansionInterface::Slot::A),
+                 ExpansionInterface::EXIDeviceType::MemoryCard);
+    }
     // A launcher profile's verified SD image overrides any card path the player set.
     if (!m_profile.sd_image_path.empty())
       layer->Set(Config::MAIN_WII_SD_CARD_IMAGE_PATH, m_profile.sd_image_path);
@@ -777,6 +784,12 @@ std::optional<Profile> LoadProfileFrom(const std::string& sys_directory, const s
         return fail("SaveTitle must be a hex title ID (0x...)");
       profile.save_title = title;
     }
+    else if (section == "Profile" && key == "MemoryCard")
+    {
+      if (value != "A")
+        return fail("MemoryCard must be A");
+      profile.memory_card_a = true;
+    }
     else if (section == "Profile" && key == "KeepGameCode")
     {
       // <address> <game's word> <loader's word>, in hex.
@@ -1103,7 +1116,7 @@ std::optional<std::string> VerifyForcedSettings(const Profile& profile)
 std::string DescribeForcedSettings(const Profile& profile)
 {
   return fmt::format("Orca: profile {} rev {}{}: CPUThread={} CPUCore={} FMA={} RTC={}:{} "
-                     "SI={},{},{},{} EFBToTexture={} XFBToTexture={} EFBAccess={} BBox={} "
+                     "SI={},{},{},{} SlotA={} EFBToTexture={} XFBToTexture={} EFBAccess={} BBox={} "
                      "ImmediateXFB={} VSync={} SmoothEarlyPresentation={} AudioBufferSize={} "
                      "ShaderCompilationMode={} WaitForShaders={} ShaderCompilerThreads={} "
                      "GFXBackend={}",
@@ -1117,6 +1130,8 @@ std::string DescribeForcedSettings(const Profile& profile)
                      static_cast<int>(Config::Get(Config::GetInfoForSIDevice(1))),
                      static_cast<int>(Config::Get(Config::GetInfoForSIDevice(2))),
                      static_cast<int>(Config::Get(Config::GetInfoForSIDevice(3))),
+                     static_cast<int>(
+                         Config::Get(Config::GetInfoForEXIDevice(ExpansionInterface::Slot::A))),
                      Config::Get(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM),
                      Config::Get(Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM),
                      Config::Get(Config::GFX_HACK_EFB_ACCESS_ENABLE),
