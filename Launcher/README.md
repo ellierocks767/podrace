@@ -19,14 +19,14 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
   and later).
 - A controller. Your Dolphin mappings can be imported.
 
-## Racing
+## Playing a run
 
 1. Unzip Podrace and start **podrace** (`podrace.exe` on Windows).
 2. Enter your name and choose your disc image.
 3. Choose who hosts the room (see [Connecting](#connecting)).
-4. One player clicks **Host a race** and sends the four-letter room code. The other enters the
+4. One player clicks **Host a run** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. Both players click **Ready**. The host picks the input delay and clicks **Start race**.
+5. Both players click **Ready**. The host picks the input delay and clicks **Start the run**.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
@@ -40,12 +40,12 @@ In the game:
 
 Each player's game window shows only their own controller. Your partner's inputs come over the link.
 
-To end a race, click **Stop the game** in the launcher or close the game window. Your partner's
+To end a run, click **Stop the game** in the launcher or close the game window. Your partner's
 game stops too, and you both return to the lobby to start the next one.
 
 ### Saving
 
-Runs start from New Game on a blank shared card in slot A. It is a fresh card for each race and
+Runs start from New Game on a blank shared card in slot A. It is a fresh card for each run and
 never touches your own Dolphin cards. To save quickly, buy something in Dex's Diner. After a
 purchase the game opens its save menu.
 
@@ -87,7 +87,7 @@ networks, CGNAT, campus networks) can't, and the launcher stays on "Finding a pa
 - Connect through Tailscale or another VPN. The games then see each other on the VPN's addresses.
 - Or set a TURN relay under *Advanced*. Game traffic then goes through the relay.
 
-Once the race is running, the launcher shows the path: "Connected directly" or "Connected through a relay",
+Once the run is going, the launcher shows the path: "Connected directly" or "Connected through a relay",
 with the round trip.
 
 ## Settings

@@ -41,9 +41,9 @@ pub enum ClientMsg {
     },
     /// Ready to start, with this player's chosen input delay.
     Ready { ready: bool },
-    /// The host starts the race (both players must be ready).
+    /// The host starts the run (both players must be ready).
     Start { delay: u8 },
-    /// The race ended on this side (the game closed).
+    /// The run ended on this side (the game closed).
     Ended { reason: String },
     /// For the other player's game: its link's signalling.
     Signal { data: serde_json::Value },
@@ -71,10 +71,10 @@ pub enum ServerMsg {
     PeerReady {
         ready: bool,
     },
-    /// Both games start now, with this input delay and a fresh race id (bound into the link keys).
+    /// Both games start now, with this input delay and a fresh run id (bound into the link keys).
     Start {
         delay: u8,
-        race: String,
+        run: String,
     },
     PeerEnded {
         reason: String,

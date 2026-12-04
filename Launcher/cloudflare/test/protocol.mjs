@@ -64,7 +64,7 @@ async function client(hello) {
 }
 
 const tests = {
-  async "host, join, ready, start, race messages, leave"() {
+  async "host, join, ready, start, run messages, leave"() {
     const a = await client({ room: null, player: player("Ellie") });
     const joined = await a.next();
     assert.equal(joined.t, "joined");
@@ -98,7 +98,7 @@ const tests = {
     const sb = await b.next();
     assert.equal(sa.t, "start");
     assert.equal(sa.delay, 6);
-    assert.match(sa.race, /^[0-9a-f]{16}$/);
+    assert.match(sa.run, /^[0-9a-f]{16}$/);
     assert.deepEqual(sb, sa);
     // Starting cleared both ready flags.
     a.send({ t: "start", delay: 2 });

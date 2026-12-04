@@ -44,11 +44,11 @@ struct Lobby {
     peer: Option<Peer>,
     ready: bool,
     chat: String,
-    /// The room server went away mid-race: the race carries on over its own link.
+    /// The room server went away mid-run: the run carries on over its own link.
     offline: bool,
 }
 
-struct Race {
+struct Run {
     game: Game,
     status: String,
     detail: String,
@@ -73,7 +73,7 @@ struct App {
     host_here: bool,
     hosted: Option<tokio::runtime::Runtime>,
     lobby: Option<Lobby>,
-    race: Option<Race>,
+    run: Option<Run>,
     pending_signals: Vec<serde_json::Value>,
     log: Vec<String>,
     error: Option<String>,
@@ -100,7 +100,7 @@ impl App {
             host_here: false,
             hosted: None,
             lobby: None,
-            race: None,
+            run: None,
             pending_signals: Vec::new(),
             log: Vec::new(),
             error: None,
@@ -199,8 +199,8 @@ impl App {
     }
 
     fn leave(&mut self) {
-        if let Some(race) = &self.race {
-            race.game.stop("the other player left the room");
+        if let Some(run) = &self.run {
+            run.game.stop("the other player left the room");
         }
         self.lobby = None;
         if let Some(runtime) = self.hosted.take() {
@@ -234,10 +234,10 @@ impl App {
         match event {
             Event::Server(msg) => self.on_server(msg),
             Event::Disconnected(reason) => {
-                if let (Some(lobby), Some(_)) = (&mut self.lobby, &self.race) {
+                if let (Some(lobby), Some(_)) = (&mut self.lobby, &self.run) {
                     lobby.offline = true;
                     self.log.push(
-                        "Lost the room server. The race carries on; you'll leave the room when it ends."
+                        "Lost the room server. The run carries on; you'll leave the room when it ends."
                             .into(),
                     );
                     return;
@@ -256,7 +256,7 @@ impl App {
             }
             Event::GameStatus(status, detail) => {
                 if status == "ended" {
-                    let peer_ended = self.race.as_ref().is_some_and(|r| r.peer_ended);
+                    let peer_ended = self.run.as_ref().is_some_and(|r| r.peer_ended);
                     if !peer_ended {
                         if let Some(lobby) = &self.lobby {
                             lobby.room.send(ClientMsg::Ended {
@@ -265,35 +265,35 @@ impl App {
                         }
                     }
                     self.log.push(if detail == "stopped" {
-                        "You stopped the race.".to_string()
+                        "You stopped the run.".to_string()
                     } else {
-                        format!("Race over: {detail}.")
+                        format!("Run over: {detail}.")
                     });
                 }
-                if let Some(race) = &mut self.race {
+                if let Some(run) = &mut self.run {
                     match status.as_str() {
-                        "playing" => race.playing = true,
-                        "linked" => race.path = detail.clone(),
+                        "playing" => run.playing = true,
+                        "linked" => run.path = detail.clone(),
                         _ => {}
                     }
                     // The link reports its path whenever it changes; once both games are
-                    // playing, that doesn't change what the race is doing.
-                    if !(race.playing && status == "linked") {
-                        race.status = status;
-                        race.detail = detail;
+                    // playing, that doesn't change what the run is doing.
+                    if !(run.playing && status == "linked") {
+                        run.status = status;
+                        run.detail = detail;
                     }
                 }
             }
             Event::GameExited(code) => {
-                if let Some(race) = self.race.take() {
-                    if race.status != "ended" {
+                if let Some(run) = self.run.take() {
+                    if run.status != "ended" {
                         let reason = match code {
-                            _ if race.stopping => "stopped".to_string(),
+                            _ if run.stopping => "stopped".to_string(),
                             Some(0) => "the game was closed".to_string(),
                             Some(code) => format!("the emulator stopped (code {code})"),
                             None => "the emulator crashed".to_string(),
                         };
-                        if !race.peer_ended {
+                        if !run.peer_ended {
                             if let Some(lobby) = &self.lobby {
                                 lobby.room.send(ClientMsg::Ended {
                                     reason: reason.clone(),
@@ -301,8 +301,8 @@ impl App {
                             }
                         }
                         self.log.push(format!(
-                            "Race over: {reason}. Log: {}",
-                            race.game.log.display()
+                            "Run over: {reason}. Log: {}",
+                            run.game.log.display()
                         ));
                     }
                 }
@@ -348,12 +348,12 @@ impl App {
                     peer.ready = ready;
                 }
             }
-            ServerMsg::Start { delay, race } => {
+            ServerMsg::Start { delay, run } => {
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
-                self.start_race(delay, race);
+                self.start_run(delay, run);
             }
             ServerMsg::PeerEnded { reason } => {
                 let name = lobby
@@ -362,23 +362,23 @@ impl App {
                     .map(|p| p.player.name.clone())
                     .unwrap_or_default();
                 let why = if reason == "stopped" {
-                    format!("{name} stopped the race")
+                    format!("{name} stopped the run")
                 } else {
                     format!("{name}'s game ended: {reason}")
                 };
-                match &mut self.race {
+                match &mut self.run {
                     // Ours ends too, saying why: the games can't go on apart.
-                    Some(race) if race.status != "ended" && !race.stopping => {
-                        race.stopping = true;
-                        race.peer_ended = true;
-                        race.game.stop(&why);
+                    Some(run) if run.status != "ended" && !run.stopping => {
+                        run.stopping = true;
+                        run.peer_ended = true;
+                        run.game.stop(&why);
                     }
                     Some(_) => {}
                     None => self.log.push(format!("{why}.")),
                 }
             }
-            ServerMsg::Signal { data } => match &self.race {
-                Some(race) => race.game.signal(&data),
+            ServerMsg::Signal { data } => match &self.run {
+                Some(run) => run.game.signal(&data),
                 None => self.pending_signals.push(data),
             },
             ServerMsg::Chat { text } => {
@@ -393,10 +393,10 @@ impl App {
         }
     }
 
-    fn start_race(&mut self, delay: u8, race: String) {
+    fn start_run(&mut self, delay: u8, run: String) {
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
-        if self.race.is_some() {
+        if self.run.is_some() {
             return;
         }
         let Some(emulator) = game::find_emulator(&self.settings) else {
@@ -407,7 +407,7 @@ impl App {
             seat: lobby.seat,
             me: lobby.id.clone(),
             peer: peer.id.clone(),
-            race,
+            run,
             delay,
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
@@ -424,8 +424,8 @@ impl App {
                     game.signal(&data);
                 }
                 self.log
-                    .push(format!("Race started with input delay {delay}."));
-                self.race = Some(Race {
+                    .push(format!("Run started with input delay {delay}."));
+                self.run = Some(Run {
                     game,
                     status: "starting".into(),
                     detail: String::new(),
@@ -508,8 +508,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.settings.save(&self.dirs);
-        if let Some(race) = &self.race {
-            race.game.stop("the other player closed Podrace");
+        if let Some(run) = &self.run {
+            run.game.stop("the other player closed Podrace");
         }
     }
 }
@@ -597,7 +597,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    egui::Button::new(egui::RichText::new("Host a race").strong())
+                    egui::Button::new(egui::RichText::new("Host a run").strong())
                         .fill(ACCENT.gamma_multiply(0.35)),
                 )
                 .clicked()
@@ -788,7 +788,7 @@ impl App {
                 .as_ref()
                 .and_then(|p| self.compatible(&p.player).err())
         };
-        let racing = self.race.is_some();
+        let in_run = self.run.is_some();
         let lobby = self.lobby.as_mut().unwrap();
 
         match &lobby.code {
@@ -839,8 +839,8 @@ impl App {
                         Some((seat, name, ready)) => {
                             ui.label(egui::RichText::new(format!("P{}", seat + 1)).strong());
                             ui.label(name);
-                            if racing {
-                                ui.colored_label(GOOD, "racing");
+                            if in_run {
+                                ui.colored_label(GOOD, "playing");
                             } else if ready {
                                 ui.colored_label(GOOD, "ready");
                             } else {
@@ -861,34 +861,34 @@ impl App {
         }
 
         ui.add_space(6.0);
-        if let Some(race) = &mut self.race {
-            let (color, text) = match race.status.as_str() {
+        if let Some(run) = &mut self.run {
+            let (color, text) = match run.status.as_str() {
                 "starting" => (ACCENT, "Starting the game…".to_string()),
                 "preparing" => (
                     ACCENT,
-                    format!("Preparing shaders ({}), first run only…", race.detail),
+                    format!("Preparing shaders ({}), first time only…", run.detail),
                 ),
-                "linking" if race.playing => (BAD, "Lost the link, reconnecting…".to_string()),
+                "linking" if run.playing => (BAD, "Lost the link, reconnecting…".to_string()),
                 "linking" => (ACCENT, "Finding a path to your partner…".to_string()),
                 "linked" => (
                     GOOD,
                     format!(
                         "{} Waiting for your partner's game…",
-                        describe_path(&race.detail)
+                        describe_path(&run.detail)
                     ),
                 ),
-                "playing" if race.path.is_empty() => (GOOD, "Racing!".to_string()),
-                "playing" => (GOOD, format!("Racing! {}", describe_path(&race.path))),
-                "ended" => (BAD, format!("Race over: {}", race.detail)),
+                "playing" if run.path.is_empty() => (GOOD, "Playing!".to_string()),
+                "playing" => (GOOD, format!("Playing! {}", describe_path(&run.path))),
+                "ended" => (BAD, format!("Run over: {}", run.detail)),
                 other => (ACCENT, other.to_string()),
             };
             ui.colored_label(color, text);
             if ui
-                .add_enabled(!race.stopping, egui::Button::new("Stop the game"))
+                .add_enabled(!run.stopping, egui::Button::new("Stop the game"))
                 .clicked()
             {
-                race.stopping = true;
-                race.game.stop("stopped");
+                run.stopping = true;
+                run.game.stop("stopped");
             }
         } else {
             ui.horizontal(|ui| {
@@ -914,7 +914,7 @@ impl App {
                     if ui
                         .add_enabled(
                             both_ready,
-                            egui::Button::new(egui::RichText::new("Start race").strong())
+                            egui::Button::new(egui::RichText::new("Start the run").strong())
                                 .fill(ACCENT.gamma_multiply(0.35)),
                         )
                         .clicked()
@@ -924,7 +924,7 @@ impl App {
                         });
                     }
                 } else {
-                    ui.label(egui::RichText::new("The host starts the race.").weak());
+                    ui.label(egui::RichText::new("The host starts the run.").weak());
                 }
             });
         }
@@ -955,7 +955,7 @@ impl App {
         });
         ui.add_space(8.0);
         if ui
-            .add_enabled(!racing, egui::Button::new("Leave the room"))
+            .add_enabled(!in_run, egui::Button::new("Leave the room"))
             .clicked()
         {
             leave = true;
