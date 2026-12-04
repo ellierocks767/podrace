@@ -126,7 +126,8 @@ YouGame's room servers are not ours to use, so Podrace brings its own (`Launcher
 - **`podrace-server`**, a small WebSocket room server. It hands out four-letter room codes,
   relays lobby messages (names, versions, the disc check, ready, chat) and the link's ICE
   signalling, and starts both games together. It never carries game traffic. Anyone can run it, and
-  the launcher can host one itself.
+  the launcher can host one itself. `Launcher/cloudflare` is the same server as a Cloudflare Worker
+  (one hibernating Durable Object, on the free plan) for a shared community server.
 - **`podrace`**, the launcher (Rust, egui). It finds the partner, checks that both run the same
   Podrace version and disc, starts the emulator with the link's settings, and relays signalling
   between the emulator and the room server.

@@ -155,9 +155,9 @@ impl App {
                 self.error = Some(e);
                 return;
             }
-            format!("ws://127.0.0.1:{}", self.settings.host_port)
+            vec![format!("ws://127.0.0.1:{}", self.settings.host_port)]
         } else {
-            net::server_url(&self.settings.server)
+            net::server_urls(&self.settings.server)
         };
         let wake = self.wake.clone();
         let room_conn = net::connect(

@@ -63,13 +63,21 @@ and STUN). The room server never carries any game traffic.
 Pick one:
 
 - **A community room server.** Everyone enters its address under *Room server*. This is the easiest
-  option.
+  option. A group can run one for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks/lsw1-rollback/tree/main/Launcher/cloudflare).
 - **The host runs it.** Tick *Host the room on this computer*. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
 - **Run `podrace-server` yourself** on any small server (`podrace-server 0.0.0.0:47800`). Put it
   behind a TLS proxy such as Caddy and give players a `wss://` address, so the link's key
   exchange is encrypted.
+
+The launcher reads a room server address like this:
+
+- A domain name such as `podrace.example.workers.dev` is tried over `wss://` first, then on port
+  47800.
+- An IP address, a one-word computer name, or `host:port` connects on port 47800 or the port you
+  give, without TLS.
+- A full `wss://` or `ws://` address is used as it is.
 
 ### When the direct link won't connect
 
