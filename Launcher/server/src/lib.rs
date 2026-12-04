@@ -254,7 +254,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
             }
             let start = ServerMsg::Start {
                 delay: delay.clamp(1, 6),
-                race: random_string(b"0123456789abcdef", 16),
+                run: random_string(b"0123456789abcdef", 16),
             };
             room.ready = [false, false];
             for member in room.seats.iter().flatten() {

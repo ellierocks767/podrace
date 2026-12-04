@@ -1,4 +1,4 @@
-//! The emulator process for one race: started with the link's settings, its signalling relayed on
+//! The emulator process for one run: started with the link's settings, its signalling relayed on
 //! stdio as "lk" lines (see Source/Core/Core/Rollback/LinkMatch.h).
 
 use std::io::{BufRead, BufReader, Write};
@@ -14,7 +14,7 @@ pub struct LinkPlan {
     pub seat: u8,
     pub me: String,
     pub peer: String,
-    pub race: String,
+    pub run: String,
     pub delay: u8,
 }
 
@@ -60,7 +60,7 @@ impl Game {
             .ok_or("Choose your game disc first.")?;
         let logs = user.join("Logs");
         let _ = std::fs::create_dir_all(&logs);
-        let log = logs.join("podrace-race.log");
+        let log = logs.join("podrace-run.log");
 
         let mut command = Command::new(emulator);
         command
@@ -87,7 +87,7 @@ impl Game {
             .env("ORCA_LINK_SEAT", plan.seat.to_string())
             .env("ORCA_LINK_ME", &plan.me)
             .env("ORCA_LINK_PEER", &plan.peer)
-            .env("ORCA_LINK_ROOM", &plan.race)
+            .env("ORCA_LINK_ROOM", &plan.run)
             .env("ORCA_LINK_DELAY", plan.delay.to_string())
             .env("ORCA_LINK_PERF", &settings.perf)
             .stdin(Stdio::piped())

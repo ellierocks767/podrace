@@ -137,7 +137,7 @@ YouGame's room servers are not ours to use, so Podrace brings its own (`Launcher
   relay, and a key derived from both players' halves and the room. The protocol between launcher
   and emulator is documented in `LinkMatch.h`.
 
-In a race, the emulator's **Reset** hotkey (R by default) presses the synced reset button. The
+In a run, the emulator's **Reset** hotkey (R by default) presses the synced reset button. The
 launcher's **Stop** ends the match on both sides and returns both players to the lobby.
 
 ## Open questions

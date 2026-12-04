@@ -51,7 +51,7 @@ type ServerMsg =
   | { t: "peer"; seat: number; id: string; player: PlayerInfo }
   | { t: "peer_left" }
   | { t: "peer_ready"; ready: boolean }
-  | { t: "start"; delay: number; race: string }
+  | { t: "start"; delay: number; run: string }
   | { t: "peer_ended"; reason: string }
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string }
@@ -203,7 +203,7 @@ export class Rooms extends DurableObject<Env> {
         const start: ServerMsg = {
           t: "start",
           delay: Math.min(Math.max(msg.delay, 1), 6),
-          race: randomString("0123456789abcdef", 16),
+          run: randomString("0123456789abcdef", 16),
         };
         for (const ws of seats) {
           if (!ws) continue;

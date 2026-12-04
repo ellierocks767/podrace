@@ -8,7 +8,7 @@ traffic goes directly between the two players and never touches it.
 
 It fits the [Workers free plan](https://developers.cloudflare.com/workers/platform/pricing/). One
 SQLite-backed Durable Object holds every room. Its sockets hibernate between messages, so an open
-lobby costs almost nothing. A race uses a few dozen requests: hello, ready, start, the link's
+lobby costs almost nothing. A run uses a few dozen requests: hello, ready, start, the link's
 signalling, and the end.
 
 ## Deploy
