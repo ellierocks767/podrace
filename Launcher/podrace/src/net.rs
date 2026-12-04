@@ -2,7 +2,7 @@
 
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use podrace_proto::{ClientMsg, PlayerInfo, ServerMsg, MAX_MESSAGE, PROTOCOL};
 use tungstenite::protocol::WebSocketConfig;
@@ -10,6 +10,8 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error, Message, WebSocket};
 
 use crate::Event;
+
+const PING_EVERY: Duration = Duration::from_secs(20);
 
 pub struct Room {
     pub tx: Sender<ClientMsg>,
@@ -21,24 +23,44 @@ impl Room {
     }
 }
 
-/// `ws://host:port` from what a player typed ("host", "host:port", or a full URL).
-pub fn server_url(text: &str) -> String {
-    let text = text.trim();
+/// Where to find the room server a player typed, in the order to try them:
+/// - a full `ws://` or `wss://` URL as it is (`http(s)://` read as `ws(s)://`);
+/// - `host:port`, an IP address, `localhost` or a one-word LAN name: `ws://`, on port 47800 by default;
+/// - a domain name: `wss://name` (a hosted server such as the Cloudflare Worker), then
+///   `ws://name:47800` (a launcher or podrace-server reached by name, say over Tailscale).
+pub fn server_urls(text: &str) -> Vec<String> {
+    let text = text.trim().trim_end_matches('/');
     if text.starts_with("ws://") || text.starts_with("wss://") {
-        return text.to_string();
+        return vec![text.to_string()];
     }
-    if text
+    if let Some(rest) = text.strip_prefix("https://") {
+        return vec![format!("wss://{rest}")];
+    }
+    if let Some(rest) = text.strip_prefix("http://") {
+        return vec![format!("ws://{rest}")];
+    }
+    let port = podrace_proto::DEFAULT_PORT;
+    if text.parse::<std::net::Ipv6Addr>().is_ok() {
+        return vec![format!("ws://[{text}]:{port}")];
+    }
+    let has_port = text
         .rsplit_once(':')
-        .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
-    {
-        format!("ws://{text}")
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+    if has_port {
+        return vec![format!("ws://{text}")];
+    }
+    let local = text.parse::<std::net::Ipv4Addr>().is_ok()
+        || text.eq_ignore_ascii_case("localhost")
+        || !text.contains('.');
+    if local {
+        vec![format!("ws://{text}:{port}")]
     } else {
-        format!("ws://{text}:{}", podrace_proto::DEFAULT_PORT)
+        vec![format!("wss://{text}"), format!("ws://{text}:{port}")]
     }
 }
 
 pub fn connect(
-    url: String,
+    urls: Vec<String>,
     room: Option<String>,
     player: PlayerInfo,
     events: Sender<Event>,
@@ -46,7 +68,7 @@ pub fn connect(
 ) -> Room {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let result = run(&url, room, player, rx, &events, &wake);
+        let result = run(&urls, room, player, rx, &events, &wake);
         let reason = result.err();
         let _ = events.send(Event::Disconnected(reason));
         wake();
@@ -64,19 +86,32 @@ fn set_timeout(ws: &WebSocket<MaybeTlsStream<TcpStream>>, timeout: Option<Durati
     let _ = stream.set_nodelay(true);
 }
 
+/// Opens the first of `urls` that answers.
+fn open(urls: &[String]) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let mut first_error = None;
+    for url in urls {
+        match tungstenite::client::connect_with_config(url.as_str(), Some(config), 3) {
+            Ok((ws, _)) => return Ok(ws),
+            Err(e) => {
+                first_error.get_or_insert(format!("Couldn't reach the room server at {url}: {e}"));
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| "No room server address.".into()))
+}
+
 fn run(
-    url: &str,
+    urls: &[String],
     room: Option<String>,
     player: PlayerInfo,
     rx: Receiver<ClientMsg>,
     events: &Sender<Event>,
     wake: &dyn Fn(),
 ) -> Result<(), String> {
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
-    let (mut ws, _) = tungstenite::client::connect_with_config(url, Some(config), 3)
-        .map_err(|e| format!("Couldn't reach the room server at {url}: {e}"))?;
+    let mut ws = open(urls)?;
     set_timeout(&ws, Some(Duration::from_millis(20)));
     let hello = ClientMsg::Hello {
         protocol: PROTOCOL,
@@ -86,7 +121,14 @@ fn run(
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .map_err(|e| format!("Lost the room server: {e}"))?;
 
+    // Hosted servers (Cloudflare's among them) drop a connection that stays quiet for long.
+    let mut last_ping = Instant::now();
     loop {
+        if last_ping.elapsed() >= PING_EVERY {
+            last_ping = Instant::now();
+            ws.send(Message::Ping(Vec::new().into()))
+                .map_err(|e| format!("Lost the room server: {e}"))?;
+        }
         loop {
             match rx.try_recv() {
                 Ok(msg) => {
@@ -133,5 +175,32 @@ fn run(
             }
             Err(e) => return Err(format!("Lost the room server: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_urls;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(server_urls(" wss://a.example/ "), ["wss://a.example"]);
+        assert_eq!(
+            server_urls("https://podrace.x.workers.dev"),
+            ["wss://podrace.x.workers.dev"]
+        );
+        assert_eq!(
+            server_urls("podrace.x.workers.dev"),
+            [
+                "wss://podrace.x.workers.dev",
+                "ws://podrace.x.workers.dev:47800"
+            ]
+        );
+        assert_eq!(server_urls("203.0.113.5"), ["ws://203.0.113.5:47800"]);
+        assert_eq!(server_urls("203.0.113.5:9000"), ["ws://203.0.113.5:9000"]);
+        assert_eq!(server_urls("star"), ["ws://star:47800"]);
+        assert_eq!(server_urls("localhost"), ["ws://localhost:47800"]);
+        assert_eq!(server_urls("::1"), ["ws://[::1]:47800"]);
+        assert_eq!(server_urls("[::1]:9000"), ["ws://[::1]:9000"]);
     }
 }

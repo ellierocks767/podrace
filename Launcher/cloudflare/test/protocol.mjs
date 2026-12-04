@@ -1,0 +1,209 @@
+// Drives a room server through the Podrace protocol and checks every reply. Runs against either
+// server, so the Worker can be checked against podrace-server:
+//   node test/protocol.mjs ws://127.0.0.1:8787    (npm run dev)
+//   node test/protocol.mjs ws://127.0.0.1:47800   (podrace-server)
+import assert from "node:assert/strict";
+
+const URL = process.argv[2] ?? "ws://127.0.0.1:8787";
+const player = (name) => ({ name, version: "0.1.0", game: "GL5E4F", revision: 0 });
+
+class Client {
+  constructor() {
+    this.inbox = [];
+    this.waiters = [];
+    this.closed = new Promise((resolve) => (this.onClosed = resolve));
+    this.ws = new WebSocket(URL);
+    this.ws.onmessage = (e) => {
+      this.inbox.push(JSON.parse(e.data));
+      this.waiters.splice(0).forEach((w) => w());
+    };
+    this.ws.onclose = (e) => {
+      this.onClosed(e.code);
+      this.waiters.splice(0).forEach((w) => w());
+    };
+  }
+  open() {
+    return new Promise((resolve, reject) => {
+      this.ws.onopen = resolve;
+      this.ws.onerror = () => reject(new Error(`can't reach ${URL}`));
+    });
+  }
+  send(msg) {
+    this.ws.send(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  async next(ms = 3000) {
+    const deadline = Date.now() + ms;
+    while (this.inbox.length === 0) {
+      if (this.ws.readyState === WebSocket.CLOSED) throw new Error("closed while waiting for a message");
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error("no message");
+      await new Promise((resolve) => {
+        this.waiters.push(resolve);
+        setTimeout(resolve, left);
+      });
+    }
+    return this.inbox.shift();
+  }
+  async quiet(ms = 300) {
+    await new Promise((r) => setTimeout(r, ms));
+    assert.deepEqual(this.inbox, [], "unexpected message");
+  }
+  async closes(ms = 3000) {
+    return Promise.race([this.closed, new Promise((_, rej) => setTimeout(() => rej(new Error("not closed")), ms))]);
+  }
+  close() {
+    this.ws.close();
+  }
+}
+
+async function client(hello) {
+  const c = new Client();
+  await c.open();
+  if (hello) c.send({ t: "hello", protocol: 1, ...hello });
+  return c;
+}
+
+const tests = {
+  async "host, join, ready, start, race messages, leave"() {
+    const a = await client({ room: null, player: player("Ellie") });
+    const joined = await a.next();
+    assert.equal(joined.t, "joined");
+    assert.match(joined.room, /^[ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+    assert.equal(joined.seat, 0);
+    assert.match(joined.id, /^[0-9a-f]{16}$/);
+    a.send({ t: "ready", ready: true });
+    await a.quiet();
+
+    const typed = ` ${joined.room.slice(0, 2).toLowerCase()}-${joined.room.slice(2)} `;
+    const b = await client({ room: typed, player: { name: "x".repeat(40), version: "0.1.0" } });
+    const bj = await b.next();
+    assert.deepEqual({ ...bj, id: "" }, { t: "joined", room: joined.room, seat: 1, id: "" });
+    assert.deepEqual(await b.next(), { t: "peer", seat: 0, id: joined.id, player: player("Ellie") });
+    assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
+    assert.deepEqual(await a.next(), {
+      t: "peer",
+      seat: 1,
+      id: bj.id,
+      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null },
+    });
+
+    b.send({ t: "start", delay: 2 });
+    assert.deepEqual(await b.next(), { t: "error", message: "Both players must be in the room and ready." });
+    a.send({ t: "start", delay: 2 });
+    assert.deepEqual(await a.next(), { t: "error", message: "Both players must be in the room and ready." });
+    b.send({ t: "ready", ready: true });
+    assert.deepEqual(await a.next(), { t: "peer_ready", ready: true });
+    a.send({ t: "start", delay: 9 });
+    const sa = await a.next();
+    const sb = await b.next();
+    assert.equal(sa.t, "start");
+    assert.equal(sa.delay, 6);
+    assert.match(sa.race, /^[0-9a-f]{16}$/);
+    assert.deepEqual(sb, sa);
+    // Starting cleared both ready flags.
+    a.send({ t: "start", delay: 2 });
+    assert.equal((await a.next()).t, "error");
+
+    a.send({ t: "signal", data: { ice: ["candidate"], n: 1 } });
+    assert.deepEqual(await b.next(), { t: "signal", data: { ice: ["candidate"], n: 1 } });
+    b.send({ t: "chat", text: "  " });
+    b.send({ t: "chat", text: "é".repeat(400) });
+    assert.deepEqual(await a.next(), { t: "chat", text: "é".repeat(300) });
+    b.send({ t: "ended", reason: "r".repeat(250) });
+    assert.deepEqual(await a.next(), { t: "peer_ended", reason: "r".repeat(200) });
+    await a.quiet();
+    await b.quiet(0);
+
+    b.close();
+    assert.deepEqual(await a.next(), { t: "peer_left" });
+
+    // The seat is free again, and ready flags were reset.
+    const c = await client({ room: joined.room, player: player("Third") });
+    assert.equal((await c.next()).seat, 1);
+    assert.equal((await c.next()).t, "peer");
+    assert.equal((await a.next()).t, "peer");
+    await c.quiet();
+    a.close();
+    assert.deepEqual(await c.next(), { t: "peer_left" });
+    // The host's seat opens to the next to join.
+    const d = await client({ room: joined.room, player: player("Fourth") });
+    assert.equal((await d.next()).seat, 0);
+    assert.equal((await d.next()).t, "peer");
+    c.close();
+    d.close();
+    await d.closes();
+  },
+
+  async "full room"() {
+    const a = await client({ room: null, player: player("A") });
+    const { room } = await a.next();
+    const b = await client({ room, player: player("B") });
+    await b.next();
+    const c = await client({ room, player: player("C") });
+    assert.deepEqual(await c.next(), { t: "error", message: `Room ${room} is full.` });
+    await c.closes();
+    a.close();
+    b.close();
+  },
+
+  async "refusals close the connection"() {
+    const bad = await client({ room: "AB1D", player: player("A") });
+    assert.deepEqual(await bad.next(), { t: "error", message: "That isn't a room code." });
+    await bad.closes();
+    // An emptied room is gone.
+    const a = await client({ room: null, player: player("A") });
+    const { room } = await a.next();
+    a.close();
+    await a.closes();
+    await new Promise((r) => setTimeout(r, 200));
+    const late = await client({ room, player: player("B") });
+    assert.deepEqual(await late.next(), { t: "error", message: `There is no room ${room}. Check the code with the host.` });
+    await late.closes();
+    const old = new Client();
+    await old.open();
+    old.send({ t: "hello", protocol: 2, room: null, player: player("A") });
+    assert.deepEqual(await old.next(), {
+      t: "error",
+      message: "This room server speaks protocol 1, your launcher 2: update Podrace.",
+    });
+    await old.closes();
+  },
+
+  async "bad messages close the connection"() {
+    const first = await client(null);
+    first.send({ t: "ready", ready: true });
+    await first.closes();
+    const garbage = await client(null);
+    garbage.send("not json");
+    await garbage.closes();
+    const a = await client({ room: null, player: player("A") });
+    await a.next();
+    a.send({ t: "chat", text: 5 });
+    await a.closes();
+    const big = await client({ room: null, player: player("A") });
+    await big.next();
+    big.send({ t: "chat", text: "x".repeat(17 * 1024) });
+    await big.closes();
+  },
+
+  async "no hello in 10 seconds closes"() {
+    // podrace-server just closes; the Worker says why first. (Under `wrangler dev` the close from
+    // the Worker's alarm never reaches the client: a local proxy quirk.)
+    const idle = await client(null);
+    await idle.closes(14_000);
+    assert.ok(idle.inbox.every((m) => m.t === "error"));
+  },
+};
+
+let failed = 0;
+for (const [name, test] of Object.entries(tests)) {
+  try {
+    await test();
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`);
+  }
+}
+console.log(failed ? `${failed} failed` : "all passed");
+process.exit(failed ? 1 : 0);
