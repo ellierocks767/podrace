@@ -1,11 +1,18 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# lsw1-rollback
+# Podrace
 
-A fork of YG Dolphin (Orca) that adds rollback netplay for co-op speedruns of
-**LEGO Star Wars: The Video Game** (GameCube, NTSC-U `GL5E4F`). Work in progress: see
-[LSW1.md](LSW1.md) for status, the LSW1 profile and open questions. Not affiliated with
-YouGame, the Dolphin project, TT Games, LucasArts or Nintendo.
+Rollback co-op for **LEGO Star Wars: The Video Game** (GameCube, NTSC-U `GL5E4F`), made for co-op
+speedruns. A launcher finds your partner with a room code and starts both games together. The
+games link directly, peer to peer, with a shared memory card and a synced reset button.
+
+- **Race:** [Launcher/README.md](Launcher/README.md) covers downloading, connecting and racing.
+- **How it works:** [LSW1.md](LSW1.md) covers the LSW1 profile, saving, the synced reset and the
+  link.
+
+Podrace is a fork of [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (Orca), YouGame's
+rollback fork of Dolphin. It is not affiliated with YouGame, the Dolphin project, TT Games,
+LucasArts, LEGO or Nintendo.
 
 The upstream README follows.
 

@@ -28,6 +28,7 @@
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/DirectLink.h"
 #include "Core/Orca/Session/YouGameRoom.h"
+#include "Core/Orca/UX/Overlay.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
 
@@ -143,6 +144,11 @@ void Status(const std::string& word, const std::string& detail = {})
 std::mutex s_in_mutex;
 std::deque<picojson::object> s_in;
 
+// The launcher asked the game to end the match (lk {"stop":"<reason>"}): its player pressed Stop,
+// or the other player's game already ended.
+std::atomic<bool> s_stop_requested{false};
+std::string s_stop_reason;
+
 // Reads fd 0 directly: a thread blocked in stdio's fgetc holds the stream lock, and the exit-time
 // flush of every stream would wait on it forever.
 int ReadIn(char* buffer, int size)
@@ -168,6 +174,14 @@ void OnLine(const std::string& line)
   {
     std::lock_guard lock(s_in_mutex);
     s_in.push_back(it->second.get<picojson::object>());
+  }
+  else if (const auto stop = object.find("stop"); stop != object.end())
+  {
+    {
+      std::lock_guard lock(s_in_mutex);
+      s_stop_reason = stop->second.is<std::string>() ? stop->second.get<std::string>() : "stopped";
+    }
+    s_stop_requested = true;
   }
 }
 
@@ -307,6 +321,14 @@ void Start(Core::System& system, Match& match)
   match.started = true;
   std::thread(ReadStdin).detach();
 
+  // The overlay's frame meter (ORCA_LINK_PERF=off|fps|detailed): the launcher's choice, off unless
+  // asked for.
+  const char* perf = std::getenv("ORCA_LINK_PERF");
+  const std::string perf_mode = perf ? perf : "off";
+  Orca::UX::SetPerf(perf_mode == "fps"      ? Orca::UX::Perf::Fps :
+                    perf_mode == "detailed" ? Orca::UX::Perf::Detailed :
+                                              Orca::UX::Perf::Off);
+
   Orca::Net::DirectOptions options = Orca::Net::DirectOptionsFromEnv().value_or(Orca::Net::DirectOptions{});
   options.me = s.me;
   options.room = s.room;
@@ -370,6 +392,21 @@ int LocalSeat()
   return Enabled() ? TheSettings()->seat : 0;
 }
 
+namespace
+{
+// Ends the match the launcher asked to stop, and closes the game.
+void StopRequested(Match& match)
+{
+  std::string reason;
+  {
+    std::lock_guard lock(s_in_mutex);
+    reason = s_stop_reason.empty() ? "stopped" : s_stop_reason;
+  }
+  End(match, reason, false);
+  Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
+}
+}  // namespace
+
 std::optional<int> OnBoundary(Core::System& system,
                               const std::function<Orca::Net::Pad(int local_seat)>& local_pad)
 {
@@ -379,14 +416,25 @@ std::optional<int> OnBoundary(Core::System& system,
   if (match.ended || !match.session)
     return std::nullopt;
 
+  if (s_stop_requested)
+  {
+    StopRequested(match);
+    return std::nullopt;
+  }
+
   const int seat = TheSettings()->seat;
   bool gave_up = false;
   const Orca::Net::Step step = StepSession(
       *match.session, *match.port, match.running, [&] { return local_pad(seat); },
-      [&] { return Core::GetState(system) == Core::State::Stopping; },
+      [&] { return s_stop_requested || Core::GetState(system) == Core::State::Stopping; },
       std::chrono::microseconds{1000}, match.heard_peer ? PEER_SILENCE : FIRST_INPUT_WAIT,
       &gave_up);
 
+  if (step.kind == Orca::Net::StepKind::Ended && s_stop_requested)
+  {
+    StopRequested(match);
+    return std::nullopt;
+  }
   if (step.kind == Orca::Net::StepKind::Ended)
   {
     const std::string reason = gave_up ? "the other player stopped answering" :

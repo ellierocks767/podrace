@@ -1,0 +1,291 @@
+//! The Podrace room server: pairs two launchers by room code and passes their messages along.
+//! It holds no state beyond open connections and never sees game inputs.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use podrace_proto::{
+    normalize_code, ClientMsg, PlayerInfo, ServerMsg, CODE_ALPHABET, CODE_LEN, MAX_MESSAGE,
+    PROTOCOL,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_EVERY: Duration = Duration::from_secs(20);
+const MAX_CONNECTIONS: usize = 2_000;
+const MAX_CHAT: usize = 300;
+
+struct Member {
+    id: String,
+    player: PlayerInfo,
+    tx: mpsc::UnboundedSender<ServerMsg>,
+}
+
+#[derive(Default)]
+struct Room {
+    seats: [Option<Member>; 2],
+    ready: [bool; 2],
+}
+
+#[derive(Default)]
+struct State {
+    rooms: HashMap<String, Room>,
+    connections: usize,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn random_string(alphabet: &[u8], len: usize) -> String {
+    (0..len)
+        .map(|_| alphabet[fastrand::usize(..alphabet.len())] as char)
+        .collect()
+}
+
+/// Serves rooms on `listener` until the task is dropped.
+pub async fn serve(listener: TcpListener) {
+    let state: Shared = Arc::default();
+    loop {
+        let Ok((stream, addr)) = listener.accept().await else {
+            continue;
+        };
+        {
+            let mut s = state.lock().unwrap();
+            if s.connections >= MAX_CONNECTIONS {
+                continue;
+            }
+            s.connections += 1;
+        }
+        let state = state.clone();
+        tokio::spawn(async move {
+            connection(stream, addr, &state).await;
+            state.lock().unwrap().connections -= 1;
+        });
+    }
+}
+
+/// Binds `addr` and serves rooms there.
+pub async fn run(addr: SocketAddr) -> std::io::Result<()> {
+    let listener = TcpListener::bind(addr).await?;
+    serve(listener).await;
+    Ok(())
+}
+
+async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
+    let _ = stream.set_nodelay(true);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let Ok(ws) = tokio_tungstenite::accept_async_with_config(stream, Some(config)).await else {
+        return;
+    };
+    let (mut sink, mut stream) = ws.split();
+
+    // The first message must be a hello.
+    let hello = match tokio::time::timeout(HELLO_TIMEOUT, stream.next()).await {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<ClientMsg>(&text).ok(),
+        _ => None,
+    };
+    let Some(ClientMsg::Hello {
+        protocol,
+        room,
+        player,
+    }) = hello
+    else {
+        return;
+    };
+    if protocol != PROTOCOL {
+        refuse(
+            &mut sink,
+            format!(
+            "This room server speaks protocol {PROTOCOL}, your launcher {protocol}: update Podrace."
+        ),
+        )
+        .await;
+        return;
+    }
+    let player = PlayerInfo {
+        name: player.name.chars().take(24).collect(),
+        ..player
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let id = random_string(b"0123456789abcdef", 16);
+    let joined = {
+        let mut s = state.lock().unwrap();
+        join(&mut s, room, id.clone(), player, tx)
+    };
+    let (code, seat) = match joined {
+        Ok(joined) => joined,
+        Err(message) => {
+            refuse(&mut sink, message).await;
+            return;
+        }
+    };
+    eprintln!("{addr}: {id} in room {code} seat {seat}");
+
+    let mut ping = tokio::time::interval(PING_EVERY);
+    loop {
+        tokio::select! {
+            out = rx.recv() => {
+                let Some(out) = out else { break };
+                let text = serde_json::to_string(&out).unwrap();
+                if sink.send(Message::text(text)).await.is_err() {
+                    break;
+                }
+            }
+            incoming = stream.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) else { break };
+                        let mut s = state.lock().unwrap();
+                        on_message(&mut s, &code, seat, msg);
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                    _ => break,
+                }
+            }
+            _ = ping.tick() => {
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut s = state.lock().unwrap();
+    leave(&mut s, &code, seat);
+    eprintln!("{addr}: {id} left room {code}");
+}
+
+async fn refuse<S: SinkExt<Message> + Unpin>(sink: &mut S, message: String) {
+    let text = serde_json::to_string(&ServerMsg::Error { message }).unwrap();
+    let _ = sink.send(Message::text(text)).await;
+    let _ = sink.close().await;
+}
+
+fn join(
+    s: &mut State,
+    room: Option<String>,
+    id: String,
+    player: PlayerInfo,
+    tx: mpsc::UnboundedSender<ServerMsg>,
+) -> Result<(String, u8), String> {
+    let code = match room {
+        None => loop {
+            let code = random_string(CODE_ALPHABET, CODE_LEN);
+            if !s.rooms.contains_key(&code) {
+                s.rooms.insert(code.clone(), Room::default());
+                break code;
+            }
+        },
+        Some(text) => {
+            let code = normalize_code(&text).ok_or("That isn't a room code.")?;
+            if !s.rooms.contains_key(&code) {
+                return Err(format!(
+                    "There is no room {code}. Check the code with the host."
+                ));
+            }
+            code
+        }
+    };
+    let room = s.rooms.get_mut(&code).unwrap();
+    let seat = room
+        .seats
+        .iter()
+        .position(Option::is_none)
+        .ok_or_else(|| format!("Room {code} is full."))?;
+    let _ = tx.send(ServerMsg::Joined {
+        room: code.clone(),
+        seat: seat as u8,
+        id: id.clone(),
+    });
+    if let Some(other) = &room.seats[1 - seat] {
+        let _ = tx.send(ServerMsg::Peer {
+            seat: (1 - seat) as u8,
+            id: other.id.clone(),
+            player: other.player.clone(),
+        });
+        if room.ready[1 - seat] {
+            let _ = tx.send(ServerMsg::PeerReady { ready: true });
+        }
+        let _ = other.tx.send(ServerMsg::Peer {
+            seat: seat as u8,
+            id: id.clone(),
+            player: player.clone(),
+        });
+    }
+    room.seats[seat] = Some(Member { id, player, tx });
+    room.ready[seat] = false;
+    Ok((code, seat as u8))
+}
+
+fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
+    let Some(room) = s.rooms.get_mut(code) else {
+        return;
+    };
+    let me = seat as usize;
+    let other = 1 - me;
+    let to_other = |room: &Room, msg: ServerMsg| {
+        if let Some(member) = &room.seats[other] {
+            let _ = member.tx.send(msg);
+        }
+    };
+    match msg {
+        ClientMsg::Hello { .. } => {}
+        ClientMsg::Ready { ready } => {
+            room.ready[me] = ready;
+            to_other(room, ServerMsg::PeerReady { ready });
+        }
+        ClientMsg::Start { delay } => {
+            let everyone = room.seats.iter().all(Option::is_some);
+            if me != 0 || !everyone || !room.ready.iter().all(|r| *r) {
+                if let Some(member) = &room.seats[me] {
+                    let _ = member.tx.send(ServerMsg::Error {
+                        message: "Both players must be in the room and ready.".into(),
+                    });
+                }
+                return;
+            }
+            let start = ServerMsg::Start {
+                delay: delay.clamp(1, 6),
+                race: random_string(b"0123456789abcdef", 16),
+            };
+            room.ready = [false, false];
+            for member in room.seats.iter().flatten() {
+                let _ = member.tx.send(start.clone());
+            }
+        }
+        ClientMsg::Ended { reason } => to_other(
+            room,
+            ServerMsg::PeerEnded {
+                reason: reason.chars().take(200).collect(),
+            },
+        ),
+        ClientMsg::Signal { data } => to_other(room, ServerMsg::Signal { data }),
+        ClientMsg::Chat { text } => {
+            let text: String = text.chars().take(MAX_CHAT).collect();
+            if !text.trim().is_empty() {
+                to_other(room, ServerMsg::Chat { text });
+            }
+        }
+    }
+}
+
+fn leave(s: &mut State, code: &str, seat: u8) {
+    let Some(room) = s.rooms.get_mut(code) else {
+        return;
+    };
+    room.seats[seat as usize] = None;
+    room.ready = [false, false];
+    if let Some(other) = &room.seats[1 - seat as usize] {
+        let _ = other.tx.send(ServerMsg::PeerLeft);
+    } else {
+        s.rooms.remove(code);
+    }
+}

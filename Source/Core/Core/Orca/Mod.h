@@ -43,7 +43,7 @@ std::string_view EngineVersion();
 bool VersionAtLeast(std::string_view version, std::string_view minimum);
 // The player's message for a pack that needs a newer YG Dolphin (fmt: the pack's minOrca).
 inline constexpr std::string_view UPDATE_MESSAGE =
-    "This pack needs YG Dolphin {} or newer. Update the YouGame app and try again.";
+    "This pack needs Podrace {} or newer. Update the YouGame app and try again.";
 // The SD image builder's version, in the cached image's name and the key (through the image hash).
 inline constexpr std::string_view SD_BUILDER = "fat2";
 // An SD card is SDSC: at most 2 GiB (above, Dolphin presents SDHC, which needs the game's IOS to

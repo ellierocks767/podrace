@@ -104,7 +104,7 @@ void ApplySyncedReset(Core::System& system)
   if (pi.ResetButtonHeld() == held)
     return;
   pi.SetSyncedResetButton(held);
-  INFO_LOG_FMT(ROLLBACK, "Synced reset button {}", held ? "held" : "released");
+  NOTICE_LOG_FMT(ROLLBACK, "Synced reset button {}", held ? "held" : "released");
 }
 
 // The emulated length of the frame that just ended, past one video frame, if it was shown.

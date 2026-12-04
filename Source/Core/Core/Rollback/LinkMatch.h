@@ -13,7 +13,7 @@ namespace Core
 class System;
 }
 
-// A two-player match over a direct link, set up by the launcher (Tools/launcher) rather than a
+// A two-player match over a direct link, set up by the Podrace launcher (Launcher/) rather than a
 // YouGame room. Both players boot the game together and the session runs from frame 0, so no
 // keyframe ever travels: the games start identical and stay that way on the synced inputs.
 //
@@ -25,12 +25,14 @@ class System;
 //   ORCA_LINK_DELAY=<n>      input delay in frames (default 2; 0 adapts from 2)
 //   ORCA_LINK_STUN=<host:port>  STUN server (default stun.cloudflare.com:3478)
 //   ORCA_LINK_TURN=<host:port>, ORCA_LINK_TURN_USER, ORCA_LINK_TURN_PASS  optional relay
+//   ORCA_LINK_PERF=<off|fps|detailed>  the overlay's frame meter (default off)
 //
 // The link's ICE signalling travels through the launcher on stdio, one JSON object per line
 // prefixed "lk ":
 //   Orca -> launcher (stdout): lk {"signal":{...}}      for the peer's Orca
 //                              lk {"status":"<word>","detail":"..."}
 //   launcher -> Orca (stdin):  lk {"signal":{...}}      from the peer's Orca
+//                              lk {"stop":"<reason>"}   end the match and close the game
 // Status words: "linking", "linked" (with the path and round trip), "playing", "ended" (with the
 // reason). Anything else on stdin is ignored.
 namespace Rollback::LinkMatch

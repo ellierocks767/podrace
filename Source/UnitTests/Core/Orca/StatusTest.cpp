@@ -193,8 +193,8 @@ TEST(OrcaStatus, ReportsBrandOnlyTheSentence)
   std::rewind(out);
   char buffer[256]{};
   ASSERT_NE(std::fgets(buffer, sizeof(buffer), out), nullptr);
-  EXPECT_EQ(std::string(buffer), "orca error orca_code Restart YG Dolphin from "
-                                "/Applications/Orca.app. Update YG Dolphin.\n");
+  EXPECT_EQ(std::string(buffer), "orca error orca_code Restart Podrace from "
+                                "/Applications/Orca.app. Update Podrace.\n");
 }
 
 TEST(OrcaStatus, CoSeatsCapsAreAppendOnlyAndFitLegacyReaders)
@@ -328,7 +328,7 @@ TEST(OrcaStatusDeathTest, ErrorsAndLegacyReportsBrandTheOutputAndListener)
             std::_Exit(2);
           Orca::Status::SetOutput(out);
           Orca::Status::SetErrorListener([](std::string_view code, std::string_view sentence) {
-            if (code != "orca_code" || sentence != "YG Dolphin needs /Applications/Orca.app")
+            if (code != "orca_code" || sentence != "Podrace needs /Applications/Orca.app")
               std::_Exit(3);
           });
           if (report)
@@ -338,7 +338,7 @@ TEST(OrcaStatusDeathTest, ErrorsAndLegacyReportsBrandTheOutputAndListener)
           std::rewind(out);
           char buffer[256]{};
           const bool ok = std::fgets(buffer, sizeof(buffer), out) &&
-              std::string(buffer) == "orca error orca_code YG Dolphin needs /Applications/Orca.app\n" &&
+              std::string(buffer) == "orca error orca_code Podrace needs /Applications/Orca.app\n" &&
               Orca::Status::ExitCode() == 1;
           std::fclose(out);
           std::_Exit(ok ? 0 : 4);

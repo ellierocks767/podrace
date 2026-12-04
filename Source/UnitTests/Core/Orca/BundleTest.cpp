@@ -1458,7 +1458,7 @@ TEST(OrcaBundleDeathTest, LocalRefusalReturnsBootFailureWithoutAnAlert)
           std::exit(!booted && code == 1 &&
                             Orca::Mod::ResolvedKind() == Orca::Mod::BundleKind::Refused ? 1 : 3);
         },
-        testing::ExitedWithCode(1), "orca error profile YG Dolphin refused this game's pack:");
+        testing::ExitedWithCode(1), "orca error profile Podrace refused this game's pack:");
   }
 #else
   GTEST_SKIP() << "Subprocess assertions are unavailable on this platform";
@@ -1540,7 +1540,7 @@ TEST(OrcaBundle, ResolvesOrRefuses)
   EXPECT_EQ(Orca::Mod::ResolvedKind(), BundleKind::Refused);
   EXPECT_TRUE(Orca::Mod::Requested());
   EXPECT_EQ(Orca::Mod::ResolvedFlat(), nullptr);
-  EXPECT_TRUE(Orca::Mod::ResolvedError().starts_with("YG Dolphin refused this game's pack: "))
+  EXPECT_TRUE(Orca::Mod::ResolvedError().starts_with("Podrace refused this game's pack: "))
       << Orca::Mod::ResolvedError();
   EXPECT_EQ(Orca::Mod::ResolvedError().find(root), std::string::npos)
       << Orca::Mod::ResolvedError();
@@ -1650,7 +1650,7 @@ TEST(OrcaBundle, ResolvesOrRefuses)
     EXPECT_NE(Orca::Mod::ResolvedError().find("this boot is a disc's"), std::string::npos)
         << Orca::Mod::ResolvedError();
     // The player reads it (orca error): the new name, and never the folder's path.
-    EXPECT_TRUE(Orca::Mod::ResolvedError().starts_with("YG Dolphin refused this game's pack: "))
+    EXPECT_TRUE(Orca::Mod::ResolvedError().starts_with("Podrace refused this game's pack: "))
         << Orca::Mod::ResolvedError();
     EXPECT_EQ(Orca::Mod::ResolvedError().find(root), std::string::npos)
         << Orca::Mod::ResolvedError();
@@ -1745,7 +1745,7 @@ TEST(OrcaBundle, FlatRunsRequireAJailAndLegacyRunsKeepTheirBehavior)
   const auto refused = [&] {
     EXPECT_EQ(Orca::Mod::ResolvedKind(), Orca::Mod::BundleKind::Refused);
     EXPECT_EQ(Orca::Mod::ResolvedError(),
-              "YG Dolphin refused this game's pack: this pack requires the YouGame app's sandbox; "
+              "Podrace refused this game's pack: this pack requires the YouGame app's sandbox; "
               "open it through YouGame");
     EXPECT_EQ(Orca::Mod::ResolvedFlat(), nullptr);
     EXPECT_TRUE(Orca::Mod::Requested());

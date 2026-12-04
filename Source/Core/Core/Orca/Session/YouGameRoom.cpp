@@ -789,16 +789,16 @@ std::string RefusalReason(const std::string& connect_error)
     {
       const std::string marker = " host_version=";
       const auto version = connect_error.find(marker);
-      return "Your friend is on an older YG Dolphin" +
+      return "Your friend is on an older Podrace" +
              (version == std::string::npos ? std::string() :
                                             " (" + connect_error.substr(version + marker.size()) + ")") +
              ". Ask them to press Play to update it and send you a new invite.";
     }
     if (connect_error.find(" host_newer") != std::string::npos)
-      return "Your friend is on a newer YG Dolphin. Press Play to update, then join again.";
+      return "Your friend is on a newer Podrace. Press Play to update, then join again.";
     if (connect_error.find(" lobby_mismatch") != std::string::npos)
       return "That room is set up for a different game or mode, so your game opened its own room.";
-    return "The room didn't let you in: your friend's YG Dolphin, disc or save differs from yours "
+    return "The room didn't let you in: your friend's Podrace, disc or save differs from yours "
            "(both of you: update YouGame and press Play again), or the host removed you";
   }
   if (connect_error.find("match complete") != std::string::npos)
@@ -1824,7 +1824,7 @@ struct YouGameRoom::Impl
     const bool use_bridge = stdio || (!bridge.empty() && !token.empty());
     if (!use_bridge && dev.empty())
     {
-      End("Start YG Dolphin from the YouGame app to play online");
+      End("Start Podrace from the YouGame app to play online");
       return false;
     }
     // The bridge is the desktop app on loopback; nothing else may receive the token.
@@ -5553,7 +5553,7 @@ struct YouGameRoom::Impl
 
       if (Str(m, "lifecycle") != "game")
       {
-        End("This room is not a YG Dolphin lobby", "room_mismatch");
+        End("This room is not a Podrace lobby", "room_mismatch");
         return;
       }
       // A room whose game is running is what a drop-in friend joins: no refusal.
@@ -6133,7 +6133,7 @@ struct YouGameRoom::Impl
         // Not a player of this game; a joiner can't play it at all.
         WARN_LOG_FMT(NETPLAY, "Orca room: {} runs a different Orca build or setup", id);
         if (joining && id == host)
-          End("Your friend is running a different YG Dolphin build or setup", "room_mismatch");
+          End("Your friend is running a different Podrace build or setup", "room_mismatch");
         return;
       }
       const std::string their_run = Str(d, "run");

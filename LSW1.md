@@ -1,8 +1,9 @@
-# LSW1 Rollback
+# Podrace: LSW1 rollback
 
 Rollback netplay for co-op speedruns of **LEGO Star Wars: The Video Game** (GameCube, NTSC-U
-`GL5E4F`), built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (codename Orca),
-YouGame's rollback fork of Dolphin for Brawl and Project+.
+`GL5E4F`). Podrace is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (codename
+Orca), YouGame's rollback fork of Dolphin for Brawl and Project+. Players start from the launcher:
+see [Launcher/README.md](Launcher/README.md).
 
 The upstream engineering reference is [ORCA.md](ORCA.md), and the design is described in
 [ORCA_ARCHITECTURE.md](ORCA_ARCHITECTURE.md). This page covers only what differs for LSW1.
@@ -26,9 +27,10 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Memory card in a session: buy a hint in the Diner, create the file, save to Game 1; sync test from boot through the save (4200 frames, 28,931 re-run frames, 0 RAM mismatches) | done |
 | Synced reset button: the press travels with the pad and both machines hold reset on the same frames; after a Diner save the game hot-resets to the title. Sync test across save and reset (3900-4800, 6251 re-run frames, 0 RAM mismatches) | done |
 | Sync test into a story level and across an episode-end save and reset | todo |
-| Two local instances, loopback (`YG_LOOPBACK`) with simulated lag | todo |
-| Our own transport (see open questions) | todo |
-| Rebrand: no YouGame or YG Dolphin names in what we ship | todo |
+| Two instances over a real link, through the launcher: host, join, start, synced reset, stop | done |
+| Our own transport: direct ICE link (libjuice, STUN, optional TURN), signalled by the launcher's room server | done |
+| Podrace: the launcher, the room server and the rebranded emulator; Linux and Windows release zips | done |
+| A co-op run with two players on different networks | todo |
 
 ## The frame boundary
 
@@ -119,13 +121,23 @@ Harness scripts press it with the `RESET` button, e.g. `4100 4130 1 RESET`
 
 ## Transport
 
-Upstream rooms run on YouGame's servers, which are not ours to use. The plan:
+YouGame's room servers are not ours to use, so Podrace brings its own (`Launcher/`):
 
-1. **Direct host/join by address** (UDP, no server) first, for testing on a LAN or over a VPN.
-2. **Direct links with NAT traversal** through libjuice (ICE with STUN), which is already in the
-   tree, with a small self-hosted signalling server for room codes.
-3. **Relay fallback** (TURN, or a relay on the same server) for players whose networks block a
-   direct path.
+- **`podrace-server`**, a small WebSocket room server. It hands out four-letter room codes,
+  relays lobby messages (names, versions, the disc check, ready, chat) and the link's ICE
+  signalling, and starts both games together. It never carries game traffic. Anyone can run it, and
+  the launcher can host one itself.
+- **`podrace`**, the launcher (Rust, egui). It finds the partner, checks that both run the same
+  Podrace version and disc, starts the emulator with the link's settings, and relays signalling
+  between the emulator and the room server.
+- **The link** (`Source/Core/Core/Rollback/LinkMatch.cpp`, `Orca/Session/DirectLink.cpp`). Both
+  emulators boot the game at the same time and the session runs from frame 0, so no keyframe ever
+  travels. Inputs go peer to peer over UDP through libjuice: ICE with STUN, an optional TURN
+  relay, and a key derived from both players' halves and the room. The protocol between launcher
+  and emulator is documented in `LinkMatch.h`.
+
+In a race, the emulator's **Reset** hotkey (R by default) presses the synced reset button. The
+launcher's **Stop** ends the match on both sides and returns both players to the lobby.
 
 ## Open questions
 
