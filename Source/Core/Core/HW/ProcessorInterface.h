@@ -102,6 +102,11 @@ public:
   void ResetButton_Tap();
   void PowerButton_Tap();
 
+  // Orca: holds or lets go of the reset button from the session's synced pads, at a frame
+  // boundary, the same way on every machine and every pass.
+  bool ResetButtonHeld() const { return (m_interrupt_cause & INT_CAUSE_RST_BUTTON) == 0; }
+  void SetSyncedResetButton(bool held) { SetResetButton(held); }
+
   u32 m_interrupt_cause = 0;
   u32 m_interrupt_mask = 0;
 

@@ -714,8 +714,8 @@ void Platform::ProcessEmbedCommands()
     }
     else if (cmd == "reset")
     {
-      // Refused in a session: the reset button would reach only this player's game.
-      if (Orca::SessionActive() || !Core::IsRunning(system))
+      // In a session the press is sent with this player's pad and lands on every machine.
+      if (!Core::IsRunning(system))
         Embed::Out("unsupported reset");
       else
         system.GetProcessorInterface().ResetButton_Tap();

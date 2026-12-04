@@ -18,6 +18,7 @@
 #include "Core/IOS/STM/STM.h"
 #include "Core/Orca/Profile.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 #include "VideoCommon/AsyncRequests.h"
 #include "VideoCommon/CommandProcessor.h"
@@ -291,9 +292,13 @@ void ProcessorInterfaceManager::IOSNotifyPowerButtonCallback(Core::System& syste
 
 void ProcessorInterfaceManager::ResetButton_Tap()
 {
-  // Orca: a reset on one player's machine only would desync the match.
+  // Orca: a reset on one player's machine only would desync the match, so in a session it is
+  // sent with this player's pad and pressed on every machine on the same frame.
   if (Orca::SessionActive())
+  {
+    Rollback::RequestSyncedReset();
     return;
+  }
   if (!Core::IsRunning(m_system))
     return;
 

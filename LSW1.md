@@ -24,7 +24,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Boot LSW1 in a session (`ORCA_SESSION=1`); two runs give the same hashlog | done |
 | Sync test (`YG_SYNCTEST=7`) from boot through the Diner load and fuzzed co-op: 7200 frames, 49,931 re-run frames, 0 RAM mismatches | done |
 | Memory card in a session: buy a hint in the Diner, create the file, save to Game 1; sync test from boot through the save (4200 frames, 28,931 re-run frames, 0 RAM mismatches) | done |
-| Synced reset button (reset on an episode's status screen to skip its ending) | todo |
+| Synced reset button: the press travels with the pad and both machines hold reset on the same frames; after a Diner save the game hot-resets to the title. Sync test across save and reset (3900-4800, 6251 re-run frames, 0 RAM mismatches) | done |
 | Sync test into a story level and across an episode-end save and reset | todo |
 | Two local instances, loopback (`YG_LOOPBACK`) with simulated lag | todo |
 | Our own transport (see open questions) | todo |
@@ -102,6 +102,20 @@ file, A for Game 1, UP and A to confirm. The game's card state (`0x8040A434`) go
 
 Harness script lines added for this: `poke <frame> <address> <value>` writes a RAM word, and
 `peek <from> <to> <address>` logs a RAM word whenever it changes.
+
+## Synced reset
+
+In a session, pressing reset (Dolphin's Reset hotkey or menu item, or the embed `reset` command)
+does not touch the console directly. For the next half second this player's pad carries
+`PAD_SYNCED_RESET` (`0x4000`, `PadCodec.h`), a bit outside every game button. At each frame
+boundary, first runs and re-runs alike, `ApplySyncedReset` (`Rollback.cpp`) holds the PI reset line
+while any port's pad for the next frame carries the bit, and the bit is stripped before the game
+reads the pad. A predicted pad that turns out wrong is rolled back like any other input. LSW1 then
+runs its own `OSResetSystem` hot reset back to the title. The controller's reset combo is off in
+sessions, since every machine would see it.
+
+Harness scripts press it with the `RESET` button, e.g. `4100 4130 1 RESET`
+(`Tools/orca/inputs/lsw1-save-reset.txt` saves in the Diner, then resets).
 
 ## Transport
 
