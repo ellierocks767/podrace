@@ -1,0 +1,133 @@
+# LSW1 Rollback
+
+Rollback netplay for co-op speedruns of **LEGO Star Wars: The Video Game** (GameCube, NTSC-U
+`GL5E4F`), built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin) (codename Orca),
+YouGame's rollback fork of Dolphin for Brawl and Project+.
+
+The upstream engineering reference is [ORCA.md](ORCA.md), and the design is described in
+[ORCA_ARCHITECTURE.md](ORCA_ARCHITECTURE.md). This page covers only what differs for LSW1.
+
+## Why Orca
+
+Orca rewinds the whole emulated console at one instruction in each frame. It feeds each player's
+pad in at the SI hardware and re-runs frames without host rendering. Supporting a game needs very
+little game knowledge: a disc profile with the frame-boundary address. Player 2 is just a second
+controller on port 2, and that is how LSW1 drop-in co-op already works.
+
+## Status
+
+| Step | State |
+|---|---|
+| Fork based on upstream `main` (YG Dolphin 0.3.110) | done |
+| `GL5E4F` disc profile and frame boundary | done |
+| Linux `dolphin-emu-nogui` build | done |
+| Boot LSW1 in a session (`ORCA_SESSION=1`); two runs give the same hashlog | done |
+| Sync test (`YG_SYNCTEST=7`) from boot through the Diner load and fuzzed co-op: 7200 frames, 49,931 re-run frames, 0 RAM mismatches | done |
+| Memory card in a session: buy a hint in the Diner, create the file, save to Game 1; sync test from boot through the save (4200 frames, 28,931 re-run frames, 0 RAM mismatches) | done |
+| Synced reset button: the press travels with the pad and both machines hold reset on the same frames; after a Diner save the game hot-resets to the title. Sync test across save and reset (3900-4800, 6251 re-run frames, 0 RAM mismatches) | done |
+| Sync test into a story level and across an episode-end save and reset | todo |
+| Two local instances, loopback (`YG_LOOPBACK`) with simulated lag | todo |
+| Our own transport (see open questions) | todo |
+| Rebrand: no YouGame or YG Dolphin names in what we ship | todo |
+
+## The frame boundary
+
+`Data/Sys/Orca/GL5E4F.ini` sets `FrameHook = 0x80025C20` (`li r3,1`). That is the end of the
+game's per-frame swap at `0x80025A70`, which the decomp currently names `NuRndrFootPrints`. That
+name is a placeholder: the function signals the render semaphore, flushes, flips (`fn_80036D50`,
+`fn_80036858`), bumps the frame counter at `0x80407D70` and waits on the semaphore again. Every
+game loop calls it once per frame: `game/main.s` (title, menus, Dex's Diner, levels), `levels.s`,
+`podrace.s`.
+
+**Loading screens.** The disc loader (`nucore/ngc/nufile_ngc_1.s`) draws loading frames by calling
+the flip functions directly, not through the swap. No frame boundary fires during a load, so no
+rollback or input happens there either. Both machines load the same data from the same disc
+timings, so this should stay in sync. The sync test has to prove that.
+
+**To verify:** that the hook fires exactly once per displayed frame in each loop, and that the sync
+test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
+loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
+
+## Constraints from the upstream session
+
+These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each may matter for LSW1:
+
+- **Memory card.** Upstream turns the EXI slots off. The LSW1 profile sets `MemoryCard = A`:
+  slot A gets a blank 59-block card that is built in memory the same way on both machines
+  (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
+  in every rollback snapshot. Runs start from New Game on it.
+- **Real disc speed** (`FastDiscSpeed` off) and a pinned RTC, the same on both machines.
+- **EFB and XFB copies stay on the GPU.** If LSW1 reads an EFB copy back into RAM for game logic,
+  that would desync. Nothing suggests it does; the sync test will show it.
+- **Two GameCube pads** by default; four ports online.
+
+## Running
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_NOGUI=ON
+ninja -C build dolphin-emu-nogui
+
+# Headless sync test from boot to fuzzed co-op in the Diner (bring your own disc).
+ORCA_SESSION=1 ORCA_MUSIC=off YG_INPUT=Tools/orca/inputs/lsw1-diner-coop.txt \
+  YG_SYNCTEST=7 YG_SYNCTEST_FROM=60 YG_EXIT_AFTER=7200 \
+  build/Binaries/dolphin-emu-nogui -p headless -u /tmp/lsw1-user -v Null \
+  -C "Dolphin.DSP.Backend=No Audio Output" -C Logger.Logs.ROLLBACK=True \
+  -C Logger.Options.Verbosity=2 -e "<LEGO Star Wars (USA)>.rvz"
+```
+
+## Requirements from the runners
+
+- **Saving to the memory card mid-run**, and the **reset button**: runners save, then reset on the
+  status screen of an episode's last level to skip that episode's ending cutscenes. Upstream turns
+  off both in a session (EXI slots empty; `ProcessorInterfaceManager::ResetButton_Tap` drops the
+  press), because each would reach one player's game only.
+- **Reset.** LSW1 polls the reset button from a periodic OS alarm (`fn_800385D4`, set up by
+  `fn_80038538` through `OSGetResetButtonState`). The per-frame flip (`fn_80038210`) then blacks
+  out the screen, stops audio and calls `OSResetSystem`. The button is a PI register bit, so a press
+  that both machines apply at the same frame boundary, as part of the synced inputs, stays
+  deterministic.
+- **Memory card.** A session card has to start identical on both machines and be part of every
+  snapshot. Dolphin's `CEXIMemoryCard::DoState` stores card contents only while a movie plays,
+  and a newly created card is formatted with the host's local time.
+
+## Saving in the Diner
+
+The GameCube version has no autosave. When the shop closes after a purchase, the game opens the
+save menu: on a blank card it offers to create the file, then asks for a slot and a confirmation.
+Script route (`Tools/orca/inputs/lsw1-diner-save.txt`): poke 100 studs into `gTotalStudsBalance`
+(`0x803E049C`), walk into the floor rectangle in front of the shop, open Hints, move right three
+times to a locked hint and buy it (20 studs), leave with **Y** (Back), then UP and A to create the
+file, A for Game 1, UP and A to confirm. The game's card state (`0x8040A434`) goes 9 (create), 13
+(write), 15 (set status) and back to 11 (idle).
+
+Harness script lines added for this: `poke <frame> <address> <value>` writes a RAM word, and
+`peek <from> <to> <address>` logs a RAM word whenever it changes.
+
+## Synced reset
+
+In a session, pressing reset (Dolphin's Reset hotkey or menu item, or the embed `reset` command)
+does not touch the console directly. For the next half second this player's pad carries
+`PAD_SYNCED_RESET` (`0x4000`, `PadCodec.h`), a bit outside every game button. At each frame
+boundary, first runs and re-runs alike, `ApplySyncedReset` (`Rollback.cpp`) holds the PI reset line
+while any port's pad for the next frame carries the bit, and the bit is stripped before the game
+reads the pad. A predicted pad that turns out wrong is rolled back like any other input. LSW1 then
+runs its own `OSResetSystem` hot reset back to the title. The controller's reset combo is off in
+sessions, since every machine would see it.
+
+Harness scripts press it with the `RESET` button, e.g. `4100 4130 1 RESET`
+(`Tools/orca/inputs/lsw1-save-reset.txt` saves in the Diner, then resets).
+
+## Transport
+
+Upstream rooms run on YouGame's servers, which are not ours to use. The plan:
+
+1. **Direct host/join by address** (UDP, no server) first, for testing on a LAN or over a VPN.
+2. **Direct links with NAT traversal** through libjuice (ICE with STUN), which is already in the
+   tree, with a small self-hosted signalling server for room codes.
+3. **Relay fallback** (TURN, or a relay on the same server) for players whose networks block a
+   direct path.
+
+## Open questions
+
+1. **Speedrun rules.** Input delay (upstream fixes it at 2-3 frames), and whether timing uses
+   the host's frames or wall time.

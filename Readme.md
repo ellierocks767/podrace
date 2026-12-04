@@ -1,3 +1,16 @@
+<img src="assets/icon.svg" width="64" height="64" alt="">
+
+# lsw1-rollback
+
+A fork of YG Dolphin (Orca) that adds rollback netplay for co-op speedruns of
+**LEGO Star Wars: The Video Game** (GameCube, NTSC-U `GL5E4F`). Work in progress: see
+[LSW1.md](LSW1.md) for status, the LSW1 profile and open questions. Not affiliated with
+YouGame, the Dolphin project, TT Games, LucasArts or Nintendo.
+
+The upstream README follows.
+
+---
+
 # YG Dolphin (formerly YG Baiji and Orca) - GameCube and Wii rollback netplay
 
 > **2026-10-13: YG Baiji is now YG Dolphin.** Players see YG Dolphin from 0.3.42 on. The code,

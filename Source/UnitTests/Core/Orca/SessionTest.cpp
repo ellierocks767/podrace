@@ -3405,6 +3405,18 @@ TEST(OrcaPadCodec, UnpluggedIsNotAButton)
   EXPECT_TRUE(DecodePad(Pad{}).isConnected);
 }
 
+TEST(OrcaPadCodec, SyncedResetTravelsApartFromTheButtons)
+{
+  GCPadStatus pressed;
+  pressed.button = PAD_SYNCED_RESET | PAD_BUTTON_A;
+  const Pad wire = EncodePad(pressed);
+  EXPECT_FALSE(IsUnplugged(wire));
+  EXPECT_EQ(DecodePad(wire).button, PAD_SYNCED_RESET | PAD_BUTTON_A);
+  // Origin bits still never travel.
+  pressed.button = PAD_GET_ORIGIN | PAD_USE_ORIGIN;
+  EXPECT_EQ(EncodePad(pressed), Pad{});
+}
+
 TEST(OrcaDropIn, PacketFieldsRoundTrip)
 {
   Packet sent;

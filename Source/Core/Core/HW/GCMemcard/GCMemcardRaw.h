@@ -19,6 +19,9 @@ class MemoryCard : public MemoryCardBase
 public:
   MemoryCard(std::string filename, ExpansionInterface::Slot card_slot,
              u16 size_mbits = Memcard::MBIT_SIZE_MEMORY_CARD_2043);
+  // A blank card that lives only in memory: no file is read or written. An Orca session's card,
+  // formatted from the session's own values so it is the same on every machine.
+  MemoryCard(ExpansionInterface::Slot card_slot, u16 size_mbits, const Memcard::HeaderData& header);
   ~MemoryCard() override;
   void FlushThread();
   void MakeDirty();

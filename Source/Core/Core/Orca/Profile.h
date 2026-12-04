@@ -74,6 +74,10 @@ struct Profile
     bool operator==(const KeptCode&) const = default;
   };
   std::vector<KeptCode> kept_code;
+  // A memory card in slot A (MemoryCard = A), for games whose runs save mid-session. The card is
+  // blank at boot, built in memory identically on every machine (CEXIMemoryCard's session card),
+  // never read from or written to the player's own cards, and part of every rollback snapshot.
+  bool memory_card_a = false;
   // Game-specific additions to the universal settings, as <System>.<Section>.<Key> = <Value>.
   std::vector<std::pair<Config::Location, std::string>> forced;
 

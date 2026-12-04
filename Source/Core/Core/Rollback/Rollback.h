@@ -128,6 +128,11 @@ std::optional<GCPadStatus> InputOverride(int port);
 // in a session. This is what YG_PADREC records.
 std::optional<GCPadStatus> RawInputOverride(int port);
 
+// Any thread: this player pressed reset in a session. Their pad carries PAD_SYNCED_RESET for the
+// next half second of sampled frames, and every machine holds the reset button on exactly the
+// frames whose synced pads carry it. Online matches only; elsewhere it is logged and dropped.
+void RequestSyncedReset();
+
 // Called by the game profile's frame-boundary hook once per frame. Runs in the host's
 // floating-point mode and restores the guest's (from FPSCR) on exit.
 void OnFrameBoundary(const Core::CPUThreadGuard& guard);

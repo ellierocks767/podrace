@@ -10,10 +10,14 @@
 //                           <from> <to> <port 1-4> <buttons/axes...>            hold
 //                           mash <from> <to> <port> <period> <buttons/axes...>  3 of every period
 //                           fuzz <from> <to> <port> <seed>      pseudo-random, new every 8 frames
+//                           poke <frame> <address> <value>  write a RAM word at the end of that
+//                                                 frame, on every pass (test setup, e.g. money)
+//                           peek <from> <to> <address>  log a RAM word whenever it changes
 //                         @<scene> before a rule counts from/to from entering that scene;
 //                         @<scene>:<n> applies only on the n-th entry (1 is the first).
 //                         Buttons A B X Y Z L R START UP DOWN LEFT RIGHT; axes SX= SY= CX= CY=
-//                         (0-255, 128 is centre).
+//                         (0-255, 128 is centre). RESET holds the console's reset button
+//                         (PAD_SYNCED_RESET), sent with the pad like a button.
 //   YG_SCENES=1           log scene changes (needs a profile scene reader; Brawl only for now)
 //   YG_EXIT_AFTER=<n>     stop emulation at the end of first-pass frame n
 //   YG_HASHLOG=<file>     per-frame RAM hash; ignored under YG_SYNCTEST

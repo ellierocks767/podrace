@@ -1,0 +1,11 @@
+# LSW1 (GL5E4F) boot to Dexter's Diner, then fuzzed co-op play.
+# No memory card in a session: on "No Memory Card found in Slot A", move down to
+# "Continue without Saving" and press A.
+500 540 1 DOWN
+560 563 1 A
+# Through the title and the opening crawl to the Diner (loaded by about frame 1350).
+mash 700 1500 1 60 START
+mash 730 1500 1 60 A
+# Both pads fuzzed in the Diner: player 2 drops in on port 2.
+fuzz 1800 99999 1 11
+fuzz 1800 99999 2 22

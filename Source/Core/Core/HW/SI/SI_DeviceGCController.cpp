@@ -269,7 +269,9 @@ CSIDevice_GCController::HandleButtonCombos(const GCPadStatus& pad_status)
       if (m_last_button_combo == COMBO_RESET)
       {
         INFO_LOG_FMT(SERIALINTERFACE, "PAD - COMBO_RESET");
-        m_system.GetProcessorInterface().ResetButton_Tap();
+        // Orca: in a session every machine sees this combo, and the reset hotkey is the way in.
+        if (!Orca::SessionActive())
+          m_system.GetProcessorInterface().ResetButton_Tap();
       }
       else if (m_last_button_combo == COMBO_ORIGIN)
       {

@@ -17,9 +17,18 @@ constexpr u16 PAD_WIRE_BUTTONS = 0x1F7F;
 static_assert((PAD_WIRE_BUTTONS >> 8 & PAD_WIRE_UNPLUGGED) == 0,
               "the unplugged mark must not be a button bit");
 
+// The console's reset button, held by the player whose pad carries it. It travels with the pad so
+// every machine presses reset on the same frame, and the game never sees it as a button: the frame
+// boundary moves it to the reset line (Rollback.cpp, ApplySyncedReset).
+constexpr u16 PAD_SYNCED_RESET = 0x4000;
+static_assert((PAD_SYNCED_RESET & PAD_WIRE_BUTTONS) == 0, "reset must not be a game button");
+static_assert((PAD_SYNCED_RESET >> 8 & PAD_WIRE_UNPLUGGED) == 0,
+              "reset must not be the unplugged mark");
+constexpr u16 PAD_WIRE_BITS = PAD_WIRE_BUTTONS | PAD_SYNCED_RESET;
+
 inline Pad EncodePad(const GCPadStatus& status)
 {
-  const u16 buttons = status.button & PAD_WIRE_BUTTONS;
+  const u16 buttons = status.button & PAD_WIRE_BITS;
   return Pad{static_cast<u8>(buttons >> 8),
              static_cast<u8>(buttons & 0xFF),
              static_cast<u8>(status.stickX - GCPadStatus::MAIN_STICK_CENTER_X),
@@ -39,7 +48,7 @@ inline GCPadStatus DecodePad(const Pad& pad)
     status.isConnected = false;
     return status;
   }
-  status.button = static_cast<u16>((pad[0] << 8) | pad[1]) & PAD_WIRE_BUTTONS;
+  status.button = static_cast<u16>((pad[0] << 8) | pad[1]) & PAD_WIRE_BITS;
   status.stickX = static_cast<u8>(pad[2] + GCPadStatus::MAIN_STICK_CENTER_X);
   status.stickY = static_cast<u8>(pad[3] + GCPadStatus::MAIN_STICK_CENTER_Y);
   status.substickX = static_cast<u8>(pad[4] + GCPadStatus::C_STICK_CENTER_X);

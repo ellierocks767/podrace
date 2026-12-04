@@ -24,6 +24,7 @@
 #include "Core/CoreTiming.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/ProcessorInterface.h"
 #include "Core/HW/SI/SI.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
@@ -72,6 +73,38 @@ std::chrono::steady_clock::time_point s_frame_start_wall{};
 double s_frame_held_ms = 0;
 int s_frame_held_frames = 0;
 double s_frame_held_carry = 0;
+
+// Until when this player's sampled pads carry PAD_SYNCED_RESET (host time; set from any thread,
+// read on the CPU thread). Host time is fine: whatever is sampled is sent and replayed as input.
+constexpr std::chrono::milliseconds SYNCED_RESET_HOLD{500};
+std::atomic<std::chrono::steady_clock::rep> s_reset_until{0};
+
+bool LocalResetHeld()
+{
+  return std::chrono::steady_clock::now().time_since_epoch().count() <
+         s_reset_until.load(std::memory_order_relaxed);
+}
+
+// Holds the reset button while any port's pad for the next frame carries PAD_SYNCED_RESET. Runs at
+// every boundary, first runs and re-runs alike, after the pads are final, so the line follows the
+// synced input and nothing else.
+void ApplySyncedReset(Core::System& system)
+{
+  if (!Orca::SessionActive() && !Orca::HarnessInputActive())
+    return;
+  bool held = false;
+  for (int port = 0; port < Orca::Net::MAX_SEATS; ++port)
+  {
+    const auto pad = RawInputOverride(port);
+    if (pad && pad->isConnected && (pad->button & Orca::Net::PAD_SYNCED_RESET))
+      held = true;
+  }
+  auto& pi = system.GetProcessorInterface();
+  if (pi.ResetButtonHeld() == held)
+    return;
+  pi.SetSyncedResetButton(held);
+  INFO_LOG_FMT(ROLLBACK, "Synced reset button {}", held ? "held" : "released");
+}
 
 // The emulated length of the frame that just ended, past one video frame, if it was shown.
 void TimeEndedFrame(Core::System& system)
@@ -496,8 +529,25 @@ std::span<const u8> SnapshotRing::LastState() const
 std::optional<GCPadStatus> InputOverride(int port)
 {
   if (const auto pad = RawInputOverride(port))
-    return InputGate::GatePad(port, *pad);
+  {
+    // The reset bit drives the reset line (ApplySyncedReset), never a button the game reads.
+    GCPadStatus gated = InputGate::GatePad(port, *pad);
+    gated.button &= ~Orca::Net::PAD_SYNCED_RESET;
+    return gated;
+  }
   return std::nullopt;
+}
+
+void RequestSyncedReset()
+{
+  if (!Orca::Online::Enabled())
+  {
+    WARN_LOG_FMT(ROLLBACK, "Reset ignored: only an online match can press it on every machine");
+    return;
+  }
+  const auto until = std::chrono::steady_clock::now() + SYNCED_RESET_HOLD;
+  s_reset_until.store(until.time_since_epoch().count(), std::memory_order_relaxed);
+  NOTICE_LOG_FMT(ROLLBACK, "Reset pressed: sending it with this player's pad");
 }
 
 std::optional<GCPadStatus> RawInputOverride(int port)
@@ -617,7 +667,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   // An online match runs its session here.
   if (Orca::Online::Enabled())
   {
-    const auto local_pad = [](int local_seat) {
+    const auto local_pad_read = [](int local_seat) {
       const bool lead = local_seat == OnlineMatch::LocalSeat();
       int ordinal = lead ? 0 : Orca::Online::LocalIndex(local_seat);
       if (!lead && ordinal < 0 && !Orca::Online::InRoom())
@@ -657,6 +707,13 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       if (!IsResimulating())
         Orca::Activity::NoteLocalPad(Orca::Activity::PAD_DOLPHIN, pad);
       return Orca::Net::EncodePad(filter(pad, first_run, live));
+    };
+    // The lead seat's pad also carries this player's reset press (RequestSyncedReset).
+    const auto local_pad = [&local_pad_read](int local_seat) {
+      Orca::Net::Pad pad = local_pad_read(local_seat);
+      if (local_seat == OnlineMatch::LocalSeat() && LocalResetHeld() && !Orca::Net::IsUnplugged(pad))
+        pad[0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
+      return pad;
     };
     // While the session holds this frame on a friend's input, the same pad read again, only so a
     // talk press ends when Start is let go (UX/OrbCombo.h LocalPadWaiting). Host only: nothing
@@ -698,6 +755,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   // load, so every machine relatches the same pads. See ORCA.md, "Input latency".
   if (Orca::SessionActive())
     guard.GetSystem().GetSerialInterface().RelatchInputs();
+  ApplySyncedReset(guard.GetSystem());
 
   // Presentation diagnostics include menus, loads and transitions without match warm-up.
   if (Orca::SessionActive() && Orca::Perf::Measuring() && !IsResimulating())
