@@ -1157,7 +1157,7 @@ input delay on top (3 frames of 16.68 ms).
 | Thread priority | `Orca/ThreadPriority.cpp` | no | The CPU, room and controller threads run at interactive priority. |
 | Brawl's input lag fix | `Data/Sys/Orca/RSBE01.patches` | yes (Brawl) | Brawl copies this frame's pads, not last frame's. |
 | SI relatch | `HW/SI/SI.cpp`, `Rollback/Rollback.cpp` | yes | The game reads the pads the frame hook just set, not the previous hook's. |
-| V-sync move | `Data/Sys/Orca/RSBE01.patches`, `PPLUS32.patches` | yes | Both games draw and copy each frame right after its logic instead of after a retrace wait: 13 ms sooner. |
+| V-sync move | `Data/Sys/Orca/RSBE01.patches`, `PPLUS32.patches`, `GL5E4F.patches` | yes | The games draw and copy each frame right after its logic instead of after a retrace wait: 13 ms sooner. |
 
 The three that change emulation change the compatibility key, so builds with and without them never
 meet.

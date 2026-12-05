@@ -34,12 +34,16 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 
 ## The frame boundary
 
-`Data/Sys/Orca/GL5E4F.ini` sets `FrameHook = 0x80025C20` (`li r3,1`). That is the end of the
+`Data/Sys/Orca/GL5E4F.ini` sets `FrameHook = 0x80025C0C` (`bl fn_800340E0`). That is in the
 game's per-frame swap at `0x80025A70`, which the decomp currently names `NuRndrFootPrints`. That
-name is a placeholder: the function signals the render semaphore, flushes, flips (`fn_80036D50`,
-`fn_80036858`), bumps the frame counter at `0x80407D70` and waits on the semaphore again. Every
-game loop calls it once per frame: `game/main.s` (title, menus, Dex's Diner, levels), `levels.s`,
-`podrace.s`.
+name is a placeholder: the function signals the render semaphore, flips (`fn_80036D50`), begins the
+next frame (`fn_800356FC`), bumps the frame counter at `0x80407D70`, reads the pads
+(`fn_800340E0`, `PADRead` into `0x802292C0`) and waits on the semaphore again. Every game loop calls
+it once per frame: `game/main.s` (title, menus, Dex's Diner, levels), `levels.s`, `podrace.s`.
+
+The hook sits on the pad read, not after the semaphore wait (`0x80025C20`, until Podrace 0.1.0), so
+the pads the hook relatches (SI relatch, ORCA.md "Input latency") are read on this frame. At the old
+spot the game read them a frame later.
 
 **Loading screens.** The disc loader (`nucore/ngc/nufile_ngc_1.s`) draws loading frames by calling
 the flip functions directly, not through the swap. No frame boundary fires during a load, so no
@@ -49,6 +53,25 @@ timings, so this should stay in sync. The sync test has to prove that.
 **To verify:** that the hook fires exactly once per displayed frame in each loop, and that the sync
 test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
 loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
+
+## Input latency
+
+Two changes, both in the compatibility key, take the time from a press to the copy that shows it
+from 32.3 ms to 4.6 ms (median, emulated time, Dex's Diner; the input delay comes on top):
+
+- **The hook on the pad read** (above): the game acts on a press one frame sooner, 32.3 to 15.6 ms.
+  A RAM diff of a jump confirms it: game state now changes on the press's own frame.
+- **V-sync move** (`Data/Sys/Orca/GL5E4F.patches`), as Brawl's: the flip (`fn_80036D50`) waited
+  for a retrace before its `GXCopyDisp`. Those waits are nops now, and the flip ends in a tail call
+  to `VIWaitForRetrace`, so each frame is copied as soon as it is drawn: 15.6 to 4.6 ms (4.2-15.6).
+  The game still times its steps by the retraces counted between flips (`0x8040A3F0`), and the intro
+  movie's own 30 Hz wait (`0x80036F98`) is untouched.
+
+The frame rate is unchanged: 60 fps in the Diner with both, and the same frame lengths through boot
+and the load. The sync test (fuzzed co-op, 7200 frames) passes with both.
+
+**To verify:** press to glass on a real screen, a heavy story level (the old flip skipped its wait
+when a frame ran late; the tail call always waits), and a run over a real link.
 
 ## Constraints from the upstream session
 

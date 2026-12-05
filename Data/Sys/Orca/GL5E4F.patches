@@ -1,0 +1,24 @@
+# Podrace's game patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), forced on in every
+# session (Source/Core/Core/Orca/UX/GamePatches.h): `<address> <original|*> <value>`, hex. A line
+# with an original is written only while that word is there. This file is hashed into the lobby key.
+# Addresses come from the matching decompilation (lsw1-decomp, config/GL5E4F/symbols.txt).
+
+# --- V-sync move (ORCA.md "Input latency") ------------------------------------------------------
+#
+# The game's flip (fn_80036D50, called from the per-frame swap at 0x80025A70) sets the next frame
+# buffer, waits for a retrace, and only then copies the frame it just drew (GXCopyDisp), so the
+# copy, which Immediate XFB presents, lands up to a field after the frame's logic. The same move as
+# Brawl's: the two waits before the copy become nops and the flip's blr a tail call to
+# VIWaitForRetrace (0x8016C918), so each frame is copied right after it is drawn and the flip waits
+# once at its end. The game still counts the retraces between flips (lbl_8040A3F0) for its timestep,
+# so the speed of play is unchanged. The intro movie's own 30 Hz wait (0x80036F98) is untouched.
+80036E04 40820010 40820010    # bne   0x80036E14 (guard)
+80036E08 48135B11 60000000    # bl    VIWaitForRetrace -> nop (retrace not yet seen since the last flip)
+80036E0C 48000008 48000008    # b     0x80036E14 (guard)
+80036E10 48135B09 60000000    # bl    VIWaitForRetrace -> nop
+80036E14 38600001 38600001    # li    r3, 1 (guard)
+
+80037018 7C0803A6 7C0803A6    # mtlr  r0 (guard)
+8003701C 83E1000C 83E1000C    # lwz   r31, 0xc(r1) (guard)
+80037020 38210010 38210010    # addi  r1, r1, 0x10 (guard)
+80037024 4E800020 481358F4    # blr -> b 0x8016C918 (VIWaitForRetrace, a tail call)
