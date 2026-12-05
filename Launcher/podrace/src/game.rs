@@ -28,7 +28,8 @@ pub struct Game {
 
 const EMULATOR_NAMES: &[&str] = &["podrace-emu", "dolphin-emu-nogui", "DolphinNoGUI"];
 
-/// The emulator: the setting, $PODRACE_EMU, or beside the launcher.
+/// The emulator: the setting, $PODRACE_EMU, beside the launcher (as in the release zips), or in a
+/// dev build, the checkout's own emulator build.
 pub fn find_emulator(settings: &Settings) -> Option<PathBuf> {
     if let Some(path) = &settings.emulator {
         if path.is_file() {
@@ -40,10 +41,23 @@ pub fn find_emulator(settings: &Settings) -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    EMULATOR_NAMES.iter().find_map(|name| {
-        let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        path.is_file().then_some(path)
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
+        dirs.push(dir);
+    }
+    if cfg!(debug_assertions) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        dirs.push(root.join("build/Binaries"));
+        dirs.push(root.join("build/release/x64/Binaries"));
+    }
+    dirs.iter().find_map(|dir| {
+        EMULATOR_NAMES.iter().find_map(|name| {
+            let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            path.is_file().then_some(path)
+        })
     })
 }
 
