@@ -593,12 +593,21 @@ impl App {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.label(RichText::new("Input delay").small().color(WEAK));
-                                    ui.add(egui::Slider::new(&mut self.settings.delay, 1..=6).suffix(" frames"))
-                                        .on_hover_text(
-                                            "Frames between a press and the game seeing it, the same for \
-                                             both of you. Lower feels sharper but rolls back more on a long \
-                                             link: 2 suits most connections, 3-4 for players far apart.",
-                                        );
+                                    ui.add(
+                                        egui::Slider::new(&mut self.settings.delay, 0..=6).custom_formatter(
+                                            |n, _| match n as u8 {
+                                                0 => "Auto".into(),
+                                                1 => "1 frame".into(),
+                                                n => format!("{n} frames"),
+                                            },
+                                        ),
+                                    )
+                                    .on_hover_text(
+                                        "Frames between a press and the game seeing it. Lower feels sharper \
+                                         but rolls back more on a long link. Auto starts at 2 and each game \
+                                         adjusts it to the link as you play, up to 6. Pick a number to \
+                                         hold it there for both of you.",
+                                    );
                                 });
                                 if !narrow {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

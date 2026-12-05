@@ -204,7 +204,8 @@ export class Rooms extends DurableObject<Env> {
         }
         const start: ServerMsg = {
           t: "start",
-          delay: Math.min(Math.max(msg.delay, 1), 6),
+          // 0 is adaptive.
+          delay: Math.min(msg.delay, 6),
           run: randomString("0123456789abcdef", 16),
         };
         for (const ws of seats) {

@@ -511,8 +511,10 @@ impl App {
                 for data in self.pending_signals.drain(..) {
                     game.signal(&data);
                 }
-                self.log
-                    .push(format!("Run started with input delay {delay}."));
+                self.log.push(match delay {
+                    0 => "Run started with adaptive input delay.".to_string(),
+                    _ => format!("Run started with input delay {delay}."),
+                });
                 self.run = Some(Run {
                     game,
                     status: "starting".into(),

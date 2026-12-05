@@ -254,7 +254,8 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 return;
             }
             let start = ServerMsg::Start {
-                delay: delay.clamp(1, 6),
+                // 0 is adaptive.
+                delay: delay.min(6),
                 run: random_string(b"0123456789abcdef", 16),
             };
             room.ready = [false, false];

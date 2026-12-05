@@ -26,7 +26,7 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. Both players click **I'm ready**. The host picks the input delay and clicks **Start the run**.
+5. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
@@ -51,8 +51,10 @@ purchase the game opens its save menu.
 
 ### Input delay
 
-Delay 2 suits most connections. With lower delay the game is more responsive but rolls back more.
-Raise it if the game stutters on a long-distance link.
+**Auto** (the default) starts at 2 frames, and each game raises or lowers its own delay to suit
+the link as you play, up to 6. Picking a number holds the delay there for both players. With lower
+delay the game is more responsive but rolls back more; raise it if the game stutters on a
+long-distance link.
 
 ## Connecting
 
