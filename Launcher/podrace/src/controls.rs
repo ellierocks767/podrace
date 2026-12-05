@@ -14,12 +14,22 @@ fn keyboard_device() -> &'static str {
     }
 }
 
-fn default_pad() -> String {
+fn bundled_pad() -> String {
     format!(
         "[GCPad1]\nDevice = {}\n{}",
         keyboard_device(),
         include_str!("../assets/GCPad1.ini")
     )
+}
+
+fn default_pad() -> String {
+    let pad = bundled_pad();
+    if cfg!(target_os = "linux") {
+        // XInput2 uses XKeysymToString, which names the arrows Up, Down, Left and Right.
+        pad.replace(" Arrow`", "`")
+    } else {
+        pad
+    }
 }
 
 fn default_hotkeys() -> String {
@@ -33,13 +43,19 @@ pub fn config_dir(user: &Path) -> PathBuf {
     user.join("Config")
 }
 
-/// Writes the defaults where the player has no mapping yet.
+/// Writes missing defaults and repairs the old stock Linux arrow mappings.
 pub fn ensure_defaults(user: &Path) -> std::io::Result<()> {
     let config = config_dir(user);
     std::fs::create_dir_all(&config)?;
     let pad = config.join("GCPadNew.ini");
-    if !pad.exists() {
-        std::fs::write(&pad, default_pad())?;
+    match std::fs::read(&pad) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::write(&pad, default_pad())?;
+        }
+        Ok(existing) if cfg!(target_os = "linux") && existing == bundled_pad().as_bytes() => {
+            std::fs::write(&pad, default_pad())?;
+        }
+        _ => {}
     }
     let hotkeys = config.join("Hotkeys.ini");
     if !hotkeys.exists() {
