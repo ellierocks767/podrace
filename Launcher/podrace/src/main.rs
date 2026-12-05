@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod art;
 mod codes;
 mod controls;
 mod disc;
@@ -82,6 +83,9 @@ struct App {
     page: Page,
     /// The code open in the editor.
     code_open: Option<usize>,
+    /// The character picker is open.
+    picking: bool,
+    art: art::Art,
     /// Codes being pasted in, while that box is open.
     paste: Option<String>,
     events_tx: Sender<Event>,
@@ -116,6 +120,8 @@ impl App {
             codes,
             page: Page::Play,
             code_open: None,
+            picking: false,
+            art: art::Art::load(&cc.egui_ctx),
             paste: None,
             events_tx,
             events_rx,
@@ -140,6 +146,7 @@ impl App {
             game: self.disc_id.as_ref().map(|d| d.game.clone()),
             revision: self.disc_id.as_ref().map(|d| d.revision),
             codes: self.codes.hash(),
+            character: Some(self.settings.character().to_string()),
         }
     }
 
