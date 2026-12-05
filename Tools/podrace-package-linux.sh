@@ -131,9 +131,11 @@ bundle_deps() {
     install -m 755 "$(readlink -f "$path")" "$PKG/lib/$name"
   done
 }
-bundle_deps "$PKG/podrace-emu"
-bundle_deps "$PKG/podrace-dolphin"
-for plugin in "$PKG"/plugins/*/*.so; do bundle_deps "$plugin"; done
+# Read the dependencies from the build's own files: a copied plugin's relative RUNPATH (aqt's Qt
+# has $ORIGIN/../../lib) no longer reaches Qt's lib dir.
+bundle_deps "$BIN"
+bundle_deps "$GUI"
+for plugin in "$PKG"/plugins/*/*.so; do bundle_deps "$QT_PLUGINS/${plugin#"$PKG"/plugins/}"; done
 # Each bundled file finds the rest in lib/, whatever its own RUNPATH said.
 patchelf --set-rpath '$ORIGIN/lib' "$PKG/podrace-emu"
 patchelf --set-rpath '$ORIGIN/lib' "$PKG/podrace-dolphin"
