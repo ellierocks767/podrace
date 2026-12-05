@@ -1,10 +1,10 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
-# Podrace
+<img src="assets/header.jpg" alt="Podrace: rollback co-op for LEGO Star Wars: The Video Game on GameCube">
 
 Rollback co-op for **LEGO Star Wars: The Video Game** (GameCube, NTSC-U `GL5E4F`), made for co-op
 speedruns. A launcher finds your partner with a room code and starts both games together. The
 games link directly, peer to peer, with a shared memory card and a synced reset button.
+
+<img src="assets/screenshot.jpg" width="640" alt="Two players in Dexter's Diner with their lightsabers out">
 
 - **Download:** the Windows and Linux zips are on the
   [latest release](https://github.com/ellierocks767/podrace/releases/latest).
