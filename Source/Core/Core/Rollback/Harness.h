@@ -37,6 +37,7 @@
 //   YG_DUMP_FRAMES_FROM=<n> / _TO=<m>  Dolphin frame dump for first-pass frames n..m (add
 //                         -C Graphics.Settings.DumpFramesAsImages=True; note Graphics, not GFX).
 //                         Re-runs present nothing, so dumps pair 1:1 with a plain run's.
+//                         YG_DUMP_AUDIO=1 dumps the audio over the same frames, so the two line up.
 //   YG_PADREC=<file>      record every port's pad and the RAM checksum per frame
 //   YG_LOOPBACK=<file>    replay a YG_PADREC recording through a real Orca session (Loopback.h).
 //                         Seat 1 is local; the others are virtual remotes whose inputs arrive late
