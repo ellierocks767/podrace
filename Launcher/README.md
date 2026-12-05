@@ -142,6 +142,6 @@ GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com
 unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
 Nintendo.
 
-The launcher's game art (the key art, logo, character portraits, HUD rings and studs in
+The launcher's game art (the key art, the menu font in the Podrace title, character portraits, HUD rings and studs in
 `podrace/assets`) belongs to LEGO and Lucasfilm. It was taken from the game and isn't covered by
 the GPL. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
