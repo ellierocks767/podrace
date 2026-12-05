@@ -347,6 +347,11 @@ public:
   void SetLog(int base, std::vector<Pads> log);
   std::vector<Pads> TakeLog(int* base);
   int LogEnd() const { return m_log_base + static_cast<int>(m_log.size()); }
+  // Every seat's confirmed pads for `frame`, or nullptr if it isn't in the log.
+  const Pads* LoggedPads(int frame) const
+  {
+    return frame >= m_log_base && frame < LogEnd() ? &m_log[frame - m_log_base] : nullptr;
+  }
   // Host: a player at `seat` arrived and loads the keyframe of frame `history_from`; it replays the
   // log up to live_from - 1 and exchanges live inputs from live_from on. Its controller plugs in
   // once it has caught up.

@@ -23,12 +23,14 @@
 #include <fmt/format.h>
 #include <picojson.h>
 
+#include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/DirectLink.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
+#include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
 
@@ -255,6 +257,9 @@ struct Match
   bool ended = false;
   bool heard_peer = false;
   int running = -1;
+  // ORCA_LINK_RECORD=<file>: the run's final pads, for re-rendering it offline (Record).
+  File::IOFile record;
+  int recorded = 0;
   Clock::time_point linked_logged{};
   Orca::Net::LinkKind last_kind = Orca::Net::LinkKind::Relay;
 
@@ -351,9 +356,49 @@ void Start(Core::System& system, Match& match)
   match.transport = std::make_unique<LinkTransport>(match.link);
   match.port = std::make_unique<RingPort>(system, config.max_rollback, false);
   match.session = std::make_unique<Orca::Net::Session>(config, *match.port, *match.transport);
+  if (const std::string record = Orca::GetEnv("ORCA_LINK_RECORD"); !record.empty())
+  {
+    if (match.record.Open(record, "wb"))
+      NOTICE_LOG_FMT(ROLLBACK, "Link: recording the run to {}", record);
+    else
+      ERROR_LOG_FMT(ROLLBACK, "Link: couldn't open {} to record the run", record);
+  }
   NOTICE_LOG_FMT(ROLLBACK, "Link: match {} as port {} with {}, input delay {}", s.room, s.seat + 1,
                  s.peer, s.delay > 0 ? fmt::to_string(s.delay) : "adaptive");
   Status("linking");
+}
+
+// ORCA_LINK_RECORD: appends the frames that became final, both seats' pads and this machine's RAM
+// checksums, as a YG_PADREC recording. YG_LOOPBACK plays it back through a session against a
+// virtual remote, checking the checksums, so a run can be rendered again at any quality
+// (ORCA.md, "Recording a run").
+void Record(Match& match)
+{
+  if (!match.record.IsOpen() || !match.session)
+    return;
+  const Orca::Net::Session& session = *match.session;
+  const auto& checksums = session.LocalChecksums();
+  bool wrote = false;
+  while (match.recorded < session.FinalFrame())
+  {
+    const Orca::Net::Pads* pads = session.LoggedPads(match.recorded);
+    if (!pads)
+      break;
+    const auto checksum = checksums.find(match.recorded);
+    const std::string line = Loopback::FormatRecordedFrame(
+        match.recorded, *pads, checksum != checksums.end() ? checksum->second : 0);
+    if (!match.record.WriteString(line))
+    {
+      ERROR_LOG_FMT(ROLLBACK, "Link: couldn't write the run's recording; it stops at frame {}",
+                    match.recorded);
+      match.record.Close();
+      return;
+    }
+    ++match.recorded;
+    wrote = true;
+  }
+  if (wrote)
+    match.record.Flush();
 }
 
 void End(Match& match, const std::string& reason, bool error)
@@ -361,6 +406,12 @@ void End(Match& match, const std::string& reason, bool error)
   if (match.ended)
     return;
   match.ended = true;
+  Record(match);
+  if (match.record.IsOpen())
+  {
+    match.record.Close();
+    NOTICE_LOG_FMT(ROLLBACK, "Link: recorded {} frames", match.recorded);
+  }
   if (match.session)
   {
     const Orca::Net::Stats& stats = match.session->GetStats();
@@ -453,6 +504,7 @@ std::optional<int> OnBoundary(Core::System& system,
     for (const std::string& note : match.session->TakeDelayNotes())
       NOTICE_LOG_FMT(ROLLBACK, "Link: {}", note);
     match.running = step.frame;
+    Record(match);
     if (step.kind == Orca::Net::StepKind::Run && step.frame > 0 && step.frame % 3600 == 0 &&
         !match.session->Resimulating())
     {

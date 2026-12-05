@@ -355,7 +355,8 @@ bool SessionActive()
 
 std::string LinkCodesFile()
 {
-  if (!SessionActive() || !EnvIs("ORCA_LINK", "1"))
+  // A link run, or a recorded one played back (YG_LOOPBACK, ORCA.md "Recording a run").
+  if (!SessionActive() || !(EnvIs("ORCA_LINK", "1") || !GetEnv("YG_LOOPBACK").empty()))
     return {};
   return GetEnv("ORCA_LINK_GECKO");
 }

@@ -196,6 +196,7 @@ constexpr int KEYFRAME_TEST_FRAMES = 30;
 // Dolphin frame dump between these first-pass frames (see Harness.h).
 const int s_dump_frames_from = EnvInt("YG_DUMP_FRAMES_FROM", -1);
 const int s_dump_frames_to = EnvInt("YG_DUMP_FRAMES_TO", -1);
+const bool s_dump_audio = Orca::GetEnv("YG_DUMP_AUDIO") == "1";
 
 // ---- Scene names (scene-relative input and logs) ----
 
@@ -1521,9 +1522,17 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   }
 
   if (first_pass_here && s_dump_frames_from >= 0 && frame_here == s_dump_frames_from)
+  {
     Config::SetCurrent(Config::MAIN_MOVIE_DUMP_FRAMES, true);
+    if (s_dump_audio)
+      Config::SetCurrent(Config::MAIN_DUMP_AUDIO, true);
+  }
   if (first_pass_here && s_dump_frames_to >= 0 && frame_here == s_dump_frames_to)
+  {
     Config::SetCurrent(Config::MAIN_MOVIE_DUMP_FRAMES, false);
+    if (s_dump_audio)
+      Config::SetCurrent(Config::MAIN_DUMP_AUDIO, false);
+  }
   if (first_pass_here && frame_here == s_dump_ram_at)
   {
     auto& memory = system.GetMemory();

@@ -530,7 +530,7 @@ The header documents every knob; the main ones:
 | `YG_PADREC=<file>`, `YG_LOOPBACK=<file>` | Record pads and checksums, then replay them through a real session with a late virtual remote (`_LAG`, `_JITTER`, `_SPIKE`, ...). |
 | `YG_THROTTLE=1` | Run in real time instead of unthrottled. |
 | `YG_SCENES=1`, `YG_RESULTS=1` | Log scene changes and each game's result. |
-| `YG_SHOT_EVERY`, `YG_SHOT_AT`, `YG_DUMP_FRAMES_FROM/_TO` | Screenshots and frame dumps. |
+| `YG_SHOT_EVERY`, `YG_SHOT_AT`, `YG_DUMP_FRAMES_FROM/_TO`, `YG_DUMP_AUDIO=1` | Screenshots and frame dumps; `YG_DUMP_AUDIO=1` dumps the audio over the same frames. |
 | `YG_CLEARJIT_AT`, `YG_JITCODE_LOG`, `YG_JITCODE_CENSUS`, `YG_WATCH` | JIT history diagnostics ([Code the JIT doesn't see](#code-the-jit-doesnt-see)). |
 
 A device-state-only mismatch in a sync test is expected (the emulated icache, GPU dirty flags, host
@@ -544,6 +544,28 @@ Example: the reference Brawl run.
 ORCA_SESSION=1 YG_INPUT=Tools/orca/inputs/bf-mario-link-results.txt YG_EXIT_AFTER=10800 \
   YG_HASHLOG=brawl.hash dolphin-emu-nogui -p headless -v Null -e <your Brawl (USA, Rev 2) disc>
 ```
+
+### Recording a run
+
+A Podrace link run started with `ORCA_LINK_RECORD=<file>` (the launcher passes its environment on)
+writes each frame as it becomes final: both seats' pads and, every 60 frames, this machine's RAM
+checksum, in the `YG_PADREC` format (`LinkMatch.cpp`, `Record`). One player's recording is enough.
+`YG_LOOPBACK` plays it back through a session against a virtual remote and ends with a desync if a
+checksum differs, so the playback is the run itself. With a real video backend and the frame dump
+on, that renders the run again at any resolution, for trailers and clips. A run with Gecko codes
+needs the same codes file in `ORCA_LINK_GECKO`.
+
+```bash
+ORCA_SESSION=1 YG_LOOPBACK=run.pads YG_LOOPBACK_LAG=0 YG_LOOPBACK_JITTER=0 \
+  YG_LOOPBACK_CHECKSUM_EVERY=60 YG_DUMP_FRAMES_FROM=1800 YG_DUMP_FRAMES_TO=3600 YG_DUMP_AUDIO=1 \
+  YG_EXIT_AFTER=3610 dolphin-emu-nogui -p headless -v Vulkan -C "Dolphin.DSP.Backend=No Audio Output" \
+  -C Graphics.Settings.InternalResolution=3 -C Graphics.Settings.FrameDumpsResolutionType=2 \
+  -C Graphics.Settings.UseLossless=True -e <your LSW1 disc>
+```
+
+Dolphin's frame dump asks for keyframe-only video, which NVENC and x264 refuse, so lossless Ut Video
+(`UseLossless`) is the one that works: about 100 MB a second at 3x. The audio comes as two WAV
+files (`dspdump`, the effects at 32 kHz; `dtkdump`, the streamed music at 48 kHz) to mix.
 
 ### Two-instance tests
 
