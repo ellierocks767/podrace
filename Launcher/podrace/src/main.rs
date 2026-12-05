@@ -2,19 +2,22 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod codes;
 mod controls;
 mod disc;
 mod game;
 mod net;
 mod settings;
+mod ui;
 
 use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui;
-use podrace_proto::{normalize_code, ClientMsg, PlayerInfo, ServerMsg};
+use podrace_proto::{ClientMsg, PlayerInfo, ServerMsg};
 
+use codes::Codes;
 use disc::DiscId;
 use game::{Game, LinkPlan};
 use settings::{Dirs, Settings};
@@ -62,9 +65,25 @@ struct Run {
     path: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Play,
+    Codes,
+    Settings,
+    Controls,
+}
+
 struct App {
     dirs: Dirs,
     settings: Settings,
+    /// The settings as last saved, to save again when they change.
+    saved: Settings,
+    codes: Codes,
+    page: Page,
+    /// The code open in the editor.
+    code_open: Option<usize>,
+    /// Codes being pasted in, while that box is open.
+    paste: Option<String>,
     events_tx: Sender<Event>,
     events_rx: Receiver<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -82,16 +101,22 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        style(&cc.egui_ctx);
+        ui::style(&cc.egui_ctx);
         let dirs = settings::dirs();
         let settings = Settings::load(&dirs);
+        let codes = Codes::load(&dirs);
         let _ = controls::ensure_defaults(&dirs.user);
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
         Self {
             dirs,
+            saved: settings.clone(),
             settings,
+            codes,
+            page: Page::Play,
+            code_open: None,
+            paste: None,
             events_tx,
             events_rx,
             wake: Arc::new(move || ctx.request_repaint()),
@@ -114,6 +139,7 @@ impl App {
             version: VERSION.to_string(),
             game: self.disc_id.as_ref().map(|d| d.game.clone()),
             revision: self.disc_id.as_ref().map(|d| d.revision),
+            codes: self.codes.hash(),
         }
     }
 
@@ -134,11 +160,8 @@ impl App {
         }
         if game::find_emulator(&self.settings).is_none() {
             return Err(
-                "The emulator (podrace-emu) isn't beside Podrace. Set it under Advanced.".into(),
+                "The emulator (podrace-emu) isn't beside Podrace. Set it in Settings.".into(),
             );
-        }
-        if !self.host_here && self.settings.server.trim().is_empty() {
-            return Err("Enter a room server, or host the room on this computer.".into());
         }
         Ok(())
     }
@@ -157,7 +180,7 @@ impl App {
             }
             vec![format!("ws://127.0.0.1:{}", self.settings.host_port)]
         } else {
-            net::server_urls(&self.settings.server)
+            net::server_urls(self.settings.server())
         };
         let wake = self.wake.clone();
         let room_conn = net::connect(
@@ -225,6 +248,23 @@ impl App {
                 peer.name,
                 peer.revision.unwrap_or(0),
                 mine.revision.unwrap_or(0)
+            ));
+        }
+        if peer.codes != mine.codes {
+            let count = |c: &Option<String>| match c {
+                None => "no codes".to_string(),
+                Some(c) => match c.split(':').next() {
+                    Some("1") => "1 code".to_string(),
+                    Some(n) => format!("{n} codes"),
+                    None => "codes".to_string(),
+                },
+            };
+            return Err(format!(
+                "Your Gecko codes differ: {} has {} on, you have {}. Turn on the same codes, \
+                 or the games would play differently.",
+                peer.name,
+                count(&peer.codes),
+                count(&mine.codes)
             ));
         }
         Ok(())
@@ -403,12 +443,23 @@ impl App {
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
         };
+        let codes = match self.codes.write_run_file(&self.dirs.user) {
+            Ok(codes) => codes,
+            Err(e) => {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "couldn't write the Gecko codes".into(),
+                });
+                self.error = Some(format!("Couldn't write the Gecko codes: {e}"));
+                return;
+            }
+        };
         let plan = LinkPlan {
             seat: lobby.seat,
             me: lobby.id.clone(),
             peer: peer.id.clone(),
             run,
             delay,
+            codes,
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
         match Game::start(
@@ -443,529 +494,6 @@ impl App {
             }
         }
         self.pending_signals.clear();
-    }
-}
-
-fn style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::dark());
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        for (text_style, size) in [
-            (egui::TextStyle::Body, 15.0),
-            (egui::TextStyle::Button, 15.0),
-            (egui::TextStyle::Heading, 24.0),
-            (egui::TextStyle::Small, 12.0),
-        ] {
-            if let Some(font) = style.text_styles.get_mut(&text_style) {
-                font.size = size;
-            }
-        }
-    });
-}
-
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xf5, 0xa5, 0x24);
-const GOOD: egui::Color32 = egui::Color32::from_rgb(0x5c, 0xd6, 0x7a);
-const BAD: egui::Color32 = egui::Color32::from_rgb(0xff, 0x6b, 0x6b);
-
-impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        while let Ok(event) = self.events_rx.try_recv() {
-            self.handle(event);
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("title").show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading(egui::RichText::new("Podrace").color(ACCENT).strong());
-                ui.label(
-                    egui::RichText::new("rollback co-op for LEGO Star Wars: The Video Game").weak(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("v{VERSION}")).weak().small());
-                });
-            });
-            ui.add_space(4.0);
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(error) = &self.error {
-                    ui.colored_label(BAD, error);
-                }
-                if let Some(notice) = &self.notice {
-                    ui.colored_label(GOOD, notice);
-                }
-                if self.lobby.is_some() {
-                    self.lobby_ui(ui);
-                } else {
-                    self.home_ui(ui);
-                }
-            });
-        });
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.settings.save(&self.dirs);
-        if let Some(run) = &self.run {
-            run.game.stop("the other player closed Podrace");
-        }
-    }
-}
-
-impl App {
-    fn home_ui(&mut self, ui: &mut egui::Ui) {
-        egui::Grid::new("you")
-            .num_columns(2)
-            .spacing([12.0, 10.0])
-            .show(ui, |ui| {
-                ui.label("Your name");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.name)
-                        .desired_width(240.0)
-                        .char_limit(24),
-                );
-                ui.end_row();
-
-                ui.label("Game disc");
-                ui.horizontal(|ui| {
-                    let shown = self
-                        .settings
-                        .disc
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "none chosen".into());
-                    ui.label(shown);
-                    if ui.button("Browse…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("GameCube disc", &["iso", "gcm", "rvz", "wia", "ciso"])
-                            .pick_file()
-                        {
-                            self.disc_id = disc::read_id(&path);
-                            self.settings.disc = Some(path);
-                            self.settings.save(&self.dirs);
-                        }
-                    }
-                });
-                ui.end_row();
-
-                ui.label("");
-                match &self.disc_id {
-                    Some(id) if id.game == disc::LSW1 => ui.colored_label(
-                        GOOD,
-                        format!(
-                            "LEGO Star Wars: The Video Game ({}, revision {})",
-                            id.game, id.revision
-                        ),
-                    ),
-                    Some(id) => ui.colored_label(
-                        BAD,
-                        format!("{} isn't LEGO Star Wars (USA, GL5E4F)", id.game),
-                    ),
-                    None if self.settings.disc.is_some() => ui.colored_label(
-                        BAD,
-                        "Can't read that disc image (use ISO, RVZ, WIA or CISO)",
-                    ),
-                    None => ui.label(""),
-                };
-                ui.end_row();
-
-                ui.label("Room server");
-                ui.add_enabled(
-                    !self.host_here,
-                    egui::TextEdit::singleline(&mut self.settings.server)
-                        .hint_text("address, e.g. podrace.example.org or 203.0.113.5")
-                        .desired_width(320.0),
-                );
-                ui.end_row();
-
-                ui.label("");
-                ui.checkbox(
-                &mut self.host_here,
-                format!("Host the room on this computer (port {})", self.settings.host_port),
-            )
-            .on_hover_text(
-                "Your partner enters your address as their room server. Needs the port open to \
-                 them: same network, a VPN like Tailscale, or a forwarded TCP port.",
-            );
-                ui.end_row();
-            });
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new("Host a run").strong())
-                        .fill(ACCENT.gamma_multiply(0.35)),
-                )
-                .clicked()
-            {
-                self.connect(None);
-            }
-            ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut self.join_code)
-                    .hint_text("ROOM")
-                    .char_limit(9)
-                    .desired_width(70.0),
-            );
-            if ui.button("Join").clicked() {
-                match normalize_code(&self.join_code) {
-                    Some(code) => {
-                        let host_here = std::mem::replace(&mut self.host_here, false);
-                        self.connect(Some(code));
-                        self.host_here = host_here;
-                    }
-                    None => self.error = Some("A room code is four letters.".into()),
-                }
-            }
-        });
-
-        ui.add_space(12.0);
-        self.controls_ui(ui);
-        self.advanced_ui(ui);
-    }
-
-    fn controls_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Controls")
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.label(
-                "Port 1 of the emulator is yours, from the keyboard or the first gamepad. Reset \
-                 presses the console's reset button for both players on the same frame: use it on \
-                 an episode's last status screen to skip the ending.",
-            );
-                let reset =
-                    controls::reset_binding(&self.dirs.user).unwrap_or_else(|| "not bound".into());
-                ui.label(format!("Reset: {reset}"));
-                ui.horizontal_wrapped(|ui| {
-                    for dir in controls::dolphin_config_dirs() {
-                        if ui
-                            .button("Copy my Dolphin controller settings")
-                            .on_hover_text(dir.display().to_string())
-                            .clicked()
-                        {
-                            match controls::import_from_dolphin(&self.dirs.user, &dir) {
-                                Ok(note) => self.notice = Some(note),
-                                Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
-                            }
-                        }
-                    }
-                    if ui.button("Use Podrace's defaults").clicked() {
-                        match controls::reset_defaults(&self.dirs.user) {
-                            Ok(()) => {
-                                self.notice =
-                                    Some("Controls are back to Podrace's defaults.".into())
-                            }
-                            Err(e) => self.error = Some(e.to_string()),
-                        }
-                    }
-                    if ui.button("Open the config folder").clicked() {
-                        open_path(&controls::config_dir(&self.dirs.user));
-                    }
-                });
-                ui.label(
-                egui::RichText::new(
-                    "Mappings are Dolphin's GCPadNew.ini and Hotkeys.ini (General/Reset). Keyboard \
-                     default: arrows move, X = A, Z = B, C = X, S = Y, Enter = Start, R = Reset.",
-                )
-                .weak()
-                .small(),
-            );
-            });
-    }
-
-    fn advanced_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Video").show(ui, |ui| {
-            egui::Grid::new("video").num_columns(2).show(ui, |ui| {
-                ui.label("Backend");
-                egui::ComboBox::from_id_salt("backend")
-                    .selected_text(
-                        settings::backends()
-                            .iter()
-                            .find(|(id, _)| *id == self.settings.backend)
-                            .map(|(_, name)| *name)
-                            .unwrap_or(self.settings.backend.as_str()),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (id, name) in settings::backends() {
-                            ui.selectable_value(&mut self.settings.backend, id.to_string(), *name);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Resolution");
-                egui::ComboBox::from_id_salt("resolution")
-                    .selected_text(format!("{}x native", self.settings.resolution))
-                    .show_ui(ui, |ui| {
-                        for scale in 1..=6u8 {
-                            ui.selectable_value(
-                                &mut self.settings.resolution,
-                                scale,
-                                format!("{scale}x ({}p)", 480 * scale as u32),
-                            );
-                        }
-                    });
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut self.settings.fullscreen, "Fullscreen");
-                ui.end_row();
-                ui.label("Frame meter");
-                const PERF: [(&str, &str); 3] = [
-                    ("off", "Off"),
-                    ("fps", "FPS"),
-                    ("detailed", "FPS and frame times"),
-                ];
-                let current = PERF
-                    .iter()
-                    .find(|(id, _)| *id == self.settings.perf)
-                    .map_or("Off", |p| p.1);
-                egui::ComboBox::from_id_salt("perf")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (id, name) in PERF {
-                            ui.selectable_value(&mut self.settings.perf, id.to_string(), name);
-                        }
-                    });
-                ui.end_row();
-            });
-        });
-        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-            egui::Grid::new("advanced").num_columns(2).show(ui, |ui| {
-                ui.label("STUN server");
-                ui.text_edit_singleline(&mut self.settings.stun);
-                ui.end_row();
-                ui.label("TURN relay");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.turn)
-                        .hint_text("host:port (optional)"),
-                );
-                ui.end_row();
-                ui.label("TURN user");
-                ui.text_edit_singleline(&mut self.settings.turn_user);
-                ui.end_row();
-                ui.label("TURN password");
-                ui.add(egui::TextEdit::singleline(&mut self.settings.turn_pass).password(true));
-                ui.end_row();
-                ui.label("Hosting port");
-                ui.add(egui::DragValue::new(&mut self.settings.host_port).range(1024..=65535));
-                ui.end_row();
-                ui.label("Emulator");
-                ui.horizontal(|ui| {
-                    let found = game::find_emulator(&self.settings);
-                    ui.label(
-                        found
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "not found".into()),
-                    );
-                    if ui.button("Choose…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            self.settings.emulator = Some(path);
-                        }
-                    }
-                });
-                ui.end_row();
-            });
-            if ui
-                .button("Open the emulator's folder (logs, saves)")
-                .clicked()
-            {
-                let _ = std::fs::create_dir_all(&self.dirs.user);
-                open_path(&self.dirs.user);
-            }
-        });
-    }
-
-    fn lobby_ui(&mut self, ui: &mut egui::Ui) {
-        let mut leave = false;
-        let mut send = Vec::new();
-        let peer_problem = {
-            let lobby = self.lobby.as_ref().unwrap();
-            lobby
-                .peer
-                .as_ref()
-                .and_then(|p| self.compatible(&p.player).err())
-        };
-        let in_run = self.run.is_some();
-        let lobby = self.lobby.as_mut().unwrap();
-
-        match &lobby.code {
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Connecting to the room server…");
-                });
-            }
-            Some(code) => {
-                let row = egui::vec2(ui.available_width(), 44.0);
-                ui.allocate_ui_with_layout(
-                    row,
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label("Room");
-                        ui.label(
-                            egui::RichText::new(code)
-                                .size(32.0)
-                                .strong()
-                                .color(ACCENT)
-                                .monospace(),
-                        );
-                        if ui.button("Copy").clicked() {
-                            ui.ctx().copy_text(code.clone());
-                        }
-                    },
-                );
-            }
-        }
-        ui.separator();
-
-        egui::Grid::new("players")
-            .num_columns(3)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                let me = format!("{} (you)", self.settings.name.trim());
-                let mine = (lobby.seat, me, lobby.ready);
-                let theirs = lobby
-                    .peer
-                    .as_ref()
-                    .map(|p| (p.seat, p.player.name.clone(), p.ready));
-                let mut rows = vec![Some(mine)];
-                rows.push(theirs);
-                rows.sort_by_key(|r| r.as_ref().map(|r| r.0).unwrap_or(1));
-                for (i, row) in rows.into_iter().enumerate() {
-                    match row {
-                        Some((seat, name, ready)) => {
-                            ui.label(egui::RichText::new(format!("P{}", seat + 1)).strong());
-                            ui.label(name);
-                            if in_run {
-                                ui.colored_label(GOOD, "playing");
-                            } else if ready {
-                                ui.colored_label(GOOD, "ready");
-                            } else {
-                                ui.label(egui::RichText::new("not ready").weak());
-                            }
-                        }
-                        None => {
-                            ui.label(egui::RichText::new(format!("P{}", i + 1)).strong());
-                            ui.label(egui::RichText::new("waiting for your partner…").weak());
-                            ui.label("");
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-        if let Some(problem) = &peer_problem {
-            ui.colored_label(BAD, problem);
-        }
-
-        ui.add_space(6.0);
-        if let Some(run) = &mut self.run {
-            let (color, text) = match run.status.as_str() {
-                "starting" => (ACCENT, "Starting the game…".to_string()),
-                "preparing" => (
-                    ACCENT,
-                    format!("Preparing shaders ({}), first time only…", run.detail),
-                ),
-                "linking" if run.playing => (BAD, "Lost the link, reconnecting…".to_string()),
-                "linking" => (ACCENT, "Finding a path to your partner…".to_string()),
-                "linked" => (
-                    GOOD,
-                    format!(
-                        "{} Waiting for your partner's game…",
-                        describe_path(&run.detail)
-                    ),
-                ),
-                "playing" if run.path.is_empty() => (GOOD, "Playing!".to_string()),
-                "playing" => (GOOD, format!("Playing! {}", describe_path(&run.path))),
-                "ended" => (BAD, format!("Run over: {}", run.detail)),
-                other => (ACCENT, other.to_string()),
-            };
-            ui.colored_label(color, text);
-            if ui
-                .add_enabled(!run.stopping, egui::Button::new("Stop the game"))
-                .clicked()
-            {
-                run.stopping = true;
-                run.game.stop("stopped");
-            }
-        } else {
-            ui.horizontal(|ui| {
-                let can_ready = lobby.peer.is_some() && peer_problem.is_none();
-                let label = if lobby.ready { "Not ready" } else { "Ready" };
-                if ui
-                    .add_enabled(can_ready, egui::Button::new(label))
-                    .clicked()
-                {
-                    lobby.ready = !lobby.ready;
-                    send.push(ClientMsg::Ready { ready: lobby.ready });
-                }
-                if lobby.seat == 0 {
-                    ui.separator();
-                    ui.label("Input delay");
-                    ui.add(egui::Slider::new(&mut self.settings.delay, 1..=6).suffix(" frames"))
-                        .on_hover_text(
-                            "Frames between a press and the game seeing it, the same for both of \
-                             you. Lower feels sharper but rolls back more on a long link: 2 suits \
-                             most connections, 3-4 for players far apart.",
-                        );
-                    let both_ready = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
-                    if ui
-                        .add_enabled(
-                            both_ready,
-                            egui::Button::new(egui::RichText::new("Start the run").strong())
-                                .fill(ACCENT.gamma_multiply(0.35)),
-                        )
-                        .clicked()
-                    {
-                        send.push(ClientMsg::Start {
-                            delay: self.settings.delay,
-                        });
-                    }
-                } else {
-                    ui.label(egui::RichText::new("The host starts the run.").weak());
-                }
-            });
-        }
-
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .max_height(180.0)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for line in &self.log {
-                    ui.label(line);
-                }
-            });
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut lobby.chat)
-                    .hint_text("Say something")
-                    .desired_width(320.0),
-            );
-            let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Send").clicked() || enter) && !lobby.chat.trim().is_empty() {
-                let text = std::mem::take(&mut lobby.chat);
-                self.log
-                    .push(format!("{}: {text}", self.settings.name.trim()));
-                send.push(ClientMsg::Chat { text });
-                response.request_focus();
-            }
-        });
-        ui.add_space(8.0);
-        if ui
-            .add_enabled(!in_run, egui::Button::new("Leave the room"))
-            .clicked()
-        {
-            leave = true;
-        }
-        for msg in send {
-            lobby.room.send(msg);
-        }
-        if leave {
-            self.leave();
-        }
     }
 }
 
@@ -1005,8 +533,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Podrace")
-            .with_inner_size([620.0, 640.0])
-            .with_min_inner_size([480.0, 420.0]),
+            .with_inner_size([1000.0, 680.0])
+            .with_min_inner_size([820.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(

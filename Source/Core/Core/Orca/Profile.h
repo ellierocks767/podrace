@@ -117,6 +117,12 @@ std::string GetEnv(const char* name);
 // itself unless the environment already sets it (ORCA_SESSION=0 turns it off), or --pack is selected.
 bool SessionActive();
 
+// The Gecko codes a Podrace link run plays with (ORCA_LINK_GECKO): an INI with [Gecko] and
+// [Gecko_Enabled] that the launcher wrote, the same on both machines (its lobby compares a hash of
+// the enabled codes). Empty outside a link run or when no file is named: cheats then stay off. The
+// player's own GameSettings codes are never used in a session.
+std::string LinkCodesFile();
+
 // Gives the calling thread, which is on the input path, interactive scheduling so a busy machine
 // neither delays it nor moves it to an efficiency core: QOS_CLASS_USER_INTERACTIVE on macOS, raised
 // priority and no EcoQoS on Windows. Sessions only. See ORCA.md, "Input latency". ORCA_THREAD_QOS=0

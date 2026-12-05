@@ -26,7 +26,7 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Host a run** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. Both players click **Ready**. The host picks the input delay and clicks **Start the run**.
+5. Both players click **I'm ready**. The host picks the input delay and clicks **Start the run**.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
@@ -62,9 +62,11 @@ and STUN). The room server never carries any game traffic.
 
 Pick one:
 
-- **A community room server.** Everyone enters its address under *Room server*. This is the easiest
-  option. A group can run one for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks/lsw1-rollback/tree/main/Launcher/cloudflare).
-- **The host runs it.** Tick *Host the room on this computer*. Your partner enters your address
+- **Podrace's own room server**, `podrace.podrace-room-server.workers.dev`. The launcher uses it
+  unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
+- **A community room server.** Everyone enters its address under *Room server*. A group can run one
+  for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks/lsw1-rollback/tree/main/Launcher/cloudflare).
+- **The host runs it.** Turn on *Host the room on this computer*. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
 - **Run `podrace-server` yourself** on any small server (`podrace-server 0.0.0.0:47800`). Put it
@@ -85,20 +87,38 @@ Most home connections link directly. Two players who are both behind strict NAT 
 networks, CGNAT, campus networks) can't, and the launcher stays on "Finding a path to your partner…". Then:
 
 - Connect through Tailscale or another VPN. The games then see each other on the VPN's addresses.
-- Or set a TURN relay under *Advanced*. Game traffic then goes through the relay.
+- Or set a TURN relay under *Settings → Network*. Game traffic then goes through the relay.
 
 Once the run is going, the launcher shows the path: "Connected directly" or "Connected through a relay",
 with the round trip.
 
+## Gecko codes
+
+The **Gecko codes** page keeps your codes. Paste them in Dolphin's format (`$Name`, then the code
+lines), import a Dolphin game INI, or pick up the codes your Dolphin install already has for the
+game. Turn a code on or off with its switch. The codes that are on run in every game Podrace starts.
+Podrace never touches your own Dolphin's codes.
+
+Both players must have exactly the same codes on. The lobby compares them, and **I'm ready** stays
+off until they match. Codes that set values, such as studs, characters or unlocks, are the safe
+kind. A code that rewrites the game's own code while you play can make the two games drift apart
+and end the run.
+
 ## Settings
 
-- **Controls:** import your Dolphin GameCube controller config, or reset to Podrace's defaults.
-- **Video:** backend, internal resolution, fullscreen, and an optional frame meter.
-- **Advanced:** STUN and TURN servers, the hosting port, and a custom emulator path.
+Everything a run needs is in the launcher, so you don't have to open the emulator's settings.
 
-Settings live in `%APPDATA%\Podrace\config` on Windows and `~/.config/podrace` on Linux. The
-emulator's folder, with controller mappings, logs and the shader cache, is `%APPDATA%\Podrace\data\User`
-or `~/.local/share/podrace/User`. **Open folder** in each section takes you there.
+- **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
+  fullscreen, a frame meter, and on-screen messages.
+- **Audio:** game volume.
+- **Network:** the room server, the hosting port, and STUN and TURN servers.
+- **Emulator:** a custom emulator path, and the emulator's data and log folders.
+- **Controls:** the key map, importing your Dolphin GameCube controller config, and Podrace's defaults.
+
+Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
+`~/.config/podrace` on Linux. The emulator's folder, with controller mappings, logs and the shader
+cache, is `%APPDATA%\Podrace\data\User` or `~/.local/share/podrace/User`. The buttons under
+*Settings → Emulator* open these folders.
 
 ## Building
 

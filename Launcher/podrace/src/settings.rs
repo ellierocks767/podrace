@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub name: String,
@@ -26,7 +26,20 @@ pub struct Settings {
     pub turn_pass: String,
     /// Port of the room server this launcher can host itself.
     pub host_port: u16,
+    /// Dolphin's AspectRatio: 0 auto, 1 16:9, 2 4:3, 3 stretch to the window.
+    pub aspect: u8,
+    /// Multisampling: 1 (off), 2, 4 or 8 samples.
+    pub msaa: u8,
+    /// Anisotropic filtering as Dolphin's MaxAnisotropy: -1 the game's, 0..=4 for 1x..16x.
+    pub anisotropy: i8,
+    /// 0..=100.
+    pub volume: u8,
+    /// Dolphin's on-screen messages (the link's status, the frame meter's notes).
+    pub osd: bool,
 }
+
+/// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
+pub const DEFAULT_SERVER: &str = "podrace.podrace-room-server.workers.dev";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -45,6 +58,11 @@ impl Default for Settings {
             turn_user: String::new(),
             turn_pass: String::new(),
             host_port: podrace_proto::DEFAULT_PORT,
+            aspect: 0,
+            msaa: 1,
+            anisotropy: -1,
+            volume: 100,
+            osd: true,
         }
     }
 }
@@ -97,6 +115,14 @@ pub fn dirs() -> Dirs {
 }
 
 impl Settings {
+    /// The room server to use: the setting, or Podrace's own.
+    pub fn server(&self) -> &str {
+        match self.server.trim() {
+            "" => DEFAULT_SERVER,
+            s => s,
+        }
+    }
+
     pub fn load(dirs: &Dirs) -> Self {
         std::fs::read_to_string(dirs.config.join("settings.json"))
             .ok()

@@ -28,6 +28,10 @@ pub struct PlayerInfo {
     /// The game disc's ID and revision ("GL5E4F", 0), when the launcher could read them.
     pub game: Option<String>,
     pub revision: Option<u8>,
+    /// The Gecko codes this player runs with: their count and a hash of the enabled codes
+    /// ("2:9f…"), or none. Both players must match, or their games would differ.
+    #[serde(default)]
+    pub codes: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

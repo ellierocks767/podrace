@@ -111,6 +111,7 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
     }
     let player = PlayerInfo {
         name: player.name.chars().take(24).collect(),
+        codes: player.codes.map(|c| c.chars().take(64).collect()),
         ..player
     };
 
