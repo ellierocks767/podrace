@@ -10,7 +10,7 @@ use podrace_proto::{normalize_code, ClientMsg};
 use crate::art::{self, GameFont};
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
-use crate::{controls, describe_path, disc, game, open_path, App, Page, VERSION};
+use crate::{controls, describe_path, disc, game, open_path, replays, App, Page, VERSION};
 
 /// The gold of the game's studs and menus.
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0xc2, 0x2e);
@@ -140,6 +140,7 @@ impl eframe::App for App {
             .show(ui, |ui| match self.page {
                 Page::Play => self.play_page(ui),
                 Page::Codes => self.codes_page(ui),
+                Page::Replays => self.replays_page(ui),
                 Page::Settings => self.settings_page(ui),
                 Page::Controls => self.controls_page(ui),
             });
@@ -154,6 +155,9 @@ impl eframe::App for App {
         self.codes.save(&self.dirs);
         if let Some(run) = &self.run {
             run.game.stop("the other player closed Podrace");
+        }
+        if let Some(playback) = &self.playback {
+            playback.game.kill();
         }
     }
 }
@@ -174,6 +178,11 @@ impl App {
                 Page::Codes,
                 "Gecko codes",
                 (active > 0).then(|| active.to_string()),
+            ),
+            (
+                Page::Replays,
+                "Replays",
+                self.playback.is_some().then(|| "playing".to_string()),
             ),
             (Page::Settings, "Settings", None),
             (Page::Controls, "Controls", None),
@@ -1128,6 +1137,19 @@ impl App {
                         });
                     });
                 });
+                let mut open_replays = false;
+                settings_card(ui, "Replays", "replays", |ui| {
+                    row(ui, "Save replays", |ui| {
+                        toggle(ui, &mut s.save_replays)
+                            .on_hover_text("Each run is saved to watch again on the Replays page.");
+                    });
+                    row(ui, "Folder", |ui| {
+                        open_replays = ui.button("Replays").clicked();
+                    });
+                });
+                if open_replays {
+                    open_path(&replays::root(&self.dirs.data));
+                }
                 if open_user {
                     open_path(&self.dirs.user);
                 }
@@ -1139,6 +1161,184 @@ impl App {
                 }
             });
         });
+    }
+
+    fn replays_page(&mut self, ui: &mut egui::Ui) {
+        if self.replays.is_none() {
+            self.replays = Some(replays::list(&replays::root(&self.dirs.data)));
+        }
+        let mut play: Option<(usize, u32, Option<u32>, String)> = None;
+        let mut stop = false;
+        let mut refresh = false;
+        let mut open_folder: Option<std::path::PathBuf> = None;
+        let mut delete: Option<std::path::PathBuf> = None;
+        let mut confirm: Option<Option<std::path::PathBuf>> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+            page_body(ui, |ui| {
+                page_header(
+                    ui,
+                    &self.font,
+                    "Replays",
+                    "Your runs, split into attempts and chapters, to watch again.",
+                );
+                self.banners(ui);
+                if let Some(playback) = &self.playback {
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                heading(ui, &format!("Watching {}", playback.title));
+                                ui.label(RichText::new(playback_status(playback)).color(WEAK));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                stop = ui.button("Stop").clicked();
+                            });
+                        });
+                        if playback.status == "seeking" {
+                            let fraction = playback
+                                .detail
+                                .split_once('/')
+                                .and_then(|(at, to)| Some((at.parse::<f32>().ok()?, to.parse::<f32>().ok()?)))
+                                .map(|(at, to)| if to > 0.0 { (at / to).clamp(0.0, 1.0) } else { 0.0 })
+                                .unwrap_or(0.0);
+                            ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).desired_height(8.0));
+                        }
+                    });
+                }
+                if !self.settings.save_replays {
+                    banner_fixed(ui, "Saving replays is off: turn it on in Settings to keep your runs.", ACCENT);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Open the replays folder").clicked() {
+                        open_folder = Some(replays::root(&self.dirs.data));
+                    }
+                    refresh = ui.button("Refresh").clicked();
+                });
+                let list = self.replays.as_deref().unwrap_or_default();
+                if list.is_empty() {
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        heading(ui, "No replays yet");
+                        ui.label(RichText::new("Runs you play from now on are saved here.").color(WEAK));
+                    });
+                }
+                let in_room = self.lobby.is_some();
+                for (index, replay) in list.iter().enumerate() {
+                    let meta = &replay.meta;
+                    let partner = if meta.partner.is_empty() { "your partner" } else { &meta.partner };
+                    let date = replays::date(meta.started);
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let mut about = format!("{date}  ·  {}", replays::duration(replay.last));
+                        if !meta.version.is_empty() {
+                            about.push_str(&format!("  ·  Podrace {}", meta.version));
+                        }
+                        if meta.codes {
+                            about.push_str("  ·  Gecko codes on");
+                        }
+                        ui.horizontal(|ui| {
+                            heading(ui, &format!("With {partner}"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let confirming = self.confirm_delete.as_ref() == Some(&replay.dir);
+                                if confirming {
+                                    if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
+                                        delete = Some(replay.dir.clone());
+                                    }
+                                    if ui.button("Keep").clicked() {
+                                        confirm = Some(None);
+                                    }
+                                } else if ui.button("Delete").clicked() {
+                                    confirm = Some(Some(replay.dir.clone()));
+                                }
+                                if ui.button("Folder").clicked() {
+                                    open_folder = Some(replay.dir.clone());
+                                }
+                                if ui
+                                    .add_enabled(!in_room, egui::Button::new("Watch all"))
+                                    .clicked()
+                                {
+                                    play = Some((index, 0, None, format!("the run with {partner}")));
+                                }
+                            });
+                        });
+                        ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).wrap());
+                        for (n, attempt) in replay.attempts.iter().enumerate() {
+                            let label = match attempt.began {
+                                replays::Began::NewGame => "New game",
+                                replays::Began::Save => "Saved game",
+                            };
+                            let title = format!("{label} {}", n + 1);
+                            list_row(ui, &title, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}, from {}",
+                                        replays::duration(attempt.end - attempt.start),
+                                        replays::duration(attempt.start)
+                                    ))
+                                    .color(TEXT),
+                                );
+                                if ui
+                                    .add_enabled(!in_room, egui::Button::new("Watch"))
+                                    .clicked()
+                                {
+                                    play = Some((index, attempt.start, Some(attempt.end), format!("{title} with {partner}")));
+                                }
+                            });
+                            for chapter in &attempt.chapters {
+                                list_row(ui, "", |ui| {
+                                    ui.label(RichText::new(chapter.name).color(TEXT));
+                                    let time = match chapter.completed {
+                                        Some(done) => replays::duration(done - chapter.start),
+                                        None => replays::duration(chapter.end - chapter.start),
+                                    };
+                                    ui.label(RichText::new(time).color(WEAK));
+                                    if chapter.completed.is_some() {
+                                        pill(ui, "Complete", GOOD);
+                                    } else {
+                                        pill(ui, "Left early", WEAK);
+                                    }
+                                    if ui
+                                        .add_enabled(!in_room, egui::Button::new("Watch"))
+                                        .clicked()
+                                    {
+                                        play = Some((index, chapter.start, Some(chapter.end), format!("{} with {partner}", chapter.name)));
+                                    }
+                                });
+                            }
+                        }
+                        if replay.attempts.is_empty() {
+                            ui.label(RichText::new("Nothing to split: the run stayed on the title screen, or was saved without its game data.").small().color(WEAK));
+                        }
+                    });
+                }
+            });
+        });
+        if stop {
+            if let Some(playback) = self.playback.take() {
+                playback.game.kill();
+            }
+        }
+        if let Some(confirm) = confirm {
+            self.confirm_delete = confirm;
+        }
+        if let Some(dir) = delete {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                self.error = Some(format!("Couldn't delete the replay: {e}"));
+            }
+            self.confirm_delete = None;
+            refresh = true;
+        }
+        if let Some(path) = open_folder {
+            open_path(&path);
+        }
+        if refresh {
+            self.replays = None;
+        }
+        if let Some((index, from, to, title)) = play {
+            self.play_replay(index, from, to, title);
+        }
     }
 
     fn controls_page(&mut self, ui: &mut egui::Ui) {
@@ -1233,6 +1433,17 @@ impl App {
 }
 
 // --- Pieces --------------------------------------------------------------------------------------
+
+/// What a replay's game is doing, in words.
+fn playback_status(playback: &crate::Playback) -> String {
+    match playback.status.as_str() {
+        "preparing" => format!("Preparing shaders {}", playback.detail),
+        "seeking" => "Skipping ahead to the start".to_string(),
+        "playing" => "Playing in the game window.".to_string(),
+        "ended" => playback.detail.clone(),
+        _ => "Starting the game".to_string(),
+    }
+}
 
 /// Text in the game's menu font, `height` points tall.
 fn game_text(
