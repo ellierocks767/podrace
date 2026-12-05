@@ -8,6 +8,7 @@ mod controls;
 mod disc;
 mod game;
 mod net;
+mod replays;
 mod settings;
 mod ui;
 
@@ -29,8 +30,9 @@ pub enum Event {
     Server(ServerMsg),
     Disconnected(Option<String>),
     GameSignal(serde_json::Value),
-    GameStatus(String, String),
-    GameExited(Option<i32>),
+    /// From a run's game, or with true a replay's: its status and detail.
+    GameStatus(bool, String, String),
+    GameExited(bool, Option<i32>),
 }
 
 struct Peer {
@@ -64,12 +66,24 @@ struct Run {
     peer_ended: bool,
     /// How the link reaches the other player ("direct host/host 23 ms").
     path: String,
+    /// The replay folder the run is saved in.
+    replay: Option<std::path::PathBuf>,
+}
+
+/// A replay playing in the emulator.
+struct Playback {
+    game: Game,
+    /// What's playing ("Negotiations, 5 Dec 2026").
+    title: String,
+    status: String,
+    detail: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Play,
     Codes,
+    Replays,
     Settings,
     Controls,
 }
@@ -101,6 +115,11 @@ struct App {
     notice: Option<String>,
     /// Podrace Dolphin, while its window is open.
     dolphin: Option<std::process::Child>,
+    /// The saved replays, newest first, once the Replays page has read them.
+    replays: Option<Vec<replays::Replay>>,
+    playback: Option<Playback>,
+    /// The replay folder waiting on a second click of Delete.
+    confirm_delete: Option<std::path::PathBuf>,
 }
 
 impl App {
@@ -136,6 +155,9 @@ impl App {
             error: None,
             notice: None,
             dolphin: None,
+            replays: None,
+            playback: None,
+            confirm_delete: None,
         }
     }
 
@@ -205,6 +227,10 @@ impl App {
 
     fn connect(&mut self, room: Option<String>) {
         self.error = None;
+        if self.playback.is_some() {
+            self.error = Some("Close the replay first.".into());
+            return;
+        }
         if let Err(e) = self.ready_to_connect() {
             self.error = Some(e);
             return;
@@ -331,7 +357,36 @@ impl App {
                     lobby.room.send(ClientMsg::Signal { data });
                 }
             }
-            Event::GameStatus(status, detail) => {
+            Event::GameStatus(true, status, detail) => {
+                if let Some(playback) = &mut self.playback {
+                    playback.status = status;
+                    playback.detail = detail;
+                }
+            }
+            Event::GameExited(true, code) => {
+                if let Some(playback) = self.playback.take() {
+                    let reason = if playback.status == "ended" {
+                        playback.detail
+                    } else {
+                        match code {
+                            Some(0) => "closed".to_string(),
+                            Some(code) => format!("the emulator stopped (code {code})"),
+                            None => "the emulator crashed".to_string(),
+                        }
+                    };
+                    let damaged = !matches!(
+                        reason.as_str(),
+                        "closed" | "stopped" | "end of the replay" | "end of the clip"
+                    );
+                    if damaged {
+                        self.error = Some(format!(
+                            "The replay stopped: {reason}. Log: {}",
+                            playback.game.log.display()
+                        ));
+                    }
+                }
+            }
+            Event::GameStatus(false, status, detail) => {
                 if status == "ended" {
                     let peer_ended = self.run.as_ref().is_some_and(|r| r.peer_ended);
                     if !peer_ended {
@@ -361,8 +416,12 @@ impl App {
                     }
                 }
             }
-            Event::GameExited(code) => {
+            Event::GameExited(false, code) => {
                 if let Some(run) = self.run.take() {
+                    if let Some(dir) = &run.replay {
+                        replays::discard_if_empty(dir);
+                        self.replays = None;
+                    }
                     if run.status != "ended" {
                         let reason = match code {
                             _ if run.stopping => "stopped".to_string(),
@@ -490,6 +549,28 @@ impl App {
                 return;
             }
         };
+        let record = if self.settings.save_replays {
+            let meta = replays::Meta {
+                version: VERSION.to_string(),
+                started: replays::now(),
+                room: lobby.code.clone().unwrap_or_default(),
+                seat: lobby.seat,
+                me: self.settings.name.trim().to_string(),
+                partner: peer.player.name.clone(),
+                revision: self.disc_id.as_ref().map(|d| d.revision),
+                codes: codes.is_some(),
+            };
+            match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
+                Ok(dir) => Some(dir),
+                Err(e) => {
+                    self.log
+                        .push(format!("Couldn't save a replay of this run: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let plan = LinkPlan {
             seat: lobby.seat,
             me: lobby.id.clone(),
@@ -497,13 +578,14 @@ impl App {
             run,
             delay,
             codes,
+            record: record.clone(),
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
         match Game::start(
             &emulator,
             &self.settings,
             &self.dirs.user,
-            &plan,
+            game::Launch::Link(&plan),
             self.events_tx.clone(),
             self.wake.clone(),
         ) {
@@ -523,9 +605,13 @@ impl App {
                     playing: false,
                     peer_ended: false,
                     path: String::new(),
+                    replay: record,
                 });
             }
             Err(e) => {
+                if let Some(dir) = &record {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 lobby.room.send(ClientMsg::Ended {
                     reason: "couldn't start the emulator".into(),
                 });
@@ -533,6 +619,51 @@ impl App {
             }
         }
         self.pending_signals.clear();
+    }
+}
+
+impl App {
+    /// Plays a saved run from frame `from` (fast-forwarding to it) to `to`, or its end.
+    fn play_replay(&mut self, index: usize, from: u32, to: Option<u32>, title: String) {
+        self.error = None;
+        if self.run.is_some() || self.lobby.is_some() {
+            self.error = Some("Leave the room to watch a replay.".into());
+            return;
+        }
+        if let Some(playback) = self.playback.take() {
+            playback.game.kill();
+        }
+        let Some(replay) = self.replays.as_ref().and_then(|r| r.get(index)) else {
+            return;
+        };
+        let Some(emulator) = game::find_emulator(&self.settings) else {
+            self.error = Some("The emulator isn't beside Podrace.".into());
+            return;
+        };
+        let plan = game::ReplayPlan {
+            pads: replay.pads(),
+            codes: replay.codes(),
+            from,
+            to,
+        };
+        match Game::start(
+            &emulator,
+            &self.settings,
+            &self.dirs.user,
+            game::Launch::Replay(&plan),
+            self.events_tx.clone(),
+            self.wake.clone(),
+        ) {
+            Ok(game) => {
+                self.playback = Some(Playback {
+                    game,
+                    title,
+                    status: "starting".into(),
+                    detail: String::new(),
+                })
+            }
+            Err(e) => self.error = Some(e),
+        }
     }
 }
 

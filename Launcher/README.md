@@ -10,6 +10,7 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
   skips episode-end cutscenes.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
+- Replays of every run, split into attempts and chapters, to watch again in the game.
 
 ## What you need
 
@@ -108,6 +109,22 @@ Both players must have exactly the same codes on. The lobby compares them, and *
 off until they match. Codes that set values, such as studs, characters or unlocks, are the safe
 kind. A code that rewrites the game's own code while you play can make the two games drift apart
 and end the run.
+
+## Replays
+
+Podrace saves each run as a replay: the inputs of both players, not a video, so an hour takes
+about 20 MB. The **Replays** page lists them, newest first, split the way the LSW1
+autosplitter splits a run:
+
+- An **attempt** starts on New Game, or when a loaded save enters its first level, and ends on the
+  title screen or a reset.
+- Within an attempt, each **chapter** shows its time and whether you finished it or left early.
+
+**Watch** plays an attempt or chapter in a game window. The game runs from the start of the run to
+get there, as fast as your computer allows, then plays at normal speed. It stops on its own at the
+end of the clip, or with **Stop**. A replay plays only while you are not in a room, and needs the
+same disc and the run's Gecko codes, which Podrace keeps with it. Turn saving off, or open the
+replays folder, under *Settings → Replays*.
 
 ## Settings
 

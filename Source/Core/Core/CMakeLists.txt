@@ -753,6 +753,10 @@ add_library(core
   Rollback/InputGate.h
   Rollback/LinkMatch.cpp
   Rollback/LinkMatch.h
+  Rollback/LinkReplay.cpp
+  Rollback/LinkReplay.h
+  Rollback/RamWatch.cpp
+  Rollback/RamWatch.h
   Rollback/Loopback.cpp
   Rollback/Loopback.h
   Rollback/OnlineMatch.cpp

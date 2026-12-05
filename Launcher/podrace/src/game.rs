@@ -1,5 +1,6 @@
-//! The emulator process for one run: started with the link's settings, its signalling relayed on
-//! stdio as "lk" lines (see Source/Core/Core/Rollback/LinkMatch.h).
+//! The emulator process for one run, or one replay: started with the link's settings, its
+//! signalling relayed on stdio as "lk" lines (see Source/Core/Core/Rollback/LinkMatch.h and
+//! LinkReplay.h).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use crate::replays;
 use crate::settings::Settings;
 use crate::Event;
 
@@ -18,6 +20,22 @@ pub struct LinkPlan {
     pub delay: u8,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
+    /// The replay folder to save the run in (replays.rs), with "Save replays" on.
+    pub record: Option<PathBuf>,
+}
+
+/// A saved run to play back (replays.rs): frames before `from` run unseen and as fast as the
+/// machine can, and it closes after `to`.
+pub struct ReplayPlan {
+    pub pads: PathBuf,
+    pub codes: Option<PathBuf>,
+    pub from: u32,
+    pub to: Option<u32>,
+}
+
+pub enum Launch<'a> {
+    Link(&'a LinkPlan),
+    Replay(&'a ReplayPlan),
 }
 
 pub struct Game {
@@ -89,7 +107,7 @@ impl Game {
         emulator: &Path,
         settings: &Settings,
         user: &Path,
-        plan: &LinkPlan,
+        launch: Launch,
         events: Sender<Event>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Game, String> {
@@ -99,7 +117,11 @@ impl Game {
             .ok_or("Choose your game disc first.")?;
         let logs = user.join("Logs");
         let _ = std::fs::create_dir_all(&logs);
-        let log = logs.join("podrace-run.log");
+        let log = logs.join(match launch {
+            Launch::Link(_) => "podrace-run.log",
+            Launch::Replay(_) => "podrace-replay.log",
+        });
+        let replay = matches!(launch, Launch::Replay(_));
 
         let mut command = Command::new(emulator);
         command
@@ -125,7 +147,10 @@ impl Game {
                 settings.aspect.min(3)
             ))
             .arg("-C")
-            .arg(format!("Graphics.Settings.MSAA={}", settings.msaa.clamp(1, 8)))
+            .arg(format!(
+                "Graphics.Settings.MSAA={}",
+                settings.msaa.clamp(1, 8)
+            ))
             .arg("-C")
             .arg("Graphics.Settings.SSAA=False")
             .arg("-C")
@@ -145,27 +170,49 @@ impl Game {
             .arg("-e")
             .arg(disc)
             .env("ORCA_SESSION", "1")
-            .env("ORCA_LINK", "1")
-            .env("ORCA_LINK_SEAT", plan.seat.to_string())
-            .env("ORCA_LINK_ME", &plan.me)
-            .env("ORCA_LINK_PEER", &plan.peer)
-            .env("ORCA_LINK_ROOM", &plan.run)
-            .env("ORCA_LINK_DELAY", plan.delay.to_string())
-            .env("ORCA_LINK_PERF", &settings.perf)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(codes) = &plan.codes {
-            command.env("ORCA_LINK_GECKO", codes);
-        }
-        if !settings.stun.trim().is_empty() {
-            command.env("ORCA_LINK_STUN", settings.stun.trim());
-        }
-        if !settings.turn.trim().is_empty() {
-            command
-                .env("ORCA_LINK_TURN", settings.turn.trim())
-                .env("ORCA_LINK_TURN_USER", &settings.turn_user)
-                .env("ORCA_LINK_TURN_PASS", &settings.turn_pass);
+        match launch {
+            Launch::Link(plan) => {
+                command
+                    .env("ORCA_LINK", "1")
+                    .env("ORCA_LINK_SEAT", plan.seat.to_string())
+                    .env("ORCA_LINK_ME", &plan.me)
+                    .env("ORCA_LINK_PEER", &plan.peer)
+                    .env("ORCA_LINK_ROOM", &plan.run)
+                    .env("ORCA_LINK_DELAY", plan.delay.to_string())
+                    .env("ORCA_LINK_PERF", &settings.perf);
+                if let Some(codes) = &plan.codes {
+                    command.env("ORCA_LINK_GECKO", codes);
+                }
+                if let Some(dir) = &plan.record {
+                    command
+                        .env("ORCA_LINK_RECORD", dir.join(replays::PADS))
+                        .env("ORCA_LINK_WATCH", replays::WATCH_SPEC)
+                        .env("ORCA_LINK_WATCH_OUT", dir.join(replays::WATCH));
+                }
+                if !settings.stun.trim().is_empty() {
+                    command.env("ORCA_LINK_STUN", settings.stun.trim());
+                }
+                if !settings.turn.trim().is_empty() {
+                    command
+                        .env("ORCA_LINK_TURN", settings.turn.trim())
+                        .env("ORCA_LINK_TURN_USER", &settings.turn_user)
+                        .env("ORCA_LINK_TURN_PASS", &settings.turn_pass);
+                }
+            }
+            Launch::Replay(plan) => {
+                command
+                    .env("ORCA_LINK_REPLAY", &plan.pads)
+                    .env("ORCA_LINK_REPLAY_FROM", plan.from.to_string());
+                if let Some(to) = plan.to {
+                    command.env("ORCA_LINK_REPLAY_TO", to.to_string());
+                }
+                if let Some(codes) = &plan.codes {
+                    command.env("ORCA_LINK_GECKO", codes);
+                }
+            }
         }
         #[cfg(windows)]
         {
@@ -203,6 +250,7 @@ impl Game {
                         let mut parts = progress.split_whitespace();
                         if let (Some(done), Some(total)) = (parts.next(), parts.next()) {
                             let _ = events.send(Event::GameStatus(
+                                replay,
                                 "preparing".into(),
                                 format!("{done}/{total}"),
                             ));
@@ -216,7 +264,7 @@ impl Game {
                     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
                         continue;
                     };
-                    if let Some(signal) = value.get("signal") {
+                    if let Some(signal) = value.get("signal").filter(|_| !replay) {
                         let _ = events.send(Event::GameSignal(signal.clone()));
                     } else if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
                         let detail = value
@@ -224,12 +272,12 @@ impl Game {
                             .and_then(|d| d.as_str())
                             .unwrap_or_default()
                             .to_string();
-                        let _ = events.send(Event::GameStatus(status.to_string(), detail));
+                        let _ = events.send(Event::GameStatus(replay, status.to_string(), detail));
                     }
                     wake();
                 }
                 let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
-                let _ = events.send(Event::GameExited(code));
+                let _ = events.send(Event::GameExited(replay, code));
                 wake();
             });
         }
@@ -242,6 +290,13 @@ impl Game {
         if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
             let _ = stdin.write_all(line.as_bytes());
             let _ = stdin.flush();
+        }
+    }
+
+    /// Closes the game now: a replay has nothing to tell anyone first.
+    pub fn kill(&self) {
+        if let Ok(mut child) = self.child.try_lock() {
+            let _ = child.kill();
         }
     }
 

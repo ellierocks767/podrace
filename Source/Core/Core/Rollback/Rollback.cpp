@@ -52,6 +52,7 @@
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/InputGate.h"
 #include "Core/Rollback/LinkMatch.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/OnlineMatch.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/State.h"
@@ -788,6 +789,12 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       return pad;
     };
     if (const auto rewound_to = LinkMatch::OnBoundary(guard.GetSystem(), local_pad))
+      Harness::RewindTo(*rewound_to);
+  }
+  else if (LinkReplay::Enabled())
+  {
+    // A recorded link run played back: every pad comes from the recording.
+    if (const auto rewound_to = LinkReplay::OnBoundary(guard.GetSystem()))
       Harness::RewindTo(*rewound_to);
   }
 

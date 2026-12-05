@@ -38,6 +38,8 @@ pub struct Settings {
     pub volume: u8,
     /// Dolphin's on-screen messages (the link's status, the frame meter's notes).
     pub osd: bool,
+    /// Save each run to watch again (replays.rs).
+    pub save_replays: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -65,6 +67,7 @@ impl Default for Settings {
             anisotropy: -1,
             volume: 100,
             osd: true,
+            save_replays: true,
         }
     }
 }
@@ -100,6 +103,8 @@ pub fn backends() -> &'static [(&'static str, &'static str)] {
 
 pub struct Dirs {
     pub config: PathBuf,
+    /// Podrace's data: the emulator's user directory and the replays.
+    pub data: PathBuf,
     /// The emulator's user directory (-u): its config, controller mappings and logs.
     pub user: PathBuf,
 }
@@ -113,6 +118,7 @@ pub fn dirs() -> Dirs {
     Dirs {
         config,
         user: data.join("User"),
+        data,
     }
 }
 

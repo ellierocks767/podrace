@@ -31,6 +31,7 @@
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
 #include "Core/Rollback/Loopback.h"
+#include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
 
@@ -260,6 +261,8 @@ struct Match
   // ORCA_LINK_RECORD=<file>: the run's final pads, for re-rendering it offline (Record).
   File::IOFile record;
   int recorded = 0;
+  // ORCA_LINK_WATCH=<ranges> with ORCA_LINK_WATCH_OUT=<file>: RAM the launcher splits replays by.
+  RamWatch watch;
   Clock::time_point linked_logged{};
   Orca::Net::LinkKind last_kind = Orca::Net::LinkKind::Relay;
 
@@ -363,6 +366,8 @@ void Start(Core::System& system, Match& match)
     else
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't open {} to record the run", record);
   }
+  if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
+    match.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
   NOTICE_LOG_FMT(ROLLBACK, "Link: match {} as port {} with {}, input delay {}", s.room, s.seat + 1,
                  s.peer, s.delay > 0 ? fmt::to_string(s.delay) : "adaptive");
   Status("linking");
@@ -407,6 +412,9 @@ void End(Match& match, const std::string& reason, bool error)
     return;
   match.ended = true;
   Record(match);
+  if (match.session)
+    match.watch.Write(match.session->FinalFrame());
+  match.watch.Close();
   if (match.record.IsOpen())
   {
     match.record.Close();
@@ -504,7 +512,10 @@ std::optional<int> OnBoundary(Core::System& system,
     for (const std::string& note : match.session->TakeDelayNotes())
       NOTICE_LOG_FMT(ROLLBACK, "Link: {}", note);
     match.running = step.frame;
+    if (step.kind == Orca::Net::StepKind::Run)
+      match.watch.Sample(system, step.frame);
     Record(match);
+    match.watch.Write(match.session->FinalFrame());
     if (step.kind == Orca::Net::StepKind::Run && step.frame > 0 && step.frame % 3600 == 0 &&
         !match.session->Resimulating())
     {
