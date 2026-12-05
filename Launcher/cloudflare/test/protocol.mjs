@@ -103,6 +103,14 @@ const tests = {
     // Starting cleared both ready flags.
     a.send({ t: "start", delay: 2 });
     assert.equal((await a.next()).t, "error");
+    // Delay 0 (adaptive) passes through.
+    a.send({ t: "ready", ready: true });
+    assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
+    b.send({ t: "ready", ready: true });
+    assert.deepEqual(await a.next(), { t: "peer_ready", ready: true });
+    a.send({ t: "start", delay: 0 });
+    assert.equal((await a.next()).delay, 0);
+    assert.equal((await b.next()).delay, 0);
 
     a.send({ t: "signal", data: { ice: ["candidate"], n: 1 } });
     assert.deepEqual(await b.next(), { t: "signal", data: { ice: ["candidate"], n: 1 } });

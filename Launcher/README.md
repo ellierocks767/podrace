@@ -21,12 +21,14 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
 
 ## Playing a run
 
-1. Unzip Podrace and start **podrace** (`podrace.exe` on Windows).
+1. Download the zip for your system from the
+   [latest release](https://github.com/ellierocks767/podrace/releases/latest), unzip it and start
+   **podrace** (`podrace.exe` on Windows).
 2. Enter your name and choose your disc image.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. Both players click **I'm ready**. The host picks the input delay and clicks **Start the run**.
+5. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
@@ -51,8 +53,10 @@ purchase the game opens its save menu.
 
 ### Input delay
 
-Delay 2 suits most connections. With lower delay the game is more responsive but rolls back more.
-Raise it if the game stutters on a long-distance link.
+**Auto** (the default) starts at 2 frames, and each game raises or lowers its own delay to suit
+the link as you play, up to 6. Picking a number holds the delay there for both players. With lower
+delay the game is more responsive but rolls back more; raise it if the game stutters on a
+long-distance link.
 
 ## Connecting
 
@@ -65,7 +69,7 @@ Pick one:
 - **Podrace's own room server**, `podrace.podrace-room-server.workers.dev`. The launcher uses it
   unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
 - **A community room server.** Everyone enters its address under *Room server*. A group can run one
-  for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks/lsw1-rollback/tree/main/Launcher/cloudflare).
+  for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks767/podrace/tree/main/Launcher/cloudflare).
 - **The host runs it.** Turn on *Host the room on this computer*. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
@@ -94,10 +98,11 @@ with the round trip.
 
 ## Gecko codes
 
-The **Gecko codes** page keeps your codes. Paste them in Dolphin's format (`$Name`, then the code
-lines), import a Dolphin game INI, or pick up the codes your Dolphin install already has for the
-game. Turn a code on or off with its switch. The codes that are on run in every game Podrace starts.
-Podrace never touches your own Dolphin's codes.
+The **Gecko codes** page keeps your codes. Podrace comes with Baby Menu, Cutscene Pausing, Nocuts
+Noships 2.2 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
+(`$Name`, then the code lines), import a Dolphin game INI, or pick up the codes your Dolphin install
+already has for the game. Turn a code on or off with its switch. The codes that are on run in every
+game Podrace starts. Podrace never touches your own Dolphin's codes.
 
 Both players must have exactly the same codes on. The lobby compares them, and **I'm ready** stays
 off until they match. Codes that set values, such as studs, characters or unlocks, are the safe
@@ -112,7 +117,10 @@ Everything a run needs is in the launcher, so you don't have to open the emulato
   fullscreen, a frame meter, and on-screen messages.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
-- **Emulator:** a custom emulator path, and the emulator's data and log folders.
+- **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
+  Dolphin**, the emulator's full Dolphin window for any option the launcher doesn't have. It works
+  on Podrace's own emulator data, so what you change there applies to your runs, but the launcher's
+  settings win where they overlap. Close it before you get ready for a run.
 - **Controls:** the key map, importing your Dolphin GameCube controller config, and Podrace's defaults.
 
 Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
@@ -123,14 +131,15 @@ cache, is `%APPDATA%\Podrace\data\User` or `~/.local/share/podrace/User`. The bu
 ## Building
 
 ```sh
-# Emulator
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_NOGUI=ON
-ninja -C build dolphin-emu-nogui
+# Emulator, and Podrace Dolphin (needs Qt 6)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DENABLE_NOGUI=ON
+ninja -C build dolphin-emu-nogui dolphin-emu
 # Launcher and room server
 cargo build --release --manifest-path Launcher/Cargo.toml
 ```
 
-`Tools/podrace-package-linux.sh` builds the release zip. `.github/workflows/podrace-release.yml`
+A debug launcher finds the emulator in `build/Binaries`. `Tools/podrace-package-linux.sh` builds the
+release zip. `.github/workflows/podrace-release.yml`
 builds the Linux and Windows releases on a `podrace-v*` tag. [LSW1.md](../LSW1.md) covers how
 the rollback works for this game.
 
@@ -143,4 +152,5 @@ Nintendo.
 
 The launcher's headings use the game's menu font (`podrace/assets/lego_font_06.png` and
 `lego_font_06.fnt`), which belongs to LEGO and Lucasfilm. It was taken from the game and isn't
-covered by the GPL. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
+covered by the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the LGPL v3
+(`LICENSES/LGPL-3.0-only.txt`); the zips ship its unmodified libraries. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).

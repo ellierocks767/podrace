@@ -67,6 +67,9 @@ impl Code {
     }
 }
 
+/// Codes bundled with Podrace, in Dolphin's GameSettings format.
+const BUNDLED: &str = include_str!("../assets/codes.ini");
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Codes {
@@ -74,11 +77,21 @@ pub struct Codes {
 }
 
 impl Codes {
+    /// The saved codes, or on first launch (no codes.json yet) the bundled ones, all off.
     pub fn load(dirs: &Dirs) -> Self {
-        std::fs::read_to_string(dirs.config.join("codes.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        match std::fs::read_to_string(dirs.config.join("codes.json")) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Err(_) => Self::bundled(),
+        }
+    }
+
+    /// The codes Podrace ships with (assets/codes.ini), none turned on.
+    pub fn bundled() -> Self {
+        let mut list = parse(BUNDLED);
+        for code in &mut list {
+            code.enabled = false;
+        }
+        Self { list }
     }
 
     pub fn save(&self, dirs: &Dirs) {
@@ -272,6 +285,26 @@ mod tests {
         assert_eq!(codes[0].lines, "04001234 05F5E0FF");
         assert!(codes[0].enabled);
         assert!(!codes[1].enabled);
+    }
+
+    #[test]
+    fn bundled_codes_are_valid_and_off() {
+        let codes = Codes::bundled();
+        let names: Vec<&str> = codes.list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Baby Menu",
+                "Cutscene Pausing",
+                "Nocuts Noships 2.2",
+                "Only Barrel"
+            ]
+        );
+        for code in &codes.list {
+            assert!(!code.enabled);
+            assert_eq!(code.problem(&codes.list), None);
+        }
+        assert_eq!(codes.hash(), None);
     }
 
     #[test]

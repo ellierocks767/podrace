@@ -6,7 +6,7 @@ members = ["proto", "server", "podrace"]
 version = "0.1.0"
 edition = "2021"
 license = "GPL-2.0-or-later"
-repository = "https://github.com/ellierocks/lsw1-rollback"
+repository = "https://github.com/ellierocks767/podrace"
 
 [profile.release]
 opt-level = 3

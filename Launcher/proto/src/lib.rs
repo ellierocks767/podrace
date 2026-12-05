@@ -45,7 +45,8 @@ pub enum ClientMsg {
     },
     /// Ready to start, with this player's chosen input delay.
     Ready { ready: bool },
-    /// The host starts the run (both players must be ready).
+    /// The host starts the run (both players must be ready). Delay 0 lets each game adapt its delay to
+    /// the link; 1-6 holds it there.
     Start { delay: u8 },
     /// The run ended on this side (the game closed).
     Ended { reason: String },
@@ -75,7 +76,8 @@ pub enum ServerMsg {
     PeerReady {
         ready: bool,
     },
-    /// Both games start now, with this input delay and a fresh run id (bound into the link keys).
+    /// Both games start now, with this input delay (0: adaptive) and a fresh run id (bound into the
+    /// link keys).
     Start {
         delay: u8,
         run: String,

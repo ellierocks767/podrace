@@ -2,6 +2,8 @@
 # Builds Podrace for Linux (x86-64) and zips it:
 #   podrace/podrace         the launcher (start this one)
 #   podrace/podrace-emu     the emulator (Dolphin NoGUI with rollback), started by the launcher
+#   podrace/podrace-dolphin the same emulator with Dolphin's window, for its options (Settings)
+#   podrace/lib/, plugins/  the Qt libraries and plugins that window needs (qt.conf points at them)
 #   podrace/podrace-server  the room server, for a group that hosts its own
 #   podrace/Sys/            the emulator's data, read from beside it
 #   podrace/README.md, COPYING, LICENSES/, THIRD_PARTY/, SOURCE.txt
@@ -12,7 +14,8 @@
 #
 # The version comes from Launcher/Cargo.toml. PODRACE_GLIBC_MAX (say 2.35) refuses a build that needs
 # a newer glibc; the release workflow builds on Ubuntu 22.04 and sets it. Needs cmake, ninja,
-# pkg-config, zip, cargo, GCC 12 or newer and the X11, EGL/OpenGL, PulseAudio and ALSA headers (see
+# pkg-config, zip, cargo, patchelf, GCC 12 or newer, Qt 6 (Core, Gui, Widgets, Svg; found through
+# CMAKE_PREFIX_PATH or the system) and the X11, EGL/OpenGL, PulseAudio and ALSA headers (see
 # .github/workflows/podrace-release.yml for the Debian/Ubuntu package list).
 set -euo pipefail
 export LC_ALL=C
@@ -28,7 +31,7 @@ fail() {
 
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 [ "$(uname -m)" = x86_64 ] || fail "x86-64 only"
-for tool in git cmake ninja pkg-config zip cargo readelf objdump strip; do
+for tool in git cmake ninja pkg-config zip cargo readelf objdump strip patchelf ldd; do
   command -v "$tool" >/dev/null || fail "needs $tool"
 done
 mkdir -p "$OUT_DIR"
@@ -40,12 +43,12 @@ COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 DIRTY=""
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || DIRTY=" (with local changes)"
 
-# The emulator: the YouGame engine's release switches (no Qt, frame dumps or frontend extras, and
+# The emulator: the YouGame engine's release switches (no frame dumps or frontend extras, and
 # only libraries every desktop Linux has, with speexdsp and zlib-ng bundled even when the build
 # machine has them), without its bundle keys: Podrace loads no mod bundles.
 cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DENABLE_QT=OFF -DENABLE_NOGUI=ON -DORCA_VERSION="$VERSION" \
+  -DENABLE_QT=ON -DENABLE_NOGUI=ON -DORCA_VERSION="$VERSION" \
   -DORCA_BUILD_DISC_TOOLS=OFF \
   -DUSE_SYSTEM_LIBS=OFF -DENCODE_FRAMEDUMPS=OFF -DENABLE_LLVM=OFF \
   -DENABLE_ANALYTICS=OFF -DENABLE_AUTOUPDATE=OFF -DUSE_DISCORD_PRESENCE=OFF \
@@ -59,23 +62,26 @@ cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" >/dev/null
 grep -q '^USE_PULSE:INTERNAL=1' "$BUILD_DIR/CMakeCache.txt" ||
   fail "Cubeb found no PulseAudio headers (libpulse-dev): the game would play no sound"
-cmake --build "$BUILD_DIR" --target dolphin-nogui --parallel "$(nproc)"
+cmake --build "$BUILD_DIR" --target dolphin-nogui dolphin-emu --parallel "$(nproc)"
 BIN="$BUILD_DIR/Binaries/dolphin-emu-nogui"
 [ -x "$BIN" ] || fail "no $BIN"
+GUI="$BUILD_DIR/Binaries/dolphin-emu"
+[ -x "$GUI" ] || fail "no $GUI"
 
 # The launcher and the room server.
 cargo build --release --locked --manifest-path "$ROOT/Launcher/Cargo.toml" -p podrace -p podrace-server
 TARGET="${CARGO_TARGET_DIR:-$ROOT/Launcher/target}/release"
 
-# Self-contained: what the emulator loads ships with every desktop Linux.
+# Self-contained: what the emulator loads ships with every desktop Linux, or with Podrace (its Qt
+# Core and D-Bus, for keeping the screensaver off during a run, come in lib/ below).
 NEEDED="$(readelf -d "$BIN" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p')"
-ALLOWED='^(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libX11|libXi|libXrandr|libXext|libxcb|libEGL|libOpenGL|libGL|libGLX)\.so'
+ALLOWED='^(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libX11|libXi|libXrandr|libXext|libxcb|libEGL|libOpenGL|libGL|libGLX|libQt6Core|libQt6DBus)\.so'
 FOREIGN="$(printf '%s\n' "$NEEDED" | grep -Ev "$ALLOWED" | grep -v '^$' || true)"
 [ -z "$FOREIGN" ] || fail "the emulator needs libraries a player may not have:
 $FOREIGN"
 GLIBC=0
-for file in "$BIN" "$TARGET/podrace" "$TARGET/podrace-server"; do
-  need="$(objdump -T "$file" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+for file in "$BIN" "$GUI" "$TARGET/podrace" "$TARGET/podrace-server"; do
+  need="$(objdump -T "$file" | { grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
   GLIBC="$(printf '%s\n%s\n' "$GLIBC" "$need" | sort -V | tail -n 1)"
 done
 if [ -n "${PODRACE_GLIBC_MAX:-}" ]; then
@@ -92,8 +98,69 @@ strip --strip-unneeded "$PKG/podrace-emu"
 install -m 755 "$TARGET/podrace" "$PKG/podrace"
 install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
 cp -RL "$BUILD_DIR/Binaries/Sys" "$PKG/Sys"
-rm -rf "$PKG/Sys/Themes"
 [ -s "$PKG/Sys/Orca/GL5E4F.ini" ] || fail "no Sys/Orca/GL5E4F.ini: the game's profile is missing"
+
+# Podrace Dolphin and its Qt. Dolphin always runs Qt on X11 (xcb), so the window needs the xcb
+# platform plugin, its GLX integration, and SVG for the icons. Everything they load comes along in
+# lib/, except the base libraries every desktop Linux has (glibc, the C++ runtime, Mesa/GL, X11 and
+# libxcb with the extensions Mesa itself loads, fonts, GLib, D-Bus, sound): bundling those would
+# fight the system's own copies.
+install -m 755 "$GUI" "$PKG/podrace-dolphin"
+strip --strip-unneeded "$PKG/podrace-dolphin"
+QT_LIB="$(ldd "$GUI" | sed -n 's/^.*libQt6Core\.so\.6 => \(.*\)\/libQt6Core\.so\.6 .*$/\1/p')"
+[ -n "$QT_LIB" ] || fail "podrace-dolphin doesn't load libQt6Core"
+QT_PLUGINS=""
+for dir in "$QT_LIB/../plugins" "$QT_LIB/qt6/plugins"; do
+  [ -e "$dir/platforms/libqxcb.so" ] && QT_PLUGINS="$(cd "$dir" && pwd)" && break
+done
+[ -n "$QT_PLUGINS" ] || fail "no Qt xcb plugin beside $QT_LIB"
+for plugin in platforms/libqxcb.so xcbglintegrations/libqxcb-glx-integration.so \
+  imageformats/libqsvg.so iconengines/libqsvgicon.so; do
+  [ -e "$QT_PLUGINS/$plugin" ] || fail "no Qt plugin $plugin in $QT_PLUGINS"
+  mkdir -p "$PKG/plugins/$(dirname "$plugin")"
+  install -m 755 "$QT_PLUGINS/$plugin" "$PKG/plugins/$plugin"
+done
+printf '[Paths]\nPrefix=.\nLibraries=lib\nPlugins=plugins\n' >"$PKG/qt.conf"
+SYSTEM='^(ld-linux-x86-64|libc|libm|libmvec|libdl|libpthread|librt|libresolv|libutil|libstdc\+\+|libgcc_s|libGL|libGLX|libGLdispatch|libEGL|libOpenGL|libgbm|libdrm|libX11|libX11-xcb|libXau|libXdmcp|libXext|libXi|libXrandr|libXrender|libXfixes|libXcursor|libxcb|libxcb-(dri2|dri3|glx|present|sync|xfixes|shm|randr|render)|libwayland-[a-z]+|libfontconfig|libfreetype|libexpat|libz|libbz2|libpng16|libharfbuzz|libgraphite2|libbrotli[a-z]*|libglib-2\.0|libgthread-2\.0|libgobject-2\.0|libgio-2\.0|libgmodule-2\.0|libpcre2-8|libffi|libdbus-1|libsystemd|libudev|libcap|libgcrypt|libgpg-error|liblzma|libzstd|liblz4|libmount|libblkid|libselinux|libuuid|libbsd|libmd|libasound|libpulse[a-z-]*)\.so'
+mkdir -p "$PKG/lib"
+bundle_deps() {
+  ldd "$1" | sed -n 's/^\s*\(\S*\) => \(\/\S*\) .*$/\1 \2/p' | while read -r name path; do
+    name="${name##*/}"
+    printf '%s\n' "$name" | grep -Eq "$SYSTEM" && continue
+    [ -e "$PKG/lib/$name" ] && continue
+    install -m 755 "$(readlink -f "$path")" "$PKG/lib/$name"
+  done
+}
+# Read the dependencies from the build's own files: a copied plugin's relative RUNPATH (aqt's Qt
+# has $ORIGIN/../../lib) no longer reaches Qt's lib dir.
+bundle_deps "$BIN"
+bundle_deps "$GUI"
+for plugin in "$PKG"/plugins/*/*.so; do bundle_deps "$QT_PLUGINS/${plugin#"$PKG"/plugins/}"; done
+# Each bundled file finds the rest in lib/, whatever its own RUNPATH said.
+patchelf --set-rpath '$ORIGIN/lib' "$PKG/podrace-emu"
+patchelf --set-rpath '$ORIGIN/lib' "$PKG/podrace-dolphin"
+for lib in "$PKG"/lib/*.so*; do
+  strip --strip-unneeded "$lib"
+  patchelf --set-rpath '$ORIGIN' "$lib"
+done
+for plugin in "$PKG"/plugins/*/*.so; do
+  strip --strip-unneeded "$plugin"
+  patchelf --set-rpath '$ORIGIN/../../lib' "$plugin"
+done
+# Nothing may be left that only the build machine has.
+MISSING="$(for file in "$PKG/podrace-emu" "$PKG/podrace-dolphin" "$PKG"/lib/*.so* "$PKG"/plugins/*/*.so; do
+  env -u LD_LIBRARY_PATH ldd "$file" | grep 'not found' || true
+done)"
+[ -z "$MISSING" ] || fail "the emulators' libraries don't resolve inside the package:
+$MISSING"
+for file in "$PKG"/lib/*.so* "$PKG"/plugins/*/*.so; do
+  need="$(objdump -T "$file" | { grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+  GLIBC="$(printf '%s\n%s\n' "$GLIBC" "${need:-0}" | sort -V | tail -n 1)"
+done
+if [ -n "${PODRACE_GLIBC_MAX:-}" ]; then
+  [ "$(printf '%s\n%s\n' "$GLIBC" "$PODRACE_GLIBC_MAX" | sort -V | tail -n 1)" = "$PODRACE_GLIBC_MAX" ] ||
+    fail "Podrace Dolphin's libraries need glibc $GLIBC, newer than $PODRACE_GLIBC_MAX"
+fi
 [ -z "$(find "$PKG" -type l)" ] || fail "a symbolic link is left in $PKG"
 
 cp "$ROOT/Launcher/README.md" "$PKG/README.md"
@@ -116,11 +183,15 @@ for dir in "$ROOT"/Externals/*/; do
 done
 cat >"$PKG/SOURCE.txt" <<EOF
 Podrace $VERSION is free software under the GNU GPL v2 or later.
-Source: https://github.com/ellierocks/lsw1-rollback/tree/podrace-v$VERSION
+Source: https://github.com/ellierocks767/podrace/tree/podrace-v$VERSION
 
 Built for Linux (x86-64) from commit $COMMIT$DIRTY. Podrace's emulator is based on YG Dolphin (Orca)
 and the Dolphin emulator (https://github.com/dolphin-emu/dolphin). Needs glibc $GLIBC or newer,
 X11 or XWayland, and Vulkan or OpenGL.
+
+Podrace Dolphin's window uses Qt $(sed -n 's/^.*libQt6Core\.so\.\(6\.[0-9.]*\)$/\1/p' <<<"$(readlink -f "$QT_LIB/libQt6Core.so.6")") (https://www.qt.io), unmodified, under the GNU LGPL v3
+(LICENSES/LGPL-3.0-only.txt). Its libraries in lib/ and plugins/ can be replaced with any compatible
+Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/.
 EOF
 
 ZIP="$OUT_DIR/podrace-$VERSION-linux-x64.zip"

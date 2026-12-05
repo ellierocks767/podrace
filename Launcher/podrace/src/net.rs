@@ -68,8 +68,14 @@ pub fn connect(
 ) -> Room {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let result = run(&urls, room, player, rx, &events, &wake);
-        let reason = result.err();
+        // A panic here must still end the session, or the lobby waits on the server forever.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&urls, room, player, rx, &events, &wake)
+        }));
+        let reason = match result {
+            Ok(result) => result.err(),
+            Err(_) => Some("The connection to the room server crashed. See the log.".into()),
+        };
         let _ = events.send(Event::Disconnected(reason));
         wake();
     });

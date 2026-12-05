@@ -9,7 +9,9 @@ pub struct Settings {
     pub disc: Option<PathBuf>,
     /// The room server, ws:// or wss://.
     pub server: String,
-    /// Input delay in frames when hosting.
+    /// Input delay in frames when hosting: 0 is Auto (each game adapts it to the link). A new key, so
+    /// the fixed 2 saved by earlier releases doesn't hold over Auto.
+    #[serde(rename = "input_delay")]
     pub delay: u8,
     /// Dolphin's video backend name ("Vulkan", "OGL", "D3D11", "D3D12", "Metal").
     pub backend: String,
@@ -47,7 +49,7 @@ impl Default for Settings {
             name: String::new(),
             disc: None,
             server: String::new(),
-            delay: 2,
+            delay: 0,
             backend: default_backend().into(),
             resolution: 2,
             fullscreen: false,
