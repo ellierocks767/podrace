@@ -180,7 +180,7 @@ int main(int argc, char* argv[])
   QCoreApplication::setOrganizationName(QStringLiteral("Dolphin Emulator"));
   QCoreApplication::setOrganizationDomain(QStringLiteral("dolphin-emu.org"));
   QCoreApplication::setApplicationName(QStringLiteral("dolphin-emu"));
-#ifdef __linux__
+#ifdef HAVE_WAYLAND
   // The render widget is native, which by default makes all of its siblings native too. On Wayland
   // every native widget is a separate subsurface, which are not clipped to the window and swallow
   // pointer input, breaking the dock separators and leaving stale content after a resize.

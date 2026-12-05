@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "Common/DynamicLibrary.h"
 #include "Common/GL/GLInterface/EGL.h"
 
 struct wl_egl_window;
@@ -20,9 +19,6 @@ public:
 protected:
   EGLDisplay OpenEGLDisplay() override;
   EGLNativeWindowType GetEGLNativeWindow(EGLConfig config) override;
-  Common::DynamicLibrary m_wayland_lib;
-  wl_egl_window* (*m_wl_egl_window_create)(wl_surface* surface, int width, int height);
-  void (*m_wl_egl_window_destroy)(wl_egl_window* window);
-  void (*m_wl_egl_window_resize)(wl_egl_window* window, int width, int height, int dx, int dy);
+
   wl_egl_window* m_window = nullptr;
 };

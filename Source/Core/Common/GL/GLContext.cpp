@@ -19,7 +19,7 @@
 #if HAVE_X11
 #include "Common/GL/GLInterface/EGLX11.h"
 #endif
-#if HAVE_EGL && HAVE_WAYLAND
+#if HAVE_EGL && HAVE_WAYLAND_EGL
 #include "Common/GL/GLInterface/EGLWayland.h"
 #endif
 #if defined(ANDROID)
@@ -108,7 +108,7 @@ std::unique_ptr<GLContext> GLContext::Create(const WindowSystemInfo& wsi, bool s
     context = std::make_unique<GLContextEGLX11>();
 #endif
 #endif
-#if HAVE_EGL && HAVE_WAYLAND
+#if HAVE_EGL && HAVE_WAYLAND_EGL
   if (wsi.type == WindowSystemType::Wayland)
     context = std::make_unique<GLContextEGLWayland>();
 #endif
