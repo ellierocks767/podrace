@@ -61,6 +61,29 @@ pub fn find_emulator(settings: &Settings) -> Option<PathBuf> {
     })
 }
 
+/// Podrace Dolphin: the emulator's full window, for its options. It ships beside the emulator.
+const DOLPHIN_NAMES: &[&str] = &["podrace-dolphin", "dolphin-emu", "Dolphin"];
+
+pub fn find_dolphin(emulator: &Path) -> Option<PathBuf> {
+    let dir = emulator.parent()?;
+    DOLPHIN_NAMES.iter().find_map(|name| {
+        let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        path.is_file().then_some(path)
+    })
+}
+
+/// Opens Podrace Dolphin on the runs' own emulator data, so what it changes applies to them.
+pub fn open_dolphin(dolphin: &Path, user: &Path) -> std::io::Result<Child> {
+    let _ = std::fs::create_dir_all(user);
+    Command::new(dolphin)
+        .arg("-u")
+        .arg(user)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 impl Game {
     pub fn start(
         emulator: &Path,

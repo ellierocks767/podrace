@@ -113,7 +113,10 @@ Everything a run needs is in the launcher, so you don't have to open the emulato
   fullscreen, a frame meter, and on-screen messages.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
-- **Emulator:** a custom emulator path, and the emulator's data and log folders.
+- **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
+  Dolphin**, the emulator's full Dolphin window for any option the launcher doesn't have. It works
+  on Podrace's own emulator data, so what you change there applies to your runs, but the launcher's
+  settings win where they overlap. Close it before you get ready for a run.
 - **Controls:** the key map, importing your Dolphin GameCube controller config, and Podrace's defaults.
 
 Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
@@ -124,14 +127,15 @@ cache, is `%APPDATA%\Podrace\data\User` or `~/.local/share/podrace/User`. The bu
 ## Building
 
 ```sh
-# Emulator
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=OFF -DENABLE_NOGUI=ON
-ninja -C build dolphin-emu-nogui
+# Emulator, and Podrace Dolphin (needs Qt 6)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT=ON -DENABLE_NOGUI=ON
+ninja -C build dolphin-emu-nogui dolphin-emu
 # Launcher and room server
 cargo build --release --manifest-path Launcher/Cargo.toml
 ```
 
-`Tools/podrace-package-linux.sh` builds the release zip. `.github/workflows/podrace-release.yml`
+A debug launcher finds the emulator in `build/Binaries`. `Tools/podrace-package-linux.sh` builds the
+release zip. `.github/workflows/podrace-release.yml`
 builds the Linux and Windows releases on a `podrace-v*` tag. [LSW1.md](../LSW1.md) covers how
 the rollback works for this game.
 
@@ -144,4 +148,5 @@ Nintendo.
 
 The launcher's headings use the game's menu font (`podrace/assets/lego_font_06.png` and
 `lego_font_06.fnt`), which belongs to LEGO and Lucasfilm. It was taken from the game and isn't
-covered by the GPL. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
+covered by the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the LGPL v3
+(`LICENSES/LGPL-3.0-only.txt`); the zips ship its unmodified libraries. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).

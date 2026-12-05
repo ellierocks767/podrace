@@ -99,6 +99,8 @@ struct App {
     log: Vec<String>,
     error: Option<String>,
     notice: Option<String>,
+    /// Podrace Dolphin, while its window is open.
+    dolphin: Option<std::process::Child>,
 }
 
 impl App {
@@ -133,6 +135,38 @@ impl App {
             log: Vec::new(),
             error: None,
             notice: None,
+            dolphin: None,
+        }
+    }
+
+    /// Whether Podrace Dolphin's window is still open. It shares the runs' emulator data, so the
+    /// lobby holds back I'm ready until it closes.
+    fn dolphin_open(&mut self, ctx: &egui::Context) -> bool {
+        let open = self
+            .dolphin
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        if open {
+            // Notice it closing without waiting for input.
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else {
+            self.dolphin = None;
+        }
+        open
+    }
+
+    fn open_dolphin(&mut self) {
+        let Some(emulator) = game::find_emulator(&self.settings) else {
+            self.error = Some("The emulator isn't beside Podrace.".into());
+            return;
+        };
+        let Some(dolphin) = game::find_dolphin(&emulator) else {
+            self.error = Some("Podrace Dolphin isn't beside the emulator.".into());
+            return;
+        };
+        match game::open_dolphin(&dolphin, &self.dirs.user) {
+            Ok(child) => self.dolphin = Some(child),
+            Err(e) => self.error = Some(format!("Couldn't open Podrace Dolphin: {e}")),
         }
     }
 

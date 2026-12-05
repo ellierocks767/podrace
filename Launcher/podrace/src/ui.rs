@@ -415,13 +415,17 @@ impl App {
     fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
         let mut send = Vec::new();
+        let dolphin_open = self.dolphin_open(ui.ctx());
         let peer_problem = {
             let lobby = self.lobby.as_ref().unwrap();
             lobby
                 .peer
                 .as_ref()
                 .and_then(|p| self.compatible(&p.player).err())
-        };
+        }
+        .or_else(|| {
+            dolphin_open.then(|| "Close Podrace Dolphin before you get ready: your run uses the same emulator data.".to_string())
+        });
         let in_run = self.run.is_some();
         let my_codes = self.codes.hash();
         let (code, my_seat) = {
@@ -974,6 +978,10 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let dolphin_open = self.dolphin_open(ui.ctx());
+        // Not while a run uses the emulator data, or once you're ready for one.
+        let busy = self.run.is_some() || self.lobby.as_ref().is_some_and(|l| l.ready);
+        let mut open_dolphin = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1090,12 +1098,35 @@ impl App {
                         open_user = ui.button("Emulator data (saves)").clicked();
                         open_logs = ui.button("Logs").clicked();
                     });
+                    row(ui, "All options", |ui| {
+                        ui.vertical(|ui| {
+                            let label = if dolphin_open { "Podrace Dolphin is open" } else { "Open Podrace Dolphin" };
+                            open_dolphin = ui
+                                .add_enabled(!dolphin_open && !busy, egui::Button::new(label))
+                                .clicked();
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Dolphin's own window, on Podrace's emulator data: what you change there \
+                                         applies to your runs. The settings on this page win where they overlap.",
+                                    )
+                                    .small()
+                                    .color(WEAK),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
                 });
                 if open_user {
                     open_path(&self.dirs.user);
                 }
                 if open_logs {
                     open_path(&self.dirs.user.join("Logs"));
+                }
+                if open_dolphin {
+                    self.open_dolphin();
                 }
             });
         });
