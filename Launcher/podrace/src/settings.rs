@@ -36,6 +36,9 @@ pub struct Settings {
     pub volume: u8,
     /// Dolphin's on-screen messages (the link's status, the frame meter's notes).
     pub osd: bool,
+    /// The character for this player's portrait (crate::art::CHARACTERS), or blank for one
+    /// picked from the name.
+    pub character: String,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -63,6 +66,7 @@ impl Default for Settings {
             anisotropy: -1,
             volume: 100,
             osd: true,
+            character: String::new(),
         }
     }
 }
@@ -115,6 +119,11 @@ pub fn dirs() -> Dirs {
 }
 
 impl Settings {
+    /// This player's character: the one picked, or one chosen from the name.
+    pub fn character(&self) -> &'static str {
+        crate::art::character_or(&self.character, &self.name)
+    }
+
     /// The room server to use: the setting, or Podrace's own.
     pub fn server(&self) -> &str {
         match self.server.trim() {

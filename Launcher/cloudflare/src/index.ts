@@ -26,6 +26,7 @@ interface PlayerInfo {
   game: string | null;
   revision: number | null;
   codes: string | null;
+  character: string | null;
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -149,6 +150,7 @@ export class Rooms extends DurableObject<Env> {
       game: hello.player.game === null ? null : chars(hello.player.game, 64),
       revision: hello.player.revision,
       codes: hello.player.codes === null ? null : chars(hello.player.codes, 64),
+      character: hello.player.character === null ? null : chars(hello.player.character, 32),
     };
 
     let code: string;
@@ -328,12 +330,14 @@ function parse(text: string): ClientMsg | null {
       const game = opt(p.game, isStr);
       const revision = opt(p.revision, (r): r is number => isUint(r, 255));
       const codes = opt(p.codes, isStr);
-      if (room === undefined || game === undefined || revision === undefined || codes === undefined) return null;
+      const character = opt(p.character, isStr);
+      if (room === undefined || game === undefined || revision === undefined || codes === undefined || character === undefined)
+        return null;
       return {
         t: "hello",
         protocol: v.protocol,
         room,
-        player: { name: p.name, version: p.version, game, revision, codes },
+        player: { name: p.name, version: p.version, game, revision, codes, character },
       };
     }
     case "ready":
