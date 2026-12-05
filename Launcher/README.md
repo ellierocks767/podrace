@@ -94,10 +94,11 @@ with the round trip.
 
 ## Gecko codes
 
-The **Gecko codes** page keeps your codes. Paste them in Dolphin's format (`$Name`, then the code
-lines), import a Dolphin game INI, or pick up the codes your Dolphin install already has for the
-game. Turn a code on or off with its switch. The codes that are on run in every game Podrace starts.
-Podrace never touches your own Dolphin's codes.
+The **Gecko codes** page keeps your codes. Podrace comes with Baby Menu, Cutscene Pausing, Nocuts
+Noships 2.2 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
+(`$Name`, then the code lines), import a Dolphin game INI, or pick up the codes your Dolphin install
+already has for the game. Turn a code on or off with its switch. The codes that are on run in every
+game Podrace starts. Podrace never touches your own Dolphin's codes.
 
 Both players must have exactly the same codes on. The lobby compares them, and **I'm ready** stays
 off until they match. Codes that set values, such as studs, characters or unlocks, are the safe
