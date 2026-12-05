@@ -1,48 +1,48 @@
-//! The launcher's look, built on the game's own art (crate::art): its key art behind the pages,
-//! its menu font, and the HUD's portraits, player rings and studs.
+//! The launcher's look: warm near-black surfaces, one gold accent, Barlow for text and the game's
+//! own menu font (crate::art::GameFont) for the title, page headings, seat numbers and room codes.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Painter, Pos2,
-    Rect, RichText, Sense, Stroke, TextureHandle, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Stroke, Vec2,
 };
 use podrace_proto::{normalize_code, ClientMsg};
 
-use crate::art::{self, Art, CHARACTERS};
+use crate::art::{self, GameFont};
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{controls, describe_path, disc, game, open_path, App, Page, VERSION};
 
-/// The gold of the game's logo and its gold studs.
+/// The gold of the game's studs and menus.
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0xc2, 0x2e);
-pub const GOOD: Color32 = Color32::from_rgb(0x4f, 0xd1, 0x6a);
-pub const BAD: Color32 = Color32::from_rgb(0xff, 0x5c, 0x5c);
-const BG: Color32 = Color32::from_rgb(0x06, 0x08, 0x0d);
-const SIDEBAR: Color32 = Color32::from_rgb(0x09, 0x0b, 0x11);
-/// Panels: near-black, letting a little of the art through.
-const CARD: Color32 = Color32::from_rgba_premultiplied(10, 12, 18, 226);
-const EDGE: Color32 = Color32::from_rgba_premultiplied(26, 28, 34, 34);
-const TEXT: Color32 = Color32::from_rgb(0xef, 0xf1, 0xf5);
-const WEAK: Color32 = Color32::from_rgb(0x8d, 0x95, 0xa7);
+pub const GOOD: Color32 = Color32::from_rgb(0x5c, 0xd1, 0x72);
+pub const BAD: Color32 = Color32::from_rgb(0xff, 0x6b, 0x5e);
+const BG: Color32 = Color32::from_rgb(0x12, 0x11, 0x10);
+const SIDEBAR: Color32 = Color32::from_rgb(0x0b, 0x0a, 0x09);
+/// Cards.
+const SURFACE: Color32 = Color32::from_rgb(0x1a, 0x19, 0x17);
+/// Buttons and other things on a card.
+const RAISED: Color32 = Color32::from_rgb(0x26, 0x24, 0x21);
+const HOVER: Color32 = Color32::from_rgb(0x30, 0x2d, 0x29);
+/// Text fields.
+const WELL: Color32 = Color32::from_rgb(0x0d, 0x0c, 0x0b);
+const EDGE: Color32 = Color32::from_rgb(0x2b, 0x29, 0x25);
+const EDGE_HOVER: Color32 = Color32::from_rgb(0x4a, 0x46, 0x3f);
+const TEXT: Color32 = Color32::from_rgb(0xf2, 0xee, 0xe6);
+const WEAK: Color32 = Color32::from_rgb(0x9c, 0x96, 0x8b);
+const FAINT: Color32 = Color32::from_rgb(0x5e, 0x5a, 0x53);
 /// Text on a gold fill.
 const INK: Color32 = Color32::from_rgb(0x1c, 0x13, 0x00);
-/// The HUD's player colors, from its P1 and P2 rings.
+/// The game's player colors: P1 blue, P2 green.
 const SEAT: [Color32; 2] = [
-    Color32::from_rgb(0x3a, 0x84, 0xff),
-    Color32::from_rgb(0x3c, 0xd6, 0x4a),
+    Color32::from_rgb(0x4b, 0x8d, 0xff),
+    Color32::from_rgb(0x45, 0xd1, 0x58),
 ];
-/// A lobby seat: seat number, name, ready, codes, character.
-type Seat = (u8, String, bool, Option<String>, String);
-
-const BUTTON: Color32 = Color32::from_rgb(0x1b, 0x20, 0x2b);
+/// A lobby seat: seat number, name, ready, codes.
+type Seat = (u8, String, bool, Option<String>);
 
 /// The heading font, Barlow Condensed Bold.
 fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(art::DISPLAY.into()))
-}
-
-/// A heading in the condensed display face.
-fn title(text: &str, size: f32) -> RichText {
-    RichText::new(text).font(display(size)).color(TEXT)
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -50,15 +50,23 @@ pub fn style(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
-    v.window_fill = CARD;
+    v.window_fill = SURFACE;
     v.window_stroke = Stroke::new(1.0, EDGE);
-    v.extreme_bg_color = Color32::from_rgb(0x04, 0x05, 0x08);
-    v.faint_bg_color = Color32::from_rgb(0x10, 0x13, 0x1b);
+    v.extreme_bg_color = WELL;
+    v.text_edit_bg_color = Some(WELL);
+    v.faint_bg_color = SURFACE;
     v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
     v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.window_corner_radius = CornerRadius::same(6);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_shadow = egui::epaint::Shadow::NONE;
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(120),
+    };
     let w = &mut v.widgets;
     for state in [
         &mut w.noninteractive,
@@ -67,29 +75,34 @@ pub fn style(ctx: &egui::Context) {
         &mut w.active,
         &mut w.open,
     ] {
-        state.corner_radius = CornerRadius::same(4);
+        state.corner_radius = CornerRadius::same(6);
+        state.expansion = 0.0;
     }
     w.noninteractive.bg_stroke = Stroke::new(1.0, EDGE);
     w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    w.inactive.bg_fill = BUTTON;
-    w.inactive.weak_bg_fill = BUTTON;
+    w.inactive.bg_fill = RAISED;
+    w.inactive.weak_bg_fill = RAISED;
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.bg_stroke = Stroke::new(1.0, EDGE);
-    w.hovered.bg_fill = Color32::from_rgb(0x26, 0x2d, 0x3c);
-    w.hovered.weak_bg_fill = Color32::from_rgb(0x26, 0x2d, 0x3c);
-    w.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.7));
-    w.active.bg_fill = Color32::from_rgb(0x30, 0x38, 0x4a);
-    w.active.weak_bg_fill = Color32::from_rgb(0x30, 0x38, 0x4a);
-    w.open.weak_bg_fill = BUTTON;
+    w.hovered.bg_fill = HOVER;
+    w.hovered.weak_bg_fill = HOVER;
+    w.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+    w.hovered.bg_stroke = Stroke::new(1.0, EDGE_HOVER);
+    w.active.bg_fill = EDGE_HOVER;
+    w.active.weak_bg_fill = EDGE_HOVER;
+    w.active.fg_stroke = Stroke::new(1.0, TEXT);
+    w.active.bg_stroke = Stroke::new(1.0, EDGE_HOVER);
+    w.open.weak_bg_fill = RAISED;
+    w.open.bg_stroke = Stroke::new(1.0, EDGE_HOVER);
     ctx.set_visuals(v);
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
-        style.spacing.interact_size.y = 30.0;
+        style.spacing.interact_size.y = 32.0;
         for (text_style, size) in [
             (egui::TextStyle::Body, 15.0),
             (egui::TextStyle::Button, 15.0),
-            (egui::TextStyle::Heading, 26.0),
+            (egui::TextStyle::Heading, 24.0),
             (egui::TextStyle::Small, 12.5),
             (egui::TextStyle::Monospace, 14.0),
         ] {
@@ -108,17 +121,20 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::left("nav")
-            .exact_size(216.0)
+        let nav = egui::Panel::left("nav")
+            .exact_size(212.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin {
                 left: 14,
                 right: 14,
-                top: 22,
-                bottom: 16,
+                top: 26,
+                bottom: 18,
             }))
             .show(ui, |ui| self.sidebar(ui));
+        let edge = nav.response.rect;
+        ui.painter()
+            .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| match self.page {
@@ -146,16 +162,11 @@ impl eframe::App for App {
 
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let size = self.art.title.resolution_vec2();
-        let w = ui.available_width().min(size.x);
-        ui.add_space(14.0);
-        ui.vertical_centered(|ui| {
-            ui.add(
-                egui::Image::new(&self.art.title)
-                    .fit_to_exact_size(Vec2::new(w, w * size.y / size.x)),
-            );
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            game_text(ui, &self.font, "Podrace", 46.0, 0.0, ACCENT);
         });
-        ui.add_space(30.0);
+        ui.add_space(22.0);
         let active = self.codes.active().len();
         let pages = [
             (Page::Play, "Play", None),
@@ -167,28 +178,25 @@ impl App {
             (Page::Settings, "Settings", None),
             (Page::Controls, "Controls", None),
         ];
+        ui.spacing_mut().item_spacing.y = 2.0;
         for (page, label, badge) in pages {
-            if nav_item(ui, &self.art, label, self.page == page, badge.as_deref()).clicked() {
+            if nav_item(ui, label, self.page == page, badge.as_deref()).clicked() {
                 self.page = page;
             }
-            ui.add_space(-6.0);
         }
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.label(
-                RichText::new(format!("Podrace v{VERSION}"))
-                    .small()
-                    .color(WEAK),
-            );
-            ui.add_space(2.0);
-            let (disc_ok, disc_text) = match &self.disc_id {
-                Some(id) if id.game == disc::LSW1 => {
-                    (true, format!("Disc ready, rev {}", id.revision))
-                }
-                Some(_) => (false, "Wrong disc".to_string()),
-                None => (false, "No disc chosen".to_string()),
-            };
-            status_dot(ui, disc_ok, &disc_text);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!("Podrace {VERSION}"))
+                        .small()
+                        .color(FAINT),
+                );
+            });
+            ui.add_space(4.0);
             let (room_ok, room_text) = match &self.lobby {
                 Some(l) if l.offline => (false, "Room server lost".to_string()),
                 Some(l) => match &l.code {
@@ -197,7 +205,15 @@ impl App {
                 },
                 None => (true, "Not in a room".to_string()),
             };
-            status_dot(ui, room_ok, &room_text);
+            status_line(ui, room_ok, &room_text);
+            let (disc_ok, disc_text) = match &self.disc_id {
+                Some(id) if id.game == disc::LSW1 => {
+                    (true, format!("Disc ready, rev {}", id.revision))
+                }
+                Some(_) => (false, "Wrong disc".to_string()),
+                None => (false, "No disc chosen".to_string()),
+            };
+            status_line(ui, disc_ok, &disc_text);
         });
     }
 
@@ -224,13 +240,6 @@ impl App {
     }
 
     fn home_view(&mut self, ui: &mut egui::Ui) {
-        // The key art across the top; the cards ride up over its fade.
-        let height = (ui.available_height() * 0.5).clamp(230.0, 420.0);
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        keyart(&ui.painter_at(rect), &self.art, rect, 0.0);
-        ui.add_space(-96.0);
-
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -240,7 +249,7 @@ impl App {
                         self.host_card(&mut cols[0]);
                         self.join_card(&mut cols[1]);
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     self.setup_card(ui);
                 });
             });
@@ -248,11 +257,10 @@ impl App {
 
     fn host_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            ui.set_min_height(176.0);
-            ui.label(title("Host a room", 30.0));
-            ui.add_space(-6.0);
+            ui.set_min_height(190.0);
+            game_text(ui, &self.font, "Host a room", 36.0, 0.0, TEXT);
             ui.label(RichText::new("Open a room and send your partner its code.").color(WEAK));
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             if ui
                 .add_sized(
                     [ui.available_width(), 44.0],
@@ -262,13 +270,17 @@ impl App {
             {
                 self.connect(None);
             }
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 toggle(ui, &mut self.host_here);
                 ui.add(
-                    egui::Label::new(format!(
-                        "Host the room on this computer (port {})",
-                        self.settings.host_port
-                    ))
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Host the room on this computer (port {})",
+                            self.settings.host_port
+                        ))
+                        .color(WEAK),
+                    )
                     .wrap(),
                 )
                 .on_hover_text(
@@ -282,28 +294,27 @@ impl App {
 
     fn join_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            ui.set_min_height(176.0);
-            ui.label(title("Join a room", 30.0));
-            ui.add_space(-6.0);
+            ui.set_min_height(190.0);
+            game_text(ui, &self.font, "Join a room", 36.0, 0.0, TEXT);
             ui.label(RichText::new("Enter the code your partner sent you.").color(WEAK));
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             let mut join = false;
             ui.horizontal(|ui| {
-                let width = (ui.available_width() - 110.0).max(80.0);
+                let width = (ui.available_width() - 108.0).max(80.0);
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.join_code)
                         .hint_text("ABCD")
                         .char_limit(9)
-                        .font(FontId::monospace(22.0))
+                        .font(display(26.0))
                         .align(Align2::CENTER_CENTER)
-                        .margin(Margin::symmetric(12, 7))
+                        .margin(Margin::symmetric(12, 6))
                         .desired_width(width),
                 );
                 if edit.changed() {
                     self.join_code = self.join_code.to_uppercase();
                 }
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let button = ui.add_sized([100.0, 44.0], big_button("Join", false));
+                let button = ui.add_sized([98.0, 44.0], big_button("Join", false));
                 join = button.clicked() || enter;
             });
             if join {
@@ -322,83 +333,42 @@ impl App {
     fn setup_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            eyebrow(ui, "Your setup");
-            ui.add_space(2.0);
-            // The character row and its picker sit outside the grid: a wrapping row in a grid cell
-            // overlaps the rows below it.
-            egui::Grid::new("setup-character")
-                .num_columns(2)
-                .min_col_width(130.0)
-                .spacing([16.0, 12.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Character").color(WEAK));
+            heading(ui, "Your setup");
+            ui.spacing_mut().item_spacing.y = 6.0;
+            list_row(ui, "Your name", |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.name)
+                        .hint_text("What your partner sees")
+                        .desired_width(ui.available_width().min(260.0))
+                        .char_limit(24),
+                );
+            });
+            list_row(ui, "Game disc", |ui| {
+                let shown = self
+                    .settings
+                    .disc
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned());
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    // Level with the row's label.
+                    ui.add_space(6.0);
+                    match shown {
+                        Some(name) => {
+                            ui.add(egui::Label::new(RichText::new(name).color(TEXT)).wrap())
+                        }
+                        None => ui.label(RichText::new("None chosen").color(WEAK)),
+                    };
                     ui.horizontal(|ui| {
-                        let face =
-                            art::character_index(&self.settings.character, &self.settings.name);
-                        if portrait(ui, &self.art, face, None, 44.0)
-                            .on_hover_text("Your partner sees this portrait in the room.")
-                            .clicked()
-                        {
-                            self.picking = !self.picking;
-                        }
-                        ui.label(RichText::new(CHARACTERS[face].1).color(TEXT));
-                        if ui
-                            .link(if self.picking { "Done" } else { "Change" })
-                            .clicked()
-                        {
-                            self.picking = !self.picking;
-                        }
-                    });
-                    ui.end_row();
-                });
-            if self.picking {
-                ui.horizontal(|ui| {
-                    ui.add_space(146.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-                        let current = self.settings.character();
-                        for (i, (id, name, _)) in CHARACTERS.iter().enumerate() {
-                            let response = portrait(ui, &self.art, i, None, 52.0);
-                            if *id == current {
-                                ui.painter().circle_stroke(
-                                    response.rect.center(),
-                                    27.0,
-                                    Stroke::new(2.0, ACCENT),
-                                );
+                        match &self.disc_id {
+                            Some(id) if id.game == disc::LSW1 => {
+                                pill(ui, &format!("{} · rev {}", id.game, id.revision), GOOD)
                             }
-                            if response.on_hover_text(*name).clicked() {
-                                self.settings.character = id.to_string();
-                                self.picking = false;
-                            }
+                            Some(id) => pill(ui, &format!("{} isn't LSW1 (USA)", id.game), BAD),
+                            None if self.settings.disc.is_some() => pill(ui, "Can't read it", BAD),
+                            None => {}
                         }
-                    });
-                });
-            }
-            ui.add_space(4.0);
-            egui::Grid::new("setup")
-                .num_columns(2)
-                .min_col_width(130.0)
-                .spacing([16.0, 12.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Your name").color(WEAK));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.name)
-                            .hint_text("What your partner sees")
-                            .desired_width(260.0)
-                            .char_limit(24),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new("Game disc").color(WEAK));
-                    ui.horizontal_wrapped(|ui| {
-                        let shown = self
-                            .settings
-                            .disc
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "none chosen".into());
-                        ui.label(RichText::new(shown).color(TEXT));
                         if ui.button("Browse…").clicked() {
                             if let Some(path) = rfd::FileDialog::new()
                                 .add_filter("GameCube disc", &["iso", "gcm", "rvz", "wia", "ciso"])
@@ -408,51 +378,37 @@ impl App {
                                 self.settings.disc = Some(path);
                             }
                         }
-                        match &self.disc_id {
-                            Some(id) if id.game == disc::LSW1 => {
-                                pill(ui, &format!("{} · rev {}", id.game, id.revision), GOOD)
-                            }
-                            Some(id) => pill(ui, &format!("{} isn't LSW1 (USA)", id.game), BAD),
-                            None if self.settings.disc.is_some() => pill(ui, "Can't read it", BAD),
-                            None => {}
-                        }
                     });
-                    ui.end_row();
-
-                    ui.label(RichText::new("Room server").color(WEAK));
-                    ui.horizontal(|ui| {
-                        let server = if self.host_here {
-                            format!("this computer, port {}", self.settings.host_port)
-                        } else if self.settings.server.trim().is_empty() {
-                            "Podrace's own server".to_string()
-                        } else {
-                            self.settings.server().to_string()
-                        };
-                        ui.label(RichText::new(server).color(TEXT))
-                            .on_hover_text(self.settings.server());
-                        if ui.link("Change").clicked() {
-                            self.page = Page::Settings;
-                        }
-                    });
-                    ui.end_row();
-
-                    ui.label(RichText::new("Gecko codes").color(WEAK));
-                    ui.horizontal(|ui| {
-                        let n = self.codes.active().len();
-                        ui.label(
-                            RichText::new(match n {
-                                0 => "none on".to_string(),
-                                1 => "1 on".to_string(),
-                                n => format!("{n} on"),
-                            })
-                            .color(TEXT),
-                        );
-                        if ui.link("Manage").clicked() {
-                            self.page = Page::Codes;
-                        }
-                    });
-                    ui.end_row();
                 });
+            });
+            list_row(ui, "Room server", |ui| {
+                let server = if self.host_here {
+                    format!("This computer, port {}", self.settings.host_port)
+                } else if self.settings.server.trim().is_empty() {
+                    "Podrace's own server".to_string()
+                } else {
+                    self.settings.server().to_string()
+                };
+                ui.label(RichText::new(server).color(TEXT))
+                    .on_hover_text(self.settings.server());
+                if ui.link("Change").clicked() {
+                    self.page = Page::Settings;
+                }
+            });
+            list_row(ui, "Gecko codes", |ui| {
+                let n = self.codes.active().len();
+                ui.label(
+                    RichText::new(match n {
+                        0 => "None on".to_string(),
+                        1 => "1 on".to_string(),
+                        n => format!("{n} on"),
+                    })
+                    .color(TEXT),
+                );
+                if ui.link("Manage").clicked() {
+                    self.page = Page::Codes;
+                }
+            });
         });
     }
 
@@ -468,81 +424,56 @@ impl App {
         };
         let in_run = self.run.is_some();
         let my_codes = self.codes.hash();
-
-        // The room banner.
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 196.0), Sense::hover());
-        let p = ui.painter_at(rect);
-        keyart(&p, &self.art, rect, 0.35);
-        let left = rect.left() + 36.0;
-        {
+        let (code, my_seat) = {
             let lobby = self.lobby.as_ref().unwrap();
-            match &lobby.code {
-                None => {
-                    p.text(
-                        Pos2::new(left, rect.top() + 40.0),
-                        Align2::LEFT_TOP,
-                        "Connecting",
-                        display(18.0),
-                        ACCENT,
-                    );
-                    p.text(
-                        Pos2::new(left, rect.top() + 62.0),
-                        Align2::LEFT_TOP,
-                        "Reaching the room server…",
-                        FontId::proportional(26.0),
-                        TEXT,
-                    );
-                }
-                Some(code) => {
-                    p.text(
-                        Pos2::new(left, rect.top() + 34.0),
-                        Align2::LEFT_TOP,
-                        if lobby.seat == 0 {
-                            "Your room code"
-                        } else {
-                            "Room"
-                        },
-                        display(18.0),
-                        ACCENT,
-                    );
-                    let galley = p.layout_no_wrap(spaced(code), display(76.0), TEXT);
-                    let code_rect = Rect::from_min_size(
-                        Pos2::new(left - 3.0, rect.top() + 50.0),
-                        galley.size(),
-                    );
-                    p.galley(code_rect.min, galley, TEXT);
-                    let copy = Rect::from_min_size(
-                        Pos2::new(code_rect.right() + 18.0, code_rect.center().y - 17.0),
-                        Vec2::new(78.0, 34.0),
-                    );
-                    if overlay(ui, copy, egui::Button::new("Copy")).clicked() {
-                        ui.ctx().copy_text(code.clone());
-                        self.notice = Some(format!("Copied {code}."));
-                    }
-                }
-            }
-        }
-        let leave_rect = Rect::from_min_size(
-            Pos2::new(rect.right() - 36.0 - 150.0, rect.top() + 30.0),
-            Vec2::new(150.0, 36.0),
-        );
-        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(leave_rect));
-        if over
-            .add_enabled(
-                !in_run,
-                egui::Button::new("Leave the room").min_size(leave_rect.size()),
-            )
-            .on_disabled_hover_text("Stop the game first.")
-            .clicked()
-        {
-            leave = true;
-        }
+            (lobby.code.clone(), lobby.seat)
+        };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
             page_body(ui, |ui| {
+                // The room code, and the way out.
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        match &code {
+                            None => {
+                                ui.label(RichText::new("Connecting").color(ACCENT));
+                                ui.label(RichText::new("Reaching the room server…").size(24.0).color(TEXT));
+                            }
+                            Some(code) => {
+                                ui.label(
+                                    RichText::new(if my_seat == 0 { "Your room code" } else { "Room" })
+                                        .color(WEAK),
+                                );
+                                ui.add_space(-6.0);
+                                ui.horizontal(|ui| {
+                                    game_text(ui, &self.font, code, 88.0, 10.0, ACCENT);
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .button("Copy")
+                                        .on_hover_text("Copy the code to send it to your partner.")
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(code.clone());
+                                        self.notice = Some(format!("Copied {code}."));
+                                    }
+                                });
+                            }
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if ui
+                            .add_enabled(!in_run, egui::Button::new("Leave the room"))
+                            .on_disabled_hover_text("Stop the game first.")
+                            .clicked()
+                        {
+                            leave = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+
                 self.banners(ui);
                 if let Some(problem) = &peer_problem {
                     banner_fixed(ui, problem, BAD);
@@ -555,40 +486,34 @@ impl App {
                     self.settings.name.trim().to_string(),
                     lobby.ready,
                     my_codes.clone(),
-                    self.settings.character().to_string(),
                 );
-                let theirs = lobby.peer.as_ref().map(|p| {
-                    (
-                        p.seat,
-                        p.player.name.clone(),
-                        p.ready,
-                        p.player.codes.clone(),
-                        p.player.character.clone().unwrap_or_default(),
-                    )
-                });
+                let theirs = lobby
+                    .peer
+                    .as_ref()
+                    .map(|p| (p.seat, p.player.name.clone(), p.ready, p.player.codes.clone()));
                 let mut seats: [Option<(bool, Seat)>; 2] = [None, None];
-                seats[usize::from(me.0.min(1))] = Some((true, me.clone()));
+                let mine = usize::from(me.0.min(1));
+                seats[mine] = Some((true, me));
                 if let Some(t) = theirs {
                     let i = usize::from(t.0.min(1));
                     seats[i] = Some((false, t));
                 }
-                let art = &self.art;
+                let font = &self.font;
                 let draw = |ui: &mut egui::Ui, i: usize, seat: Option<(bool, Seat)>| match seat {
-                    Some((you, (seat, name, ready, codes, character))) => {
+                    Some((you, (seat, name, ready, codes))) => {
                         let status = if in_run {
-                            ("Playing", GOOD)
+                            ("Playing", true)
                         } else if ready {
-                            ("Ready", GOOD)
+                            ("Ready", true)
                         } else {
-                            ("Not ready", WEAK)
+                            ("Not ready", false)
                         };
-                        let face = art::character_index(&character, &name);
-                        player_card(ui, art, seat, &name, face, you, status, codes.as_deref());
+                        player_card(ui, font, seat, &name, you, status, codes.as_deref());
                     }
-                    None => empty_seat_card(ui, art, i as u8),
+                    None => empty_seat_card(ui, font, i as u8),
                 };
                 // Side by side when both cards fit, else one above the other.
-                if ui.available_width() < 700.0 {
+                if ui.available_width() < 640.0 {
                     for (i, seat) in seats.into_iter().enumerate() {
                         draw(ui, i, seat);
                     }
@@ -643,12 +568,17 @@ impl App {
                         let narrow = ui.available_width() < 580.0;
                         let mut start = false;
                         ui.horizontal(|ui| {
-                            let label = if lobby.ready { "Ready!" } else { "I'm ready" };
-                            let ready_button = big_button(label, false)
-                                .fill(if lobby.ready { GOOD.gamma_multiply(0.35) } else { BUTTON });
+                            let ready_button = if lobby.ready {
+                                big_button("Ready!", false)
+                                    .fill(GOOD.gamma_multiply(0.16))
+                                    .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.7)))
+                            } else {
+                                big_button("I'm ready", false)
+                            };
                             if ui
                                 .add_enabled_ui(can_ready, |ui| ui.add_sized([160.0, 44.0], ready_button))
                                 .inner
+                                .on_hover_text(if lobby.ready { "Click to take it back." } else { "" })
                                 .clicked()
                             {
                                 lobby.ready = !lobby.ready;
@@ -657,7 +587,8 @@ impl App {
                             if lobby.seat == 0 {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new("Input delay").font(display(17.0)).color(WEAK));
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(RichText::new("Input delay").small().color(WEAK));
                                     ui.add(egui::Slider::new(&mut self.settings.delay, 1..=6).suffix(" frames"))
                                         .on_hover_text(
                                             "Frames between a press and the game seeing it, the same for \
@@ -669,7 +600,7 @@ impl App {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         start |= ui
                                             .add_enabled_ui(both_ready, |ui| {
-                                                ui.add_sized([190.0, 44.0], big_button("Start the run", true))
+                                                ui.add_sized([180.0, 44.0], big_button("Start the run", true))
                                             })
                                             .inner
                                             .clicked();
@@ -685,7 +616,7 @@ impl App {
                             }
                         });
                         if narrow && lobby.seat == 0 {
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
                             start |= ui
                                 .add_enabled_ui(both_ready, |ui| {
                                     ui.add_sized([ui.available_width(), 44.0], big_button("Start the run", true))
@@ -702,29 +633,37 @@ impl App {
                 // Chat and what happened.
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    eyebrow(ui, "Room chat");
-                    egui::ScrollArea::vertical()
-                        .max_height(170.0)
-                        .min_scrolled_height(120.0)
-                        .stick_to_bottom(true)
-                        .auto_shrink([false, true])
+                    heading(ui, "Room chat");
+                    egui::Frame::new()
+                        .fill(WELL)
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
-                            if self.log.is_empty() {
-                                ui.label(RichText::new("Nothing yet.").color(WEAK));
-                            }
-                            for line in &self.log {
-                                ui.add(egui::Label::new(line).wrap());
-                            }
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            egui::ScrollArea::vertical()
+                                .max_height(170.0)
+                                .min_scrolled_height(110.0)
+                                .stick_to_bottom(true)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    if self.log.is_empty() {
+                                        ui.label(RichText::new("Nothing yet.").color(FAINT));
+                                    }
+                                    for line in &self.log {
+                                        ui.add(egui::Label::new(line).wrap());
+                                    }
+                                });
                         });
                     ui.horizontal(|ui| {
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut lobby.chat)
                                 .hint_text("Say something")
-                                .margin(Margin::symmetric(10, 6))
+                                .margin(Margin::symmetric(10, 7))
                                 .desired_width(ui.available_width() - 90.0),
                         );
                         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.add_sized([80.0, 32.0], egui::Button::new("Send")).clicked() || enter)
+                        if (ui.add_sized([80.0, 34.0], egui::Button::new("Send")).clicked() || enter)
                             && !lobby.chat.trim().is_empty()
                         {
                             let text = std::mem::take(&mut lobby.chat);
@@ -748,28 +687,28 @@ impl App {
     }
 
     fn codes_page(&mut self, ui: &mut egui::Ui) {
-        page_header(
-            ui,
-            &self.art,
-            "Gecko codes",
-            "The codes you turn on run in every game Podrace starts.",
-        );
         let before = self.codes.list.clone();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
             page_body(ui, |ui| {
+                page_header(
+                    ui,
+                    &self.font,
+                    "Gecko codes",
+                    "The codes you turn on run in every game Podrace starts.",
+                );
                 self.banners(ui);
                 banner_fixed(
                     ui,
                     "Both players need exactly the same codes turned on: the room checks before you can \
                      ready up. Codes that set values (studs, characters, unlocks) are the safe kind; a \
                      code that rewrites the game's own code while you play can desync a run.",
-                    ACCENT,
+                    WEAK,
                 );
                 let locked = self.lobby.is_some();
                 if locked {
-                    banner_fixed(ui, "You're in a room: leave it to change your codes.", WEAK);
+                    banner_fixed(ui, "You're in a room: leave it to change your codes.", ACCENT);
                 }
                 ui.add_enabled_ui(!locked, |ui| self.codes_editor(ui));
             });
@@ -782,7 +721,7 @@ impl App {
     fn codes_editor(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add(big_button("+ New code", true).min_size(Vec2::new(0.0, 36.0)))
+                .add(big_button("New code", true).min_size(Vec2::new(0.0, 34.0)))
                 .clicked()
             {
                 self.codes.add(vec![Code {
@@ -827,7 +766,7 @@ impl App {
             let mut done = None;
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
-                eyebrow(ui, "Paste codes");
+                heading(ui, "Paste codes");
                 ui.label(
                     RichText::new("Dolphin's format: a $Name line, then the code's lines. Several codes at once are fine.")
                         .color(WEAK),
@@ -866,18 +805,17 @@ impl App {
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    ui.add_space(18.0);
+                    ui.add_space(22.0);
                     ui.label(
                         RichText::new("No codes yet")
-                            .size(18.0)
-                            .strong()
+                            .font(display(22.0))
                             .color(TEXT),
                     );
                     ui.label(
                         RichText::new("Add one, paste a few, or bring yours over from Dolphin.")
                             .color(WEAK),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(22.0);
                 });
             });
             return;
@@ -890,27 +828,25 @@ impl App {
             .map(|c| c.problem(&self.codes.list))
             .collect();
         let mut delete = None;
+        let list_width = (ui.available_width() * 0.42).clamp(220.0, 300.0);
         ui.horizontal_top(|ui| {
             // The list.
             ui.vertical(|ui| {
-                ui.set_width(310.0);
+                ui.set_width(list_width);
+                ui.spacing_mut().item_spacing.y = 6.0;
                 for (i, code) in self.codes.list.iter_mut().enumerate() {
                     let open = self.code_open == Some(i);
                     egui::Frame::new()
-                        .fill(if open {
-                            Color32::from_rgb(0x1e, 0x25, 0x34)
-                        } else {
-                            CARD
-                        })
+                        .fill(if open { RAISED } else { SURFACE })
                         .stroke(Stroke::new(
                             1.0,
                             if open {
-                                ACCENT.gamma_multiply(0.7)
+                                ACCENT.gamma_multiply(0.6)
                             } else {
                                 EDGE
                             },
                         ))
-                        .corner_radius(10)
+                        .corner_radius(8)
                         .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -918,8 +854,13 @@ impl App {
                                 toggle(ui, &mut code.enabled);
                                 let text = ui.vertical(|ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(RichText::new(code.name.trim()).strong().color(TEXT));
-                                    ui.add_space(-6.0);
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(code.name.trim()).color(TEXT),
+                                        )
+                                        .truncate(),
+                                    );
                                     let lines =
                                         code.lines.lines().filter(|l| !l.trim().is_empty()).count();
                                     let mut sub = format!(
@@ -947,7 +888,6 @@ impl App {
                                 hit.on_hover_cursor(egui::CursorIcon::PointingHand);
                             });
                         });
-                    ui.add_space(-4.0);
                 }
             });
 
@@ -972,7 +912,7 @@ impl App {
                     field(ui, "Creator");
                     ui.add(
                         egui::TextEdit::singleline(&mut code.creator)
-                            .hint_text("optional")
+                            .hint_text("Optional")
                             .desired_width(f32::INFINITY),
                     );
                     field(ui, "Code");
@@ -988,11 +928,12 @@ impl App {
                         egui::TextEdit::multiline(&mut code.notes)
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
-                            .hint_text("optional"),
+                            .hint_text("Optional"),
                     );
                     if let Some(problem) = &problems[i] {
                         ui.label(RichText::new(problem).color(BAD));
                     }
+                    ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         toggle(ui, &mut code.enabled);
                         ui.label(if code.enabled {
@@ -1033,16 +974,11 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        page_header(
-            ui,
-            &self.art,
-            "Settings",
-            "Changes apply from the next run.",
-        );
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
             page_body(ui, |ui| {
+                page_header(ui, &self.font, "Settings", "Changes apply from the next run.");
                 self.banners(ui);
                 let s = &mut self.settings;
                 settings_card(ui, "Video", "video", |ui| {
@@ -1133,7 +1069,7 @@ impl App {
                                     found
                                         .as_ref()
                                         .map(|p| p.display().to_string())
-                                        .unwrap_or_else(|| "not found".into()),
+                                        .unwrap_or_else(|| "Not found".into()),
                                 )
                                 .color(if found.is_some() { TEXT } else { BAD }),
                             )
@@ -1166,36 +1102,52 @@ impl App {
     }
 
     fn controls_page(&mut self, ui: &mut egui::Ui) {
-        page_header(
-            ui,
-            &self.art,
-            "Controls",
-            "Port 1 is yours: the keyboard or the first gamepad.",
-        );
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
             page_body(ui, |ui| {
+                page_header(
+                    ui,
+                    &self.font,
+                    "Controls",
+                    "Port 1 is yours: the keyboard or the first gamepad.",
+                );
                 self.banners(ui);
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    eyebrow(ui, "Mapping");
-                    let reset = controls::reset_binding(&self.dirs.user).unwrap_or_else(|| "not bound".into());
-                    egui::Grid::new("keys").num_columns(2).min_col_width(160.0).spacing([16.0, 8.0]).show(ui, |ui| {
-                        for (what, key) in [
-                            ("Move", "Arrow keys"),
-                            ("A / B", "X / Z"),
-                            ("X / Y", "C / S"),
-                            ("Start", "Enter"),
+                    heading(ui, "Mapping");
+                    let reset = controls::reset_binding(&self.dirs.user).unwrap_or_else(|| "Not bound".into());
+                    egui::Grid::new("keys").num_columns(2).min_col_width(150.0).spacing([16.0, 10.0]).show(ui, |ui| {
+                        // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
+                        let reset: Vec<String> = reset
+                            .split('|')
+                            .map(|k| match k.rsplit_once(':') {
+                                Some((device, button)) if device.contains('/') => format!("{button} on a gamepad"),
+                                _ => k.to_string(),
+                            })
+                            .collect();
+                        let reset: Vec<&str> = reset.iter().map(String::as_str).collect();
+                        for (what, keys, between) in [
+                            ("Move", vec!["Arrow keys"], "/"),
+                            ("A / B", vec!["X", "Z"], "/"),
+                            ("X / Y", vec!["C", "S"], "/"),
+                            ("Start", vec!["Enter"], "/"),
+                            ("Reset", reset, "or"),
                         ] {
                             ui.label(RichText::new(what).color(WEAK));
-                            ui.label(RichText::new(key).color(TEXT));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (i, k) in keys.into_iter().enumerate() {
+                                    if i > 0 {
+                                        ui.label(RichText::new(between).color(FAINT));
+                                    }
+                                    keycap(ui, k);
+                                }
+                            });
                             ui.end_row();
                         }
-                        ui.label(RichText::new("Reset").color(WEAK));
-                        ui.label(RichText::new(reset).color(TEXT));
-                        ui.end_row();
                     });
+                    ui.add_space(4.0);
                     ui.label(
                         RichText::new("Keyboard defaults shown; a gamepad maps like Dolphin's. Reset presses the console's \
                              reset button for both players on the same frame: use it on an episode's last \
@@ -1205,7 +1157,7 @@ impl App {
                 });
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    eyebrow(ui, "Your Dolphin setup");
+                    heading(ui, "Your Dolphin setup");
                     ui.horizontal_wrapped(|ui| {
                         for dir in controls::dolphin_config_dirs() {
                             if ui
@@ -1232,7 +1184,7 @@ impl App {
                     ui.label(
                         RichText::new("Mappings are Dolphin's GCPadNew.ini and Hotkeys.ini (General/Reset).")
                             .small()
-                            .color(WEAK),
+                            .color(FAINT),
                     );
                 });
             });
@@ -1242,55 +1194,51 @@ impl App {
 
 // --- Pieces --------------------------------------------------------------------------------------
 
-/// A widget at a fixed spot over painted art, without moving the layout on.
-fn overlay(ui: &mut egui::Ui, rect: Rect, widget: impl egui::Widget) -> egui::Response {
-    ui.new_child(egui::UiBuilder::new().max_rect(rect))
-        .add_sized(rect.size(), widget)
+/// Text in the game's menu font, `height` points tall.
+fn game_text(
+    ui: &mut egui::Ui,
+    font: &GameFont,
+    text: &str,
+    height: f32,
+    spacing: f32,
+    color: Color32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(font.measure(text, height, spacing), Sense::hover());
+    font.paint(ui.painter(), rect.min, text, height, spacing, color);
+    response
 }
 
 /// A page's content column: margins, and no wider than reads well.
 fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .inner_margin(Margin {
-            left: 32,
-            right: 32,
-            top: 4,
-            bottom: 28,
+            left: 40,
+            right: 40,
+            top: 34,
+            bottom: 32,
         })
         .show(ui, |ui| {
-            ui.set_max_width(ui.available_width().min(1100.0));
+            ui.set_max_width(ui.available_width().min(1040.0));
+            ui.spacing_mut().item_spacing.y = 12.0;
             add(ui);
         });
 }
 
-fn page_header(ui: &mut egui::Ui, art: &Art, title_text: &str, subtitle: &str) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 132.0), Sense::hover());
-    let p = ui.painter_at(rect);
-    keyart(&p, art, rect, 0.72);
-    let left = rect.left() + 32.0;
-    p.text(
-        Pos2::new(left, rect.top() + 36.0),
-        Align2::LEFT_TOP,
-        title_text,
-        display(44.0),
-        TEXT,
-    );
-    p.text(
-        Pos2::new(left, rect.top() + 86.0),
-        Align2::LEFT_TOP,
-        subtitle,
-        FontId::proportional(15.0),
-        WEAK,
-    );
-    ui.add_space(6.0);
+/// A page's title in the game's font, and what the page is for.
+fn page_header(ui: &mut egui::Ui, font: &GameFont, title: &str, subtitle: &str) {
+    game_text(ui, font, title, 44.0, 0.0, TEXT);
+    ui.add_space(-8.0);
+    ui.label(RichText::new(subtitle).color(WEAK));
+    ui.add_space(8.0);
 }
 
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(CARD)
+        .fill(SURFACE)
         .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(6)
-        .inner_margin(Margin::same(18))
+        .corner_radius(10)
+        .inner_margin(Margin::same(20))
         // Left-aligned, not the justified layout of ui.columns, which spreads wrapped text out.
         .show(ui, |ui| {
             ui.with_layout(Layout::top_down(Align::Min), add).inner
@@ -1298,13 +1246,19 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
+/// A card's heading.
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).font(display(21.0)).color(TEXT));
+}
+
 fn settings_card(ui: &mut egui::Ui, title: &str, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     card(ui, |ui| {
         ui.set_width(ui.available_width());
-        eyebrow(ui, title);
+        heading(ui, title);
+        ui.add_space(2.0);
         egui::Grid::new(id)
             .num_columns(2)
-            .min_col_width(190.0)
+            .min_col_width(180.0)
             .spacing([16.0, 12.0])
             .show(ui, add);
     });
@@ -1314,6 +1268,22 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(RichText::new(label).color(WEAK));
     ui.horizontal(add);
     ui.end_row();
+}
+
+/// A row in a card's list: a hairline above, the label, then the value, wrapping if it must.
+fn list_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add(egui::Separator::default().spacing(10.0));
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(130.0, 32.0), Sense::hover());
+        ui.painter().text(
+            rect.left_center() + Vec2::new(0.0, -1.0),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(15.0),
+            WEAK,
+        );
+        ui.horizontal_wrapped(add);
+    });
 }
 
 fn combo<T: PartialEq + Clone>(
@@ -1337,31 +1307,51 @@ fn combo<T: PartialEq + Clone>(
         });
 }
 
-/// A panel's heading.
-fn eyebrow(ui: &mut egui::Ui, text: &str) {
-    ui.label(title(text, 20.0));
-}
-
 fn field(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
-    ui.label(RichText::new(text).small().strong().color(WEAK));
+    ui.label(RichText::new(text).small().color(WEAK));
     ui.add_space(-6.0);
 }
 
 fn big_button(text: &str, primary: bool) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).font(display(21.0)).color(if primary {
+    let button = egui::Button::new(RichText::new(text).font(display(20.0)).color(if primary {
         INK
     } else {
         TEXT
     }))
-    .fill(if primary { ACCENT } else { BUTTON })
-    .corner_radius(4)
-    .min_size(Vec2::new(0.0, 42.0))
+    .corner_radius(6)
+    .min_size(Vec2::new(0.0, 42.0));
+    if primary {
+        button.fill(ACCENT).stroke(Stroke::NONE)
+    } else {
+        button
+    }
 }
 
-/// A short status in the display face.
+/// A short status on a tinted lozenge.
 fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    ui.label(RichText::new(text).font(display(17.0)).color(color));
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.14))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(9, 2))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).size(13.0).color(color))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+        });
+}
+
+/// A key, drawn as a keycap.
+fn keycap(ui: &mut egui::Ui, key: &str) {
+    egui::Frame::new()
+        .fill(RAISED)
+        .stroke(Stroke::new(1.0, EDGE_HOVER))
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(key).size(14.0).color(TEXT));
+        });
 }
 
 /// A message across the page; true when dismissed.
@@ -1377,7 +1367,7 @@ fn banner(ui: &mut egui::Ui, text: &str, color: Color32) -> bool {
                 ui.with_layout(
                     Layout::left_to_right(Align::Min).with_main_wrap(true),
                     |ui| {
-                        ui.label(RichText::new(text).color(color));
+                        ui.label(RichText::new(text).color(TEXT));
                     },
                 );
             });
@@ -1389,200 +1379,155 @@ fn banner(ui: &mut egui::Ui, text: &str, color: Color32) -> bool {
 fn banner_fixed(ui: &mut egui::Ui, text: &str, color: Color32) {
     banner_frame(color).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).color(if color == WEAK { TEXT } else { color }));
+        ui.label(RichText::new(text).color(if color == WEAK { WEAK } else { TEXT }));
     });
 }
 
+/// A banner: a tinted panel with a bar of `color` down its left side.
 fn banner_frame(color: Color32) -> egui::Frame {
     egui::Frame::new()
-        .fill(color.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
-        .corner_radius(4)
+        .fill(if color == WEAK {
+            SURFACE
+        } else {
+            color.gamma_multiply(0.09)
+        })
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.3)))
+        .corner_radius(8)
         .inner_margin(Margin::symmetric(14, 10))
 }
 
 /// An on/off switch.
 fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     let t = ui.ctx().animate_bool(response.id, *on);
     let off = if response.hovered() {
-        Color32::from_rgb(0x38, 0x42, 0x58)
+        EDGE_HOVER
     } else {
-        Color32::from_rgb(0x2c, 0x34, 0x46)
+        RAISED
     };
     let fill = off.lerp_to_gamma(ACCENT, t);
-    let fill = if ui.is_enabled() {
-        fill
+    let knob = TEXT.lerp_to_gamma(INK, t);
+    let (fill, knob) = if ui.is_enabled() {
+        (fill, knob)
     } else {
-        fill.gamma_multiply(0.5)
+        (fill.gamma_multiply(0.5), knob.gamma_multiply(0.5))
     };
     let p = ui.painter();
     p.rect_filled(rect, 11, fill);
     let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
-    p.circle_filled(Pos2::new(x, rect.center().y), 8.0, Color32::WHITE);
+    p.circle_filled(Pos2::new(x, rect.center().y), 7.0, knob);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A sidebar entry: condensed capitals, with a gold stud by the open page.
-fn nav_item(
-    ui: &mut egui::Ui,
-    art: &Art,
-    label: &str,
-    selected: bool,
-    badge: Option<&str>,
-) -> egui::Response {
+/// A sidebar entry; the open page's has a gold bar.
+fn nav_item(ui: &mut egui::Ui, label: &str, selected: bool, badge: Option<&str>) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
     let p = ui.painter();
+    let hovered = response.hovered();
     if selected {
-        shade(
-            p,
-            rect,
-            ACCENT.gamma_multiply(0.14),
-            Color32::TRANSPARENT,
-            true,
+        p.rect_filled(rect, 7, SURFACE);
+        p.rect_filled(
+            Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 10.0), Vec2::new(3.0, 18.0)),
+            2,
+            ACCENT,
         );
-        image(
-            p,
-            &art.stud_gold,
-            Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(30.0)),
-            Color32::WHITE,
-        );
+    } else if hovered {
+        p.rect_filled(rect, 7, SURFACE.gamma_multiply(0.6));
     }
-    let color = if selected {
-        TEXT
-    } else if response.hovered() {
-        Color32::from_rgb(0xc5, 0xcb, 0xd6)
-    } else {
-        WEAK
-    };
+    let color = if selected || hovered { TEXT } else { WEAK };
     p.text(
-        rect.left_center() + Vec2::new(34.0, 0.0),
+        rect.left_center() + Vec2::new(14.0, 0.0),
         Align2::LEFT_CENTER,
         label,
-        display(22.0),
+        FontId::proportional(15.5),
         color,
     );
     if let Some(badge) = badge {
-        p.text(
-            rect.right_center() - Vec2::new(10.0, 0.0),
-            Align2::RIGHT_CENTER,
-            badge,
-            display(18.0),
-            ACCENT,
+        let galley = p.layout_no_wrap(badge.to_string(), FontId::proportional(12.5), ACCENT);
+        let size = Vec2::new((galley.size().x + 14.0).max(22.0), 20.0);
+        let pill = Rect::from_min_size(
+            Pos2::new(rect.right() - 10.0 - size.x, rect.center().y - size.y / 2.0),
+            size,
         );
+        p.rect_filled(pill, 10, ACCENT.gamma_multiply(0.14));
+        p.galley(pill.center() - galley.size() / 2.0, galley, ACCENT);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A texture filling `rect`.
-fn image(p: &Painter, texture: &TextureHandle, rect: Rect, tint: Color32) {
-    p.image(
-        texture.id(),
-        rect,
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        tint,
-    );
 }
 
 fn dot(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 5.0, color);
-    ui.painter().circle_stroke(
-        rect.center(),
-        7.0,
-        Stroke::new(1.0, color.gamma_multiply(0.35)),
-    );
+    ui.painter()
+        .circle_filled(rect.center(), 6.0, color.gamma_multiply(0.18));
+    ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
-fn status_dot(ui: &mut egui::Ui, ok: bool, text: &str) {
+fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) {
     ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
         dot(ui, if ok { GOOD } else { ACCENT });
         ui.label(RichText::new(text).small().color(WEAK));
     });
 }
 
-/// A character's HUD portrait: inside a player's ring (0 or 1) as in the game, or on a plain
-/// disc. Clickable.
-fn portrait(
-    ui: &mut egui::Ui,
-    art: &Art,
-    face: usize,
-    ring: Option<usize>,
-    size: f32,
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+/// A seat's number in the game's font on a disc of its player color, as the game marks P1 and P2;
+/// dimmed for an empty seat.
+fn seat_badge(ui: &mut egui::Ui, font: &GameFont, seat: u8, taken: bool) {
+    let color = SEAT[usize::from(seat.min(1))];
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
     let p = ui.painter();
-    let inner = match ring {
-        Some(seat) => {
-            image(p, &art.rings[seat.min(1)], rect, Color32::WHITE);
-            rect.shrink(size * 0.06)
-        }
-        None => {
-            let fill = if response.hovered() {
-                Color32::from_rgb(0x22, 0x29, 0x37)
-            } else {
-                Color32::from_rgb(0x14, 0x18, 0x22)
-            };
-            p.circle_filled(rect.center(), size / 2.0, fill);
-            rect.shrink(size * 0.04)
-        }
+    let (fill, ring, digit) = if taken {
+        (color.gamma_multiply(0.16), color, color)
+    } else {
+        (Color32::TRANSPARENT, EDGE_HOVER, FAINT)
     };
-    image(
-        p,
-        &art.faces[face.min(art.faces.len() - 1)],
-        inner,
-        Color32::WHITE,
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    p.circle_filled(rect.center(), 28.0, fill);
+    p.circle_stroke(rect.center(), 27.0, Stroke::new(2.0, ring));
+    let text = (seat + 1).to_string();
+    let size = font.measure(&text, 40.0, 0.0);
+    font.paint(p, rect.center() - size / 2.0, &text, 40.0, 0.0, digit);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn player_card(
     ui: &mut egui::Ui,
-    art: &Art,
+    font: &GameFont,
     seat: u8,
     name: &str,
-    face: usize,
     you: bool,
-    status: (&str, Color32),
+    status: (&str, bool),
     codes: Option<&str>,
 ) {
-    let color = SEAT[usize::from(seat.min(1))];
     card(ui, |ui| {
-        ui.set_min_height(96.0);
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            portrait(ui, art, face, Some(usize::from(seat)), 92.0);
-            ui.add_space(6.0);
+            seat_badge(ui, font, seat, true);
+            ui.add_space(4.0);
             ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(
                     RichText::new(format!(
-                        "Player {}  ·  {}{}",
-                        seat + 1,
+                        "{}{}",
                         if seat == 0 { "Host" } else { "Guest" },
-                        if you { "  ·  You" } else { "" }
+                        if you { " · You" } else { "" }
                     ))
-                    .font(display(18.0))
-                    .color(color),
+                    .small()
+                    .color(WEAK),
                 );
-                ui.add_space(-8.0);
-                ui.add(egui::Label::new(title(name, 30.0)).truncate());
-                ui.add_space(-8.0);
-                ui.horizontal_wrapped(|ui| {
-                    let ok = status.1 == GOOD;
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                    if ok {
-                        image(ui.painter(), &art.stud_gold, r, Color32::WHITE);
-                    } else {
-                        image(ui.painter(), &art.stud_silver, r, Color32::from_gray(120));
-                    }
-                    ui.add_space(-4.0);
-                    pill(ui, status.0, status.1);
+                ui.add(
+                    egui::Label::new(RichText::new(name).font(display(28.0)).color(TEXT))
+                        .truncate(),
+                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (text, ok) = status;
+                    dot(ui, if ok { GOOD } else { FAINT });
+                    ui.label(RichText::new(text).color(if ok { GOOD } else { WEAK }));
                     let codes = match codes.and_then(|c| c.split(':').next()) {
                         None => "no codes".to_string(),
                         Some("1") => "1 code".to_string(),
@@ -1595,37 +1540,27 @@ fn player_card(
     });
 }
 
-fn empty_seat_card(ui: &mut egui::Ui, art: &Art, seat: u8) {
-    let seat = usize::from(seat.min(1));
+fn empty_seat_card(ui: &mut egui::Ui, font: &GameFont, seat: u8) {
     egui::Frame::new()
-        .fill(CARD.gamma_multiply(0.5))
         .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(6)
-        .inner_margin(Margin::same(18))
+        .corner_radius(10)
+        .inner_margin(Margin::same(20))
         .show(ui, |ui| {
-            ui.set_min_height(96.0);
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(92.0), Sense::hover());
-                let p = ui.painter();
-                image(p, &art.rings[seat], rect, Color32::from_gray(90));
-                image(
-                    p,
-                    &art.unknown,
-                    Rect::from_center_size(rect.center(), Vec2::splat(44.0)),
-                    Color32::from_gray(150),
-                );
-                ui.add_space(6.0);
+                seat_badge(ui, font, seat, false);
+                ui.add_space(4.0);
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(
-                        RichText::new(format!("Player {}", seat + 1))
-                            .font(display(18.0))
-                            .color(SEAT[seat].gamma_multiply(0.6)),
+                        RichText::new(if seat == 0 { "Host" } else { "Guest" })
+                            .small()
+                            .color(FAINT),
                     );
-                    ui.add_space(-8.0);
-                    ui.label(title("Open seat", 30.0).color(WEAK));
+                    ui.label(RichText::new("Open seat").font(display(28.0)).color(WEAK));
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add(egui::Spinner::new().size(14.0).color(WEAK));
                         ui.add(
                             egui::Label::new(
                                 RichText::new("Waiting for your partner…").color(WEAK),
@@ -1636,61 +1571,4 @@ fn empty_seat_card(ui: &mut egui::Ui, art: &Art, seat: u8) {
                 });
             });
         });
-}
-
-/// "ABCD" as "A B C D".
-fn spaced(code: &str) -> String {
-    code.chars()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// A gradient across `r`: `a` to `b`, left to right or top to bottom.
-fn shade(p: &Painter, r: Rect, a: Color32, b: Color32, horizontal: bool) {
-    let (tl, tr, bl, br) = if horizontal {
-        (a, b, a, b)
-    } else {
-        (a, a, b, b)
-    };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.left_top(), tl);
-    mesh.colored_vertex(r.right_top(), tr);
-    mesh.colored_vertex(r.left_bottom(), bl);
-    mesh.colored_vertex(r.right_bottom(), br);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    p.add(egui::Shape::mesh(mesh));
-}
-
-/// The game's key art, cropped to fill `rect`, darkened by `dim` (0..1), its left side shaded
-/// for text, and fading into the page at the bottom.
-fn keyart(p: &Painter, art: &Art, rect: Rect, dim: f32) {
-    p.rect_filled(rect, 0, BG);
-    let [w, h] = art.keyart.resolution().map(|n| n as f32);
-    let (iw, ia) = (w / h, rect.width() / rect.height());
-    // Crop to the rect's shape, keeping the four heroes (a little above the middle) in view.
-    let uv = if ia > iw {
-        let vh = iw / ia;
-        let top = (0.40 - vh / 2.0).clamp(0.0, 1.0 - vh);
-        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(1.0, top + vh))
-    } else {
-        let uw = ia / iw;
-        let left = (0.5 - uw / 2.0).clamp(0.0, 1.0 - uw);
-        Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(left + uw, 1.0))
-    };
-    p.image(art.keyart.id(), rect, uv, Color32::WHITE);
-    if dim > 0.0 {
-        p.rect_filled(rect, 0, BG.gamma_multiply(dim));
-    }
-    let left = Rect::from_min_max(
-        rect.left_top(),
-        Pos2::new(rect.left() + rect.width().min(640.0), rect.bottom()),
-    );
-    shade(p, left, BG.gamma_multiply(0.55), Color32::TRANSPARENT, true);
-    let fade = Rect::from_min_max(
-        Pos2::new(rect.left(), rect.bottom() - rect.height().min(150.0)),
-        rect.right_bottom(),
-    );
-    shade(p, fade, Color32::TRANSPARENT, BG, false);
 }

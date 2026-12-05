@@ -22,8 +22,7 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
 ## Playing a run
 
 1. Unzip Podrace and start **podrace** (`podrace.exe` on Windows).
-2. Enter your name, choose your disc image and pick a character. Your partner sees its portrait
-   in the room.
+2. Enter your name and choose your disc image.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
@@ -142,6 +141,6 @@ GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com
 unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
 Nintendo.
 
-The launcher's game art (the key art, the menu font in the Podrace title, character portraits, HUD rings and studs in
-`podrace/assets`) belongs to LEGO and Lucasfilm. It was taken from the game and isn't covered by
-the GPL. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
+The launcher's headings use the game's menu font (`podrace/assets/lego_font_06.png` and
+`lego_font_06.fnt`), which belongs to LEGO and Lucasfilm. It was taken from the game and isn't
+covered by the GPL. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).

@@ -32,10 +32,6 @@ pub struct PlayerInfo {
     /// ("2:9f…"), or none. Both players must match, or their games would differ.
     #[serde(default)]
     pub codes: Option<String>,
-    /// The character whose portrait stands for this player in the lobby ("obiwan"), or none for
-    /// one picked from the name. Only for show.
-    #[serde(default)]
-    pub character: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
