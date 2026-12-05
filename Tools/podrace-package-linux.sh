@@ -46,9 +46,12 @@ DIRTY=""
 # The emulator: the YouGame engine's release switches (no frame dumps or frontend extras, and
 # only libraries every desktop Linux has, with speexdsp and zlib-ng bundled even when the build
 # machine has them), without its bundle keys: Podrace loads no mod bundles.
+# Wayland stays off in the zips for now: they bundle only Qt's xcb plugin, so both windows run on
+# X11 or XWayland. A local build turns it on by default.
 cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DENABLE_QT=ON -DENABLE_NOGUI=ON -DORCA_VERSION="$VERSION" \
+  -DENABLE_WAYLAND=OFF \
   -DORCA_BUILD_DISC_TOOLS=OFF \
   -DUSE_SYSTEM_LIBS=OFF -DENCODE_FRAMEDUMPS=OFF -DENABLE_LLVM=OFF \
   -DENABLE_ANALYTICS=OFF -DENABLE_AUTOUPDATE=OFF -DUSE_DISCORD_PRESENCE=OFF \
