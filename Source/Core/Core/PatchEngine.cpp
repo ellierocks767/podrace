@@ -21,6 +21,7 @@
 #include "Common/Assert.h"
 #include "Common/Debug/MemoryPatches.h"
 #include "Common/IniFile.h"
+#include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
 
 #include "Core/AchievementManager.h"
@@ -197,6 +198,22 @@ void LoadPatches()
   {
     Gecko::SetSyncedCodesAsActive();
     ActionReplay::SetSyncedCodesAsActive();
+  }
+  else if (Orca::SessionActive())
+  {
+    // Orca: only a link run's agreed Gecko codes (Orca::LinkCodesFile), never the player's own
+    // Gecko or Action Replay codes, which would write RAM on one machine only.
+    Common::IniFile codes;
+    const std::string file = Orca::LinkCodesFile();
+    if (!file.empty())
+      codes.Load(file);
+    Gecko::SetActiveCodes(Gecko::LoadCodes(Common::IniFile(), codes), sconfig.GetGameID(),
+                          sconfig.GetRevision());
+    ActionReplay::LoadAndApplyCodes(Common::IniFile(), Common::IniFile(), sconfig.GetGameID(),
+                                    sconfig.GetRevision());
+    if (!file.empty())
+      NOTICE_LOG_FMT(ROLLBACK, "Link: {} Gecko code(s) on from {}", Gecko::CountEnabledCodes(),
+                     file);
   }
   else
   {

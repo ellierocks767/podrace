@@ -38,5 +38,6 @@ node test/protocol.mjs ws://127.0.0.1:47800   # the same test against podrace-se
 npm run check                                 # TypeScript
 ```
 
-Under `wrangler dev`, a socket that never sends its hello gets the error after 10 seconds, but the
-close that follows doesn't reach the client. So the last test fails locally, and only locally.
+A socket that never sends its hello gets the error after 10 seconds. On Cloudflare the close that
+follows reaches the client about 10 seconds later; under `wrangler dev` it never does, so the last
+test fails locally, and only locally.

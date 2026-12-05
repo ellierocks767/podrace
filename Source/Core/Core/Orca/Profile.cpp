@@ -114,7 +114,9 @@ void ForEachUniversalSetting(F&& f)
   f(Config::MAIN_FAST_DISC_SPEED, false);
   f(Config::MAIN_SKIP_IPL, true);
   f(Config::SESSION_LOAD_IPL_DUMP, false);
-  f(Config::MAIN_ENABLE_CHEATS, false);
+  // Cheats only for a link run's agreed Gecko codes (LinkCodesFile); PatchEngine never loads the
+  // player's own codes in a session.
+  f(Config::MAIN_ENABLE_CHEATS, !LinkCodesFile().empty());
   // No SD card unless the profile inserts one; a profile's card is a verified read-only image
   // (writes would outlive a rollback and differ between players), never rebuilt from a folder.
   f(Config::MAIN_WII_SD_CARD, false);
@@ -349,6 +351,13 @@ std::string GetEnv(const char* name)
 bool SessionActive()
 {
   return Mod::LocalPackRequested() || EnvIs("ORCA_SESSION", "1");
+}
+
+std::string LinkCodesFile()
+{
+  if (!SessionActive() || !EnvIs("ORCA_LINK", "1"))
+    return {};
+  return GetEnv("ORCA_LINK_GECKO");
 }
 
 bool HarnessInputActive()

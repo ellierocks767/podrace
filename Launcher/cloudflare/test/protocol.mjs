@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 
 const URL = process.argv[2] ?? "ws://127.0.0.1:8787";
-const player = (name) => ({ name, version: "0.1.0", game: "GL5E4F", revision: 0 });
+const player = (name) => ({ name, version: "0.1.0", game: "GL5E4F", revision: 0, codes: "1:0123456789abcdef" });
 
 class Client {
   constructor() {
@@ -84,7 +84,7 @@ const tests = {
       t: "peer",
       seat: 1,
       id: bj.id,
-      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null },
+      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, codes: null },
     });
 
     b.send({ t: "start", delay: 2 });
@@ -187,10 +187,10 @@ const tests = {
   },
 
   async "no hello in 10 seconds closes"() {
-    // podrace-server just closes; the Worker says why first. (Under `wrangler dev` the close from
-    // the Worker's alarm never reaches the client: a local proxy quirk.)
+    // podrace-server just closes; the Worker says why first. A close from the Worker's alarm takes
+    // about 10 s more to reach the client on Cloudflare (and never arrives under `wrangler dev`).
     const idle = await client(null);
-    await idle.closes(14_000);
+    await idle.closes(25_000);
     assert.ok(idle.inbox.every((m) => m.t === "error"));
   },
 };

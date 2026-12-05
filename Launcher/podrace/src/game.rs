@@ -16,6 +16,8 @@ pub struct LinkPlan {
     pub peer: String,
     pub run: String,
     pub delay: u8,
+    /// The Gecko codes both players agreed on (codes.rs), if any are on.
+    pub codes: Option<PathBuf>,
 }
 
 pub struct Game {
@@ -79,6 +81,27 @@ impl Game {
                 if settings.fullscreen { "True" } else { "False" }
             ))
             .arg("-C")
+            .arg(format!(
+                "GFX.Settings.AspectRatio={}",
+                settings.aspect.min(3)
+            ))
+            .arg("-C")
+            .arg(format!("GFX.Settings.MSAA={}", settings.msaa.clamp(1, 8)))
+            .arg("-C")
+            .arg("GFX.Settings.SSAA=False")
+            .arg("-C")
+            .arg(format!(
+                "GFX.Enhancements.MaxAnisotropy={}",
+                settings.anisotropy.clamp(-1, 4)
+            ))
+            .arg("-C")
+            .arg(format!("Dolphin.DSP.Volume={}", settings.volume.min(100)))
+            .arg("-C")
+            .arg(format!(
+                "Dolphin.Interface.OnScreenDisplayMessages={}",
+                if settings.osd { "True" } else { "False" }
+            ))
+            .arg("-C")
             .arg("Logger.Logs.ROLLBACK=True")
             .arg("-e")
             .arg(disc)
@@ -93,6 +116,9 @@ impl Game {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(codes) = &plan.codes {
+            command.env("ORCA_LINK_GECKO", codes);
+        }
         if !settings.stun.trim().is_empty() {
             command.env("ORCA_LINK_STUN", settings.stun.trim());
         }
