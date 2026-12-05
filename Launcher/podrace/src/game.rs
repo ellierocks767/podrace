@@ -107,9 +107,11 @@ impl Game {
             .arg(user)
             .arg("-v")
             .arg(&settings.backend)
+            // Dolphin names GFX.ini's settings "Graphics" on its command line; it drops any
+            // other system name without a word.
             .arg("-C")
             .arg(format!(
-                "GFX.Settings.InternalResolution={}",
+                "Graphics.Settings.InternalResolution={}",
                 settings.resolution.clamp(1, 8)
             ))
             .arg("-C")
@@ -119,16 +121,16 @@ impl Game {
             ))
             .arg("-C")
             .arg(format!(
-                "GFX.Settings.AspectRatio={}",
+                "Graphics.Settings.AspectRatio={}",
                 settings.aspect.min(3)
             ))
             .arg("-C")
-            .arg(format!("GFX.Settings.MSAA={}", settings.msaa.clamp(1, 8)))
+            .arg(format!("Graphics.Settings.MSAA={}", settings.msaa.clamp(1, 8)))
             .arg("-C")
-            .arg("GFX.Settings.SSAA=False")
+            .arg("Graphics.Settings.SSAA=False")
             .arg("-C")
             .arg(format!(
-                "GFX.Enhancements.MaxAnisotropy={}",
+                "Graphics.Enhancements.MaxAnisotropy={}",
                 settings.anisotropy.clamp(-1, 4)
             ))
             .arg("-C")
