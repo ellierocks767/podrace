@@ -1,192 +1,127 @@
-//! The game's own art: textures from LEGO Star Wars: The Video Game (the HUD's portraits, player
-//! rings and studs, and its font for the Podrace title) and its key art. © LEGO and Lucasfilm; see
-//! the Launcher README.
+//! The launcher's type: Barlow for text, and the game's own menu font (lego_font_06 from LEGO
+//! Star Wars: The Video Game, © LEGO and Lucasfilm; see the Launcher README) for the title, page
+//! headings and room codes, drawn glyph by glyph from its atlas.
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{
+    self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2,
+};
 
-/// The characters a player can stand as: id (sent to the partner), name, portrait.
-pub const CHARACTERS: &[(&str, &str, &[u8])] = &[
-    (
-        "obiwan",
-        "Obi-Wan Kenobi",
-        include_bytes!("../assets/faces/obiwan.png"),
-    ),
-    (
-        "quigon",
-        "Qui-Gon Jinn",
-        include_bytes!("../assets/faces/quigon.png"),
-    ),
-    (
-        "anakin",
-        "Anakin Skywalker",
-        include_bytes!("../assets/faces/anakin.png"),
-    ),
-    (
-        "amidala",
-        "Queen Amidala",
-        include_bytes!("../assets/faces/amidala.png"),
-    ),
-    (
-        "panaka",
-        "Captain Panaka",
-        include_bytes!("../assets/faces/panaka.png"),
-    ),
-    (
-        "jarjar",
-        "Jar Jar Binks",
-        include_bytes!("../assets/faces/jarjar.png"),
-    ),
-    ("r2d2", "R2-D2", include_bytes!("../assets/faces/r2d2.png")),
-    ("c3po", "C-3PO", include_bytes!("../assets/faces/c3po.png")),
-    ("yoda", "Yoda", include_bytes!("../assets/faces/yoda.png")),
-    (
-        "mace",
-        "Mace Windu",
-        include_bytes!("../assets/faces/mace.png"),
-    ),
-    (
-        "kitfisto",
-        "Kit Fisto",
-        include_bytes!("../assets/faces/kitfisto.png"),
-    ),
-    (
-        "kiadimundi",
-        "Ki-Adi-Mundi",
-        include_bytes!("../assets/faces/kiadimundi.png"),
-    ),
-    (
-        "shaakti",
-        "Shaak Ti",
-        include_bytes!("../assets/faces/shaakti.png"),
-    ),
-    (
-        "clone",
-        "Clone",
-        include_bytes!("../assets/faces/clone.png"),
-    ),
-    (
-        "battledroid",
-        "Battle Droid",
-        include_bytes!("../assets/faces/battledroid.png"),
-    ),
-    (
-        "superbattledroid",
-        "Super Battle Droid",
-        include_bytes!("../assets/faces/superbattledroid.png"),
-    ),
-    (
-        "droideka",
-        "Droideka",
-        include_bytes!("../assets/faces/droideka.png"),
-    ),
-    (
-        "maul",
-        "Darth Maul",
-        include_bytes!("../assets/faces/maul.png"),
-    ),
-    (
-        "dooku",
-        "Count Dooku",
-        include_bytes!("../assets/faces/dooku.png"),
-    ),
-    (
-        "grievous",
-        "General Grievous",
-        include_bytes!("../assets/faces/grievous.png"),
-    ),
-    (
-        "jango",
-        "Jango Fett",
-        include_bytes!("../assets/faces/jango.png"),
-    ),
-    (
-        "sidious",
-        "Darth Sidious",
-        include_bytes!("../assets/faces/sidious.png"),
-    ),
-    (
-        "vader",
-        "Darth Vader",
-        include_bytes!("../assets/faces/vader.png"),
-    ),
-    (
-        "stormtrooper",
-        "Stormtrooper",
-        include_bytes!("../assets/faces/stormtrooper.png"),
-    ),
-    (
-        "chewbacca",
-        "Chewbacca",
-        include_bytes!("../assets/faces/chewbacca.png"),
-    ),
-    (
-        "leia",
-        "Princess Leia",
-        include_bytes!("../assets/faces/leia.png"),
-    ),
-];
-
-/// The character's index in CHARACTERS: `id` when it's one, else one picked from `name` (the
-/// same on both machines, so a partner's portrait matches theirs even without an id).
-pub fn character_index(id: &str, name: &str) -> usize {
-    CHARACTERS
-        .iter()
-        .position(|(c, _, _)| *c == id)
-        .unwrap_or_else(|| {
-            let hash = name
-                .trim()
-                .bytes()
-                .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-            hash as usize % CHARACTERS.len()
-        })
+/// The game's menu font: its atlas (white glyphs with a black outline) and the glyph boxes from
+/// its .FNT file.
+pub struct GameFont {
+    texture: TextureHandle,
+    /// Each glyph's box in the atlas, in 0..1 units.
+    glyphs: Vec<Rect>,
+    /// Glyph index by Latin-1 code; 255 for none.
+    map: [u8; 256],
+    /// The atlas's height in pixels: glyph boxes are measured against it.
+    atlas: Vec2,
 }
 
-pub fn character_or(id: &str, name: &str) -> &'static str {
-    CHARACTERS[character_index(id, name)].0
-}
+/// The font's glyphs overlap by a pixel at full size, as in the game's menus.
+const GAP: f32 = -1.0;
+/// A space's width at full size; the font has no space glyph.
+const SPACE: f32 = 16.0;
 
-pub struct Art {
-    pub keyart: TextureHandle,
-    /// "Podrace" in the game's menu font (lego_font_06), its white fill tinted gold.
-    pub title: TextureHandle,
-    /// The HUD's player rings: P1 blue, P2 green.
-    pub rings: [TextureHandle; 2],
-    /// The HUD's "?" for an empty seat.
-    pub unknown: TextureHandle,
-    pub stud_gold: TextureHandle,
-    pub stud_silver: TextureHandle,
-    pub faces: Vec<TextureHandle>,
-}
-
-impl Art {
+impl GameFont {
     pub fn load(ctx: &egui::Context) -> Self {
-        let tex = |name: &str, bytes: &[u8]| {
-            let image = image::load_from_memory(bytes)
-                .expect("bundled art decodes")
-                .to_rgba8();
-            let size = [image.width() as usize, image.height() as usize];
-            ctx.load_texture(
-                name,
-                ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                TextureOptions::LINEAR,
-            )
-        };
+        let image = image::load_from_memory(include_bytes!("../assets/lego_font_06.png"))
+            .expect("bundled font atlas decodes")
+            .to_rgba8();
+        let size = [image.width() as usize, image.height() as usize];
+        let texture = ctx.load_texture(
+            "lego_font_06",
+            ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+            TextureOptions {
+                mipmap_mode: Some(egui::TextureFilter::Linear),
+                ..TextureOptions::LINEAR
+            },
+        );
+        let (glyphs, map) = parse_fnt(include_bytes!("../assets/lego_font_06.fnt"));
         Self {
-            keyart: tex("keyart", include_bytes!("../assets/keyart.jpg")),
-            title: tex("title", include_bytes!("../assets/title.png")),
-            rings: [
-                tex("ring-p1", include_bytes!("../assets/ring-p1.png")),
-                tex("ring-p2", include_bytes!("../assets/ring-p2.png")),
-            ],
-            unknown: tex("unknown", include_bytes!("../assets/unknown.png")),
-            stud_gold: tex("stud-gold", include_bytes!("../assets/stud-gold.png")),
-            stud_silver: tex("stud-silver", include_bytes!("../assets/stud-silver.png")),
-            faces: CHARACTERS
-                .iter()
-                .map(|(id, _, bytes)| tex(id, bytes))
-                .collect(),
+            texture,
+            glyphs,
+            map,
+            atlas: Vec2::new(size[0] as f32, size[1] as f32),
         }
     }
+
+    fn glyph(&self, c: char) -> Option<Rect> {
+        let code = u8::try_from(u32::from(c)).ok()?;
+        self.glyphs
+            .get(usize::from(self.map[usize::from(code)]))
+            .copied()
+    }
+
+    /// Full-size glyph height in pixels.
+    fn line(&self) -> f32 {
+        self.glyphs
+            .first()
+            .map_or(60.0, |g| g.height() * self.atlas.y)
+    }
+
+    /// `text`'s size at `height` points tall, with `spacing` extra points between letters.
+    pub fn measure(&self, text: &str, height: f32, spacing: f32) -> Vec2 {
+        let scale = height / self.line();
+        let mut width = 0.0;
+        for (i, c) in text.chars().enumerate() {
+            if i > 0 {
+                width += GAP * scale + spacing;
+            }
+            width += self.glyph(c).map_or(SPACE, |g| g.width() * self.atlas.x) * scale;
+        }
+        Vec2::new(width.max(0.0), height)
+    }
+
+    /// Paints `text` with its top left at `pos`, the glyphs' white fill tinted `color` (their
+    /// outline stays black). Returns the rect it covers.
+    pub fn paint(
+        &self,
+        painter: &Painter,
+        pos: Pos2,
+        text: &str,
+        height: f32,
+        spacing: f32,
+        color: Color32,
+    ) -> Rect {
+        let scale = height / self.line();
+        let mut mesh = Mesh::with_texture(self.texture.id());
+        let mut x = pos.x;
+        for (i, c) in text.chars().enumerate() {
+            if i > 0 {
+                x += GAP * scale + spacing;
+            }
+            match self.glyph(c) {
+                Some(uv) => {
+                    let w = uv.width() * self.atlas.x * scale;
+                    let rect = Rect::from_min_size(Pos2::new(x, pos.y), Vec2::new(w, height));
+                    mesh.add_rect_with_uv(rect, uv, color);
+                    x += w;
+                }
+                None => x += SPACE * scale,
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+        Rect::from_min_max(pos, Pos2::new(x, pos.y + height))
+    }
+}
+
+/// The .FNT's glyph boxes and character map: a byte per Latin-1 code from offset 32 naming its
+/// glyph, then from offset 288 a box per glyph of five little-endian floats (u0 v0 u1 v1, then one
+/// unused).
+fn parse_fnt(bytes: &[u8]) -> (Vec<Rect>, [u8; 256]) {
+    let mut map = [255u8; 256];
+    map.copy_from_slice(&bytes[32..288]);
+    let glyphs = bytes[288..]
+        .as_chunks::<20>()
+        .0
+        .iter()
+        .map(|g| {
+            let f = |at: usize| f32::from_le_bytes([g[at], g[at + 1], g[at + 2], g[at + 3]]);
+            Rect::from_min_max(Pos2::new(f(0), f(4)), Pos2::new(f(8), f(12)))
+        })
+        .collect();
+    (glyphs, map)
 }
 
 /// Barlow for text and Barlow Condensed for headings (SIL OFL, assets/fonts/OFL.txt), with
@@ -233,11 +168,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn characters_resolve() {
-        assert_eq!(character_or("vader", "x"), "vader");
-        // Unknown ids fall back to the name's pick, the same each time.
-        assert_eq!(character_or("nobody", "Ellie"), character_or("", "Ellie"));
-        let ids: std::collections::HashSet<_> = CHARACTERS.iter().map(|c| c.0).collect();
-        assert_eq!(ids.len(), CHARACTERS.len());
+    fn fnt_maps_letters_and_digits() {
+        let (glyphs, map) = parse_fnt(include_bytes!("../assets/lego_font_06.fnt"));
+        assert_eq!(glyphs.len(), 121);
+        for c in "Podrace ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".chars() {
+            let i = map[c as usize];
+            if c == ' ' {
+                assert_eq!(i, 255);
+                continue;
+            }
+            let g = glyphs[usize::from(i)];
+            assert!(g.width() > 0.0 && g.height() > 0.0 && g.max.x <= 1.0 && g.max.y <= 1.0);
+        }
+        // Each glyph is its own: no two letters share a box.
+        assert_ne!(map[b'A' as usize], map[b'a' as usize]);
     }
 }
