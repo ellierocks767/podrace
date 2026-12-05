@@ -183,7 +183,7 @@ for dir in "$ROOT"/Externals/*/; do
 done
 cat >"$PKG/SOURCE.txt" <<EOF
 Podrace $VERSION is free software under the GNU GPL v2 or later.
-Source: https://github.com/ellierocks/lsw1-rollback/tree/podrace-v$VERSION
+Source: https://github.com/ellierocks767/podrace/tree/podrace-v$VERSION
 
 Built for Linux (x86-64) from commit $COMMIT$DIRTY. Podrace's emulator is based on YG Dolphin (Orca)
 and the Dolphin emulator (https://github.com/dolphin-emu/dolphin). Needs glibc $GLIBC or newer,

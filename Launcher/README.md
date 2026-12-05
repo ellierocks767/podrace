@@ -21,7 +21,9 @@ machines, and rollback hides the delay, so both games stay frame-for-frame ident
 
 ## Playing a run
 
-1. Unzip Podrace and start **podrace** (`podrace.exe` on Windows).
+1. Download the zip for your system from the
+   [latest release](https://github.com/ellierocks767/podrace/releases/latest), unzip it and start
+   **podrace** (`podrace.exe` on Windows).
 2. Enter your name and choose your disc image.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
@@ -67,7 +69,7 @@ Pick one:
 - **Podrace's own room server**, `podrace.podrace-room-server.workers.dev`. The launcher uses it
   unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
 - **A community room server.** Everyone enters its address under *Room server*. A group can run one
-  for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks/lsw1-rollback/tree/main/Launcher/cloudflare).
+  for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks767/podrace/tree/main/Launcher/cloudflare).
 - **The host runs it.** Turn on *Host the room on this computer*. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.

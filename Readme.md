@@ -6,6 +6,8 @@ Rollback co-op for **LEGO Star Wars: The Video Game** (GameCube, NTSC-U `GL5E4F`
 speedruns. A launcher finds your partner with a room code and starts both games together. The
 games link directly, peer to peer, with a shared memory card and a synced reset button.
 
+- **Download:** the Windows and Linux zips are on the
+  [latest release](https://github.com/ellierocks767/podrace/releases/latest).
 - **Play:** [Launcher/README.md](Launcher/README.md) covers downloading, connecting and playing a run.
 - **How it works:** [LSW1.md](LSW1.md) covers the LSW1 profile, saving, the synced reset and the
   link.
