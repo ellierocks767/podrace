@@ -28,6 +28,7 @@
 #include "Core/HW/Memmap.h"
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/HW/SI/SI.h"
+#include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/IOS/FS/HostBackend/FS.h"
@@ -621,11 +622,18 @@ private:
 // Dolphin's own mapping (keyboard and gamepads) instead.
 GCPadStatus ReadLocalPad()
 {
-  if (Config::GetBase(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER &&
-      GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(0))
+  const bool adapter =
+      Config::GetBase(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER &&
+      GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(0);
+  static int s_logged = -1;
+  if (s_logged != static_cast<int>(adapter))
   {
-    return GCAdapter::Input(0);
+    s_logged = static_cast<int>(adapter);
+    NOTICE_LOG_FMT(ROLLBACK, "Local pad: {}",
+                   adapter ? "the GameCube adapter's port 1" : "Dolphin's port 1 mapping");
   }
+  if (adapter)
+    return GCAdapter::Input(0);
   g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
   g_controller_interface.UpdateInput();
   return Pad::GetStatus(0);

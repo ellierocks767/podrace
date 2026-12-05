@@ -41,6 +41,7 @@
 #include "Core/IOS/STM/STM.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Sandbox.h"
+#include "Core/Rollback/LinkMatch.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
 
@@ -205,8 +206,8 @@ void InitControllers(const WindowSystemInfo& wsi)
                                       "mappings intended for the default device may not work.");
   }
 
-  // Orca: in a session the app's helper owns the GameCube adapter (Orca/Sandbox.h).
-  if (Orca::Sandbox::AdapterAllowed(Orca::SessionActive()))
+  // Orca: in an app session the app's helper owns the GameCube adapter (Orca/Sandbox.h).
+  if (Orca::Sandbox::AdapterAllowed(Orca::SessionActive(), Rollback::LinkMatch::Enabled()))
     GCAdapter::Init();
   Pad::Initialize();
   Pad::InitializeGBA();

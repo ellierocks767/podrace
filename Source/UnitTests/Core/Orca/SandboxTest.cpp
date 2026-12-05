@@ -577,10 +577,12 @@ TEST(OrcaSandbox, DirectLinksOfferOnlyCandidatesTheSandboxCanReach)
   }
 }
 
-TEST(OrcaSandbox, SessionsLeaveTheAdapterAndTheMacKeyboardToTheApp)
+TEST(OrcaSandbox, AppSessionsLeaveTheAdapterAndTheMacKeyboardToTheApp)
 {
-  EXPECT_FALSE(Sandbox::AdapterAllowed(true));
-  EXPECT_TRUE(Sandbox::AdapterAllowed(false));
+  EXPECT_FALSE(Sandbox::AdapterAllowed(true, false));
+  EXPECT_TRUE(Sandbox::AdapterAllowed(false, false));
+  // A Podrace link run has no app helper, so Dolphin reads the adapter for the local player.
+  EXPECT_TRUE(Sandbox::AdapterAllowed(true, true));
 
   using Os = Sandbox::Os;
   // Only a Mac session on the stdio bridge, where the page sends the keyboard as a pad.

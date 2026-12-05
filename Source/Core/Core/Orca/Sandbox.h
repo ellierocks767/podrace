@@ -49,10 +49,11 @@ bool Jailed();
 // sandbox on macOS. Legacy launch switches keep their existing meaning in Jailed().
 bool PackJailed();
 
-// Dolphin's own GameCube adapter code (libusb, UsbDk on Windows, IOKit on a Mac). Never in a
-// session: the app's controller helper owns the adapter and sends its ports in the snapshots, and
-// a session's ports are GameCube controllers, never the Wii U adapter (Profile.cpp).
-bool AdapterAllowed(bool session);
+// Dolphin's own GameCube adapter code (libusb, UsbDk on Windows, IOKit on a Mac). Not in an app
+// session: the app's controller helper owns the adapter and sends its ports in the snapshots. A
+// Podrace link run has no helper, so there Dolphin reads the adapter itself for the local player
+// (Rollback.cpp, ReadLocalPad); the emulated ports stay GameCube controllers (Profile.cpp).
+bool AdapterAllowed(bool session, bool link);
 
 enum class Os
 {
