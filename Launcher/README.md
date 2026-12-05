@@ -1,8 +1,9 @@
 # Podrace
 
-Rollback co-op for **LEGO Star Wars: The Video Game** (GameCube, USA, `GL5E4F`), made for co-op
-speedruns. Each player runs the game on their own computer. Inputs travel straight between the two
-machines, and rollback hides the delay, so both games stay frame-for-frame identical.
+A Dolphin fork for rollback co-op in **LEGO Star Wars: The Video Game**, made for co-op speedruns.
+It runs the GameCube disc (USA, `GL5E4F`). Each player runs the game on their own computer.
+Inputs travel straight between the two machines, and rollback hides the delay, so both games stay
+frame-for-frame identical.
 
 - Two players, P1 and P2, as in the game's own drop-in co-op.
 - A shared memory card in slot A. You can save in Dex's Diner the way you would on a console.
