@@ -1,5 +1,6 @@
 //! The game's own art: textures from LEGO Star Wars: The Video Game (the HUD's portraits, player
-//! rings and studs, the title logo) and its key art. © LEGO and Lucasfilm; see assets/README.md.
+//! rings and studs, and its font for the Podrace title) and its key art. © LEGO and Lucasfilm; see
+//! the Launcher README.
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
@@ -146,7 +147,8 @@ pub fn character_or(id: &str, name: &str) -> &'static str {
 
 pub struct Art {
     pub keyart: TextureHandle,
-    pub logo: TextureHandle,
+    /// "Podrace" in the game's menu font (lego_font_06), its white fill tinted gold.
+    pub title: TextureHandle,
     /// The HUD's player rings: P1 blue, P2 green.
     pub rings: [TextureHandle; 2],
     /// The HUD's "?" for an empty seat.
@@ -171,7 +173,7 @@ impl Art {
         };
         Self {
             keyart: tex("keyart", include_bytes!("../assets/keyart.jpg")),
-            logo: tex("logo", include_bytes!("../assets/logo.png")),
+            title: tex("title", include_bytes!("../assets/title.png")),
             rings: [
                 tex("ring-p1", include_bytes!("../assets/ring-p1.png")),
                 tex("ring-p2", include_bytes!("../assets/ring-p2.png")),

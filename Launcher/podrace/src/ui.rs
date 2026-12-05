@@ -1,5 +1,5 @@
 //! The launcher's look, built on the game's own art (crate::art): its key art behind the pages,
-//! its logo, and the HUD's portraits, player rings and studs.
+//! its menu font, and the HUD's portraits, player rings and studs.
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Painter, Pos2,
@@ -146,13 +146,16 @@ impl eframe::App for App {
 
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let w = ui.available_width();
-        ui.add(egui::Image::new(&self.art.logo).fit_to_exact_size(Vec2::new(w, w / 2.0)));
-        ui.add_space(-2.0);
+        let size = self.art.title.resolution_vec2();
+        let w = ui.available_width().min(size.x);
+        ui.add_space(14.0);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Podrace").font(display(20.0)).color(ACCENT));
+            ui.add(
+                egui::Image::new(&self.art.title)
+                    .fit_to_exact_size(Vec2::new(w, w * size.y / size.x)),
+            );
         });
-        ui.add_space(22.0);
+        ui.add_space(30.0);
         let active = self.codes.active().len();
         let pages = [
             (Page::Play, "Play", None),
