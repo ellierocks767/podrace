@@ -341,7 +341,7 @@ void PlatformX11::MainLoop()
       if (m_resize_pending && g_presenter)
       {
         m_resize_pending = false;
-        g_presenter->ResizeSurface();
+        g_presenter->ResizeSurface(m_embed_width, m_embed_height);
       }
       UpdateEmbedFocus();
     }
@@ -686,7 +686,7 @@ void PlatformX11::ProcessEvents()
     case ConfigureNotify:
     {
       if (g_presenter)
-        g_presenter->ResizeSurface();
+        g_presenter->ResizeSurface(event.xconfigure.width, event.xconfigure.height);
     }
     break;
     }
