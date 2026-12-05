@@ -235,6 +235,8 @@ pub struct Meta {
     pub partner: String,
     pub revision: Option<u8>,
     pub codes: bool,
+    /// A solo run (Play solo): no partner or room.
+    pub solo: bool,
 }
 
 pub struct Replay {

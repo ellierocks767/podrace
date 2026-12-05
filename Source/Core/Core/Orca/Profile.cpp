@@ -353,12 +353,17 @@ bool SessionActive()
   return Mod::LocalPackRequested() || EnvIs("ORCA_SESSION", "1");
 }
 
+bool SoloRun()
+{
+  return SessionActive() && EnvIs("ORCA_SOLO", "1");
+}
+
 std::string LinkCodesFile()
 {
-  // A link run, or a recorded one played back (ORCA_LINK_REPLAY, or YG_LOOPBACK for a render;
-  // ORCA.md "Recording a run").
-  if (!SessionActive() || !(EnvIs("ORCA_LINK", "1") || !GetEnv("ORCA_LINK_REPLAY").empty() ||
-                            !GetEnv("YG_LOOPBACK").empty()))
+  // A link or solo run, or a recorded one played back (ORCA_LINK_REPLAY, or YG_LOOPBACK for a
+  // render; ORCA.md "Recording a run").
+  if (!SessionActive() || !(EnvIs("ORCA_LINK", "1") || SoloRun() ||
+                            !GetEnv("ORCA_LINK_REPLAY").empty() || !GetEnv("YG_LOOPBACK").empty()))
     return {};
   return GetEnv("ORCA_LINK_GECKO");
 }

@@ -1,5 +1,5 @@
-//! The emulator process for one run, or one replay: started with the link's settings, its
-//! signalling relayed on stdio as "lk" lines (see Source/Core/Core/Rollback/LinkMatch.h and
+//! The emulator process for one run (linked, or solo), or one replay: started with the link's
+//! settings, its signalling relayed on stdio as "lk" lines (see Source/Core/Core/Rollback/LinkMatch.h and
 //! LinkReplay.h).
 
 use std::io::{BufRead, BufReader, Write};
@@ -35,7 +35,21 @@ pub struct ReplayPlan {
 
 pub enum Launch<'a> {
     Link(&'a LinkPlan),
+    /// One player (or two on one adapter) with no link: these Gecko codes, and the replay folder
+    /// to record the run in.
+    Solo {
+        codes: Option<&'a Path>,
+        record: Option<&'a Path>,
+    },
     Replay(&'a ReplayPlan),
+}
+
+/// Which game an event comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Link,
+    Solo,
+    Replay,
 }
 
 pub struct Game {
@@ -117,11 +131,16 @@ impl Game {
             .ok_or("Choose your game disc first.")?;
         let logs = user.join("Logs");
         let _ = std::fs::create_dir_all(&logs);
-        let log = logs.join(match launch {
-            Launch::Link(_) => "podrace-run.log",
-            Launch::Replay(_) => "podrace-replay.log",
+        let kind = match launch {
+            Launch::Link(_) => Kind::Link,
+            Launch::Solo { .. } => Kind::Solo,
+            Launch::Replay(_) => Kind::Replay,
+        };
+        let log = logs.join(match kind {
+            Kind::Link => "podrace-run.log",
+            Kind::Solo => "podrace-solo.log",
+            Kind::Replay => "podrace-replay.log",
         });
-        let replay = matches!(launch, Launch::Replay(_));
 
         let mut command = Command::new(emulator);
         command
@@ -202,6 +221,18 @@ impl Game {
                         .env("ORCA_LINK_TURN_PASS", &settings.turn_pass);
                 }
             }
+            Launch::Solo { codes, record } => {
+                command.env("ORCA_SOLO", "1");
+                if let Some(codes) = codes {
+                    command.env("ORCA_LINK_GECKO", codes);
+                }
+                if let Some(dir) = record {
+                    command
+                        .env("ORCA_LINK_RECORD", dir.join(replays::PADS))
+                        .env("ORCA_LINK_WATCH", replays::WATCH_SPEC)
+                        .env("ORCA_LINK_WATCH_OUT", dir.join(replays::WATCH));
+                }
+            }
             Launch::Replay(plan) => {
                 command
                     .env("ORCA_LINK_REPLAY", &plan.pads)
@@ -250,7 +281,7 @@ impl Game {
                         let mut parts = progress.split_whitespace();
                         if let (Some(done), Some(total)) = (parts.next(), parts.next()) {
                             let _ = events.send(Event::GameStatus(
-                                replay,
+                                kind,
                                 "preparing".into(),
                                 format!("{done}/{total}"),
                             ));
@@ -264,7 +295,7 @@ impl Game {
                     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
                         continue;
                     };
-                    if let Some(signal) = value.get("signal").filter(|_| !replay) {
+                    if let Some(signal) = value.get("signal").filter(|_| kind == Kind::Link) {
                         let _ = events.send(Event::GameSignal(signal.clone()));
                     } else if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
                         let detail = value
@@ -272,12 +303,12 @@ impl Game {
                             .and_then(|d| d.as_str())
                             .unwrap_or_default()
                             .to_string();
-                        let _ = events.send(Event::GameStatus(replay, status.to_string(), detail));
+                        let _ = events.send(Event::GameStatus(kind, status.to_string(), detail));
                     }
                     wake();
                 }
                 let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
-                let _ = events.send(Event::GameExited(replay, code));
+                let _ = events.send(Event::GameExited(kind, code));
                 wake();
             });
         }

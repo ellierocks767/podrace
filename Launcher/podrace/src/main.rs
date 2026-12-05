@@ -1,4 +1,5 @@
-//! Podrace: finds your co-op partner, then starts both games together over a rollback link.
+//! Podrace: finds your co-op partner, then starts both games together over a rollback link; or
+//! starts the game for one player on their own (a solo run).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -30,9 +31,9 @@ pub enum Event {
     Server(ServerMsg),
     Disconnected(Option<String>),
     GameSignal(serde_json::Value),
-    /// From a run's game, or with true a replay's: its status and detail.
-    GameStatus(bool, String, String),
-    GameExited(bool, Option<i32>),
+    /// From a run's, a solo run's or a replay's game: its status and detail.
+    GameStatus(game::Kind, String, String),
+    GameExited(game::Kind, Option<i32>),
 }
 
 struct Peer {
@@ -67,6 +68,17 @@ struct Run {
     /// How the link reaches the other player ("direct host/host 23 ms").
     path: String,
     /// The replay folder the run is saved in.
+    replay: Option<std::path::PathBuf>,
+}
+
+/// A solo run: the game for one player, with no room or link.
+struct Solo {
+    game: Game,
+    status: String,
+    detail: String,
+    /// Podrace closed the game (the Stop button).
+    stopping: bool,
+    /// The folder this run's replay is recorded in.
     replay: Option<std::path::PathBuf>,
 }
 
@@ -118,6 +130,7 @@ struct App {
     /// The saved replays, newest first, once the Replays page has read them.
     replays: Option<Vec<replays::Replay>>,
     playback: Option<Playback>,
+    solo: Option<Solo>,
     /// The replay folder waiting on a second click of Delete.
     confirm_delete: Option<std::path::PathBuf>,
 }
@@ -157,6 +170,7 @@ impl App {
             dolphin: None,
             replays: None,
             playback: None,
+            solo: None,
             confirm_delete: None,
         }
     }
@@ -206,6 +220,11 @@ impl App {
         if self.settings.name.trim().is_empty() {
             return Err("Enter your name.".into());
         }
+        self.ready_to_play()
+    }
+
+    /// The disc and the emulator are there to start the game.
+    fn ready_to_play(&self) -> Result<(), String> {
         match &self.disc_id {
             None => return Err("Choose your LEGO Star Wars disc image.".into()),
             Some(id) if id.game != disc::LSW1 => {
@@ -229,6 +248,10 @@ impl App {
         self.error = None;
         if self.playback.is_some() {
             self.error = Some("Close the replay first.".into());
+            return;
+        }
+        if self.solo.is_some() {
+            self.error = Some("Close your solo run first.".into());
             return;
         }
         if let Err(e) = self.ready_to_connect() {
@@ -357,13 +380,43 @@ impl App {
                     lobby.room.send(ClientMsg::Signal { data });
                 }
             }
-            Event::GameStatus(true, status, detail) => {
+            Event::GameStatus(game::Kind::Solo, status, detail) => {
+                if let Some(solo) = &mut self.solo {
+                    solo.status = status;
+                    solo.detail = detail;
+                }
+            }
+            Event::GameExited(game::Kind::Solo, code) => {
+                if let Some(solo) = self.solo.take() {
+                    if let Some(dir) = &solo.replay {
+                        replays::discard_if_empty(dir);
+                        self.replays = None;
+                    }
+                    match code {
+                        _ if solo.stopping => {}
+                        Some(0) => {}
+                        Some(code) => {
+                            self.error = Some(format!(
+                                "The solo run stopped: the emulator stopped (code {code}). Log: {}",
+                                solo.game.log.display()
+                            ))
+                        }
+                        None => {
+                            self.error = Some(format!(
+                                "The solo run stopped: the emulator crashed. Log: {}",
+                                solo.game.log.display()
+                            ))
+                        }
+                    }
+                }
+            }
+            Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
                     playback.status = status;
                     playback.detail = detail;
                 }
             }
-            Event::GameExited(true, code) => {
+            Event::GameExited(game::Kind::Replay, code) => {
                 if let Some(playback) = self.playback.take() {
                     let reason = if playback.status == "ended" {
                         playback.detail
@@ -386,7 +439,7 @@ impl App {
                     }
                 }
             }
-            Event::GameStatus(false, status, detail) => {
+            Event::GameStatus(game::Kind::Link, status, detail) => {
                 if status == "ended" {
                     let peer_ended = self.run.as_ref().is_some_and(|r| r.peer_ended);
                     if !peer_ended {
@@ -416,7 +469,7 @@ impl App {
                     }
                 }
             }
-            Event::GameExited(false, code) => {
+            Event::GameExited(game::Kind::Link, code) => {
                 if let Some(run) = self.run.take() {
                     if let Some(dir) = &run.replay {
                         replays::discard_if_empty(dir);
@@ -559,6 +612,7 @@ impl App {
                 partner: peer.player.name.clone(),
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
+                solo: false,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(dir) => Some(dir),
@@ -630,6 +684,10 @@ impl App {
             self.error = Some("Leave the room to watch a replay.".into());
             return;
         }
+        if self.solo.is_some() {
+            self.error = Some("Close your solo run to watch a replay.".into());
+            return;
+        }
         if let Some(playback) = self.playback.take() {
             playback.game.kill();
         }
@@ -663,6 +721,101 @@ impl App {
                 })
             }
             Err(e) => self.error = Some(e),
+        }
+    }
+}
+
+impl App {
+    /// Starts the game for one player on their own, with their settings, controls and Gecko codes.
+    fn start_solo(&mut self) {
+        self.error = None;
+        if self.solo.is_some() || self.lobby.is_some() {
+            return;
+        }
+        if self.playback.is_some() {
+            self.error = Some("Close the replay first.".into());
+            return;
+        }
+        if self
+            .dolphin
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+        {
+            self.error =
+                Some("Close Podrace Dolphin first: the run uses the same emulator data.".into());
+            return;
+        }
+        if let Err(e) = self.ready_to_play() {
+            self.error = Some(e);
+            return;
+        }
+        let Some(emulator) = game::find_emulator(&self.settings) else {
+            return;
+        };
+        self.settings.save(&self.dirs);
+        let codes = match self.codes.write_run_file(&self.dirs.user) {
+            Ok(codes) => codes,
+            Err(e) => {
+                self.error = Some(format!("Couldn't write the Gecko codes: {e}"));
+                return;
+            }
+        };
+        let record = if self.settings.save_replays {
+            let meta = replays::Meta {
+                version: VERSION.to_string(),
+                started: replays::now(),
+                me: self.settings.name.trim().to_string(),
+                solo: true,
+                revision: self.disc_id.as_ref().map(|d| d.revision),
+                codes: codes.is_some(),
+                ..Default::default()
+            };
+            match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
+                Ok(dir) => Some(dir),
+                Err(e) => {
+                    self.log
+                        .push(format!("Couldn't save a replay of this run: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let _ = controls::ensure_defaults(&self.dirs.user);
+        match Game::start(
+            &emulator,
+            &self.settings,
+            &self.dirs.user,
+            game::Launch::Solo {
+                codes: codes.as_deref(),
+                record: record.as_deref(),
+            },
+            self.events_tx.clone(),
+            self.wake.clone(),
+        ) {
+            Ok(game) => {
+                self.solo = Some(Solo {
+                    game,
+                    status: "starting".into(),
+                    detail: String::new(),
+                    stopping: false,
+                    replay: record,
+                })
+            }
+            Err(e) => {
+                if let Some(dir) = &record {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                self.error = Some(e)
+            }
+        }
+    }
+
+    /// Closes the solo run's game.
+    fn stop_solo(&mut self) {
+        if let Some(solo) = &mut self.solo {
+            solo.stopping = true;
+            solo.game.kill();
         }
     }
 }
