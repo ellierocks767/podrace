@@ -19,8 +19,10 @@
 #include <intrin.h>
 #endif
 
+#include "Common/Config/Config.h"
 #include "Common/FPURoundMode.h"
 #include "Common/Logging/Log.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
@@ -55,6 +57,7 @@
 #include "Core/System.h"
 #include "InputCommon/ControlReference/ControlReference.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
+#include "InputCommon/GCAdapter.h"
 #include "InputCommon/LocalInput.h"
 #include "VideoCommon/VideoState.h"
 
@@ -610,6 +613,23 @@ public:
 private:
   PowerPC::PowerPCState& m_ppc_state;
 };
+
+// The local player's own controller. A session forces Standard Controller on every port so the
+// emulated device is the same for everyone, so with port 1 set to the GameCube Controller Adapter
+// in the player's own settings (the base layer, under the session's), this reads the adapter's
+// port 1, as Dolphin's netplay does. Without an adapter, or with nothing in its port 1, it reads
+// Dolphin's own mapping (keyboard and gamepads) instead.
+GCPadStatus ReadLocalPad()
+{
+  if (Config::GetBase(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER &&
+      GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(0))
+  {
+    return GCAdapter::Input(0);
+  }
+  g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
+  g_controller_interface.UpdateInput();
+  return Pad::GetStatus(0);
+}
 }  // namespace
 
 u64 HostFloatControlForTests()
@@ -702,9 +722,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
             *from_app, first_run, live || InputCommon::VirtualPadOnly()));
       if (!lead)
         return Orca::Net::EncodePad(Orca::UX::NeutralPad());
-      g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
-      g_controller_interface.UpdateInput();
-      const GCPadStatus pad = Pad::GetStatus(0);
+      const GCPadStatus pad = ReadLocalPad();
       if (!IsResimulating())
         Orca::Activity::NoteLocalPad(Orca::Activity::PAD_DOLPHIN, pad);
       return Orca::Net::EncodePad(filter(pad, first_run, live));
@@ -732,9 +750,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
         Orca::UX::LocalPadWaiting(from_app->button);
         return;
       }
-      g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
-      g_controller_interface.UpdateInput();
-      Orca::UX::LocalPadWaiting(Pad::GetStatus(0).button);
+      Orca::UX::LocalPadWaiting(ReadLocalPad().button);
     };
     const auto on_frame = [&guard](int frame, bool resimulating,
                                    const std::vector<Orca::Events::PortInfo>& ports, bool alone) {
@@ -747,8 +763,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 
   else if (LinkMatch::Enabled())
   {
-    // A launcher's two-player match: a test script's pad, else the first controller, plus this
-    // player's reset press.
+    // A launcher's two-player match: a test script's pad, else the player's own controller
+    // (ReadLocalPad), plus this player's reset press.
     const auto local_pad = [](int local_seat) {
       Orca::Net::Pad pad;
       if (const auto scripted = Harness::InputOverride(local_seat))
@@ -757,9 +773,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       }
       else
       {
-        g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
-        g_controller_interface.UpdateInput();
-        pad = Orca::Net::EncodePad(Pad::GetStatus(0));
+        pad = Orca::Net::EncodePad(ReadLocalPad());
       }
       if (LocalResetHeld() && !Orca::Net::IsUnplugged(pad))
         pad[0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);

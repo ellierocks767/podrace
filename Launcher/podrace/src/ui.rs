@@ -1150,7 +1150,7 @@ impl App {
                     ui,
                     &self.font,
                     "Controls",
-                    "Port 1 is yours: the keyboard or the first gamepad.",
+                    "Port 1 is yours: a GameCube controller in the adapter's port 1, else the keyboard or the first gamepad.",
                 );
                 self.banners(ui);
                 card(ui, |ui| {

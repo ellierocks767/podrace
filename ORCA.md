@@ -223,8 +223,11 @@ folder (`Orca/Launch.h`). A mod's native build is Orca.app plus the mod's files 
 
 Under the YouGame app, the app's controller helper reads GameCube adapters (libusb, raw reports) and
 gamepads, and Orca takes the newest snapshot of its stream at each frame boundary
-(`Orca/UX/ControllerSource.*`). Without the app, it is port 1 as mapped in Dolphin's controller
-settings. A session never runs Dolphin's own adapter code.
+(`Orca/UX/ControllerSource.*`). Without the app, it is the player's own port 1: with port 1 set to
+the GameCube Controller Adapter (Podrace's default) and a controller in the adapter's port 1, the
+adapter, read through Dolphin's adapter code as Dolphin's netplay does; otherwise port 1 as mapped in
+Dolphin's controller settings (`ReadLocalPad` in `Rollback/Rollback.cpp`). The emulated device stays
+Standard Controller on every port either way, so the setting never reaches the compatibility key.
 
 `orca stats` reports the input age: `pa`, the mean age of the newest adapter report when a frame
 reads it (only reads whose pad changed), and `rpf`, adapter reports per frame. Expect a little over

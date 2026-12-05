@@ -170,8 +170,10 @@ const Info<std::string> MAIN_BBA_BUILTIN_IP{{System::Main, "Core", "BBA_BUILTIN_
 const Info<SerialInterface::SIDevices>& GetInfoForSIDevice(int channel)
 {
   static const std::array<const Info<SerialInterface::SIDevices>, 4> infos{
+      // Podrace: port 1 defaults to the GameCube Controller Adapter. In a run, with no adapter or
+      // nothing in its port 1, the keyboard and gamepads play instead (Rollback.cpp, ReadLocalPad).
       Info<SerialInterface::SIDevices>{{System::Main, "Core", "SIDevice0"},
-                                       SerialInterface::SIDEVICE_GC_CONTROLLER},
+                                       SerialInterface::SIDEVICE_WIIU_ADAPTER},
       Info<SerialInterface::SIDevices>{{System::Main, "Core", "SIDevice1"},
                                        SerialInterface::SIDEVICE_NONE},
       Info<SerialInterface::SIDevices>{{System::Main, "Core", "SIDevice2"},
