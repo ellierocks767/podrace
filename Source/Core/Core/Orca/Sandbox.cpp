@@ -614,9 +614,9 @@ bool PackJailed()
 #endif
 }
 
-bool AdapterAllowed(bool session)
+bool AdapterAllowed(bool session, bool link)
 {
-  return !session;
+  return !session || link;
 }
 
 Os ThisOs()

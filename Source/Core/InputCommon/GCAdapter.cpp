@@ -522,8 +522,12 @@ static void RefreshConfig()
 
   for (int i = 0; i < SerialInterface::MAX_SI_CHANNELS; ++i)
   {
+    // Orca: also the player's own setting (the base layer). A session forces Standard Controller
+    // on every port but still reads the adapter for the local pad (Rollback.cpp, ReadLocalPad).
     is_adapter_wanted |= Config::Get(Config::GetInfoForSIDevice(i)) ==
-                         SerialInterface::SIDevices::SIDEVICE_WIIU_ADAPTER;
+                             SerialInterface::SIDevices::SIDEVICE_WIIU_ADAPTER ||
+                         Config::GetBase(Config::GetInfoForSIDevice(i)) ==
+                             SerialInterface::SIDevices::SIDEVICE_WIIU_ADAPTER;
     s_config_rumble_enabled[i].store(Config::Get(Config::GetInfoForAdapterRumble(i)),
                                      std::memory_order_relaxed);
   }
