@@ -1,11 +1,9 @@
-<img src="assets/header.jpg" alt="Podrace: a Dolphin fork for rollback co-op in LEGO Star Wars: The Video Game">
+<img src="assets/header.jpg" alt="Podrace: a Dolphin fork for rollback co-op in LEGO Star Wars: The Video Game. Player 1's and Player 2's games side by side on the same frame in Dexter's Diner">
 
 Podrace is a Dolphin fork for rollback co-op in **LEGO Star Wars: The Video Game**, made for co-op
 speedruns. It runs the GameCube disc (NTSC-U `GL5E4F`). A launcher finds your partner with a room
 code and starts both games together. The games link directly, peer to peer, with a shared memory
 card and a synced reset button.
-
-<img src="assets/screenshot.jpg" alt="Player 1 and Player 2's games side by side, showing the same frame in Dexter's Diner">
 
 - **Download:** the Windows and Linux zips are on the
   [latest release](https://github.com/ellierocks767/podrace/releases/latest).
