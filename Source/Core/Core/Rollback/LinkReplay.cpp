@@ -80,6 +80,8 @@ struct Player
   bool started = false;
   bool ended = false;
   bool seeking = false;
+  // The first Seek reports "playing" even when the replay starts at frame 0 and never seeks.
+  bool reported = false;
   int running = -1;
 };
 
@@ -145,8 +147,9 @@ void End(Player& player, const std::string& reason, bool error)
 
 void Seek(Player& player, bool seeking)
 {
-  if (seeking == player.seeking)
+  if (seeking == player.seeking && player.reported)
     return;
+  player.reported = true;
   player.seeking = seeking;
   // Catching up: unthrottled, unseen and silent (RingPort::SetCatchingUp), as a joiner does.
   player.port->SetCatchingUp(seeking);

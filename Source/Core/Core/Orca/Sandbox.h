@@ -51,9 +51,10 @@ bool PackJailed();
 
 // Dolphin's own GameCube adapter code (libusb, UsbDk on Windows, IOKit on a Mac). Not in an app
 // session: the app's controller helper owns the adapter and sends its ports in the snapshots. A
-// Podrace link run has no helper, so there Dolphin reads the adapter itself for the local player
-// (Rollback.cpp, ReadLocalPad); the emulated ports stay GameCube controllers (Profile.cpp).
-bool AdapterAllowed(bool session, bool link);
+// Podrace link or solo run (`podrace`) has no helper, so there Dolphin reads the adapter itself for
+// the local player (Rollback.cpp, ReadLocalPad); the emulated ports stay GameCube controllers
+// (Profile.cpp).
+bool AdapterAllowed(bool session, bool podrace);
 
 enum class Os
 {

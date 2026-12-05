@@ -55,6 +55,7 @@
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/OnlineMatch.h"
 #include "Core/Rollback/SessionPort.h"
+#include "Core/Rollback/SoloRun.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "InputCommon/ControlReference/ControlReference.h"
@@ -546,9 +547,9 @@ std::optional<GCPadStatus> InputOverride(int port)
 
 void RequestSyncedReset()
 {
-  if (!Orca::Online::Enabled() && !LinkMatch::Enabled())
+  if (!Orca::Online::Enabled() && !LinkMatch::Enabled() && !Orca::SoloRun())
   {
-    WARN_LOG_FMT(ROLLBACK, "Reset ignored: only an online match can press it on every machine");
+    WARN_LOG_FMT(ROLLBACK, "Reset ignored: only an online match or a solo run can press it");
     return;
   }
   const auto until = std::chrono::steady_clock::now() + SYNCED_RESET_HOLD;
@@ -562,6 +563,11 @@ std::optional<GCPadStatus> RawInputOverride(int port)
     return session_port->Pad(port);
   if (auto pad = Harness::InputOverride(port))
     return pad;
+  if (Orca::SoloRun())
+  {
+    if (auto pad = SoloRun::Pad(port))
+      return pad;
+  }
   // In a session, local controllers never reach the game, even during boot before the session
   // supplies pads: the game would latch a host pad's status (its origin, say) and desync later.
   if (Orca::SessionActive())
@@ -790,6 +796,12 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     };
     if (const auto rewound_to = LinkMatch::OnBoundary(guard.GetSystem(), local_pad))
       Harness::RewindTo(*rewound_to);
+  }
+  else if (Orca::SoloRun())
+  {
+    // One player, or two on one adapter, with no link: the pads are read here, once a frame, and
+    // reach the game this frame. A test script's pads win anyway (RawInputOverride).
+    SoloRun::OnBoundary(guard.GetSystem(), ReadLocalPad(), LocalResetHeld());
   }
   else if (LinkReplay::Enabled())
   {

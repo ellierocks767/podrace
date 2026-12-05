@@ -207,7 +207,8 @@ void InitControllers(const WindowSystemInfo& wsi)
   }
 
   // Orca: in an app session the app's helper owns the GameCube adapter (Orca/Sandbox.h).
-  if (Orca::Sandbox::AdapterAllowed(Orca::SessionActive(), Rollback::LinkMatch::Enabled()))
+  if (Orca::Sandbox::AdapterAllowed(Orca::SessionActive(),
+                                    Rollback::LinkMatch::Enabled() || Orca::SoloRun()))
     GCAdapter::Init();
   Pad::Initialize();
   Pad::InitializeGBA();

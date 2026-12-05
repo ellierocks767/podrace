@@ -581,7 +581,8 @@ TEST(OrcaSandbox, AppSessionsLeaveTheAdapterAndTheMacKeyboardToTheApp)
 {
   EXPECT_FALSE(Sandbox::AdapterAllowed(true, false));
   EXPECT_TRUE(Sandbox::AdapterAllowed(false, false));
-  // A Podrace link run has no app helper, so Dolphin reads the adapter for the local player.
+  // A Podrace link or solo run has no app helper, so Dolphin reads the adapter for the local
+  // player.
   EXPECT_TRUE(Sandbox::AdapterAllowed(true, true));
 
   using Os = Sandbox::Os;

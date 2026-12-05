@@ -12,6 +12,7 @@ frame-for-frame identical.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
 - Replays of every run, split into attempts and chapters, to watch again in the game.
+- **Play solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
 
 ## What you need
 
@@ -46,6 +47,18 @@ Each player's game window shows only their own controller. Your partner's inputs
 
 To end a run, click **Stop the game** in the launcher or close the game window. Your partner's
 game stops too, and you both return to the lobby to start the next one.
+
+### Playing solo
+
+**Play solo** on the Play page starts a run on this machine, with no room and no partner. It has no
+link to wait on, so the game reads your controller on the frame it runs: no added input delay and
+no rollback. It uses your settings, Gecko codes and a fresh memory card, as a co-op run does, and the
+**R** key resets the game the same way.
+
+Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2, so a second
+player can join on the same adapter. Without an adapter, port 2 stays empty.
+
+Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
 
 ### Saving
 

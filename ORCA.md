@@ -567,11 +567,27 @@ Dolphin's frame dump asks for keyframe-only video, which NVENC and x264 refuse, 
 (`UseLossless`) is the one that works: about 100 MB a second at 3x. The audio comes as two WAV
 files (`dspdump`, the effects at 32 kHz; `dtkdump`, the streamed music at 48 kHz) to mix.
 
+### Solo runs
+
+`ORCA_SOLO=1` (with `ORCA_SESSION=1` and no `ORCA_LINK`) is the launcher's **Play solo**: a session
+with no link and no rollback (`Rollback/SoloRun.h`). Each frame boundary reads the pads once, before
+the SI relatch, so the game sees them on the frame they were read. Port 1 is the player's own
+controller (`ReadLocalPad`); port 2 is the GameCube adapter's port 2 when port 1 plays on the
+adapter, else unplugged. Like a link run it may open the adapter, plays the Gecko codes in
+`ORCA_LINK_GECKO`, and takes the synced reset (R).
+
+The pads go through the link's wire format (`PadCodec.h`), so a solo run records with the same
+variables as a link run (`ORCA_LINK_RECORD`, `ORCA_LINK_WATCH`, `ORCA_LINK_WATCH_OUT`): both ports'
+pads every frame and the RAM checksum every 60 frames. `ORCA_LINK_REPLAY` plays it back and checks
+it like any other recording. The first 8 frames' pads are neutral, as a link run's are before its
+input delay passes. A solo run sends no `lk` lines; the launcher ends it by stopping the process, and
+the recording is flushed once a second.
+
 ### Replays
 
-The launcher keeps every link run as a replay (Settings > Replays, on by default) in
+The launcher keeps every link and solo run as a replay (Settings > Replays, on by default) in
 `<data>/Replays/<UTC start time>/`: `run.pads` (`ORCA_LINK_RECORD`), `run.watch`, `run.json` (the
-partner, room, seat and Podrace version) and `codes.ini` (the run's Gecko codes, if any). A run that
+partner, room, seat and Podrace version, or `solo`) and `codes.ini` (the run's Gecko codes, if any). A run that
 ends before its first second is thrown away.
 
 `ORCA_LINK_WATCH=<addr:len,...>` with `ORCA_LINK_WATCH_OUT=<file>` writes those RAM bytes, as final

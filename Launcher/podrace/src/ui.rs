@@ -159,6 +159,9 @@ impl eframe::App for App {
         if let Some(playback) = &self.playback {
             playback.game.kill();
         }
+        if let Some(solo) = &self.solo {
+            solo.game.kill();
+        }
     }
 }
 
@@ -259,6 +262,8 @@ impl App {
                         self.join_card(&mut cols[1]);
                     });
                     ui.add_space(4.0);
+                    self.solo_card(ui);
+                    ui.add_space(4.0);
                     self.setup_card(ui);
                 });
             });
@@ -337,6 +342,53 @@ impl App {
                 }
             }
         });
+    }
+
+    fn solo_card(&mut self, ui: &mut egui::Ui) {
+        let mut start = false;
+        let mut stop = false;
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                // Leave the button its column, so the text wraps beside it.
+                let text_width = (ui.available_width() - 120.0 - 24.0).max(160.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(text_width);
+                    game_text(ui, &self.font, "Play solo", 36.0, 0.0, TEXT);
+                    let text = match &self.solo {
+                        Some(solo) => solo_status(solo),
+                        None if self.settings.save_replays => {
+                            "Run the game with no added input delay, saved to Replays. A second \
+                             player can join on the adapter's port 2."
+                                .to_string()
+                        }
+                        None => {
+                            "Run the game with no added input delay. A second player can join on \
+                                 the adapter's port 2."
+                                .to_string()
+                        }
+                    };
+                    ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.solo.is_some() {
+                        stop = ui
+                            .add_sized([120.0, 44.0], big_button("Stop", false))
+                            .clicked();
+                    } else {
+                        start = ui
+                            .add_sized([120.0, 44.0], big_button("Start", false))
+                            .clicked();
+                    }
+                });
+            });
+        });
+        if start {
+            self.start_solo();
+        }
+        if stop {
+            self.stop_solo();
+        }
     }
 
     fn setup_card(&mut self, ui: &mut egui::Ui) {
@@ -998,7 +1050,9 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let dolphin_open = self.dolphin_open(ui.ctx());
         // Not while a run uses the emulator data, or once you're ready for one.
-        let busy = self.run.is_some() || self.lobby.as_ref().is_some_and(|l| l.ready);
+        let busy = self.run.is_some()
+            || self.solo.is_some()
+            || self.lobby.as_ref().is_some_and(|l| l.ready);
         let mut open_dolphin = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1239,7 +1293,11 @@ impl App {
                             about.push_str("  ·  Gecko codes on");
                         }
                         ui.horizontal(|ui| {
-                            heading(ui, &format!("With {partner}"));
+                            if meta.solo {
+                                heading(ui, "Solo");
+                            } else {
+                                heading(ui, &format!("With {partner}"));
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let confirming = self.confirm_delete.as_ref() == Some(&replay.dir);
                                 if confirming {
@@ -1259,7 +1317,12 @@ impl App {
                                     .add_enabled(!in_room, egui::Button::new("Watch all"))
                                     .clicked()
                                 {
-                                    play = Some((index, 0, None, format!("the run with {partner}")));
+                                    let title = if meta.solo {
+                                        "your solo run".to_string()
+                                    } else {
+                                        format!("the run with {partner}")
+                                    };
+                                    play = Some((index, 0, None, title));
                                 }
                             });
                         });
@@ -1435,6 +1498,13 @@ impl App {
 // --- Pieces --------------------------------------------------------------------------------------
 
 /// What a replay's game is doing, in words.
+fn solo_status(solo: &crate::Solo) -> String {
+    match solo.status.as_str() {
+        "preparing" => format!("Preparing shaders {}", solo.detail),
+        _ => "The game is running. Close its window or press Stop to end the run.".to_string(),
+    }
+}
+
 fn playback_status(playback: &crate::Playback) -> String {
     match playback.status.as_str() {
         "preparing" => format!("Preparing shaders {}", playback.detail),
