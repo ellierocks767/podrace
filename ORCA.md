@@ -1162,6 +1162,12 @@ input delay on top (3 frames of 16.68 ms).
 The three that change emulation change the compatibility key, so builds with and without them never
 meet.
 
+Outside a session, Podrace Dolphin starts from the same choices: Immediate XFB, Smooth Early
+Presentation, VSync off, asynchronous ubershaders with the shader wait, and custom textures are its
+defaults (`Core/Config/GraphicsSettings.cpp`, `MainSettings.cpp`), and LSW1's v-sync move is a
+default-on game patch (`Data/Sys/GameSettings/GL5E4F.ini`) that a run clears in favor of its own. A
+value already saved in GFX.ini or Dolphin.ini keeps winning.
+
 **Result** (median of 82 jumps, 120 Hz screen, solo): Brawl's press-to-glass went from 104 ms to
 53 ms, Project+'s from 87 ms to 53 ms, with the image at press+2 frames in both; the v-sync move
 then took 13 ms more off both (the sampling boundary to the present call: 48.8 to 35.6 ms in Brawl,
