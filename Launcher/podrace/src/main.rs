@@ -975,6 +975,9 @@ fn open_path(path: &std::path::Path) {
 }
 
 fn main() -> eframe::Result<()> {
+    // rustls needs one crypto backend for the whole process: the room server's wss:// connection and
+    // the update check both take it from here, and rustls panics if none is chosen.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Podrace")
