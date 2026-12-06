@@ -10,6 +10,9 @@ name: podrace release
 on:
   push:
     tags: ["podrace-v*"]
+    # Main builds too, so its compiler caches are there for the tags and branches (GitHub only shares
+    # a cache saved on the default branch).
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -91,7 +94,9 @@ jobs:
           PODRACE_GLIBC_MAX: "2.35"
         run: |
           export CCACHE_DIR="$HOME/.cache/ccache"
+          ccache --zero-stats
           Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          ccache --show-stats
           cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip > SHA256SUMS-linux
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -135,7 +140,17 @@ jobs:
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no version in Launcher/Cargo.toml"; exit 1; }
           echo "VERSION=$v" >> "$GITHUB_ENV"
 
+      # The emulator builds with Ninja and sccache (Visual Studio's generator can't use a compiler
+      # cache), its objects cached in GitHub's cache.
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
       - name: Configure the emulator
+        env:
+          SCCACHE_GHA_ENABLED: "true"
         run: |
           $switches = [ordered]@{
             ENABLE_QT = 'ON'; ENABLE_NOGUI = 'ON'; USE_SYSTEM_LIBS = 'OFF'; ENCODE_FRAMEDUMPS = 'OFF'
@@ -145,13 +160,25 @@ jobs:
             ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
           }
           $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
-          cmake --preset visualstudio-release-x64 @cmakeArgs
+          $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=sccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
+          cmake --preset ninja-release-x64 @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build the emulator
+        env:
+          SCCACHE_GHA_ENABLED: "true"
         run: |
-          cmake --build --preset visualstudio-build-release-x64 --target dolphin-nogui dolphin-emu --parallel 4
+          cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          sccache --show-stats
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            Launcher/target
+          key: podrace-windows-cargo-${{ github.sha }}
+          restore-keys: podrace-windows-cargo-
 
       - name: Build the launcher and room server
         run: |

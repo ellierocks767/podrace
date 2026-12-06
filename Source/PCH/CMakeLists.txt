@@ -8,6 +8,11 @@ add_library(use_pch INTERFACE)
 # Uncomment this return to disable PCH
 #return()
 
+# A compiler cache (sccache on Podrace's Windows CI) can't cache builds that share this PCH.
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+  return()
+endif()
+
 add_library(build_pch pch.h pch.cpp)
 
 # fmt/format.h is included in the PCH
