@@ -1479,9 +1479,6 @@ void InitOverlay()
     if (state == Core::State::Paused || state == Core::State::Stopping)
       LocalPadStopped();
   });
-  OSD::SetHostOverlay(&Draw, [] {
-    Kit::ReleaseGpu();
-    Lsw1::ReleaseGpu();
-  });
+  OSD::SetHostOverlay(&Draw, &Kit::ReleaseGpu);
 }
 }  // namespace Orca::UX
