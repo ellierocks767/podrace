@@ -6,7 +6,7 @@ Inputs travel straight between the two machines, and rollback hides the delay, s
 frame-for-frame identical.
 
 - Two players, P1 and P2, as in the game's own drop-in co-op.
-- A shared memory card in slot A. You can save in Dex's Diner the way you would on a console.
+- A shared memory card in slot A. You can save as on a console.
 - A synced **Reset** button: either player presses it and both games reset on the same frame, which
   skips episode-end cutscenes.
 - A launcher that finds your partner through a room code, checks that you both have the same
@@ -78,7 +78,7 @@ Solo runs are saved to **Replays** too. Click **Stop** or close the game window 
 ### Saving
 
 Runs start from New Game on a blank shared card in slot A. It is a fresh card for each run and
-never touches your own Dolphin cards. To save quickly, buy something in Dex's Diner. After a
+never touches your own Dolphin cards. To save quickly, buy something in the Diner. After a
 purchase the game opens its save menu.
 
 ### Input delay
