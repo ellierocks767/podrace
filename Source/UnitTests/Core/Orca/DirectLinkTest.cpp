@@ -225,6 +225,38 @@ TEST(OrcaDirectLink, OneLanNeedsASharedPublicAddress)
                       {"203.0.113.7"}));
 }
 
+// VPN and tunnel adapters' host addresses are never offered: their paths can pass ICE's checks and
+// still lose the game's packets. Real addresses, and reflexive ones in the same ranges, stay.
+TEST(OrcaDirectLink, VpnAndTunnelHostsAreNeverOffered)
+{
+  const std::string description =
+      "a=ice-ufrag:abcd\r\n"
+      "a=ice-pwd:0123456789abcdef01234567\r\n"
+      "a=candidate:1 1 UDP 2116026367 2804:1b3:7001:acf4::32 50000 typ host\r\n"
+      "a=candidate:2 1 UDP 2116026111 fdfd::1a4d:c9f9 50000 typ host\r\n"
+      "a=candidate:3 1 UDP 2116025855 2001:0:14c9:cd04::c936 50000 typ host\r\n"
+      "a=candidate:4 1 UDP 2116025599 fd7a:115c:a1e0::782d:6429 50000 typ host\r\n"
+      "a=candidate:5 1 UDP 2116025343 2002:c000:204::1 50000 typ host\r\n"
+      "a=candidate:6 1 UDP 2114977791 192.168.15.5 50000 typ host\r\n"
+      "a=candidate:7 1 UDP 2114977535 100.108.210.66 50000 typ host\r\n"
+      "a=candidate:8 1 UDP 2114977279 26.77.201.249 50000 typ host\r\n"
+      "a=candidate:9 1 UDP 2114977023 25.1.2.3 50000 typ host\r\n"
+      "a=candidate:10 1 UDP 2114976767 100.128.0.1 50000 typ host\r\n"
+      "a=candidate:11 1 UDP 1678768383 100.64.1.2 61000 typ srflx raddr 0.0.0.0 rport 0\r\n"
+      "a=end-of-candidates\r\n";
+  const std::string out = DescriptionFor(description, Orca::Sandbox::NetMode::All);
+  const auto has = [&](const char* address) {
+    return out.find(std::string(" ") + address + " ") != std::string::npos;
+  };
+  for (const char* a : {"2804:1b3:7001:acf4::32", "192.168.15.5", "100.128.0.1", "100.64.1.2"})
+    EXPECT_TRUE(has(a)) << a;
+  for (const char* a : {"fdfd::1a4d:c9f9", "2001:0:14c9:cd04::c936", "fd7a:115c:a1e0::782d:6429",
+                        "2002:c000:204::1", "100.108.210.66", "26.77.201.249", "25.1.2.3"})
+  {
+    EXPECT_FALSE(has(a)) << a;
+  }
+}
+
 TEST(OrcaDirectLink, DatagramsAuthenticateAndRefuseReplays)
 {
   const DirectCrypto::Key key = KeyOf(7);
@@ -357,6 +389,67 @@ TEST(OrcaDirectLink, TwoOrcasLinkAndRebuild)
     EXPECT_EQ(mesh.Stats(i, 1 - i).auth_drops, 0u);
     EXPECT_EQ(mesh.Stats(i, 1 - i).replays, 0u);
   }
+}
+
+// A link that is up (keepalives and reports arrive) but loses the game's packets, as a path that
+// drops large datagrams would: the side that hears nothing sees it in the peer's reports and both
+// rebuild, over IPv4 only since it ran over IPv6, and the packets flow again.
+TEST(OrcaDirectLink, AnUpLinkLosingPacketsFallsBackToIpv4)
+{
+  Mesh mesh(2, [](DirectOptions& options, int) { options.loopback_v6_first = true; });
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
+  std::printf("[ pair ] %s %s / %s %s\n", mesh.Stats(0, 1).pair.c_str(),
+              mesh.Stats(0, 1).family.c_str(), mesh.Stats(1, 0).pair.c_str(),
+              mesh.Stats(1, 0).family.c_str());
+  ASSERT_EQ(mesh.Stats(1, 0).family, "IPv6");
+  const int first = mesh.Stats(0, 1).generation;
+
+  int sent = 0;
+  const auto send_both = [&] {
+    mesh.At(0).link->Send("a " + std::to_string(++sent));
+    mesh.At(1).link->Send("b " + std::to_string(sent));
+  };
+  mesh.At(0).link->Test("blackhole");
+  ASSERT_TRUE(mesh.WaitFor(
+      [&] {
+        send_both();
+        return mesh.Stats(0, 1).generation > first && mesh.Stats(1, 0).generation > first &&
+               mesh.AllUp();
+      },
+      20s))
+      << mesh.Stats(1, 0).reason;
+  // The offering side built it because the other asked (its rule saw no data).
+  EXPECT_EQ(mesh.Stats(0, 1).reason, "asked");
+  EXPECT_TRUE(mesh.Stats(0, 1).v4_only);
+  EXPECT_TRUE(mesh.Stats(1, 0).v4_only);
+  ASSERT_TRUE(mesh.WaitFor(
+      [&] { return mesh.Stats(0, 1).family == "IPv4" && mesh.Stats(1, 0).family == "IPv4"; }));
+
+  // The new link carries a's packets again.
+  mesh.At(1).received.clear();
+  ASSERT_TRUE(mesh.WaitFor([&] {
+    send_both();
+    return mesh.At(1).received.size() >= 20;
+  }));
+  // And reports both ways: each side knows what the other sent.
+  ASSERT_TRUE(mesh.WaitFor([&] {
+    send_both();
+    return mesh.Stats(0, 1).peer_sent > 0 && mesh.Stats(1, 0).peer_sent > 0 &&
+           mesh.Stats(1, 0).peer_received > 0;
+  }));
+}
+
+// Without a room relay behind the link (Podrace's Link), one that goes quiet rebuilds on its own.
+TEST(OrcaDirectLink, AQuietLinkRebuildsWithoutARelay)
+{
+  Mesh mesh(2, [](DirectOptions& options, int) { options.relay = false; });
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
+  const int first = mesh.Stats(0, 1).generation;
+  mesh.At(0).link->Test("in");
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.Stats(0, 1).generation > first; }, 15s));
+  EXPECT_EQ(mesh.Stats(0, 1).reason, "silent");
+  mesh.At(0).link->Test("on");
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 20s)) << mesh.Stats(0, 1).reason;
 }
 
 // A networking fix for Windows: an oversized datagram is dropped, the link stays up.

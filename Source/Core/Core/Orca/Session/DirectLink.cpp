@@ -84,6 +84,14 @@ constexpr auto SILENT_LIMIT = 3s;
 constexpr auto RELAY_FRESH = 1s;
 constexpr auto UPGRADE_AFTER = 10s;
 constexpr auto STABLE_AFTER = 30s;
+// Every link reports how many packets it sent and received this often (in a keepalive), so a link
+// whose small datagrams arrive while the game's packets don't (an MTU black hole, a tunnel that
+// mangles them) is seen: over NO_DATA_WINDOW, the peer said it sent at least NO_DATA_MIN_SENT and
+// fewer than a tenth arrived. Then it falls back: IPv4 only if it ran over IPv6, else TURN.
+constexpr auto REPORT_EVERY = 500ms;
+constexpr auto NO_DATA_WINDOW = 3s;
+constexpr u64 NO_DATA_MIN_SENT = 30;
+constexpr size_t REPORT_SIZE = 16;
 constexpr int FIRST_BACKOFF_S = 2;
 constexpr int MAX_BACKOFF_S = 30;
 // TURN credentials last 30 minutes and tickets hand them out with at least 15 left; older than
@@ -346,12 +354,61 @@ bool Allowed(const std::string& force, const std::string& type)
   return true;
 }
 
-// A description as libjuice writes it, keeping only ICE lines and the candidates `force` and the
-// sandbox's network (`net`) allow. Host candidate addresses go to `hosts` and server-reflexive ones
-// to `srflx`, for the one-LAN check; never logged.
+// 4 or 6 for an IPv4 or IPv6 address, else 0.
+int FamilyOf(const std::string& address)
+{
+  in_addr v4{};
+  in6_addr v6{};
+  if (inet_pton(AF_INET, address.c_str(), &v4) == 1)
+    return 4;
+  if (inet_pton(AF_INET6, address.c_str(), &v6) == 1)
+    return 6;
+  return 0;
+}
+
+// Whether a host address belongs to a VPN or tunnel adapter rather than the machine's own network:
+// Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48), Hamachi (25.0.0.0/8), Radmin VPN (26.0.0.0/8,
+// fdfd::/16), Teredo (2001::/32) and 6to4 (2002::/16). Their paths can pass ICE's small checks and
+// still lose the game's packets, and the real interfaces reach the peer anyway, so they are never
+// offered or tried.
+bool TunnelAddress(const std::string& address)
+{
+  in_addr v4{};
+  in6_addr v6{};
+  if (inet_pton(AF_INET, address.c_str(), &v4) == 1)
+  {
+    const auto* b = reinterpret_cast<const u8*>(&v4);
+    return (b[0] == 100 && (b[1] & 0xC0) == 64) || b[0] == 25 || b[0] == 26;
+  }
+  if (inet_pton(AF_INET6, address.c_str(), &v6) == 1)
+  {
+    const auto* b = reinterpret_cast<const u8*>(&v6);
+    static constexpr u8 TAILSCALE[] = {0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0};
+    return std::equal(std::begin(TAILSCALE), std::end(TAILSCALE), b) ||
+           (b[0] == 0xfd && b[1] == 0xfd) ||
+           (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0) ||
+           (b[0] == 0x20 && b[1] == 0x02);
+  }
+  return false;
+}
+
+// Whether a link may use candidate `c`: what `force` allows, IPv4 only when `v4_only`, and no VPN
+// or tunnel host addresses.
+bool Usable(const Candidate& c, const std::string& force, bool v4_only)
+{
+  if (!Allowed(force, c.type))
+    return false;
+  if (v4_only && FamilyOf(c.address) == 6)
+    return false;
+  return !(c.type == "host" && TunnelAddress(c.address));
+}
+
+// A description as libjuice writes it, keeping only ICE lines and the candidates `force`, `v4_only`
+// and the sandbox's network (`net`) allow (Usable). Host candidate addresses go to `hosts` and
+// server-reflexive ones to `srflx`, for the one-LAN check; never logged.
 std::string FilterDescription(std::string_view description, const std::string& force,
                               std::vector<std::string>* hosts, std::vector<std::string>* srflx,
-                              Orca::Sandbox::NetMode net)
+                              Orca::Sandbox::NetMode net, bool v4_only = false)
 {
   std::string out;
   size_t start = 0;
@@ -370,11 +427,14 @@ std::string FilterDescription(std::string_view description, const std::string& f
       if (!c || line.size() > MAX_CANDIDATE_LENGTH ||
           !Orca::Sandbox::AddressAllowed(net, c->address))
         continue;
-      if (c->type == "host" && hosts && c->address != "127.0.0.1" && c->address != "::1")
+      if (c->type == "host" && hosts && c->address != "127.0.0.1" && c->address != "::1" &&
+          !TunnelAddress(c->address))
+      {
         hosts->push_back(c->address);
+      }
       if (c->type == "srflx" && srflx)
         srflx->push_back(c->address);
-      if (!Allowed(force, c->type))
+      if (!Usable(*c, force, v4_only))
         continue;
     }
     else if (!line.starts_with("a=ice-ufrag:") && !line.starts_with("a=ice-pwd:") &&
@@ -390,7 +450,8 @@ std::string FilterDescription(std::string_view description, const std::string& f
 
 // Two Orcas on one machine: loopback candidates for the host candidates' socket. libjuice leaves
 // loopback out, and macOS Local Network privacy may refuse sends to the machine's own LAN address.
-std::string LoopbackCandidates(std::string_view description)
+// `v6_first` (tests only) ranks ::1 above 127.0.0.1.
+std::string LoopbackCandidates(std::string_view description, bool v6_first)
 {
   size_t start = 0;
   while (start < description.size())
@@ -403,9 +464,10 @@ std::string LoopbackCandidates(std::string_view description)
     const auto c = ParseCandidate(line);
     if (c && c->type == "host")
     {
-      return fmt::format("a=candidate:9 1 UDP 2122317823 127.0.0.1 {} typ host\r\n"
-                         "a=candidate:10 1 UDP 2122317822 ::1 {} typ host\r\n",
-                         c->port, c->port);
+      return fmt::format("a=candidate:9 1 UDP {} 127.0.0.1 {} typ host\r\n"
+                         "a=candidate:10 1 UDP {} ::1 {} typ host\r\n",
+                         v6_first ? 2122317822 : 2122317823, c->port,
+                         v6_first ? 2122317823 : 2122317822, c->port);
     }
   }
   return "";
@@ -822,6 +884,13 @@ struct Link : std::enable_shared_from_this<Link>
   std::optional<Clock::time_point> last_rx;
   Clock::time_point last_tx{};
   u64 sent = 0, received = 0, auth_drops = 0, replays = 0;
+  // The game's packets (not keepalives) sent and received on this link, and the latest counts the
+  // peer reported (REPORT_EVERY): what it sent, and what of this side's it received.
+  u64 packets_sent = 0, packets_received = 0;
+  std::optional<u64> peer_sent, peer_received;
+  // Tests only (Test("blackhole")): this link drops the game's packets on the way out and keeps
+  // sending keepalives, as a path that loses large datagrams would.
+  std::atomic<bool> blackhole{false};
   // Sends on the caller's thread, sealing included: the longest, the total, and how many took over
   // a millisecond.
   int max_send_us = 0;
@@ -877,6 +946,7 @@ struct Link : std::enable_shared_from_this<Link>
     sent_at[header.counter % SENT_RING] = {header.counter, now};
     last_tx = now;
     ++sent;
+    packets_sent += kind == KIND_PACKET;
     return out;
   }
 
@@ -936,6 +1006,19 @@ struct Link : std::enable_shared_from_this<Link>
     }
     last_rx = now;
     ++received;
+    if (header.kind == KIND_PACKET)
+    {
+      ++packets_received;
+    }
+    else if (header.kind == KIND_KEEPALIVE && payload->size() >= REPORT_SIZE)
+    {
+      // A report (Impl::Report): what the peer sent and received, big-endian.
+      u64 counts[2] = {};
+      for (size_t i = 0; i < REPORT_SIZE; ++i)
+        counts[i / 8] = counts[i / 8] << 8 | static_cast<u8>((*payload)[i]);
+      peer_sent = counts[0];
+      peer_received = counts[1];
+    }
     return payload;
   }
 
@@ -977,7 +1060,16 @@ struct DirectLink::Impl
     Clock::time_point added_at{}, built_at{}, answered_at{};
     std::optional<Clock::time_point> connected_at, up_since;
     std::string pair;
+    // The selected pair's address family ("IPv4", "IPv6"; "" until selected).
+    std::string family;
     bool turn = false;
+    // Whether this pair's links leave IPv6 out: set once one over IPv6 lost the game's packets or
+    // went quiet. Either side may set it (an offer's or `dlr`'s "f"); never cleared.
+    bool v4_only = false;
+    // When this side last sent a report on the link, and the counts the no-data check started from.
+    Clock::time_point last_report{};
+    std::optional<Clock::time_point> data_check_at;
+    u64 check_peer_sent = 0, check_received = 0;
     // Whether this pair's links use the ticket's TURN server. Set once a link to this peer never
     // came up; the answering side follows the offer, the offering side follows `dlr` "t" requests,
     // and an upgrade clears it.
@@ -1177,7 +1269,7 @@ struct DirectLink::Impl
         continue;
       const auto start = Clock::now();
       const auto datagram = link->Seal(kind, payload);
-      if (!datagram || block_out || Lose())
+      if (!datagram || block_out || Lose() || (kind == KIND_PACKET && link->blackhole.load()))
         continue;
       if (options.net_delay_ms)
       {
@@ -1432,6 +1524,14 @@ struct DirectLink::Impl
         for (auto& [id, peer] : peers)
           Rebuild(peer, "test", true);
       }
+      else if (command.test == "blackhole")
+      {
+        for (auto& [id, peer] : peers)
+        {
+          if (peer.link)
+            peer.link->blackhole = true;
+        }
+      }
       break;
     }
   }
@@ -1472,7 +1572,7 @@ struct DirectLink::Impl
       if (c && c->type == "srflx")
         peer->my_srflx.push_back(c->address);
       // Host candidates already went out with the description.
-      if (!c || c->type == "host" || !Allowed(options.force, c->type) ||
+      if (!c || c->type == "host" || !Usable(*c, options.force, peer->v4_only) ||
           !Orca::Sandbox::AddressAllowed(options.net, c->address) ||
           event.candidate.size() > MAX_CANDIDATE_LENGTH)
       {
@@ -1506,8 +1606,11 @@ struct DirectLink::Impl
       return;
     peer.pair = pair;
     peer.turn = TypeOf(local) == "relay" || TypeOf(remote) == "relay";
-    INFO_LOG_FMT(NETPLAY, "Orca direct link: seat {} selected {} (link {})", peer.slot + 1, pair,
-                 peer.generation);
+    const auto r = ParseCandidate(remote);
+    const int family = r ? FamilyOf(r->address) : 0;
+    peer.family = family == 4 ? "IPv4" : family == 6 ? "IPv6" : "";
+    NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {} selected {}{}{} (link {})", peer.slot + 1,
+                   pair, peer.family.empty() ? "" : " over ", peer.family, peer.generation);
   }
 
   void OnSignal(Peer& peer, const picojson::object& message)
@@ -1548,6 +1651,7 @@ struct DirectLink::Impl
             d["k"] = picojson::value("dlr");
             d["g"] = picojson::value(static_cast<double>(peer.generation));
             d["t"] = picojson::value(peer.with_turn ? 1.0 : 0.0);
+            d["f"] = picojson::value(peer.v4_only ? 1.0 : 0.0);
             Signal(peer, std::move(d));
           }
           return;
@@ -1603,6 +1707,12 @@ struct DirectLink::Impl
         NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {} asks for a link {} TURN", peer.slot + 1,
                        peer.with_turn ? "with" : "without");
       }
+      if (Int(message, "f", 0, 1) == 1 && !peer.v4_only)
+      {
+        peer.v4_only = true;
+        NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {} asks for links over IPv4 only",
+                       peer.slot + 1);
+      }
       if (*generation > peer.generation)
       {
         // The answering side holds a newer generation than this side's newest: this side started
@@ -1633,11 +1743,14 @@ struct DirectLink::Impl
     const auto c = ParseCandidate(line);
     if (!c || !Orca::Sandbox::AddressAllowed(options.net, c->address))
       return;
-    if (c->type == "host" && c->address != "127.0.0.1" && c->address != "::1")
+    if (c->type == "host" && c->address != "127.0.0.1" && c->address != "::1" &&
+        !TunnelAddress(c->address))
+    {
       peer.their_hosts.push_back(c->address);
+    }
     if (c->type == "srflx")
       peer.their_srflx.push_back(c->address);
-    if (!Allowed(options.force, c->type))
+    if (!Usable(*c, options.force, peer.v4_only))
       return;
     if (!peer.answered)
     {
@@ -1667,7 +1780,7 @@ struct DirectLink::Impl
     peer.their_hosts.clear();
     peer.their_srflx.clear();
     const std::string remote = FilterDescription(description, options.force, &peer.their_hosts,
-                                                 &peer.their_srflx, options.net);
+                                                 &peer.their_srflx, options.net, peer.v4_only);
     if (juice_set_remote_description(peer.link->agent, remote.c_str()) != JUICE_ERR_SUCCESS)
     {
       WARN_LOG_FMT(NETPLAY, "Orca direct link: seat {} sent a description libjuice refused",
@@ -1689,16 +1802,20 @@ struct DirectLink::Impl
       return;
     {
       std::lock_guard lock(link->m);
-      NOTICE_LOG_FMT(NETPLAY,
-                     "Orca direct link: seat {} link {} closed: {} sent, {} received, {} refused, "
-                     "{} replayed, {} over the rate; sends {:.1f} us on average, longest {} us, "
-                     "{} over 1 ms",
-                     peer.slot + 1, link->generation, link->sent, link->received, link->auth_drops,
-                     link->replays, link->flood_drops.load(),
-                     link->sends_timed ? static_cast<double>(link->send_us_total) /
-                                             static_cast<double>(link->sends_timed) :
-                                         0.0,
-                     link->max_send_us, link->slow_sends);
+      NOTICE_LOG_FMT(
+          NETPLAY,
+          "Orca direct link: seat {} link {} closed: {} sent, {} received, {} refused, "
+          "{} replayed, {} over the rate; packets {} sent ({}), {} received ({}); "
+          "sends {:.1f} us on average, longest {} us, {} over 1 ms",
+          peer.slot + 1, link->generation, link->sent, link->received, link->auth_drops,
+          link->replays, link->flood_drops.load(), link->packets_sent,
+          link->peer_received ? fmt::format("the peer got {}", *link->peer_received) : "no report",
+          link->packets_received,
+          link->peer_sent ? fmt::format("the peer sent {}", *link->peer_sent) : "no report",
+          link->sends_timed ?
+              static_cast<double>(link->send_us_total) / static_cast<double>(link->sends_timed) :
+              0.0,
+          link->max_send_us, link->slow_sends);
     }
     juice_agent_t* agent;
     {
@@ -1718,6 +1835,9 @@ struct DirectLink::Impl
     peer.trickle_done = false;
     peer.connected_at.reset();
     peer.pair.clear();
+    peer.family.clear();
+    peer.data_check_at.reset();
+    peer.last_report = {};
     peer.turn = false;
     peer.ever_up = false;
   }
@@ -1798,7 +1918,11 @@ struct DirectLink::Impl
     // says so. Tests only: ORCA_DIRECT_TURN=0 never, =1 from the first link; a forced TURN path
     // always. See ORCA.md, "TURN only when needed".
     if (offer)
+    {
       peer.with_turn = Int(*offer, "t", 0, 1) == 1;
+      // IPv4 only once either side asked for it.
+      peer.v4_only = peer.v4_only || Int(*offer, "f", 0, 1) == 1;
+    }
     const std::string turn_env = GetEnv("ORCA_DIRECT_TURN");
     const bool use_turn =
         turn_env != "0" && (turn_env == "1" || options.force == "turn" || peer.with_turn);
@@ -1855,17 +1979,22 @@ struct DirectLink::Impl
     }
     peer.my_hosts.clear();
     peer.my_srflx.clear();
-    std::string mine =
-        FilterDescription(description, options.force, &peer.my_hosts, &peer.my_srflx, options.net);
+    std::string mine = FilterDescription(description, options.force, &peer.my_hosts, &peer.my_srflx,
+                                         options.net, peer.v4_only);
     if (options.loopback && options.force.empty())
-      mine += LoopbackCandidates(description);
+    {
+      std::string loopback = LoopbackCandidates(description, options.loopback_v6_first);
+      if (peer.v4_only && !loopback.empty())
+        loopback.erase(loopback.find("a=candidate:10 "));
+      mine += loopback;
+    }
     {
       std::lock_guard lock(send_mutex);
       sending.push_back(link);
     }
-    NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {} link {} ({}{}{}{})", peer.slot + 1,
+    NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {} link {} ({}{}{}{}{})", peer.slot + 1,
                    peer.low ? "offering" : "answering", peer.generation, reason,
-                   config.turn_servers_count > 0 ? ", TURN" : "",
+                   config.turn_servers_count > 0 ? ", TURN" : "", peer.v4_only ? ", IPv4 only" : "",
                    options.force.empty() ? "" : ", forced " + options.force,
                    options.net == Orca::Sandbox::NetMode::All ?
                        std::string() :
@@ -1874,6 +2003,8 @@ struct DirectLink::Impl
     d["k"] = picojson::value("dl");
     if (config.turn_servers_count > 0)
       d["t"] = picojson::value(1.0);
+    if (peer.v4_only)
+      d["f"] = picojson::value(1.0);
     d["v"] = picojson::value(1.0);
     d["g"] = picojson::value(static_cast<double>(peer.generation));
     d["key"] = picojson::value(Hex(peer.my_half.data(), peer.my_half.size()));
@@ -1905,7 +2036,68 @@ struct DirectLink::Impl
     d["k"] = picojson::value("dlr");
     d["g"] = picojson::value(static_cast<double>(peer.generation));
     d["t"] = picojson::value(peer.with_turn ? 1.0 : 0.0);
+    d["f"] = picojson::value(peer.v4_only ? 1.0 : 0.0);
     Signal(peer, std::move(d));
+  }
+
+  // Whether the up link to `peer` loses the game's packets: over the last NO_DATA_WINDOW, the peer
+  // reported sending at least NO_DATA_MIN_SENT and under a tenth of them arrived.
+  bool NoData(Peer& peer, Clock::time_point now)
+  {
+    std::optional<u64> peer_sent, peer_received;
+    u64 received, sent;
+    {
+      std::lock_guard lock(peer.link->m);
+      peer_sent = peer.link->peer_sent;
+      peer_received = peer.link->peer_received;
+      received = peer.link->packets_received;
+      sent = peer.link->packets_sent;
+    }
+    if (!peer_sent)
+      return false;
+    if (!peer.data_check_at || *peer_sent < peer.check_peer_sent)
+    {
+      peer.data_check_at = now;
+      peer.check_peer_sent = *peer_sent;
+      peer.check_received = received;
+      return false;
+    }
+    if (now - *peer.data_check_at < NO_DATA_WINDOW)
+      return false;
+    const u64 theirs = *peer_sent - peer.check_peer_sent;
+    const u64 arrived = received - peer.check_received;
+    peer.data_check_at = now;
+    peer.check_peer_sent = *peer_sent;
+    peer.check_received = received;
+    if (theirs < NO_DATA_MIN_SENT || arrived * 10 >= theirs)
+      return false;
+    NOTICE_LOG_FMT(
+        NETPLAY,
+        "Orca direct link: seat {} link {} is up but loses the game's packets: {} of the "
+        "peer's last {} arrived (in all, {} of its {}; it got {} of this side's {}), {} {}",
+        peer.slot + 1, peer.generation, arrived, theirs, received, *peer_sent,
+        peer_received.value_or(0), sent, peer.pair, peer.family.empty() ? "?" : peer.family);
+    return true;
+  }
+
+  // The next setup for `peer` after its link lost the game's packets ("no data") or went quiet
+  // ("silent"): IPv4 only if it ran over IPv6; else, for lost packets, TURN when there is a server.
+  void FallBack(Peer& peer, const std::string& reason)
+  {
+    if (!peer.v4_only && peer.family == "IPv6")
+    {
+      peer.v4_only = true;
+      NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {} over IPv6; the next link is IPv4 only",
+                     peer.slot + 1, reason);
+      return;
+    }
+    if (reason == "no data" && !peer.with_turn && !peer.turn && GetEnv("ORCA_DIRECT_TURN") != "0" &&
+        !options.ice.turn_user.empty())
+    {
+      peer.with_turn = true;
+      NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {}; the next link has TURN",
+                     peer.slot + 1, reason);
+    }
   }
 
   bool RelayHeardSince(const std::string& id, Clock::time_point since)
@@ -1966,11 +2158,11 @@ struct DirectLink::Impl
             std::lock_guard lock(peer.link->m);
             rtt = peer.link->MedianRttMs();
           }
-          NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {} up, {} {}, round trip {} (link {})",
-                         peer.slot + 1, peer.turn ? "TURN" : "direct",
-                         peer.pair.empty() ? "?" : peer.pair,
-                         rtt >= 0 ? fmt::format("{} ms", rtt) : "not measured yet",
-                         peer.generation);
+          NOTICE_LOG_FMT(
+              NETPLAY, "Orca direct link: seat {} up, {} {}{}{}, round trip {} (link {})",
+              peer.slot + 1, peer.turn ? "TURN" : "direct", peer.pair.empty() ? "?" : peer.pair,
+              peer.family.empty() ? "" : " over ", peer.family,
+              rtt >= 0 ? fmt::format("{} ms", rtt) : "not measured yet", peer.generation);
         }
         else
         {
@@ -1990,16 +2182,25 @@ struct DirectLink::Impl
       if (up && peer.up_since && now - *peer.up_since > STABLE_AFTER)
         peer.backoff_s = FIRST_BACKOFF_S;
 
-      // Keep an idle link warm (and its round trip measured).
+      // Keep an idle link warm (and its round trip measured), and report what it carried.
       if (peer.link && peer.link->Selected())
       {
         bool idle;
+        u64 counts[2];
         {
           std::lock_guard lock(peer.link->m);
           idle = now - peer.link->last_tx >= KEEPALIVE_EVERY;
+          counts[0] = peer.link->packets_sent;
+          counts[1] = peer.link->packets_received;
         }
-        if (idle)
-          Send("", KIND_KEEPALIVE, peer.link.get());
+        if (idle || now - peer.last_report >= REPORT_EVERY)
+        {
+          std::string report(REPORT_SIZE, '\0');
+          for (size_t i = 0; i < REPORT_SIZE; ++i)
+            report[i] = static_cast<char>(counts[i / 8] >> (56 - 8 * (i % 8)));
+          Send(report, KIND_KEEPALIVE, peer.link.get());
+          peer.last_report = now;
+        }
       }
 
       // When to build anew.
@@ -2030,7 +2231,7 @@ struct DirectLink::Impl
       {
         reason = "no path";
       }
-      else if (peer.ever_up && !up && RelayHeardSince(id, now - RELAY_FRESH))
+      else if (peer.ever_up && !up && (!options.relay || RelayHeardSince(id, now - RELAY_FRESH)))
       {
         std::optional<Clock::time_point> last_rx;
         {
@@ -2039,6 +2240,10 @@ struct DirectLink::Impl
         }
         if (!last_rx || now - *last_rx > SILENT_LIMIT)
           reason = "silent";
+      }
+      else if (up && NoData(peer, now))
+      {
+        reason = "no data";
       }
       else if (connected && !peer.upgrade_tried && peer.connected_at &&
                now - *peer.connected_at > UPGRADE_AFTER &&
@@ -2059,6 +2264,8 @@ struct DirectLink::Impl
         NOTICE_LOG_FMT(NETPLAY, "Orca direct link: seat {}: {} without TURN; the next link has it",
                        peer.slot + 1, reason);
       }
+      if (reason == "no data" || reason == "silent")
+        FallBack(peer, reason);
       if (reason == "upgrade")
         peer.with_turn = false;
       if (!reason.empty())
@@ -2075,6 +2282,8 @@ struct DirectLink::Impl
       DirectStats s;
       s.generation = peer.generation;
       s.pair = peer.pair;
+      s.family = peer.family;
+      s.v4_only = peer.v4_only;
       s.builds = peer.builds;
       s.reason = peer.reason;
       if (peer.link)
@@ -2097,6 +2306,10 @@ struct DirectLink::Impl
         s.replays = peer.link->replays;
         s.floods = peer.link->flood_drops.load();
         s.max_send_us = peer.link->max_send_us;
+        s.packets_sent = peer.link->packets_sent;
+        s.packets_received = peer.link->packets_received;
+        s.peer_sent = peer.link->peer_sent.value_or(0);
+        s.peer_received = peer.link->peer_received.value_or(0);
       }
       out[id] = std::move(s);
     }
@@ -2206,8 +2419,10 @@ void DirectLink::Test(const std::string& command)
                                                                               "dropping incoming datagrams" :
                                                                               "dropping outgoing datagrams");
   }
-  else if (command == "rebuild")
+  else if (command == "rebuild" || command == "blackhole")
   {
+    if (command == "blackhole")
+      WARN_LOG_FMT(NETPLAY, "Orca direct link: TEST the current links lose the game's packets");
     m_impl->Post({Impl::Command::Kind::Test, {}, -1, {}, {}, command});
   }
 }
