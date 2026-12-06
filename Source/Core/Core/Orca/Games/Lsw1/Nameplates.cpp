@@ -8,25 +8,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <cfloat>
-#include <cstring>
-#include <memory>
 #include <mutex>
-#include <span>
 #include <string_view>
 
 #include <imgui.h>
 
-#include "Common/Buffer.h"
 #include "Common/FileUtil.h"
-#include "Common/Image.h"
-#include "Common/Logging/Log.h"
 #include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Orca/UX/GameFont.h"
 #include "Core/Orca/UX/Overlay.h"
-#include "VideoCommon/AbstractGfx.h"
-#include "VideoCommon/AbstractTexture.h"
-#include "VideoCommon/RenderState.h"
-#include "VideoCommon/TextureConfig.h"
 
 namespace Orca::UX::Lsw1
 {
@@ -242,186 +233,20 @@ const Names& LauncherNames()
   return names;
 }
 
-// The game's menu font (LEGO_FONT_06, as the launcher draws it): white letters with a black
-// outline baked in, so a white tint keeps both. Sys/Orca/Fonts holds the atlas and the .FNT: a
-// glyph index per Latin-1 code from offset 32, then from offset 288 five little-endian floats per
-// glyph (u0 v0 u1 v1, unused) in atlas units. Video thread only.
-struct LegoFont
+ImFont* g_menu_font = nullptr;  // Owned by the on-screen UI's ImGui atlas.
+
+ImFont* FontForName(std::string_view name)
 {
-  static constexpr float GAP = -1.0f;   // atlas pixels between letters: they overlap by one
-  static constexpr float SPACE = 16.0f; // atlas pixels: the font has no space glyph
-  static constexpr u32 LEVELS = 4;
+  if (!g_menu_font)
+    return ImGui::GetFont();
 
-  const AbstractGfx* gfx = nullptr;
-  bool tried = false;
-  std::unique_ptr<AbstractTexture> texture;
-  std::array<u8, 256> map{};
-  std::vector<std::array<float, 4>> boxes;
-  float atlas_w = 0, atlas_h = 0;
-  float line = 0;  // a glyph's height in atlas pixels
-
-  const std::array<float, 4>* Glyph(unsigned char c) const
+  for (std::size_t i = 0; i < name.size();)
   {
-    const u8 index = map[c];
-    return index < boxes.size() ? &boxes[index] : nullptr;
+    const char32_t code = GameFont::NextCodePoint(name, &i);
+    if (code > IM_UNICODE_CODEPOINT_MAX || !g_menu_font->IsGlyphInFont(static_cast<ImWchar>(code)))
+      return ImGui::GetFont();
   }
-
-  template <typename F>
-  float Lay(std::string_view text, float px, F&& f) const
-  {
-    const float scale = px / line;
-    float pen = 0;
-    for (std::size_t i = 0; i < text.size(); ++i)
-    {
-      if (i > 0)
-        pen += GAP * scale;
-      const unsigned char c = static_cast<unsigned char>(text[i]);
-      if (const auto* g = Glyph(c))
-      {
-        const float gw = ((*g)[2] - (*g)[0]) * atlas_w * scale;
-        f(*g, pen, gw);
-        pen += gw;
-      }
-      else
-      {
-        pen += SPACE * scale;
-      }
-    }
-    return std::max(0.0f, pen);
-  }
-
-  float Measure(std::string_view text, float px) const
-  {
-    return Lay(text, px, [](const auto&, float, float) {});
-  }
-
-  void Draw(ImDrawList* dl, ImVec2 pos, float px, std::string_view text, ImU32 tint) const
-  {
-    dl->AddCallback(&LinearSampler, nullptr);
-    dl->PushTexture(*texture);
-    Lay(text, px, [&](const std::array<float, 4>& g, float pen, float gw) {
-      dl->AddImage(*texture, ImVec2(pos.x + pen, pos.y), ImVec2(pos.x + pen + gw, pos.y + px),
-                   ImVec2(g[0], g[1]), ImVec2(g[2], g[3]), tint);
-    });
-    dl->PopTexture();
-    dl->AddCallback(&PointSampler, nullptr);
-  }
-
-  static void LinearSampler(const ImDrawList*, const ImDrawCmd*)
-  {
-    if (g_gfx)
-      g_gfx->SetSamplerState(0, RenderState::GetLinearSamplerState());
-  }
-  static void PointSampler(const ImDrawList*, const ImDrawCmd*)
-  {
-    if (g_gfx)
-      g_gfx->SetSamplerState(0, RenderState::GetPointSamplerState());
-  }
-};
-LegoFont g_font;
-
-// Halves an RGBA8 image, averaging colour by alpha so the clear surround doesn't darken edges.
-std::vector<u8> HalfSize(const std::vector<u8>& in, u32 w, u32 h)
-{
-  const u32 ow = std::max(1u, w / 2), oh = std::max(1u, h / 2);
-  std::vector<u8> out(std::size_t{ow} * oh * 4);
-  for (u32 y = 0; y < oh; ++y)
-  {
-    for (u32 x = 0; x < ow; ++x)
-    {
-      float rgb[3] = {}, a = 0;
-      for (u32 k = 0; k < 4; ++k)
-      {
-        const u32 sx = std::min(w - 1, x * 2 + (k & 1)), sy = std::min(h - 1, y * 2 + (k >> 1));
-        const u8* p = &in[(std::size_t{sy} * w + sx) * 4];
-        const float pa = p[3] / 255.0f;
-        for (int c = 0; c < 3; ++c)
-          rgb[c] += p[c] * pa;
-        a += pa;
-      }
-      u8* o = &out[(std::size_t{y} * ow + x) * 4];
-      for (int c = 0; c < 3; ++c)
-        o[c] = static_cast<u8>(a > 0 ? std::lround(rgb[c] / a) : 0);
-      o[3] = static_cast<u8>(std::lround(a / 4 * 255));
-    }
-  }
-  return out;
-}
-
-void LoadFont(LegoFont& font)
-{
-  const std::string dir = File::GetSysDirectory() + "Orca/Fonts/";
-  std::string png, fnt;
-  if (!File::ReadFileToString(dir + "lego_font_06.png", png) ||
-      !File::ReadFileToString(dir + "lego_font_06.fnt", fnt) || fnt.size() < 288 + 20)
-  {
-    WARN_LOG_FMT(ROLLBACK, "LSW1 names: the game font is missing from {}", dir);
-    return;
-  }
-  Common::UniqueBuffer<u8> pixels;
-  u32 w = 0, h = 0;
-  if (!Common::LoadPNG(std::span(reinterpret_cast<const u8*>(png.data()), png.size()), &pixels, &w,
-                       &h) ||
-      w == 0 || h == 0)
-  {
-    WARN_LOG_FMT(ROLLBACK, "LSW1 names: could not decode the game font");
-    return;
-  }
-  std::memcpy(font.map.data(), fnt.data() + 32, 256);
-  font.boxes.clear();
-  for (std::size_t at = 288; at + 20 <= fnt.size(); at += 20)
-  {
-    std::array<float, 4> box{};
-    for (int i = 0; i < 4; ++i)
-    {
-      u32 bits = 0;
-      std::memcpy(&bits, fnt.data() + at + 4 * i, 4);  // little-endian on every host we build
-      box[i] = std::bit_cast<float>(bits);
-    }
-    font.boxes.push_back(box);
-  }
-  font.atlas_w = static_cast<float>(w);
-  font.atlas_h = static_cast<float>(h);
-  font.line = (font.boxes.front()[3] - font.boxes.front()[1]) * font.atlas_h;
-  if (!(font.line > 1.0f))
-    return;
-
-  const TextureConfig config(w, h, LegoFont::LEVELS, 1, 1, AbstractTextureFormat::RGBA8, 0,
-                             AbstractTextureType::Texture_2DArray);
-  font.texture = g_gfx->CreateTexture(config, "LSW1 name font");
-  if (!font.texture)
-    return;
-  std::vector<u8> level(pixels.begin(), pixels.end());
-  u32 lw = w, lh = h;
-  for (u32 i = 0; i < LegoFont::LEVELS; ++i)
-  {
-    font.texture->Load(i, lw, lh, lw, level.data(), level.size());
-    if (i + 1 < LegoFont::LEVELS)
-    {
-      level = HalfSize(level, lw, lh);
-      lw = std::max(1u, lw / 2);
-      lh = std::max(1u, lh / 2);
-    }
-  }
-}
-
-// The font, loaded on first use; null if it couldn't be.
-const LegoFont* Font()
-{
-  if (!g_gfx)
-    return nullptr;
-  if (g_font.gfx != g_gfx.get())
-  {
-    (void)g_font.texture.release();  // the old backend's texture: its device is gone (as Kit)
-    g_font.gfx = g_gfx.get();
-    g_font.tried = false;
-  }
-  if (!g_font.tried)
-  {
-    g_font.tried = true;
-    LoadFont(g_font);
-  }
-  return g_font.texture ? &g_font : nullptr;
+  return g_menu_font;
 }
 
 ImU32 SeatColour(int port, float alpha)
@@ -566,11 +391,17 @@ std::vector<Plate> Current()
   return g_plates;
 }
 
-void ReleaseGpu()
+void LoadFont()
 {
-  g_font.texture.reset();
-  g_font.gfx = nullptr;
-  g_font.tried = false;
+  const std::string path = File::GetSysDirectory() + "Orca/Fonts/PodraceMenu-Regular.ttf";
+  ImFontConfig config;
+  config.Flags |= ImFontFlags_NoLoadError;
+  g_menu_font = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), 0.0f, &config);
+}
+
+void ClearFont()
+{
+  g_menu_font = nullptr;
 }
 
 void Draw(ImDrawList* dl, float x, float y, float w, float h)
@@ -583,7 +414,6 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
   const float unit = Orca::UX::OverlayUnit(h);
   if (!(unit > 0))
     return;
-  const LegoFont* font = Font();
 
   const float px = 4.2f * unit;      // letter height
   const float pad_x = 0.9f * unit, pad_y = 0.35f * unit;
@@ -594,6 +424,7 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
   struct Laid
   {
     const Plate* plate;
+    ImFont* font;
     ImVec2 min, max;  // the backdrop
     ImVec2 tip;       // where the pointer touches
     float text_w;
@@ -601,11 +432,11 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
   std::vector<Laid> laid;
   for (const Plate& plate : plates)
   {
-    const float tw = font ? font->Measure(plate.name, px) :
-                            ImGui::GetFont()->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str()).x;
+    ImFont* const font = FontForName(plate.name);
+    const float tw = font->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str()).x;
     const float pw = tw + 2 * pad_x, ph = px + 2 * pad_y;
     const ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
-    Laid l{&plate, {}, {}, {}, tw};
+    Laid l{&plate, font, {}, {}, {}, tw};
     // Above the head, pointer down to it; over the game's bubble, pointer down to the bubble.
     const float clear = plate.bubble ? kBubbleRadius * h : 0.0f;
     l.tip = ImVec2(at.x, at.y - clear - gap);
@@ -667,17 +498,16 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     }
     dl->AddRectFilled(l.min, l.max, fill, round);
 
-    const ImVec2 text_at(centre.x - l.text_w / 2, l.min.y + pad_y);
-    if (font)
+    const ImVec2 text_at(std::round(centre.x - l.text_w / 2), std::round(l.min.y + pad_y));
+    const char* const text = l.plate->name.c_str();
+    const float stroke = std::max(1.0f, std::round(px * 0.035f));
+    const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
+    for (const ImVec2 offset : {ImVec2(-stroke, 0), ImVec2(stroke, 0), ImVec2(0, -stroke),
+                                ImVec2(0, stroke)})
     {
-      font->Draw(dl, text_at, px, l.plate->name, white);
+      dl->AddText(l.font, px, ImVec2(text_at.x + offset.x, text_at.y + offset.y), outline, text);
     }
-    else
-    {
-      dl->AddText(nullptr, px, ImVec2(text_at.x + 1, text_at.y + 1), IM_COL32(0, 0, 0, static_cast<int>(std::lround(200.0f * fade))),
-                  l.plate->name.c_str());
-      dl->AddText(nullptr, px, text_at, white, l.plate->name.c_str());
-    }
+    dl->AddText(l.font, px, text_at, white, text);
   }
 }
 }  // namespace Orca::UX::Lsw1

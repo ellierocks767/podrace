@@ -114,7 +114,6 @@ struct App {
     page: Page,
     /// The code open in the editor.
     code_open: Option<usize>,
-    font: art::GameFont,
     /// Codes being pasted in, while that box is open.
     paste: Option<String>,
     events_tx: Sender<Event>,
@@ -170,7 +169,6 @@ impl App {
             codes,
             page: Page::Play,
             code_open: None,
-            font: art::GameFont::load(&cc.egui_ctx),
             paste: None,
             events_tx,
             events_rx,

@@ -1,5 +1,4 @@
-//! The launcher's look: warm near-black surfaces, one gold accent, Barlow for text and the game's
-//! own menu font (crate::art::GameFont) for the title, page headings, seat numbers and room codes.
+//! Barlow for body text and Podrace Menu for titles, headings, seat badges and room codes.
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect,
@@ -7,7 +6,7 @@ use eframe::egui::{
 };
 use podrace_proto::{normalize_code, ClientMsg};
 
-use crate::art::{self, GameFont};
+use crate::art;
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
@@ -174,7 +173,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            game_text(ui, &self.font, "Podrace", 46.0, 0.0, ACCENT);
+            game_text(ui, "Podrace", 46.0, 0.0, ACCENT);
         });
         ui.add_space(22.0);
         let active = self.codes.active().len();
@@ -327,7 +326,7 @@ impl App {
     fn host_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.set_min_height(190.0);
-            game_text(ui, &self.font, "Host a room", 36.0, 0.0, TEXT);
+            game_text(ui, "Host a room", 36.0, 0.0, TEXT);
             ui.label(RichText::new("Open a room and send your partner its code.").color(WEAK));
             ui.add_space(8.0);
             if ui
@@ -364,7 +363,7 @@ impl App {
     fn join_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.set_min_height(190.0);
-            game_text(ui, &self.font, "Join a room", 36.0, 0.0, TEXT);
+            game_text(ui, "Join a room", 36.0, 0.0, TEXT);
             ui.label(RichText::new("Enter the code your partner sent you.").color(WEAK));
             ui.add_space(8.0);
             let mut join = false;
@@ -409,7 +408,7 @@ impl App {
                 let text_width = (ui.available_width() - 120.0 - 24.0).max(160.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(text_width);
-                    game_text(ui, &self.font, "Play solo", 36.0, 0.0, TEXT);
+                    game_text(ui, "Play solo", 36.0, 0.0, TEXT);
                     let text = match &self.solo {
                         Some(solo) => solo_status(solo),
                         None if self.settings.save_replays => {
@@ -568,7 +567,7 @@ impl App {
                                 );
                                 ui.add_space(-6.0);
                                 ui.horizontal(|ui| {
-                                    game_text(ui, &self.font, code, 88.0, 10.0, ACCENT);
+                                    game_text(ui, code, 88.0, 10.0, ACCENT);
                                     ui.add_space(6.0);
                                     if ui
                                         .button("Copy")
@@ -618,7 +617,6 @@ impl App {
                     let i = usize::from(t.0.min(1));
                     seats[i] = Some((false, t));
                 }
-                let font = &self.font;
                 let draw = |ui: &mut egui::Ui, i: usize, seat: Option<(bool, Seat)>| match seat {
                     Some((you, (seat, name, ready, codes))) => {
                         let status = if in_run {
@@ -628,9 +626,9 @@ impl App {
                         } else {
                             ("Not ready", false)
                         };
-                        player_card(ui, font, seat, &name, you, status, codes.as_deref());
+                        player_card(ui, seat, &name, you, status, codes.as_deref());
                     }
-                    None => empty_seat_card(ui, font, i as u8),
+                    None => empty_seat_card(ui, i as u8),
                 };
                 // Side by side when both cards fit, else one above the other.
                 if ui.available_width() < 640.0 {
@@ -823,7 +821,6 @@ impl App {
             page_body(ui, |ui| {
                 page_header(
                     ui,
-                    &self.font,
                     "Gecko codes",
                     "The codes you turn on run in every game Podrace starts.",
                 );
@@ -1113,7 +1110,7 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
             page_body(ui, |ui| {
-                page_header(ui, &self.font, "Settings", "Changes apply from the next run.");
+                page_header(ui, "Settings", "Changes apply from the next run.");
                 self.banners(ui);
                 let s = &mut self.settings;
                 settings_card(ui, "Video", "video", |ui| {
@@ -1330,7 +1327,6 @@ impl App {
             page_body(ui, |ui| {
                 page_header(
                     ui,
-                    &self.font,
                     "Replays",
                     "Your runs, split into attempts and chapters, to watch again.",
                 );
@@ -1533,7 +1529,6 @@ impl App {
             page_body(ui, |ui| {
                 page_header(
                     ui,
-                    &self.font,
                     "Controls",
                     "Port 1 is yours: a GameCube controller in the adapter's port 1, else the keyboard or the first gamepad.",
                 );
@@ -1656,15 +1651,14 @@ fn playback_status(playback: &crate::Playback) -> String {
 /// Text in the game's menu font, `height` points tall.
 fn game_text(
     ui: &mut egui::Ui,
-    font: &GameFont,
     text: &str,
     height: f32,
     spacing: f32,
     color: Color32,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(font.measure(text, height, spacing), Sense::hover());
-    font.paint(ui.painter(), rect.min, text, height, spacing, color);
+    let galley = art::menu_layout(ui.painter(), text, height, spacing);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    art::paint_menu(ui.painter(), rect.min, galley, color);
     response
 }
 
@@ -1685,8 +1679,8 @@ fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// A page's title in the game's font, and what the page is for.
-fn page_header(ui: &mut egui::Ui, font: &GameFont, title: &str, subtitle: &str) {
-    game_text(ui, font, title, 44.0, 0.0, TEXT);
+fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    game_text(ui, title, 44.0, 0.0, TEXT);
     ui.add_space(-8.0);
     ui.label(RichText::new(subtitle).color(WEAK));
     ui.add_space(8.0);
@@ -1937,7 +1931,7 @@ fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) {
 
 /// A seat's number in the game's font on a disc of its player color, as the game marks P1 and P2;
 /// dimmed for an empty seat.
-fn seat_badge(ui: &mut egui::Ui, font: &GameFont, seat: u8, taken: bool) {
+fn seat_badge(ui: &mut egui::Ui, seat: u8, taken: bool) {
     let color = SEAT[usize::from(seat.min(1))];
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
     let p = ui.painter();
@@ -1949,13 +1943,12 @@ fn seat_badge(ui: &mut egui::Ui, font: &GameFont, seat: u8, taken: bool) {
     p.circle_filled(rect.center(), 28.0, fill);
     p.circle_stroke(rect.center(), 27.0, Stroke::new(2.0, ring));
     let text = (seat + 1).to_string();
-    let size = font.measure(&text, 40.0, 0.0);
-    font.paint(p, rect.center() - size / 2.0, &text, 40.0, 0.0, digit);
+    let galley = art::menu_layout(p, &text, 40.0, 0.0);
+    art::paint_menu(p, rect.center() - galley.size() / 2.0, galley, digit);
 }
 
 fn player_card(
     ui: &mut egui::Ui,
-    font: &GameFont,
     seat: u8,
     name: &str,
     you: bool,
@@ -1965,7 +1958,7 @@ fn player_card(
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            seat_badge(ui, font, seat, true);
+            seat_badge(ui, seat, true);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -1999,7 +1992,7 @@ fn player_card(
     });
 }
 
-fn empty_seat_card(ui: &mut egui::Ui, font: &GameFont, seat: u8) {
+fn empty_seat_card(ui: &mut egui::Ui, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10)
@@ -2007,7 +2000,7 @@ fn empty_seat_card(ui: &mut egui::Ui, font: &GameFont, seat: u8) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                seat_badge(ui, font, seat, false);
+                seat_badge(ui, seat, false);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;

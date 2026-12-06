@@ -15,6 +15,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
 #include "Core/Movie.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/System.h"
 
 #include "VideoCommon/AbstractGfx.h"
@@ -93,8 +94,12 @@ bool OnScreenUI::Initialize(u32 width, u32 height, float scale)
   if (font_exists)
   {
     io.Fonts->Clear();
-    io.Fonts->AddFontFromFileTTF(file.c_str());
+    io.FontDefault = io.Fonts->AddFontFromFileTTF(file.c_str());
   }
+
+  if (!io.FontDefault)
+    io.FontDefault = io.Fonts->AddFontDefault();
+  Orca::UX::Lsw1::LoadFont();
 
   // Setup new font management behavior
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
@@ -114,6 +119,7 @@ OnScreenUI::~OnScreenUI()
   std::unique_lock<std::mutex> imgui_lock(m_imgui_mutex);
 
   ImGui::EndFrame();
+  Orca::UX::Lsw1::ClearFont();
   ImPlot::DestroyContext();
   ImGui::DestroyContext();
   m_imgui_textures.clear();

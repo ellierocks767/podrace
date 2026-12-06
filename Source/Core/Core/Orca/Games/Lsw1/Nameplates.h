@@ -113,9 +113,10 @@ void Sample(const Core::CPUThreadGuard& guard);
 void Clear();
 std::vector<Plate> Current();
 
-// `x,y,w,h` is the presented picture in overlay pixels. Names use the game's menu font from
-// Sys/Orca/Fonts (white letters, black outline) on a see-through backdrop in the seat colour.
+// `x,y,w,h` is the presented picture in overlay pixels. Names use Podrace Menu from
+// Sys/Orca/Fonts, with white letters and a dark outline on a translucent seat-colour backdrop.
 void Draw(ImDrawList* dl, float x, float y, float w, float h);
-// Frees the font texture as the video backend shuts down (video thread).
-void ReleaseGpu();
+// Register with the on-screen ImGui atlas before its first frame and clear on shutdown.
+void LoadFont();
+void ClearFont();
 }  // namespace Orca::UX::Lsw1

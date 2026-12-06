@@ -208,7 +208,8 @@ GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com
 unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
 Nintendo.
 
-The launcher's headings use the game's menu font (`podrace/assets/lego_font_06.png` and
-`lego_font_06.fnt`), which belongs to LEGO and Lucasfilm. It was taken from the game and isn't
-covered by the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the LGPL v3
-(`LICENSES/LGPL-3.0-only.txt`); the zips ship its unmodified libraries. The Barlow fonts are under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
+The launcher headings and LSW1 player names use [Podrace Menu](../assets/fonts/README.md), a
+scalable version of the game's menu lettering. The original letterforms belong to LEGO and
+Lucasfilm and are outside the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the
+LGPL v3 (`LICENSES/LGPL-3.0-only.txt`). The zips ship its unmodified libraries. The Barlow fonts are
+under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
