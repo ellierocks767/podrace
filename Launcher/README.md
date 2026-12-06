@@ -44,8 +44,9 @@ together.
 From 0.1.6, Podrace looks for a newer release when it opens and downloads it in the background,
 checked against the release's `SHA256SUMS`. **Restart for X.Y.Z** in the sidebar installs it now;
 otherwise it installs when you close Podrace. An installed copy updates through the next `.msi`, an
-unzipped one replaces its own files. A copy in a folder it can't write to only links the new
-release. Turn it off under *Settings → Updates*. Updating never touches your settings, codes or
+unzipped one replaces its own files. When a release leaves the emulator as it was, an unzipped copy
+downloads only the small update zip (about 15 MB instead of the whole package). A copy in a folder
+it can't write to only links the new release. Turn it off under *Settings → Updates*. Updating never touches your settings, codes or
 replays.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
@@ -196,6 +197,14 @@ next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's 
 one) and publishes it as the Latest release, which launchers update to (`podrace/src/update.rs`).
 To start a new series, raise the version in `Launcher/Cargo.toml` (say to `0.2.0`);
 the next build takes it. The package names and `SHA256SUMS` are what the updater looks for.
+
+A release whose emulator sources haven't changed since the last one (only `Launcher/`,
+`Tools/podrace/`, `Data/Sys` or docs did) doesn't build the emulator: both platforms copy the last
+release's emulator part (the emulator, Podrace Dolphin, Qt and the runtime libraries) unchanged, and
+only the launcher compiles. Each zip lists that part's files and SHA-256s in `emulator.sha256`, and
+comes with a `-update.zip` without them, which launchers whose emulator part matches download instead
+of the whole package. `PODRACE_EMULATOR_FROM=<an unzipped release's podrace folder>` does the same for
+`Tools/podrace-package-linux.sh` locally.
 
 A change to what the games run in co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`)
 bumps `LINK_COMPAT` in `Launcher/proto/src/lib.rs` in the same pull request; the release build stops

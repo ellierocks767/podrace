@@ -11,6 +11,12 @@
 //!   once Podrace has closed. It installs per user, so it needs no administrator.
 //!
 //! Anywhere else (a dev build, a folder Podrace can't write) the sidebar only links the release.
+//!
+//! A zip install takes the small update zip (`podrace-X.Y.Z-<platform>-update.zip`) when it can:
+//! the package without its emulator part (the emulator, Podrace Dolphin, their libraries), which
+//! only changes when the emulator does. The update zip's `emulator.sha256` lists that part's files;
+//! if this install's copies all match, the update zip is all it needs. Otherwise it downloads the
+//! whole package too.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -27,6 +33,8 @@ pub const MSI_MARKER: &str = "installer.txt";
 const OLD_LIST: &str = ".podrace-old";
 /// A release's packages are well under this; it bounds a download from a bad response.
 const MAX_DOWNLOAD: u64 = 1 << 30;
+/// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
+const EMULATOR_SUMS: &str = "emulator.sha256";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Install {
@@ -98,20 +106,31 @@ pub fn parse_version(text: &str) -> Option<Version> {
     parts.next().is_none().then_some(version)
 }
 
+fn platform() -> Option<&'static str> {
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        Some("windows-x64")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux-x64")
+    } else {
+        None
+    }
+}
+
 /// The package this platform installs from a release, by name.
 fn package_name(install: &Install, version: &str) -> Option<String> {
-    let platform = if cfg!(all(windows, target_arch = "x86_64")) {
-        "windows-x64"
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        "linux-x64"
-    } else {
-        return None;
-    };
     let ext = match install {
         Install::Msi(_) => "msi",
         _ => "zip",
     };
-    Some(format!("podrace-{version}-{platform}.{ext}"))
+    Some(format!("podrace-{version}-{}.{ext}", platform()?))
+}
+
+/// The update zip, the package without its emulator part, for a zip install.
+fn update_name(install: &Install, version: &str) -> Option<String> {
+    match install {
+        Install::Zip(_) => Some(format!("podrace-{version}-{}-update.zip", platform()?)),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +139,8 @@ pub struct Release {
     /// The release's page, for a player to download it by hand.
     pub page: String,
     package: Option<(String, String)>,
+    /// The update zip, when the release has one (from 0.2.3 on).
+    update: Option<(String, String)>,
     sums: Option<String>,
 }
 
@@ -187,6 +208,7 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
     let find = |name: &str| assets.iter().find(|(n, _)| n == name).cloned();
     let name = package_name(install, version);
     let package = name.as_deref().and_then(find);
+    let update = update_name(install, version).as_deref().and_then(find);
     let sums = find("SHA256SUMS").map(|(_, url)| url);
     // A release goes out with Linux's package and gets Windows' when that build finishes (SHA256SUMS
     // first, then the package): until this system's package is up, there's nothing to update to.
@@ -200,11 +222,13 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
             .map(str::to_string)
             .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/tag/{tag}")),
         package,
+        update,
         sums,
     }))
 }
 
-/// Downloads the release's package for `install`, checks it, and unpacks a zip.
+/// Downloads what `install` needs of the release, checks it, and unpacks a zip: the update zip
+/// alone when this install's emulator part matches the release's, otherwise the whole package.
 pub fn download(install: &Install, release: &Release, downloads: &Path) -> Result<Ready, String> {
     let (Some((name, url)), Some(sums_url)) = (&release.package, &release.sums) else {
         return Err(format!(
@@ -220,16 +244,66 @@ pub fn download(install: &Install, release: &Release, downloads: &Path) -> Resul
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("couldn't read SHA256SUMS: {e}"))?;
+
+    let _ = fs::remove_dir_all(downloads);
+    fs::create_dir_all(downloads)
+        .map_err(|e| format!("couldn't make {}: {e}", downloads.display()))?;
+    let staged = downloads.join(format!("podrace-{}", release.version));
+
+    if let (Install::Zip(dir), Some((update, update_url))) = (install, &release.update) {
+        // Any trouble with the update zip only costs the whole package.
+        let small = fetch(&agent, &sums, update, update_url, downloads).and_then(|file| {
+            unpack(&file, &staged, false)?;
+            let _ = fs::remove_file(&file);
+            let list = fs::read_to_string(staged.join(EMULATOR_SUMS))
+                .map_err(|e| format!("{update} has no {EMULATOR_SUMS}: {e}"))?;
+            emulator_matches(&list, dir)
+        });
+        match small {
+            Ok(true) => {
+                return Ok(Ready {
+                    version: release.version.clone(),
+                    staged,
+                });
+            }
+            Ok(false) => eprintln!(
+                "podrace: Podrace {}'s emulator is new: downloading the whole package",
+                release.version
+            ),
+            Err(e) => eprintln!("podrace: {e}; downloading the whole package"),
+        }
+        let _ = fs::remove_dir_all(&staged);
+    }
+
+    let file = fetch(&agent, &sums, name, url, downloads)?;
+    let staged = match install {
+        Install::Msi(_) => file,
+        _ => {
+            unpack(&file, &staged, true)?;
+            let _ = fs::remove_file(&file);
+            staged
+        }
+    };
+    Ok(Ready {
+        version: release.version.clone(),
+        staged,
+    })
+}
+
+/// Downloads `name` into `downloads` and checks it against its line in `sums`.
+fn fetch(
+    agent: &ureq::Agent,
+    sums: &str,
+    name: &str,
+    url: &str,
+    downloads: &Path,
+) -> Result<PathBuf, String> {
     let expected = sums
         .lines()
         .filter_map(|line| line.split_once(char::is_whitespace))
         .find(|(_, file)| file.trim().trim_start_matches('*') == name)
         .map(|(hash, _)| hash.to_ascii_lowercase())
         .ok_or_else(|| format!("SHA256SUMS doesn't list {name}"))?;
-
-    let _ = fs::remove_dir_all(downloads);
-    fs::create_dir_all(downloads)
-        .map_err(|e| format!("couldn't make {}: {e}", downloads.display()))?;
     let file = downloads.join(name);
     let mut response = agent
         .get(url)
@@ -258,33 +332,53 @@ pub fn download(install: &Install, release: &Release, downloads: &Path) -> Resul
             .map_err(|e| format!("couldn't save {name}: {e}"))?;
     }
     drop(out);
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if actual != expected {
+    if hex(hasher.finalize().as_slice()) != expected {
         let _ = fs::remove_file(&file);
         return Err(format!("{name} doesn't match its SHA-256 in SHA256SUMS"));
     }
-
-    let staged = match install {
-        Install::Msi(_) => file,
-        _ => {
-            let dir = downloads.join(format!("podrace-{}", release.version));
-            unpack(&file, &dir)?;
-            let _ = fs::remove_file(&file);
-            dir
-        }
-    };
-    Ok(Ready {
-        version: release.version.clone(),
-        staged,
-    })
+    Ok(file)
 }
 
-/// Unpacks a release zip's `podrace` folder into `dir`.
-fn unpack(zip: &Path, dir: &Path) -> Result<(), String> {
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether each file `list` names (`sha256sum` lines, paths relative to the package) is in `dir`
+/// with that SHA-256. An empty list or an unsafe path never matches.
+fn emulator_matches(list: &str, dir: &Path) -> Result<bool, String> {
+    let mut any = false;
+    for line in list.lines().filter(|l| !l.trim().is_empty()) {
+        let Some((hash, path)) = line.split_once(char::is_whitespace) else {
+            return Err(format!("{EMULATOR_SUMS} has a bad line: {line}"));
+        };
+        let path = Path::new(path.trim().trim_start_matches('*'));
+        if !path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(format!(
+                "{EMULATOR_SUMS} has an unsafe path: {}",
+                path.display()
+            ));
+        }
+        let Ok(mut file) = fs::File::open(dir.join(path)) else {
+            return Ok(false);
+        };
+        let mut hasher = Sha256::new();
+        if std::io::copy(&mut file, &mut hasher).is_err() {
+            return Ok(false);
+        }
+        if hex(hasher.finalize().as_slice()) != hash.to_ascii_lowercase() {
+            return Ok(false);
+        }
+        any = true;
+    }
+    Ok(any)
+}
+
+/// Unpacks a release zip's `podrace` folder into `dir`. `whole`: the whole package, which must
+/// have the emulator (an update zip has none).
+fn unpack(zip: &Path, dir: &Path, whole: bool) -> Result<(), String> {
     let file = fs::File::open(zip).map_err(|e| format!("couldn't open the download: {e}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("the download isn't a zip: {e}"))?;
@@ -323,12 +417,12 @@ fn unpack(zip: &Path, dir: &Path) -> Result<(), String> {
         }
         emulator |= relative == Path::new(&format!("podrace-emu{}", std::env::consts::EXE_SUFFIX));
     }
-    if !emulator
+    if (whole && !emulator)
         || !dir
             .join(format!("podrace{}", std::env::consts::EXE_SUFFIX))
             .is_file()
     {
-        return Err("the zip isn't a Podrace release (no podrace and podrace-emu)".into());
+        return Err("the zip isn't a Podrace release (no podrace, or no podrace-emu)".into());
     }
     Ok(())
 }
@@ -465,6 +559,30 @@ mod tests {
         assert_eq!(parse_version("0.1"), None);
         assert_eq!(parse_version("0.1.6.1"), None);
         assert_eq!(parse_version("0.1.x"), None);
+    }
+
+    #[test]
+    fn emulator_matching() {
+        let dir = std::env::temp_dir().join(format!("podrace-emu-sums-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        fs::write(dir.join("podrace-emu"), "emu").unwrap();
+        fs::write(dir.join("lib/libQt6Core.so.6"), "qt").unwrap();
+        let sum = |text: &str| hex(Sha256::digest(text.as_bytes()).as_slice());
+        let list = format!(
+            "{}  podrace-emu\n{}  lib/libQt6Core.so.6\n",
+            sum("emu"),
+            sum("qt")
+        );
+        assert_eq!(emulator_matches(&list, &dir), Ok(true));
+        // A changed file, a missing one, an empty list.
+        fs::write(dir.join("lib/libQt6Core.so.6"), "qt 6.9").unwrap();
+        assert_eq!(emulator_matches(&list, &dir), Ok(false));
+        let missing = format!("{}  podrace-dolphin\n", sum("emu"));
+        assert_eq!(emulator_matches(&missing, &dir), Ok(false));
+        assert_eq!(emulator_matches("", &dir), Ok(false));
+        assert!(emulator_matches(&format!("{}  ../podrace-emu\n", sum("emu")), &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
