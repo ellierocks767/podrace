@@ -28,6 +28,7 @@ interface PlayerInfo {
   codes: string | null;
   /** LINK_COMPAT (podrace-proto); null from launchers before 0.1.5. */
   link: number | null;
+  player_ports: boolean;
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -39,22 +40,26 @@ interface Member {
   id?: string;
   player?: PlayerInfo;
   ready?: boolean;
+  swapped?: boolean;
+  running?: boolean;
 }
 
-type Seated = Required<Member>;
+type Seated = Required<Omit<Member, "swapped" | "running">> & Pick<Member, "swapped" | "running">;
 type ClientMsg =
   | { t: "hello"; protocol: number; room: string | null; player: PlayerInfo }
-  | { t: "ready"; ready: boolean }
-  | { t: "start"; delay: number }
+  | { t: "ready"; ready: boolean; swapped: boolean }
+  | { t: "set_player_ports"; swapped: boolean }
+  | { t: "start"; delay: number; swapped: boolean }
   | { t: "ended"; reason: string }
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string };
 type ServerMsg =
-  | { t: "joined"; room: string; seat: number; id: string }
+  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean }
   | { t: "peer"; seat: number; id: string; player: PlayerInfo }
   | { t: "peer_left" }
+  | { t: "player_ports"; swapped: boolean }
   | { t: "peer_ready"; ready: boolean }
-  | { t: "start"; delay: number; run: string }
+  | { t: "start"; delay: number; run: string; swapped: boolean }
   | { t: "peer_ended"; reason: string }
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string }
@@ -152,6 +157,7 @@ export class Rooms extends DurableObject<Env> {
       revision: hello.player.revision,
       codes: hello.player.codes === null ? null : chars(hello.player.codes, 64),
       link: hello.player.link,
+      player_ports: hello.player.player_ports,
     };
 
     let code: string;
@@ -172,7 +178,7 @@ export class Rooms extends DurableObject<Env> {
     if (seat === null) return refuse(ws, `Room ${code} is full.`);
 
     const id = randomString("0123456789abcdef", 16);
-    send(ws, { t: "joined", room: code, seat, id });
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true });
     const otherWs = seats[1 - seat];
     if (otherWs) {
       const other = member(otherWs) as Seated;
@@ -196,12 +202,22 @@ export class Rooms extends DurableObject<Env> {
     switch (msg.t) {
       case "hello":
         return;
+      case "set_player_ports": {
+        if (me.running || msg.swapped === (me.swapped ?? false) || !meWs || !otherWs ||
+            !me.player.player_ports || !member(otherWs).player?.player_ports) return;
+        for (const ws of [meWs, otherWs]) {
+          ws.serializeAttachment({ ...member(ws), ready: false, swapped: msg.swapped });
+          send(ws, { t: "player_ports", swapped: msg.swapped });
+        }
+        return;
+      }
       case "ready":
+        if (me.running || msg.swapped !== (me.swapped ?? false)) return;
         if (meWs) setReady(meWs, msg.ready);
         return toOther({ t: "peer_ready", ready: msg.ready });
       case "start": {
         const ready = seats.every((ws) => ws !== null && member(ws).ready === true);
-        if (me.seat !== 0 || !ready) {
+        if (me.seat !== 0 || !ready || me.running || msg.swapped !== (me.swapped ?? false)) {
           if (meWs) send(meWs, { t: "error", message: "Both players must be in the room and ready." });
           return;
         }
@@ -209,16 +225,20 @@ export class Rooms extends DurableObject<Env> {
           t: "start",
           // 0 is adaptive.
           delay: Math.min(msg.delay, 6),
+          swapped: msg.swapped,
           run: randomString("0123456789abcdef", 16),
         };
         for (const ws of seats) {
           if (!ws) continue;
-          setReady(ws, false);
+          ws.serializeAttachment({ ...member(ws), ready: false, running: true });
           send(ws, start);
         }
         return;
       }
       case "ended":
+        for (const ws of seats) {
+          if (ws) ws.serializeAttachment({ ...member(ws), running: false });
+        }
         return toOther({ t: "peer_ended", reason: chars(msg.reason, 200) });
       case "signal":
         return toOther({ t: "signal", data: msg.data });
@@ -241,7 +261,7 @@ export class Rooms extends DurableObject<Env> {
     seats[m.seat] = null;
     const otherWs = seats[1 - m.seat];
     if (otherWs) {
-      setReady(otherWs, false);
+      otherWs.serializeAttachment({ ...member(otherWs), ready: false, swapped: false, running: false });
       send(otherWs, { t: "peer_left" });
     } else {
       this.rooms.delete(m.code);
@@ -333,19 +353,24 @@ function parse(text: string): ClientMsg | null {
       const revision = opt(p.revision, (r): r is number => isUint(r, 255));
       const codes = opt(p.codes, isStr);
       const link = opt(p.link, (l): l is number => isUint(l, 0xffff_ffff));
+      if (p.player_ports !== undefined && typeof p.player_ports !== "boolean") return null;
       if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined)
         return null;
       return {
         t: "hello",
         protocol: v.protocol,
         room,
-        player: { name: p.name, version: p.version, game, revision, codes, link },
+        player: { name: p.name, version: p.version, game, revision, codes, link, player_ports: p.player_ports ?? false },
       };
     }
+    case "set_player_ports":
+      return typeof v.swapped === "boolean" ? { t: "set_player_ports", swapped: v.swapped } : null;
     case "ready":
-      return typeof v.ready === "boolean" ? { t: "ready", ready: v.ready } : null;
+      return typeof v.ready === "boolean" && (v.swapped === undefined || typeof v.swapped === "boolean")
+        ? { t: "ready", ready: v.ready, swapped: v.swapped ?? false } : null;
     case "start":
-      return isUint(v.delay, 255) ? { t: "start", delay: v.delay } : null;
+      return isUint(v.delay, 255) && (v.swapped === undefined || typeof v.swapped === "boolean")
+        ? { t: "start", delay: v.delay, swapped: v.swapped ?? false } : null;
     case "ended":
       return isStr(v.reason) ? { t: "ended", reason: v.reason } : null;
     case "signal":

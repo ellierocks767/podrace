@@ -613,8 +613,25 @@ impl App {
                     banner_fixed(ui, problem, BAD);
                 }
                 let lobby = self.lobby.as_mut().unwrap();
+                let swapped = self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
 
-                // The two players.
+                if !in_run && lobby.player_ports {
+                    let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
+                    if ui
+                        .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
+                        .on_hover_text("Swap Player 1 and Player 2. Both players will need to ready up again.")
+                        .on_disabled_hover_text(if lobby.peer.is_none() {
+                            "Available once your partner joins."
+                        } else {
+                            "Your partner needs a newer version of Podrace."
+                        })
+                        .clicked()
+                    {
+                        send.push(ClientMsg::SetPlayerPorts { swapped: !lobby.swapped });
+                    }
+                }
+
+                // Draw in controller port order, with each player's room role on their card.
                 let me = (
                     lobby.seat,
                     self.settings.name.trim().to_string(),
@@ -626,10 +643,10 @@ impl App {
                     .as_ref()
                     .map(|p| (p.seat, p.player.name.clone(), p.ready, p.player.codes.clone()));
                 let mut seats: [Option<(bool, Seat)>; 2] = [None, None];
-                let mine = usize::from(me.0.min(1));
+                let mine = usize::from(me.0.min(1) ^ u8::from(swapped));
                 seats[mine] = Some((true, me));
                 if let Some(t) = theirs {
-                    let i = usize::from(t.0.min(1));
+                    let i = usize::from(t.0.min(1) ^ u8::from(swapped));
                     seats[i] = Some((false, t));
                 }
                 let draw = |ui: &mut egui::Ui, i: usize, seat: Option<(bool, Seat)>| match seat {
@@ -641,9 +658,9 @@ impl App {
                         } else {
                             ("Not ready", false)
                         };
-                        player_card(ui, seat, &name, you, status, codes.as_deref());
+                        player_card(ui, i as u8, seat, &name, you, status, codes.as_deref());
                     }
-                    None => empty_seat_card(ui, i as u8),
+                    None => empty_seat_card(ui, i as u8, i as u8 ^ u8::from(swapped)),
                 };
                 // Side by side when both cards fit, else one above the other.
                 if ui.available_width() < 640.0 {
@@ -715,7 +732,7 @@ impl App {
                                 .clicked()
                             {
                                 lobby.ready = !lobby.ready;
-                                send.push(ClientMsg::Ready { ready: lobby.ready });
+                                send.push(ClientMsg::Ready { ready: lobby.ready, swapped: lobby.swapped });
                             }
                             if lobby.seat == 0 {
                                 ui.add_space(12.0);
@@ -767,7 +784,7 @@ impl App {
                                 .clicked();
                         }
                         if start {
-                            send.push(ClientMsg::Start { delay: self.settings.delay });
+                            send.push(ClientMsg::Start { delay: self.settings.delay, swapped: lobby.swapped });
                         }
                     }
                 });
@@ -2017,6 +2034,7 @@ fn seat_badge(ui: &mut egui::Ui, seat: u8, taken: bool) {
 
 fn player_card(
     ui: &mut egui::Ui,
+    port: u8,
     seat: u8,
     name: &str,
     you: bool,
@@ -2026,7 +2044,7 @@ fn player_card(
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            seat_badge(ui, seat, true);
+            seat_badge(ui, port, true);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -2060,7 +2078,7 @@ fn player_card(
     });
 }
 
-fn empty_seat_card(ui: &mut egui::Ui, seat: u8) {
+fn empty_seat_card(ui: &mut egui::Ui, port: u8, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10)
@@ -2068,7 +2086,7 @@ fn empty_seat_card(ui: &mut egui::Ui, seat: u8) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                seat_badge(ui, seat, false);
+                seat_badge(ui, port, false);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;

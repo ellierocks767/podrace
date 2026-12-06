@@ -1,13 +1,14 @@
 //! What a Podrace launcher and the room server say to each other: one JSON object per WebSocket
 //! text message, tagged by `t`.
 //!
-//! A room holds two players. The first in takes seat 0 (port 1) and hosts; the second takes seat 1.
+//! A room holds two players. The first in takes seat 0 and hosts; the second takes seat 1.
+//! Either can play on either port.
 //! The server only pairs players and passes messages between them: it never sees inputs, which go
 //! straight between the two games over their own link.
 
 use serde::{Deserialize, Serialize};
 
-/// Bumped whenever a message changes shape. A server refuses launchers of another protocol.
+/// Bumped for incompatible protocol changes. A server refuses launchers of another protocol.
 pub const PROTOCOL: u32 = 1;
 
 /// What the two games run in co-op: the emulator, its game data (Data/Sys) and what the launcher
@@ -43,6 +44,8 @@ pub struct PlayerInfo {
     /// LINK_COMPAT: both players must send the same. None from launchers before 0.1.5.
     #[serde(default)]
     pub link: Option<u32>,
+    #[serde(default)]
+    pub player_ports: bool,
 }
 
 impl PlayerInfo {
@@ -65,17 +68,34 @@ pub enum ClientMsg {
         room: Option<String>,
         player: PlayerInfo,
     },
-    /// Ready to start, with this player's chosen input delay.
-    Ready { ready: bool },
+    /// Ready to start with the port assignment shown in the lobby.
+    Ready {
+        ready: bool,
+        #[serde(default)]
+        swapped: bool,
+    },
+    SetPlayerPorts {
+        swapped: bool,
+    },
     /// The host starts the run (both players must be ready). Delay 0 lets each game adapt its delay to
     /// the link; 1-6 holds it there.
-    Start { delay: u8 },
+    Start {
+        delay: u8,
+        #[serde(default)]
+        swapped: bool,
+    },
     /// The run ended on this side (the game closed).
-    Ended { reason: String },
+    Ended {
+        reason: String,
+    },
     /// For the other player's game: its link's signalling.
-    Signal { data: serde_json::Value },
+    Signal {
+        data: serde_json::Value,
+    },
     /// Small talk in the lobby.
-    Chat { text: String },
+    Chat {
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,6 +106,8 @@ pub enum ServerMsg {
         room: String,
         seat: u8,
         id: String,
+        #[serde(default)]
+        player_ports: bool,
     },
     /// The other player is here (also sent on joining a room with someone in it).
     Peer {
@@ -95,6 +117,10 @@ pub enum ServerMsg {
     },
     /// The other player left.
     PeerLeft,
+    /// A new port assignment; both players must ready up again.
+    PlayerPorts {
+        swapped: bool,
+    },
     PeerReady {
         ready: bool,
     },
@@ -103,6 +129,8 @@ pub enum ServerMsg {
     Start {
         delay: u8,
         run: String,
+        #[serde(default)]
+        swapped: bool,
     },
     PeerEnded {
         reason: String,
@@ -149,6 +177,7 @@ mod tests {
             revision: None,
             codes: None,
             link,
+            player_ports: false,
         };
         // Releases with one LINK_COMPAT play together; another number doesn't.
         assert!(player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(1))));
@@ -168,10 +197,15 @@ mod tests {
 
     #[test]
     fn tags() {
-        let msg = ClientMsg::Ready { ready: true };
+        let old_ready = r#"{"t":"ready","ready":true}"#;
+        let msg = ClientMsg::Ready {
+            ready: true,
+            swapped: false,
+        };
+        assert_eq!(serde_json::from_str::<ClientMsg>(old_ready).unwrap(), msg);
         assert_eq!(
             serde_json::to_string(&msg).unwrap(),
-            r#"{"t":"ready","ready":true}"#
+            r#"{"t":"ready","ready":true,"swapped":false}"#
         );
         let back: ServerMsg = serde_json::from_str(r#"{"t":"peer_left"}"#).unwrap();
         assert_eq!(back, ServerMsg::PeerLeft);
