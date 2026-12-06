@@ -68,7 +68,7 @@ void FifoManager::DoState(PointerWrap& p)
     }
     const std::size_t live = static_cast<std::size_t>(write_ptr - m_video_buffer_read_ptr);
     if (live > 0)
-      p.DoArray(m_video_buffer_read_ptr, live);
+      p.DoArray(m_video_buffer_read_ptr, static_cast<u32>(live));
     if (p.IsReadMode() && m_use_deterministic_gpu_thread)
     {
       // We're good and paused, right?
