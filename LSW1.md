@@ -39,7 +39,7 @@ game's per-frame swap at `0x80025A70`, which the decomp currently names `NuRndrF
 name is a placeholder: the function signals the render semaphore, flips (`fn_80036D50`), begins the
 next frame (`fn_800356FC`), bumps the frame counter at `0x80407D70`, reads the pads
 (`fn_800340E0`, `PADRead` into `0x802292C0`) and waits on the semaphore again. Every game loop calls
-it once per frame: `game/main.s` (title, menus, Dex's Diner, levels), `levels.s`, `podrace.s`.
+it once per frame: `game/main.s` (title, menus, the Diner, levels), `levels.s`, `podrace.s`.
 
 The hook sits on the pad read, not after the semaphore wait (`0x80025C20`, until Podrace 0.1.0), so
 the pads the hook relatches (SI relatch, ORCA.md "Input latency") are read on this frame. At the old
@@ -57,7 +57,7 @@ loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 ## Input latency
 
 Two changes, both in the compatibility key, take the time from a press to the copy that shows it
-from 32.3 ms to 4.6 ms (median, emulated time, Dex's Diner; the input delay comes on top):
+from 32.3 ms to 4.6 ms (median, emulated time, the Diner; the input delay comes on top):
 
 - **The hook on the pad read** (above): the game acts on a press one frame sooner, 32.3 to 15.6 ms.
   A RAM diff of a jump confirms it: game state now changes on the press's own frame.
@@ -93,7 +93,7 @@ run over a real link.
 ## First-run shaders and JIT warm-up
 
 The GL5E4F pipeline UID seeds in `Data/Sys/Orca/ShaderUIDs` were recorded from a solo run
-through startup and Dex's Diner. A session uses them to populate a missing or incompatible
+through startup and the Diner. A session uses them to populate a missing or incompatible
 local UID cache, then compiles through the usual startup shader wait on the player's backend.
 The seeds describe GX pipelines and EFB copies. To refresh them after a cache format change,
 run the route again with a fresh user directory and collect the two GL5E4F UID files from
@@ -102,7 +102,7 @@ run the route again with a fresh user directory and collect the two GL5E4F UID f
 `Data/Sys/Orca/GL5E4F.jitwarm` seeds JIT warm-up (`Orca/JitWarm.cpp`) for cold starts: because
 LSW1's DOL code is already in MEM1 from boot, sessions precompile the recorded PowerPC blocks
 paced across the opening frames (~8 ms/frame) and reserve JIT tables up front, eliminating cold
-JIT compile spikes entering Dex's Diner and levels.
+JIT compile spikes entering the Diner and levels.
 
 ## Rollback snapshot slimming (GameCube)
 
