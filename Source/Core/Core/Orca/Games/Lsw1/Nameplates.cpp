@@ -174,7 +174,7 @@ float HudIn(GuestMemory& memory)
   return std::sin(std::min(slide, 1.0f) * 1.5707964f);
 }
 
-// The top of the box the camera aims into (fn_800ACAF8), so the name clears the head.
+// The name clears the head using the character extents.
 bool Head(GuestMemory& memory, u32 object, Vec3* head)
 {
   if (!InMem1(object) || !Word(memory, object + kFlags) || !Word(memory, object + kPosition + 8))
@@ -196,10 +196,11 @@ bool Head(GuestMemory& memory, u32 object, Vec3* head)
       const float scale = F32(memory, data + kScale);
       const float a = F32(memory, object + kExtent0);
       const float b = F32(memory, object + kExtent1);
-      // fn_800ACAF8: aim = pos.y + (a + b) * scale * 0.5. The name sits at the top of that box.
+      // fn_800ACAF8 adds the extents to find the camera aim. Yoda straddles the
+      // origin (-0.16 to +0.16), so use the upper extent for his head clearance.
       if (Finite(scale) && Finite(a) && Finite(b) && scale > 0.05f && scale < 50.0f)
       {
-        const float full = (a + b) * scale;
+        const float full = (std::max(a, 0.0f) + b) * scale;
         if (Finite(full) && full > 0.1f && full < 30.0f)
           lift = full;
       }

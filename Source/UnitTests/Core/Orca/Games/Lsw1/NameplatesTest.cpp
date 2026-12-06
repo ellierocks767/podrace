@@ -187,6 +187,22 @@ TEST(Lsw1Nameplates, NamesFollowBothPlayers)
   EXPECT_NEAR(both[1].spot.u, 0.75f, 1e-3f);
 }
 
+TEST(Lsw1Nameplates, YodaUsesTheUpperExtent)
+{
+  FakeMemory memory;
+  Scene(memory);
+  Player(memory, 0, kP0, 0, 0.1f, 0, true);
+  constexpr u32 kCharacter = 0x80500100;
+  memory.Put32(kP0 + 0x64, kCharacter);
+  memory.PutF(kCharacter + 0x38, 1.0f);
+  memory.PutF(kP0 + 0x1014, -0.16f);
+  memory.PutF(kP0 + 0x1018, 0.16f);
+
+  const auto plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 1u);
+  EXPECT_NEAR(plates[0].spot.v, 0.37f, 1e-4f);
+}
+
 TEST(Lsw1Nameplates, HiddenWhileAMenuIsUp)
 {
   FakeMemory memory;
