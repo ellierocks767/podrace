@@ -1166,12 +1166,6 @@ impl App {
                             ("async_skip".to_string(), "Skip drawing (lighter on slow GPUs)".to_string()),
                         ]);
                     });
-                    row(ui, "High-resolution UI", |ui| {
-                        toggle(ui, &mut s.hd_ui).on_hover_text(
-                            "Sharper character icons, studs, hearts, HUD and menu font. \
-                             Dolphin's internal resolution leaves this art at its GameCube size.",
-                        );
-                    });
                     row(ui, "GPU texture decoding", |ui| {
                         toggle(ui, &mut s.gpu_texture_decoding)
                             .on_hover_text("Decodes GameCube textures on the graphics card instead of the CPU.");
@@ -1697,10 +1691,7 @@ fn playback_status(playback: &crate::Playback) -> String {
                 if to == playback.plan.start {
                     format!("Seeking to the clip start ({})", replays::duration(to))
                 } else {
-                    format!(
-                        "Seeking to {}",
-                        replays::duration(to.saturating_sub(playback.plan.start))
-                    )
+                    format!("Seeking to {}", replays::duration(to.saturating_sub(playback.plan.start)))
                 }
             })
             .unwrap_or_else(|| "Seeking in the recording".to_string()),
