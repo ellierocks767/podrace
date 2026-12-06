@@ -168,7 +168,8 @@ Everything a run needs is in the launcher, so you don't have to open the emulato
 
 - **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
   shader mode (Hybrid ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend
-  multithreading, fullscreen, a frame meter, and on-screen messages.
+  multithreading, fullscreen, connection stats (ping by default, or ping with delay and
+  rollbacks), a frame meter, on-screen messages, and player names.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
 - **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
