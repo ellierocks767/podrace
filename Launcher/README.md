@@ -160,7 +160,8 @@ replays folder, under *Settings → Replays*.
 Everything a run needs is in the launcher, so you don't have to open the emulator's settings.
 
 - **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
-  fullscreen, a frame meter, and on-screen messages.
+  shader mode (Hybrid ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend
+  multithreading, fullscreen, a frame meter, and on-screen messages.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
 - **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace

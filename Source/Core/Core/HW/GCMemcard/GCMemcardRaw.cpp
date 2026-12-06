@@ -12,6 +12,7 @@
 #include <utility>
 
 #include <fmt/format.h>
+#include <xxh3.h>
 
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
@@ -30,6 +31,7 @@
 #include "Core/HW/EXI/EXI_DeviceIPL.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
 #include "Core/HW/Sram.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
 #define SIZE_TO_Mb (1024 * 8 * 16)
@@ -210,6 +212,7 @@ s32 MemoryCard::Write(u32 dest_address, s32 length, const u8* src_address)
     std::unique_lock l(m_flush_mutex);
     memcpy(&m_memcard_data[dest_address], src_address, length);
   }
+  m_rollback_hash = 0;
   MakeDirty();
   return length;
 }
@@ -226,6 +229,7 @@ void MemoryCard::ClearBlock(u32 address)
     std::unique_lock l(m_flush_mutex);
     memset(&m_memcard_data[address], 0xFF, Memcard::BLOCK_SIZE);
   }
+  m_rollback_hash = 0;
   MakeDirty();
 }
 
@@ -235,6 +239,7 @@ void MemoryCard::ClearAll()
     std::unique_lock l(m_flush_mutex);
     memset(&m_memcard_data[0], 0xFF, m_memory_card_size);
   }
+  m_rollback_hash = 0;
   MakeDirty();
 }
 
@@ -242,5 +247,59 @@ void MemoryCard::DoState(PointerWrap& p)
 {
   p.Do(m_card_slot);
   p.Do(m_memory_card_size);
+  if (Rollback::InRingSnapshotDoState())
+  {
+    if (!p.IsReadMode() && m_rollback_hash == 0)
+    {
+      m_rollback_hash = XXH3_64bits(m_memcard_data.get(), m_memory_card_size);
+      if (m_rollback_hash == 0)
+        m_rollback_hash = 1;
+    }
+    u64 hash = m_rollback_hash;
+    p.Do(hash);
+    if (p.IsWriteMode())
+    {
+      constexpr std::size_t MAX_ROLLBACK_VERSIONS = 32;
+      bool found = false;
+      for (const auto& [version, bytes] : m_rollback_versions)
+      {
+        if (version == hash)
+        {
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+      {
+        m_rollback_versions.emplace_back(
+            hash, std::vector<u8>(m_memcard_data.get(), m_memcard_data.get() + m_memory_card_size));
+        while (m_rollback_versions.size() > MAX_ROLLBACK_VERSIONS)
+          m_rollback_versions.pop_front();
+      }
+    }
+    else if (p.IsReadMode() && hash != m_rollback_hash)
+    {
+      bool restored = false;
+      for (const auto& [version, bytes] : m_rollback_versions)
+      {
+        if (version == hash && bytes.size() == m_memory_card_size)
+        {
+          std::unique_lock l(m_flush_mutex);
+          std::memcpy(m_memcard_data.get(), bytes.data(), m_memory_card_size);
+          m_rollback_hash = hash;
+          restored = true;
+          break;
+        }
+      }
+      if (!restored)
+        p.SetMeasureMode();
+    }
+    return;
+  }
   p.DoArray(&m_memcard_data[0], m_memory_card_size);
+  if (p.IsReadMode())
+  {
+    m_rollback_versions.clear();
+    m_rollback_hash = 0;
+  }
 }

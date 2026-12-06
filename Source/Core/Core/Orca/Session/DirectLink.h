@@ -172,6 +172,9 @@ public:
   void Send(const std::string& payload, int seat = -1);
   // Packets received since the last call.
   std::vector<Received> Receive();
+  // Sleeps until at least one packet is queued in Receive(), Stop() is called, or `timeout`
+  // elapses. Returns true if a packet is waiting.
+  bool WaitForPacket(std::chrono::microseconds timeout);
   // How each peer's link is doing (nullopt: not a peer).
   std::optional<DirectStats> Stats(const std::string& id) const;
   // Tests (`test-direct off|on|in|out|rebuild`): drop all, incoming or outgoing datagrams, or none;

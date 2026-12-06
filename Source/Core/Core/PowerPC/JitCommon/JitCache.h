@@ -144,6 +144,13 @@ public:
   void Clear(u32 bit) { m_valid_block[bit / 32] &= ~(1u << (bit % 32)); }
   void ClearAll() { memset(m_valid_block.get(), 0, sizeof(u32) * VALID_BLOCK_ALLOC_ELEMENTS); }
   bool Test(u32 bit) const { return (m_valid_block[bit / 32] & (1u << (bit % 32))) != 0; }
+  // Fast check for whether any 32-byte cache line in a 4 KB physical page holds a compiled block.
+  bool AnyIn4KPage(u32 physical_page_start) const
+  {
+    const u32 word = (physical_page_start / 32) / 32;
+    return (m_valid_block[word] | m_valid_block[word + 1] | m_valid_block[word + 2] |
+            m_valid_block[word + 3]) != 0;
+  }
 };
 
 class JitBaseBlockCache
@@ -195,6 +202,7 @@ public:
   void DiscardUnfinalizedBlock(const JitBlock& block);
 
   u32* GetBlockBitSet() const;
+  const ValidBlockBitSet& GetValidBlockBitSet() const { return valid_block; }
 
 protected:
   virtual void DestroyBlock(JitBlock& block);

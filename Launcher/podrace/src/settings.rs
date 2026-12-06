@@ -42,6 +42,14 @@ pub struct Settings {
     pub save_replays: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
     pub check_updates: bool,
+    /// Shader compilation mode: "async_uber" (Hybrid Ubershaders) or "async_skip" (Skip Drawing).
+    pub shader_mode: String,
+    /// Decode GameCube textures on the GPU instead of the CPU.
+    pub gpu_texture_decoding: bool,
+    /// Cull off-screen draws on the CPU before handing them to the graphics backend.
+    pub cpu_cull: bool,
+    /// Let the graphics backend record commands on a worker thread.
+    pub backend_multithreading: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -71,6 +79,10 @@ impl Default for Settings {
             osd: true,
             save_replays: true,
             check_updates: true,
+            shader_mode: "async_uber".into(),
+            gpu_texture_decoding: false,
+            cpu_cull: false,
+            backend_multithreading: true,
         }
     }
 }
