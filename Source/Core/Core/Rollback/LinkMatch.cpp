@@ -307,8 +307,8 @@ void Pump(Match& match)
       if (stats->kind != Orca::Net::LinkKind::Relay)
       {
         const std::string detail =
-            fmt::format("{} {}{}", stats->kind == Orca::Net::LinkKind::Turn ? "relay" : "direct",
-                        stats->pair,
+            fmt::format("{} {}{}{}", stats->kind == Orca::Net::LinkKind::Turn ? "relay" : "direct",
+                        stats->pair, stats->family.empty() ? "" : " " + stats->family,
                         stats->rtt_ms >= 0 ? fmt::format(" {} ms", stats->rtt_ms) : "");
         NOTICE_LOG_FMT(ROLLBACK, "Link: up, {}", detail);
         Status("linked", detail);
@@ -341,6 +341,8 @@ void Start(Core::System& system, Match& match)
   options.me = s.me;
   options.room = s.room;
   options.ice = s.ice;
+  // Inputs go only over the link: no room relay behind it.
+  options.relay = false;
   if (!match.link.Start(std::move(options)))
   {
     match.ended = true;
@@ -428,6 +430,20 @@ void End(Match& match, const std::string& reason, bool error)
                    "{} checksums matched",
                    match.running, reason, stats.rollbacks, stats.resimulated_frames, stats.stalls,
                    stats.checksums_matched);
+  }
+  if (const auto link = match.link.Stats(TheSettings()->peer))
+  {
+    NOTICE_LOG_FMT(
+        ROLLBACK,
+        "Link: {} links built (last: {}), {} {}{}{}; this link's packets: {} sent, the "
+        "peer got {}; the peer sent {}, {} arrived; {} refused, {} over the rate",
+        link->builds, link->reason.empty() ? "-" : link->reason,
+        link->kind == Orca::Net::LinkKind::Relay ? "down" :
+        link->kind == Orca::Net::LinkKind::Turn  ? "relay" :
+                                                   "direct",
+        link->pair.empty() ? "?" : link->pair, link->family.empty() ? "" : " " + link->family,
+        link->v4_only ? ", IPv4 only" : "", link->packets_sent, link->peer_received,
+        link->peer_sent, link->packets_received, link->auth_drops + link->replays, link->floods);
   }
   Status("ended", reason);
   match.session.reset();

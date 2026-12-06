@@ -63,8 +63,12 @@ struct DirectStats
   LinkKind kind = LinkKind::Relay;
   // Median of recent round trips measured on the link's own datagrams (-1: none yet).
   int rtt_ms = -1;
-  // Candidate types of the selected pair, local/remote ("host/host"; "" until selected).
+  // Candidate types of the selected pair, local/remote ("host/host"; "" until selected), and its
+  // address family ("IPv4", "IPv6"; "" until selected).
   std::string pair;
+  std::string family;
+  // Whether links to this peer leave IPv6 out, after one over IPv6 lost the game's packets.
+  bool v4_only = false;
   std::string test_local_address;
   int generation = 0;
   u64 sent = 0;
@@ -74,6 +78,12 @@ struct DirectStats
   u64 auth_drops = 0;
   u64 replays = 0;
   u64 floods = 0;
+  // The game's packets on this link: sent and received here, and the counts the peer last reported
+  // (0 before its first report).
+  u64 packets_sent = 0;
+  u64 packets_received = 0;
+  u64 peer_sent = 0;
+  u64 peer_received = 0;
   // The longest a send took on the caller's thread, in microseconds.
   int max_send_us = 0;
   // Links built for this peer, and the latest reason ("new", "failed", "silent", "upgrade", ...).
@@ -97,6 +107,11 @@ struct DirectOptions
   // start with every datagram dropped (as `Test("off")`).
   std::string force;
   bool loopback = false;
+  // Tests only: rank the IPv6 loopback candidate first.
+  bool loopback_v6_first = false;
+  // Whether the room's relay carries every packet too (YouGameRoom). Without one (Podrace's Link),
+  // a link that went quiet rebuilds without waiting to hear the peer through the relay.
+  bool relay = true;
   int loss_percent = 0;
   bool blocked = false;
   // The network the app's sandbox gives Orca (ORCA_NET, Orca/Sandbox.h): without the LAN, no LAN

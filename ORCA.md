@@ -1127,7 +1127,18 @@ through it where a direct one takes about 1 ms.
   switch, an expired NAT mapping), and once, 10 s in, on a TURN or server-reflexive pair between two
   machines that share both a host subnet and a public address (`OneLan`). A shared /24 alone isn't
   one LAN: two homes on the same private range would otherwise tear down a working link. Failure
-  rebuilds back off 2 s to 30 s. Each build is a new generation with fresh keys.
+  rebuilds back off 2 s to 30 s. Each build is a new generation with fresh keys. Without a relay
+  behind the link (Podrace's Link, `DirectOptions::relay`), a quiet link rebuilds after 3 s anyway.
+- **Up but losing packets.** Every link reports, twice a second in a keepalive, how many of the
+  game's packets it sent and received. When the peer said it sent 30 or more over 3 s and under a
+  tenth arrived, while the small datagrams still do (an MTU black hole, a tunnel that drops large
+  ones), the link rebuilds as `no data`. It falls back: IPv4 only if it ran over IPv6 (an offer's
+  or `dlr`'s `f`, never cleared), else TURN when there is a server. A link over IPv6 that goes quiet
+  falls back to IPv4 the same way.
+- **No VPN or tunnel hosts.** Host candidates on Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48),
+  Hamachi (25.0.0.0/8), Radmin VPN (26.0.0.0/8, fdfd::/16), Teredo (2001::/32) and 6to4 (2002::/16)
+  are never offered or tried: their paths can pass ICE's checks and still lose the game's packets,
+  and the real interfaces reach the peer anyway.
 - **Flood limit:** at most 300 packets a second per link after authentication (an honest Orca sends
   one a frame); the rest are dropped (their copy still comes through the relay).
 - **Switching off:** YouGame can turn links off for everyone with `"direct": false` in the ticket

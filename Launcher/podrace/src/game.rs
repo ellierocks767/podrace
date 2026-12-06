@@ -186,6 +186,10 @@ impl Game {
             ))
             .arg("-C")
             .arg("Logger.Logs.ROLLBACK=True")
+            // The link's own lines (Orca direct link: the path picked, rebuilds and why, what each
+            // link carried), without addresses.
+            .arg("-C")
+            .arg("Logger.Logs.NETPLAY=True")
             .arg("-e")
             .arg(disc)
             .env("ORCA_SESSION", "1")

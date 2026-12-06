@@ -2005,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "podrace"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "directories",
  "eframe",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "podrace-proto"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "podrace-server"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "fastrand",
  "futures-util",
