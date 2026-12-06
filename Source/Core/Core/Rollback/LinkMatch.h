@@ -69,5 +69,8 @@ struct StallSendGate
   int last_newest = -1;
   int last_first = INT_MAX;
   int last_ack = -1;
+  std::optional<Orca::Net::ParkPlan> last_park;
+  int last_park_want = 0;
+  int last_park_wake = 0;
 };
 }  // namespace Rollback::LinkMatch

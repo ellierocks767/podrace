@@ -98,6 +98,30 @@ bool RingPort::Save(int frame)
   return true;
 }
 
+bool RingPort::SaveChecksum(int frame)
+{
+  for (const auto& entry : m_direct_checksums)
+  {
+    if (entry && entry->first == frame)
+      return true;
+  }
+  auto& memory = m_system.GetMemory();
+  const auto mem2 = memory.GetEXRAM() ?
+                        std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
+                        std::span<const u8>{};
+  m_direct_checksums[m_direct_checksum_next] =
+      std::pair{frame, RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2)};
+  m_direct_checksum_next = (m_direct_checksum_next + 1) % m_direct_checksums.size();
+  return true;
+}
+
+void RingPort::ReleaseSnapshots()
+{
+  if (m_ring)
+    m_ring->Reset(m_system);
+  m_saved_since_run = -1;
+}
+
 bool RingPort::Load(int frame)
 {
   if (!m_ring)
@@ -160,6 +184,11 @@ void RingPort::SetResimulating(bool resimulating)
 
 std::optional<u64> RingPort::SnapshotChecksum(int frame)
 {
+  for (const auto& entry : m_direct_checksums)
+  {
+    if (entry && entry->first == frame)
+      return entry->second;
+  }
   if (m_ring)
     return m_ring->RamChecksum(frame);
   const int interval = *m_replay_checksum_every;

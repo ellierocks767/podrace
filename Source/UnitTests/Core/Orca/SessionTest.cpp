@@ -148,8 +148,25 @@ public:
     m_pads = pads;
   }
   void SetResimulating(bool resimulating) override { m_resimulating = resimulating; }
+  bool SaveChecksum(int frame) override
+  {
+    ++m_direct_checksum_saves;
+    m_direct_checksums[frame] = m_state;
+    return true;
+  }
+  void ReleaseSnapshots() override
+  {
+    ++m_releases;
+    m_snapshots.clear();
+    m_saved_since_load.clear();
+    for (int& f : m_ring)
+      f = -1;
+    m_next = 0;
+  }
   std::optional<u64> SnapshotChecksum(int frame) override
   {
+    if (const auto direct = m_direct_checksums.find(frame); direct != m_direct_checksums.end())
+      return direct->second;
     const auto it = m_snapshots.find(frame);
     if (it == m_snapshots.end())
       return std::nullopt;
@@ -181,8 +198,11 @@ public:
   std::vector<int> m_ring;
   size_t m_next = 0;
   std::map<int, u64> m_snapshots;
+  std::map<int, u64> m_direct_checksums;
   std::set<int> m_saved_since_load;
   int m_saves = 0;
+  int m_direct_checksum_saves = 0;
+  int m_releases = 0;
   int m_double_saves = 0;
   std::vector<std::pair<int, u64>> m_loads;
   std::map<int, u64> m_history;
@@ -7409,3 +7429,318 @@ TEST(OrcaSessionDelay, TargetRollbackKeepsSteadyDelayWhileAbsorbingSpikes)
   EXPECT_EQ(widened.SessionOf(1).Delay(), baseline.SessionOf(1).Delay());
   EXPECT_GT(widened.CompareConfirmed(), 1700);
 }
+
+TEST(OrcaSessionPark, PacketJsonRoundTripsParkFields)
+{
+  Packet orig;
+  orig.seat = 0;
+  orig.first_frame = 100;
+  orig.current_frame = 102;
+  orig.pads = {Pad{1, 2, 3, 4, 5, 6, 7, 8}};
+  orig.park = ParkPlan{3, 1, 105, NEVER};
+  orig.park_want = 4;
+  orig.park_wake = 3;
+
+  const std::string wire = EncodeDirectPacket(orig);
+  Packet decoded;
+  ASSERT_TRUE(DecodePacket(wire, &decoded));
+  ASSERT_TRUE(decoded.park.has_value());
+  EXPECT_EQ(*decoded.park, *orig.park);
+  EXPECT_EQ(decoded.park_want, 4);
+  EXPECT_EQ(decoded.park_wake, 3);
+
+  orig.park->until = 240;
+  orig.park_want = 0;
+  orig.park_wake = 0;
+  const std::string wire2 = EncodeDirectPacket(orig);
+  Packet decoded2;
+  ASSERT_TRUE(DecodePacket(wire2, &decoded2));
+  ASSERT_TRUE(decoded2.park.has_value());
+  EXPECT_EQ(*decoded2.park, *orig.park);
+  EXPECT_EQ(decoded2.park_want, 0);
+  EXPECT_EQ(decoded2.park_wake, 0);
+}
+
+namespace
+{
+// Two-player link harness with configurable one-way packet latency, packet loss, and per-seat
+// tick rates / freezes, for testing drop-out seat parking.
+struct ParkLinkHarness
+{
+  struct Queued
+  {
+    int deliver_tick;
+    Packet packet;
+  };
+  struct QueueTransport final : Transport
+  {
+    std::vector<Packet> sent;
+    std::vector<Packet> inbox;
+    void Send(const Packet& p) override { sent.push_back(p); }
+    std::vector<Packet> Receive() override { return std::exchange(inbox, {}); }
+    bool Connected() const override { return true; }
+  };
+
+  struct Peer
+  {
+    FakeGame game;
+    QueueTransport transport;
+    std::unique_ptr<Session> session;
+    int completed = -1;
+    std::deque<Queued> wire;
+    std::mt19937 rng{42};
+    int drop_percent = 0;
+    int latency_ticks = 2;
+    int freeze_ticks = 0;
+  };
+
+  Peer p[2];
+  int tick = 0;
+
+  ParkLinkHarness(int latency = 2, int drop_pct = 0)
+  {
+    for (int s = 0; s < 2; ++s)
+    {
+      Config cfg;
+      cfg.seats = 2;
+      cfg.local_seat = s;
+      cfg.input_delay = 2;
+      cfg.max_rollback = 12;
+      cfg.target_rollback = 7;
+      cfg.checksum_every = 30;
+      cfg.allow_park = true;
+      p[s].game.ring_slots = cfg.max_rollback + 2;
+      p[s].latency_ticks = latency;
+      p[s].drop_percent = drop_pct;
+      p[s].rng.seed(100u + static_cast<unsigned>(s));
+      p[s].session = std::make_unique<Session>(cfg, p[s].game, p[s].transport);
+    }
+  }
+
+  void Deliver(int to)
+  {
+    auto& q = p[to].wire;
+    for (auto it = q.begin(); it != q.end();)
+    {
+      if (it->deliver_tick <= tick)
+      {
+        p[to].transport.inbox.push_back(std::move(it->packet));
+        it = q.erase(it);
+      }
+      else
+      {
+        ++it;
+      }
+    }
+  }
+
+  void FlushSent(int from)
+  {
+    const int to = 1 - from;
+    for (Packet& pkt : p[from].transport.sent)
+    {
+      if (p[from].drop_percent > 0 && static_cast<int>(p[from].rng() % 100) < p[from].drop_percent)
+        continue;
+      p[to].wire.push_back({tick + p[from].latency_ticks, std::move(pkt)});
+    }
+    p[from].transport.sent.clear();
+  }
+
+  void StepOne(int s, const Pad& pad)
+  {
+    if (p[s].freeze_ticks > 0)
+    {
+      --p[s].freeze_ticks;
+      return;
+    }
+    Deliver(s);
+    for (int guard = 0; guard < 32; ++guard)
+    {
+      const Step step = p[s].session->OnBoundary(p[s].completed, pad);
+      FlushSent(s);
+      ASSERT_TRUE(p[s].session->Error().empty())
+          << "seat " << s << " tick " << tick << ": " << p[s].session->Error();
+      if (step.kind == StepKind::Run || step.kind == StepKind::Rollback)
+      {
+        p[s].completed = p[s].game.Run();
+        if (!p[s].session->Resimulating())
+          break;
+      }
+      else
+      {
+        break;
+      }
+    }
+  }
+
+  void ExpectIdenticalHistory(int up_to_frame) const
+  {
+    for (int f = 0; f < up_to_frame; ++f)
+    {
+      ASSERT_TRUE(p[0].game.m_history.contains(f)) << "seat 0 missing frame " << f;
+      ASSERT_TRUE(p[1].game.m_history.contains(f)) << "seat 1 missing frame " << f;
+      ASSERT_EQ(p[0].game.m_history.at(f), p[1].game.m_history.at(f))
+          << "state mismatch at frame " << f;
+      ASSERT_EQ(p[0].game.m_ran_pads.at(f), p[1].game.m_ran_pads.at(f))
+          << "pad mismatch at frame " << f;
+    }
+  }
+};
+}  // namespace
+
+TEST(OrcaSessionPark, PausesSnapshotsRollbacksAndStallsWhilePeerDroppedOut)
+{
+  ParkLinkHarness h(/*latency=*/2, /*drop_pct=*/0);
+  auto pad_active = [](int t) { return Pad{0, static_cast<u8>(t & 0xFF), 10, 0, 0, 0, 0, 0}; };
+  auto pad_noise = [](int t) { return Pad{0, 0, static_cast<u8>(t & 7), static_cast<u8>((t * 3) & 7), 0, 0, 0, 0}; };
+
+  // Warm up in normal 2P rollback for 30 ticks.
+  for (int i = 0; i < 30; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, false, false);
+    h.p[1].session->SetParkPolicy(false, false, false);
+    h.StepOne(0, pad_active(h.tick));
+    h.StepOne(1, Pad{});
+  }
+
+  // Seat 1 drops out: seat 0 stays active, seat 1 requests park.
+  for (int i = 0; i < 20; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, true, false);
+    h.p[1].session->SetParkPolicy(true, false, false);
+    h.StepOne(0, pad_active(h.tick));
+    h.StepOne(1, Pad{});
+  }
+  ASSERT_TRUE(h.p[0].session->PeerSeatParked());
+  ASSERT_TRUE(h.p[1].session->LocalSeatParked());
+  EXPECT_GE(h.p[0].game.m_releases, 1);
+  EXPECT_GE(h.p[1].game.m_releases, 1);
+
+  const int saves0_before = h.p[0].game.m_saves;
+  const int saves1_before = h.p[1].game.m_saves;
+  const int rb0_before = h.p[0].session->GetStats().rollbacks;
+  const int stalls0_before = h.p[0].session->GetStats().stalls;
+  const int stalls1_before = h.p[1].session->GetStats().stalls;
+  const int waits0_before = h.p[0].session->GetStats().waits;
+
+  // Run 150 ticks while parked:
+  // - seat 1 has stick noise (must not cause rollbacks on seat 0)
+  // - seat 1 freezes completely for 60 ticks (must not stall or slow down seat 0!)
+  h.p[1].freeze_ticks = 60;
+  for (int i = 0; i < 150; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, true, false);
+    h.p[1].session->SetParkPolicy(true, false, false);
+    h.StepOne(0, pad_active(h.tick));
+    // Once seat 1 unfreezes, let it catch up multiple frames per tick like SetCatchingUp(true).
+    const int catchup_steps = h.p[1].session->ParkLag() > 4 ? 8 : 1;
+    for (int k = 0; k < catchup_steps; ++k)
+      h.StepOne(1, pad_noise(h.tick));
+  }
+
+  // Zero rollback snapshots, zero rollbacks, zero stalls, zero time-sync waits while parked!
+  EXPECT_EQ(h.p[0].game.m_saves, saves0_before);
+  EXPECT_EQ(h.p[1].game.m_saves, saves1_before);
+  EXPECT_EQ(h.p[0].session->GetStats().rollbacks, rb0_before);
+  EXPECT_EQ(h.p[0].session->GetStats().stalls, stalls0_before);
+  EXPECT_EQ(h.p[1].session->GetStats().stalls, stalls1_before);
+  EXPECT_EQ(h.p[0].session->GetStats().waits, waits0_before);
+  // Checksums still ran via SaveChecksum without arming snapshots!
+  EXPECT_GT(h.p[0].game.m_direct_checksum_saves, 0);
+  EXPECT_GT(h.p[1].game.m_direct_checksum_saves, 0);
+  EXPECT_GT(h.p[0].session->GetStats().checksums_matched, 2);
+
+  // Seat 1 presses Start to drop back in!
+  const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+  int start_seen_at = -1;
+  for (int i = 0; i < 60; ++i, ++h.tick)
+  {
+    const bool keep_start = start_seen_at < 0;
+    h.p[0].session->SetParkPolicy(false, i < 10, false);
+    h.p[1].session->SetParkPolicy(false, false, true);
+    h.StepOne(0, pad_active(h.tick));
+    h.StepOne(1, keep_start ? start_pad : Pad{});
+    if (!h.p[0].session->AnySeatParked() && start_seen_at < 0)
+    {
+      for (const auto& [f, pads] : h.p[0].game.m_ran_pads)
+      {
+        if ((pads[1][0] & PAD_WIRE_START_HIGH) != 0)
+          start_seen_at = f;
+      }
+    }
+  }
+  EXPECT_FALSE(h.p[0].session->AnySeatParked());
+  EXPECT_FALSE(h.p[1].session->AnySeatParked());
+  EXPECT_GT(start_seen_at, 0);
+  // Snapshots automatically resumed after unpark.
+  EXPECT_GT(h.p[0].game.m_saves, saves0_before);
+
+  const int both_final =
+      std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
+  EXPECT_GT(both_final, 200);
+  h.ExpectIdenticalHistory(both_final);
+}
+
+TEST(OrcaSessionPark, HandlesInFlightStartRaceAndSeatSwapUnderPacketLoss)
+{
+  ParkLinkHarness h(/*latency=*/3, /*drop_pct=*/15);
+  auto pad_for = [](int s, int t) {
+    return Pad{0, static_cast<u8>((t + s * 37) & 0xFF), 0, 0, 0, 0, 0, 0};
+  };
+
+  // Phase 1: normal play.
+  for (int i = 0; i < 25; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, false, false);
+    h.p[1].session->SetParkPolicy(false, false, false);
+    h.StepOne(0, pad_for(0, h.tick));
+    h.StepOne(1, pad_for(1, h.tick));
+  }
+
+  // Phase 2: seat 1 requests park, then immediately presses Start in-flight right as seat 0 commits.
+  for (int i = 0; i < 4; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, true, false);
+    h.p[1].session->SetParkPolicy(true, false, false);
+    h.StepOne(0, pad_for(0, h.tick));
+    h.StepOne(1, Pad{});
+  }
+  const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+  for (int i = 0; i < 40; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, i < 15, false);
+    h.p[1].session->SetParkPolicy(false, false, true);
+    h.StepOne(0, pad_for(0, h.tick));
+    h.StepOne(1, i < 5 ? start_pad : pad_for(1, h.tick));
+  }
+  EXPECT_FALSE(h.p[0].session->AnySeatParked());
+  EXPECT_FALSE(h.p[1].session->AnySeatParked());
+
+  // Phase 3: now SWAP roles — seat 0 drops out and parks while seat 1 stays active!
+  for (int i = 0; i < 90; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(true, false, false);
+    h.p[1].session->SetParkPolicy(false, true, false);
+    h.StepOne(0, Pad{});
+    h.StepOne(1, pad_for(1, h.tick));
+  }
+  EXPECT_TRUE(h.p[0].session->LocalSeatParked());
+  EXPECT_TRUE(h.p[1].session->PeerSeatParked());
+
+  // Phase 4: seat 1 (active) leaves parkable state (e.g. opens pause menu) -> forces unpark.
+  for (int i = 0; i < 60; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(true, false, false);
+    h.p[1].session->SetParkPolicy(false, false, false);
+    h.StepOne(0, pad_for(0, h.tick));
+    h.StepOne(1, pad_for(1, h.tick));
+  }
+  EXPECT_FALSE(h.p[0].session->AnySeatParked());
+  EXPECT_FALSE(h.p[1].session->AnySeatParked());
+
+  const int both_final =
+      std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
+  EXPECT_GT(both_final, 160);
+  h.ExpectIdenticalHistory(both_final);
+}
+

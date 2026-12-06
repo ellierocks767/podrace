@@ -81,6 +81,12 @@ public:
   virtual std::optional<u64> SnapshotChecksum(int frame) = 0;
   // After a stall: restart frame pacing from now, so the emulator doesn't race to make up the time.
   virtual void ResetPacing() = 0;
+  // Records only the RAM checksum at the start of `frame` when `frame` is already final (needs no
+  // rollback snapshot). Default falls back to Save(frame) for test mocks.
+  virtual bool SaveChecksum(int frame) { return Save(frame); }
+  // Releases held rollback snapshots (e.g. disarming copy-on-write) when no rollback can occur
+  // until a future unpark frame. Default is a no-op.
+  virtual void ReleaseSnapshots() {}
   // What one Save costs on this machine, smoothed, in ms (0: not measured). Picks
   // Config::snapshot_every: a full RAM copy is cheap on some machines and costly on others, where
   // it also evicts the cache the next frame needs.
@@ -99,6 +105,19 @@ struct SeatPlan
   int unplug_from = NEVER;
   int live_from = NEVER;
   bool operator==(const SeatPlan&) const = default;
+};
+
+// Two-player parked seat (e.g. LSW1 drop-out co-op): while `seat` is parked on frames
+// [from, until), its pad is deterministically Pad{} (connected neutral) on both machines. The
+// active seat (1 - seat) is the sole authority for that interval, runs without rollback snapshots
+// or stalls, and streams its finalized pads one-way to the parked peer.
+struct ParkPlan
+{
+  int epoch = 0;
+  int seat = -1;
+  int from = NEVER;
+  int until = NEVER;
+  bool operator==(const ParkPlan&) const = default;
 };
 
 // Host-owned inputs through completed stays, including unplugged gaps between rebuilds.
@@ -173,6 +192,11 @@ struct Packet
   // The newest version of the host's port values (Session::RequireValues) this sender holds (-1:
   // none or unknown).
   int values_ack = -1;
+  // Two-player seat parking (Config::allow_park): active seat's current plan, peer's request to
+  // park in epoch `park_want`, and parked seat's request to end epoch `park_wake`.
+  std::optional<ParkPlan> park;
+  int park_want = 0;
+  int park_wake = 0;
 };
 
 class Transport
@@ -249,6 +273,9 @@ struct Config
   std::optional<std::array<SeatPlan, MAX_SEATS>> plan;
   // The seat whose roster decides who plugs in and when (the host), or -1 for a fixed roster.
   int authority_seat = -1;
+  // Allow two-player drop-out parking (ParkPlan): while one seat is parked, rollback snapshots and
+  // stalls pause on the active seat and the parked peer replays inputs live without speculating.
+  bool allow_park = false;
 };
 
 enum class StepKind
@@ -316,6 +343,11 @@ struct Stats
   // Players whose inputs kept coming late against their own frame (Session::LateSeat), counted
   // each time one was found so.
   int late_seats = 0;
+  // Drop-out parking telemetry: whether either seat is currently parked, how many park intervals
+  // have engaged, and how many frames ran with rollback paused.
+  bool parked = false;
+  int park_episodes = 0;
+  int parked_frames = 0;
 };
 
 class Session
@@ -422,6 +454,23 @@ public:
   // why, with the numbers the rule used. For the log; only the newest MAX_DELAY_NOTES are kept.
   std::vector<std::string> TakeDelayNotes() { return std::exchange(m_delay_notes, {}); }
 
+  // ---- Two-player seat parking (Config::allow_park) ----
+  // Called before OnBoundary with this machine's game-level eligibility:
+  //   local_can_park: local seat is dropped out and idle (ready to park as spectator)
+  //   peer_can_park:  peer seat is dropped out and gameplay allows parking it
+  //   local_wants_wake: local parked seat wants to wake immediately (e.g. Start/Reset pressed)
+  void SetParkPolicy(bool local_can_park, bool peer_can_park, bool local_wants_wake);
+  bool LocalSeatParked() const;
+  bool PeerSeatParked() const;
+  bool AnySeatParked() const;
+  // True when the local parked seat is pacing on the active seat's stream (not a rollback stall).
+  bool ParkWaiting() const { return m_park_waiting; }
+  // Frames the local parked seat trails behind the active seat's reported frame (0 when not parked).
+  int ParkLag() const;
+  // First frame where the current park ends (NEVER if still open or no park is active).
+  int ParkUntilFrame() const { return m_park.epoch > 0 ? m_park.until : NEVER; }
+  int ParkEpoch() const { return m_park.epoch; }
+
   const std::string& Error() const { return m_error; }
   // The error was another player's doing (a packet or a host roster no honest Orca sends), not
   // this machine's: this player can play on, and the match it was in doesn't count.
@@ -471,7 +520,15 @@ private:
   // Fail, for what another player sent (ErrorFromPeer).
   Step FailPeer(std::string error);
   bool SaveOnce(int frame);
+  bool SaveForBoundary(int frame);
   void SampleLocal(const Pad& local_pad, const Pads* co_pads);
+  void EnsureUnparkedLocalInputs(const Pad& local_pad);
+  bool IsParkedAt(int seat, int frame) const;
+  void ApplyPark(int from_seat, const ParkPlan& incoming);
+  void UpdatePark();
+  void MaybeReleaseSnapshots();
+  void ClearTimeSync();
+  int HighestRemoteFrame(int seat) const;
   void AdaptDelay();
   void RaiseToLink();
   void NoteDelay(int from, std::string why);
@@ -658,6 +715,24 @@ private:
   int m_values_held = -1;
 
   std::vector<std::string> m_delay_notes;
+
+  // Two-player seat parking (Config::allow_park).
+  ParkPlan m_park;
+  std::vector<ParkPlan> m_prev_parks;
+  bool m_local_can_park = false;
+  bool m_peer_can_park = false;
+  bool m_local_wants_wake = false;
+  int m_peer_park_want = 0;
+  int m_peer_park_wake = 0;
+  int m_wake_wait_frames = 0;
+  int m_last_unpark_frame = INT_MIN / 2;
+  int m_last_sent_park_ack = -1;
+  int m_last_sent_park_want = 0;
+  int m_last_sent_park_wake = 0;
+  ParkPlan m_last_sent_park;
+  bool m_snapshots_released = false;
+  bool m_park_waiting = false;
+  int m_last_checksum_saved = -1;
 
   Stats m_stats;
   std::string m_error;

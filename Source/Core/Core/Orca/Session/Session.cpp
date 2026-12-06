@@ -96,6 +96,11 @@ constexpr int MAX_HISTORY_RUNS = 32;
 constexpr int MULTI_PEER_HISTORY_FRAMES = 128;
 constexpr int HISTORY_AHEAD = 4096;
 constexpr int HISTORY_RESEND_PACKETS = 120;
+// Two-player drop-out parking: safety cap on how far ahead the active seat runs without acks from
+// the parked spectator (~15 s, matching PEER_SILENCE), and the longest the active seat waits for a
+// lagging spectator to catch up on wake before forcing unpark.
+constexpr int MAX_PARK_LEAD = 900;
+constexpr int MAX_WAKE_WAIT_FRAMES = 30;
 }  // namespace
 
 double Game::NowMs() const
@@ -237,6 +242,16 @@ void Session::ResetLateness(int seat)
 
 void Session::UpdateLateness()
 {
+  if (AnySeatParked())
+  {
+    m_late_window_start = m_frame;
+    for (int s = 0; s < m_config.seats; ++s)
+    {
+      m_late_sum[s] = 0;
+      m_late_samples[s] = 0;
+    }
+    return;
+  }
   if (m_frame - m_late_window_start < LATE_WINDOW_FRAMES)
     return;
   m_late_window_start = m_frame;
@@ -278,8 +293,9 @@ void Session::UpdateLateness()
 
 int Session::SettleFrom() const
 {
-  // The newest plug-in of this player's controller or of any other player still in play.
-  int newest = INT_MIN / 2;
+  // The newest plug-in of this player's controller or of any other player still in play, or the
+  // newest unpark frame.
+  int newest = m_last_unpark_frame;
   for (int s = 0; s < m_config.seats; ++s)
   {
     if ((IsLocal(s) || InPlay(s)) && m_plan[s].plug_from != NEVER)
@@ -508,8 +524,33 @@ void Session::AdvanceReceived(int seat)
   received = std::max(received, LogEnd() - 1);
   if (m_plan[seat].plug_from != NEVER)
     received = std::max(received, m_plan[seat].plug_from - 1);
-  while (m_remote[seat].contains(received + 1))
-    ++received;
+  while (true)
+  {
+    const int next = received + 1;
+    if (m_remote[seat].contains(next))
+    {
+      received = next;
+      continue;
+    }
+    // Completed park intervals (finite `until`) deterministically supply Pad{}, so jump over them.
+    int jump = -1;
+    if (m_park.epoch > 0 && m_park.seat == seat && m_park.until != NEVER && next >= m_park.from &&
+        next < m_park.until)
+    {
+      jump = m_park.until - 1;
+    }
+    for (const ParkPlan& prev : m_prev_parks)
+    {
+      if (prev.seat == seat && prev.until != NEVER && next >= prev.from && next < prev.until)
+        jump = std::max(jump, prev.until - 1);
+    }
+    if (jump >= next)
+    {
+      received = jump;
+      continue;
+    }
+    break;
+  }
 }
 
 int Session::DepartedThrough(int seat) const
@@ -533,6 +574,8 @@ int Session::KnownThrough(int seat) const
   const int departed = DepartedThrough(seat);
   if (plan.live_from == NEVER || plan.plug_from == NEVER ||
       (plan.unplug_from != NEVER && known >= plan.unplug_from - 1))
+    return departed;
+  if (m_park.epoch > 0 && m_park.seat == seat && m_park.until == NEVER && known >= m_park.from - 1)
     return departed;
   return std::min(known, departed);
 }
@@ -1169,7 +1212,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   if (m_resim_until >= 0)
   {
     const int next = completed_frame + 1;
-    if (NeedsSnapshot(next) && !SaveOnce(next))
+    if (!SaveForBoundary(next))
       return Fail(fmt::format("Saving frame {} failed", next));
     if (completed_frame < m_resim_until)
     {
@@ -1190,7 +1233,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
       return Fail(fmt::format("Frame alignment lost: frame {} ended, expected {}", completed_frame,
                               m_frame - 1));
     }
-    if (NeedsSnapshot(m_frame) && !SaveOnce(m_frame))
+    if (!SaveForBoundary(m_frame))
       return Fail(fmt::format("Saving frame {} failed", m_frame));
 
     // Running ahead of the others: give a frame back now, before it causes a stall here and deep
@@ -1217,6 +1260,12 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
     return {StepKind::Ended, m_frame};
   if (m_config.authority_seat == m_config.local_seat)
     PlugCaughtUpPeers();
+  if (m_config.allow_park)
+  {
+    UpdatePark();
+    EnsureUnparkedLocalInputs(local_pad);
+    MaybeReleaseSnapshots();
+  }
   SendPacket();
 
   // A frame already ran with a wrong guess: load the newest snapshot at or before it and re-run to
@@ -1251,9 +1300,34 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
     return {StepKind::Rollback, from};
   }
 
+  // Parked spectator: wait for the active seat's confirmed pad before running `m_frame`, so we
+  // never speculate, roll back, or count pacing waits as link stalls.
+  if (IsParkedAt(m_config.local_seat, m_frame))
+  {
+    if (m_frame > ConfirmedFrame())
+    {
+      m_park_waiting = true;
+      return {StepKind::Stall, m_frame};
+    }
+    if (m_park_waiting)
+    {
+      m_park_waiting = false;
+      m_game.ResetPacing();
+    }
+  }
+  else
+  {
+    m_park_waiting = false;
+  }
+
+  // Active seat safety cap while the peer is parked: don't outrun an unacking peer past
+  // MAX_PARK_LEAD frames so m_local stays bounded if the peer disconnects.
+  const bool park_lead_capped = PeerSeatParked() &&
+                                m_frame - m_acked[1 - m_config.local_seat] > MAX_PARK_LEAD;
+
   // Too far ahead of the slowest player's inputs: wait without running. A player still replaying
   // the host's game runs only confirmed frames, since guessing there would only roll back.
-  if (m_frame - ConfirmedFrame() > StallLimit())
+  if (m_frame - ConfirmedFrame() > StallLimit() || park_lead_capped)
   {
     if (!m_stalling)
     {
@@ -1299,13 +1373,16 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
     const auto& local_plan = m_plan[seat];
     const auto& inputs = seat == m_config.local_seat ? m_local : m_co_local[seat];
     if (run >= local_plan.plug_from && run < local_plan.unplug_from && run >= LogEnd() &&
-        !inputs.contains(run))
+        !IsParkedAt(seat, run) && !inputs.contains(run))
       return Fail(fmt::format("No local input for frame {}", run));
   }
   const Pads pads = PadsFor(run);
   m_used[run] = pads;
   m_game.SetPads(run, pads);
   ++m_frame;
+  m_stats.parked = AnySeatParked();
+  if (m_stats.parked)
+    ++m_stats.parked_frames;
   if (m_frame - m_window_start >= m_config.frame_rate)
   {
     AdaptDelay();
@@ -1360,6 +1437,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   }
   std::erase_if(m_local_checksums, [this](const auto& e) { return e.first < m_frame - 600; });
   std::erase_if(m_peer_checksums, [this](const auto& e) { return e.first.first < m_frame - 600; });
+  std::erase_if(m_prev_parks, [oldest](const ParkPlan& p) { return p.until < oldest; });
 
   m_stats.confirmed_frame = ConfirmedFrame();
   return {StepKind::Run, run};
@@ -1372,8 +1450,29 @@ bool Session::SaveOnce(int frame)
   if (!m_game.Save(frame))
     return false;
   m_last_saved = frame;
+  m_snapshots_released = false;
   m_saved.insert(frame);
   ++m_stats.saves;
+  return true;
+}
+
+bool Session::SaveForBoundary(int frame)
+{
+  const bool parked_checksum =
+      m_config.allow_park && (m_snapshots_released || AnySeatParked()) &&
+      !NeedsSnapshot(frame);
+  if (parked_checksum)
+  {
+    if (frame % m_config.checksum_every == 0 && m_last_checksum_saved != frame)
+    {
+      if (!m_game.SaveChecksum(frame))
+        return false;
+      m_last_checksum_saved = frame;
+    }
+    return true;
+  }
+  if (frame % m_config.checksum_every == 0 || NeedsSnapshot(frame))
+    return SaveOnce(frame);
   return true;
 }
 
@@ -1413,11 +1512,18 @@ void Session::SampleLocal(const Pad& local_pad, const Pads* co_pads)
     // A lower or a repeated boundary never overwrites an input already sent.
     if (target <= newest)
       continue;
-    const Pad held = inputs.empty() ? Pad{} : inputs.rbegin()->second;
-    for (int frame = newest + 1; frame < target; ++frame)
-      inputs[frame] = held;
-    inputs[target] = seat == m_config.local_seat ? local_pad :
+    const Pad pad_now = seat == m_config.local_seat ? local_pad :
                         (co_pads ? (*co_pads)[seat] : Pad{});
+    const Pad held = inputs.empty() ? pad_now : inputs.rbegin()->second;
+    const int fill_from = std::max(newest + 1, m_frame);
+    for (int frame = fill_from; frame < target; ++frame)
+    {
+      if (!IsParkedAt(seat, frame) && !inputs.contains(frame))
+        inputs[frame] = held;
+    }
+    if (IsParkedAt(seat, target))
+      continue;
+    inputs[target] = pad_now;
     if (seat == m_config.local_seat &&
         (m_delay_marks.empty() || m_delay_marks.back().second != m_delay))
     {
@@ -1426,6 +1532,236 @@ void Session::SampleLocal(const Pad& local_pad, const Pads* co_pads)
         m_delay_marks.pop_front();
     }
   }
+}
+
+void Session::EnsureUnparkedLocalInputs(const Pad& local_pad)
+{
+  if (!m_config.allow_park || m_config.seats != 2)
+    return;
+  const int seat = m_config.local_seat;
+  const SeatPlan& plan = m_plan[seat];
+  if (plan.plug_from == NEVER || m_frame < plan.plug_from || m_frame >= plan.unplug_from)
+    return;
+  const int target = m_frame + m_delay;
+  for (int frame = m_frame; frame <= target; ++frame)
+  {
+    if (frame < plan.plug_from || frame >= plan.unplug_from || IsParkedAt(seat, frame))
+      continue;
+    if (!m_local.contains(frame))
+      m_local[frame] = local_pad;
+  }
+}
+
+void Session::SetParkPolicy(bool local_can_park, bool peer_can_park, bool local_wants_wake)
+{
+  m_local_can_park = local_can_park;
+  m_peer_can_park = peer_can_park;
+  m_local_wants_wake = local_wants_wake;
+}
+
+bool Session::IsParkedAt(int seat, int frame) const
+{
+  if (!m_config.allow_park)
+    return false;
+  if (m_park.epoch > 0 && m_park.seat == seat && frame >= m_park.from && frame < m_park.until)
+    return true;
+  for (const ParkPlan& prev : m_prev_parks)
+  {
+    if (prev.seat == seat && frame >= prev.from && frame < prev.until)
+      return true;
+  }
+  return false;
+}
+
+bool Session::LocalSeatParked() const
+{
+  return IsParkedAt(m_config.local_seat, m_frame);
+}
+
+bool Session::PeerSeatParked() const
+{
+  return m_config.seats == 2 && IsParkedAt(1 - m_config.local_seat, m_frame);
+}
+
+bool Session::AnySeatParked() const
+{
+  return LocalSeatParked() || PeerSeatParked();
+}
+
+int Session::ParkLag() const
+{
+  if (!LocalSeatParked() || m_config.seats != 2)
+    return 0;
+  const int active = 1 - m_config.local_seat;
+  return std::max(0, m_remote_frame[active] - m_frame);
+}
+
+int Session::HighestRemoteFrame(int seat) const
+{
+  const int map_max = m_remote[seat].empty() ? -1 : m_remote[seat].rbegin()->first;
+  return std::max(m_received[seat], map_max);
+}
+
+void Session::ClearTimeSync()
+{
+  for (int s = 0; s < m_config.seats; ++s)
+  {
+    m_advantage[s].reset();
+    m_smoothed_advantage[s].reset();
+    m_remote_advantage[s].reset();
+    ResetLateness(s);
+  }
+  m_balance_sum = 0;
+  m_balance_samples = 0;
+  m_sync_start = m_frame;
+  m_wait_pending = false;
+  m_stats.frame_advantage = 0;
+}
+
+void Session::ApplyPark(int from_seat, const ParkPlan& incoming)
+{
+  if (!m_config.allow_park || m_config.seats != 2)
+    return;
+  if (incoming.epoch <= 0 || incoming.seat < 0 || incoming.seat >= m_config.seats ||
+      incoming.from < 0 || incoming.until < incoming.from || incoming.until > NEVER)
+  {
+    FailPeer("Invalid park plan");
+    return;
+  }
+  // Only the active seat (1 - incoming.seat) may author a plan for incoming.seat.
+  if (from_seat != 1 - incoming.seat)
+  {
+    FailPeer("Wrong seat authored park plan");
+    return;
+  }
+  if (incoming.epoch < m_park.epoch)
+    return;
+  if (incoming.epoch == m_park.epoch)
+  {
+    if (incoming.seat != m_park.seat || incoming.from != m_park.from)
+    {
+      FailPeer("Peer changed active park plan");
+      return;
+    }
+    if (incoming.until == m_park.until)
+      return;
+    if (m_park.until != NEVER && incoming.until != m_park.until)
+    {
+      FailPeer("Peer moved park unpark frame");
+      return;
+    }
+    if (incoming.until != NEVER)
+    {
+      m_park.until = incoming.until;
+      m_last_unpark_frame = m_park.until;
+      m_snapshots_released = false;
+      ClearTimeSync();
+      AdvanceReceived(m_park.seat);
+    }
+    return;
+  }
+  if (incoming.epoch > m_park.epoch + 1)
+  {
+    FailPeer("Peer skipped park epoch");
+    return;
+  }
+  // New epoch (m_park.epoch + 1), authored by `from_seat` to park `m_config.local_seat`.
+  if (m_park.epoch > 0)
+  {
+    if (m_park.until == NEVER || incoming.from < m_park.until)
+    {
+      FailPeer("Overlapping park epoch");
+      return;
+    }
+    m_prev_parks.push_back(m_park);
+  }
+  m_park = incoming;
+  ++m_stats.park_episodes;
+  if (m_park.until != NEVER)
+    m_last_unpark_frame = m_park.until;
+  ClearTimeSync();
+  // Drop any pre-sampled local inputs inside [from, until): those frames deterministically use Pad{}.
+  std::erase_if(m_local, [this](const auto& e) {
+    return e.first >= m_park.from && e.first < m_park.until;
+  });
+  // If we already speculated any frame in [from, until) with a non-neutral pad, roll back to it.
+  // Because the authority always chooses from > its last sent frame, from > ConfirmedFrame() here,
+  // so a snapshot at or before `from` is guaranteed to exist.
+  for (auto it = m_used.lower_bound(m_park.from); it != m_used.end() && it->first < m_park.until;
+       ++it)
+  {
+    if (it->first < m_frame && it->second[m_park.seat] != Pad{})
+      m_dirty = std::min(m_dirty, it->first);
+  }
+  AdvanceReceived(m_park.seat);
+}
+
+void Session::UpdatePark()
+{
+  if (!m_config.allow_park || m_config.seats != 2 || m_resim_until >= 0 || m_dirty != INT_MAX)
+    return;
+  const int peer = 1 - m_config.local_seat;
+  if (!InPlay(peer))
+    return;
+
+  // Currently authoring an open park for `peer`: check whether to unpark.
+  if (m_park.epoch > 0 && m_park.seat == peer && m_park.until == NEVER)
+  {
+    const bool forced_unpark = !m_peer_can_park;
+    const bool wake_requested = m_peer_park_wake == m_park.epoch;
+    if (forced_unpark || wake_requested)
+    {
+      const int lag = m_frame - m_remote_frame[peer];
+      const int slack = CATCH_UP_SLACK + RoundTripFrames(peer);
+      if (forced_unpark || lag <= slack || ++m_wake_wait_frames >= MAX_WAKE_WAIT_FRAMES)
+      {
+        m_park.until = std::max({m_frame + m_delay + 1, m_last_sent_newest + 1, m_park.from});
+        m_last_unpark_frame = m_park.until;
+        m_wake_wait_frames = 0;
+        m_snapshots_released = false;
+        ClearTimeSync();
+        AdvanceReceived(peer);
+      }
+    }
+    return;
+  }
+
+  // Can we start a new park for `peer`?
+  const bool previous_done =
+      m_park.epoch == 0 ||
+      (m_park.until != NEVER && m_frame >= m_park.until && ConfirmedFrame() >= m_park.until &&
+       m_acked[peer] >= m_park.until);
+  if (!previous_done || m_local_can_park || !m_peer_can_park)
+    return;
+  const int next_epoch = m_park.epoch + 1;
+  if (m_peer_park_want != next_epoch)
+    return;
+  // Require at least one confirmed frame from the peer before ever parking.
+  if (ConfirmedFrame() < 0)
+    return;
+
+  if (m_park.epoch > 0)
+    m_prev_parks.push_back(m_park);
+  const int from = std::max({m_frame + m_delay + 1, m_last_sent_newest + 1,
+                             HighestRemoteFrame(peer) + 1});
+  m_park = ParkPlan{next_epoch, peer, from, NEVER};
+  m_wake_wait_frames = 0;
+  ++m_stats.park_episodes;
+  ClearTimeSync();
+}
+
+void Session::MaybeReleaseSnapshots()
+{
+  if (m_snapshots_released || m_resim_until >= 0 || m_dirty != INT_MAX)
+    return;
+  if (m_park.epoch <= 0 || m_park.until != NEVER || m_frame < m_park.from)
+    return;
+  if (ConfirmedFrame() < m_frame - 1)
+    return;
+  m_game.ReleaseSnapshots();
+  m_saved.clear();
+  m_last_saved = -1;
+  m_snapshots_released = true;
 }
 
 int Session::DelayOfInput(int frame) const
@@ -1601,6 +1937,17 @@ void Session::AdaptDelay()
   m_window_start = m_frame;
   m_last_resimulated = m_guessed_frames - m_window_resimulated;
   m_window_resimulated = m_guessed_frames;
+  if (AnySeatParked())
+  {
+    for (int s = 0; s < m_config.seats; ++s)
+    {
+      m_peer_stalls_seen[s] = m_peer_stalls[s];
+      m_peer_spared_seen[s] = m_peer_spared[s];
+      m_peer_stall_delay[s] = INT_MAX;
+    }
+    m_window_peer_reach = 0;
+    return;
+  }
   // This window's need: the least delay at which the others would have stalled on none of this
   // player's inputs. Only stalls from a player that was waiting on this one's inputs count (its lag
   // reached max_rollback within the last EDGE_WINDOWS). A stall that ended within k frames needs k
@@ -1770,7 +2117,7 @@ void Session::TrackAdvantage()
   // reached, so it rolls back deep and stalls while they never wait. Each side reports its lead
   // (its frame minus the other's last reported one). Both leads include the same relay transit, so
   // half their difference is how far ahead this side really is.
-  if (!m_config.time_sync || CatchingUp())
+  if (!m_config.time_sync || CatchingUp() || AnySeatParked())
     return;
   std::optional<double> balance;
   for (int s = 0; s < m_config.seats; ++s)
@@ -1816,7 +2163,8 @@ Pads Session::PadsFor(int frame)
       pads[s] = UNPLUGGED_PAD;
   }
   if (const auto it = m_local.find(frame);
-      it != m_local.end() && Plugged(m_config.local_seat, frame))
+      it != m_local.end() && Plugged(m_config.local_seat, frame) &&
+      !IsParkedAt(m_config.local_seat, frame))
   {
     pads[m_config.local_seat] = it->second;
   }
@@ -1828,6 +2176,11 @@ Pads Session::PadsFor(int frame)
   {
     if (IsLocal(s) || !Plugged(s, frame))
       continue;
+    if (IsParkedAt(s, frame))
+    {
+      pads[s] = Pad{};
+      continue;
+    }
     const auto& inputs = m_remote[s];
     if (const auto exact = inputs.find(frame); exact != inputs.end())
     {
@@ -1856,9 +2209,10 @@ Pads Session::PadsFor(int frame)
 
 bool Session::NeedsSnapshot(int frame) const
 {
-  // Checksum frames are always saved, since their hash comes from the snapshot.
-  if (frame % m_config.checksum_every == 0)
-    return true;
+  // A locally parked seat never speculates past ConfirmedFrame(), so no rollback snapshot is
+  // needed (checksum frames are handled directly via Game::SaveChecksum).
+  if (IsParkedAt(m_config.local_seat, frame))
+    return false;
   // A rollback only targets a frame that ran on a guess, which is past the newest confirmed one, so
   // the state at the start of a confirmed frame is never loaded.
   if (frame <= ConfirmedFrame())
@@ -1951,7 +2305,10 @@ void Session::ReceiveOne(const Packet& packet, bool input_only)
   // checksums may be anywhere ahead (the host never sends inputs beyond what the joiner said it
   // can take).
   const int window = MAX_FRAMES_AHEAD + m_config.max_delay;
-  const int far_limit = CatchingUp() ? (1 << 30) : m_frame + window;
+  const bool local_park_stream =
+      m_config.allow_park && m_park.epoch > 0 && m_park.seat == m_config.local_seat &&
+      m_frame < m_park.until;
+  const int far_limit = (CatchingUp() || local_park_stream) ? (1 << 30) : m_frame + window;
   if (packet.pads.size() > static_cast<size_t>(MAX_PADS_IN_PACKET) || packet.first_frame < 0 ||
       packet.first_frame > m_frame + window ||
       packet.first_frame + static_cast<int>(packet.pads.size()) > m_frame + window + 1 ||
@@ -2106,12 +2463,25 @@ void Session::ReceiveOne(const Packet& packet, bool input_only)
       UnplugSeat(s);
     }
   }
+  if (m_config.allow_park && !input_only)
+  {
+    if (packet.park)
+    {
+      ApplyPark(s, *packet.park);
+      if (!m_error.empty())
+        return;
+    }
+    if (!stale)
+      m_peer_park_want = packet.park_want;
+    if (packet.park_wake > 0 && packet.park_wake == m_park.epoch)
+      m_peer_park_wake = std::max(m_peer_park_wake, packet.park_wake);
+  }
   for (size_t i = 0; i < packet.pads.size(); ++i)
   {
     const int f = packet.first_frame + static_cast<int>(i);
     const Pad& pad = packet.pads[i];
-    // Inputs for frames this seat isn't plugged in at never run, so ignore them.
-    if (!Plugged(s, f) || f < LogEnd())
+    // Inputs for frames this seat isn't plugged in at or is parked at never run, so ignore them.
+    if (!Plugged(s, f) || f < LogEnd() || IsParkedAt(s, f))
       continue;
     // New input for a frame that already ran and can no longer be checked: the stall rule should
     // make this impossible, so fail loudly rather than drift.
@@ -2149,7 +2519,13 @@ void Session::ReceiveOne(const Packet& packet, bool input_only)
     if (Plugged(seat, packet.current_frame))
       ack = std::min(ack, packet.ack[seat]);
   const int acked_before = m_acked[s];
-  if (ack >= -1 && ack <= m_frame + window)
+  const int ack_limit =
+      (local_park_stream ||
+       (m_config.allow_park && m_park.epoch > 0 && m_park.seat == m_config.local_seat &&
+        m_frame < m_park.until)) ?
+          (1 << 30) :
+          m_frame + window;
+  if (ack >= -1 && ack <= ack_limit)
     m_acked[s] = std::max(m_acked[s], ack);
   // An older copy: its checksum may still be new. Running counts below never exceed a newer
   // packet's.
@@ -2161,8 +2537,10 @@ void Session::ReceiveOne(const Packet& packet, bool input_only)
   // How far this player ran past the newest of our inputs it had, while it needed them: how deep
   // a change to them would roll it back. AdaptDelay's lowers watch this, and its stalls count for
   // our delay only when it reached max_rollback. Bounded, and ignored around a hitch on either
-  // machine.
-  if (ack >= 0 && Plugged(m_config.local_seat, packet.current_frame) &&
+  // machine or while either seat is parked.
+  const bool parked_now = AnySeatParked() || IsParkedAt(s, packet.current_frame) ||
+                          IsParkedAt(m_config.local_seat, packet.current_frame);
+  if (!parked_now && ack >= 0 && Plugged(m_config.local_seat, packet.current_frame) &&
       Plugged(s, packet.current_frame) && m_last_hitch_frame < m_frame - HITCH_FRAMES)
   {
     const int lag = std::clamp(packet.current_frame - ack, 0, MAX_FRAMES_AHEAD);
@@ -2176,7 +2554,7 @@ void Session::ReceiveOne(const Packet& packet, bool input_only)
   // How far its inputs trail its own frame (UpdateLateness). Time sync places it no further on
   // than its inputs have come: holding them back makes this machine wait as real lag would.
   int peer_frame = packet.current_frame;
-  if (!CatchingUp() && PeersInPlay() == 2 && Plugged(s, packet.current_frame) &&
+  if (!parked_now && !CatchingUp() && PeersInPlay() == 2 && Plugged(s, packet.current_frame) &&
       m_received[s] >= m_plan[s].plug_from)
   {
     m_late_sum[s] += packet.current_frame - m_received[s];
@@ -2444,8 +2822,28 @@ void Session::AddCoPads(Packet* packet) const
 void Session::SendPacket()
 {
   const bool drop_in = m_config.authority_seat >= 0;
-  if (m_local.empty() && !drop_in)
+  if (m_local.empty() && !drop_in && !m_config.allow_park)
     return;
+  int park_want = 0;
+  int park_wake = 0;
+  bool send_park_plan = false;
+  if (m_config.allow_park && m_config.seats == 2)
+  {
+    const int peer = 1 - m_config.local_seat;
+    send_park_plan = m_park.epoch > 0 && m_park.seat != m_config.local_seat;
+    if (m_park.epoch > 0 && m_park.seat == m_config.local_seat && m_park.until == NEVER)
+    {
+      if (m_local_wants_wake || !m_local_can_park)
+        park_wake = m_park.epoch;
+    }
+    else if (m_local_can_park && !m_local_wants_wake && ConfirmedFrame() >= 0 &&
+             (m_park.epoch == 0 ||
+              (m_park.until != NEVER && m_frame >= m_park.until &&
+               ConfirmedFrame() >= m_park.until && m_acked[peer] >= m_park.until)))
+    {
+      park_want = m_park.epoch + 1;
+    }
+  }
   int oldest_unacked = INT_MAX;
   // The furthest frame every player still waiting for inputs can take. A catching-up player reports
   // its progress; beyond MAX_FRAMES_AHEAD past that, its bounds check would refuse the packet.
@@ -2455,7 +2853,7 @@ void Session::SendPacket()
     if (!InPlay(s) || LeadOf(s) != s)
       continue;
     oldest_unacked = std::min(oldest_unacked, m_acked[s] + 1);
-    if (drop_in)
+    if (drop_in || send_park_plan)
       take_up_to = std::min(take_up_to, m_remote_frame[s] + MAX_FRAMES_AHEAD - 16);
   }
   const int newest = m_local.empty() ? -1 : m_local.rbegin()->first;
@@ -2473,9 +2871,18 @@ void Session::SendPacket()
     last = std::min(newest, first + MAX_PADS_IN_PACKET - 1);
   }
   last = std::min(last, take_up_to);
+  const int peer_ack_now =
+      m_config.seats == 2 ? m_received[1 - m_config.local_seat] : -1;
+  const bool park_control_send =
+      m_config.allow_park &&
+      (park_want != m_last_sent_park_want || park_wake != m_last_sent_park_wake ||
+       (send_park_plan && m_park != m_last_sent_park) || LocalSeatParked() ||
+       (send_park_plan && m_park.until != NEVER &&
+        m_acked[1 - m_config.local_seat] < m_park.until));
   // Nothing new and no checksum to report: stay quiet. A drop-in session always sends, since a
   // joiner paces itself on its frame, acks and roster.
-  if (!drop_in && newest == m_last_sent_newest && !m_pending_checksum && first > newest)
+  if (!drop_in && !park_control_send && newest == m_last_sent_newest && !m_pending_checksum &&
+      first > newest)
     return;
 
   Packet packet;
@@ -2488,6 +2895,18 @@ void Session::SendPacket()
   {
     const auto it = m_local.find(f);
     packet.pads.push_back(it != m_local.end() ? it->second : Pad{});
+  }
+  if (m_config.allow_park)
+  {
+    if (send_park_plan)
+      packet.park = m_park;
+    packet.park_want = park_want;
+    packet.park_wake = park_wake;
+    m_last_sent_park_ack = peer_ack_now;
+    m_last_sent_park_want = park_want;
+    m_last_sent_park_wake = park_wake;
+    if (send_park_plan)
+      m_last_sent_park = m_park;
   }
   if (drop_in)
   {
