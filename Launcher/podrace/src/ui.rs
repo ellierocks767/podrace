@@ -1232,31 +1232,7 @@ impl App {
                         ui.add(egui::Slider::new(&mut s.volume, 0..=100).suffix("%"));
                     });
                 });
-                settings_card(ui, "Network", "network", |ui| {
-                    row(ui, "Room server", |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.server)
-                                .hint_text(format!("{DEFAULT_SERVER} (Podrace's own)"))
-                                .desired_width(ui.available_width().min(360.0)),
-                        )
-                        .on_hover_text("Blank uses Podrace's own free server. Or an address, e.g. podrace.example.org or 203.0.113.5.");
-                    });
-                    row(ui, "Hosting port", |ui| {
-                        ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535));
-                    });
-                    row(ui, "STUN server", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut s.stun).desired_width(ui.available_width().min(360.0)));
-                    });
-                    row(ui, "TURN relay", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut s.turn).hint_text("host:port (optional)").desired_width(ui.available_width().min(360.0)));
-                    });
-                    row(ui, "TURN user", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut s.turn_user).desired_width(ui.available_width().min(360.0)));
-                    });
-                    row(ui, "TURN password", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut s.turn_pass).password(true).desired_width(ui.available_width().min(360.0)));
-                    });
-                });
+                network_settings_card(ui, s);
                 let mut open_user = false;
                 let mut open_logs = false;
                 settings_card(ui, "Emulator", "emulator", |ui| {
@@ -1801,6 +1777,54 @@ fn settings_card(ui: &mut egui::Ui, title: &str, id: &str, add: impl FnOnce(&mut
     });
 }
 
+fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
+    settings_card(ui, "Network", "network", |ui| {
+        row(ui, "Room server", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut s.server)
+                    .hint_text(format!("{DEFAULT_SERVER} (Podrace's own)"))
+                    .desired_width(ui.available_width().min(360.0)),
+            )
+            .on_hover_text("Blank uses Podrace's own free server. Or an address, e.g. podrace.example.org or 203.0.113.5.");
+        });
+        row(ui, "Hosting port", |ui| {
+            ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535));
+        });
+        row(ui, "STUN server", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.stun).desired_width(ui.available_width().min(360.0)));
+        });
+        row(ui, "TURN relay", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.turn).hint_text("host:port (optional)").desired_width(ui.available_width().min(360.0)));
+        });
+        row(ui, "TURN user", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.turn_user).desired_width(ui.available_width().min(360.0)));
+        });
+        row(ui, "TURN password", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.turn_pass).password(true).desired_width(ui.available_width().min(360.0)));
+        });
+        row(ui, "Pause rollback on drop-out", |ui| {
+            ui.vertical(|ui| {
+                toggle(ui, &mut s.pause_rollback_on_dropout);
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Both players must enable this. After 3 s dropped out in LEGO Star Wars, \
+                             pauses rollback while the dropped-out player watches live. Caveats: adds \
+                             ~1 round-trip ping of latency when pressing Start to drop back in, and \
+                             can hitch briefly on strats where the game auto-drops a player out for \
+                             >3 s and back in.",
+                        )
+                        .small()
+                        .color(WEAK),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+    });
+}
+
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(RichText::new(label).color(WEAK));
     ui.horizontal(add);
@@ -2109,4 +2133,72 @@ fn empty_seat_card(ui: &mut egui::Ui, port: u8, seat: u8) {
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_card_wraps_dropout_caveats_inside_card() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut settings = settings::Settings::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 700.0))),
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    page_body(ui, |ui| {
+                        network_settings_card(ui, &mut settings);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let mut label_rect = None;
+        let mut caveat_rect = None;
+        let mut caveat_rows = 0usize;
+        fn visit(
+            shape: &egui::epaint::Shape,
+            label_rect: &mut Option<Rect>,
+            caveat_rect: &mut Option<Rect>,
+            caveat_rows: &mut usize,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let text = t.galley.text();
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    if text == "Pause rollback on drop-out" {
+                        *label_rect = Some(rect);
+                    } else if text.contains("Caveats:") {
+                        *caveat_rect = Some(rect);
+                        *caveat_rows = t.galley.rows.len();
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        visit(s, label_rect, caveat_rect, caveat_rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &shapes {
+            visit(&clipped.shape, &mut label_rect, &mut caveat_rect, &mut caveat_rows);
+        }
+        let label = label_rect.expect("dropout label rendered");
+        let caveat = caveat_rect.expect("dropout caveats rendered");
+        assert!(label.width() <= 180.0, "label should fit in column 1: {label:?}");
+        assert!(caveat.left() > label.right(), "caveat should sit in column 2");
+        assert!(
+            caveat.right() <= 820.0 - 40.0 - 20.0 + 1.0,
+            "caveat overflowed card right edge: {caveat:?}"
+        );
+        assert!(caveat_rows >= 2, "caveat should wrap onto multiple lines");
+    }
 }

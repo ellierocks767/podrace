@@ -244,6 +244,7 @@ impl Game {
             .env("ORCA_NAME_P2", names[1].trim())
             .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
             .env_remove("ORCA_UX_STATS")
+            .env_remove("ORCA_LINK_PARK")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -268,6 +269,9 @@ impl Game {
                     .env("ORCA_LINK_PERF", &settings.perf);
                 if let Some(stats) = ux_stats_env(&settings.link_stats) {
                     command.env("ORCA_UX_STATS", stats);
+                }
+                if settings.pause_rollback_on_dropout {
+                    command.env("ORCA_LINK_PARK", "1");
                 }
                 if let Some(codes) = &plan.codes {
                     command.env("ORCA_LINK_GECKO", codes);
@@ -474,7 +478,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\"\n",
+            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -512,27 +516,33 @@ mod tests {
             record: None,
         };
 
-        // Default: ping on ("1"), frame meter off ("off").
+        // Default: ping on ("1"), frame meter off ("off"), dropout parking off (unset).
         let mut settings = Settings::default();
         settings.disc = Some(fake_disc.clone());
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=1\n"), "got:\n{out}");
         assert!(out.contains("PERF=off\n"), "got:\n{out}");
+        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
 
-        // Full stats ("2") + fps frame meter.
+        // Full stats ("2") + fps frame meter + opt-in dropout parking ("1").
         settings.link_stats = "full".into();
         settings.perf = "fps".into();
+        settings.pause_rollback_on_dropout = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
+        assert!(out.contains("PARK=1\n"), "got:\n{out}");
 
-        // Off removes ORCA_UX_STATS.
+        // Off removes ORCA_UX_STATS; Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK.
         settings.link_stats = "off".into();
+        settings.pause_rollback_on_dropout = false;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
+        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
 
-        // Solo never sets ORCA_UX_STATS even when link_stats is "ping".
+        // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled.
         settings.link_stats = "ping".into();
+        settings.pause_rollback_on_dropout = true;
         let out = run(
             &settings,
             Launch::Solo {
@@ -542,6 +552,7 @@ mod tests {
         );
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
+        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

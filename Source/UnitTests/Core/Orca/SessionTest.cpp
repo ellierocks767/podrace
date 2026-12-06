@@ -7773,7 +7773,8 @@ TEST(OrcaSessionPark, OneWayWakePadDropsInWithoutExtraRoundTripOrRollback)
 
   const int rb0_before_wake = h.p[0].session->GetStats().rollbacks;
   const int wake_tick = h.tick;
-  const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+  // Include Start plus another button and non-zero stick bytes to verify the full pad survives wake.
+  const Pad start_pad{PAD_WIRE_START_HIGH, 0x01, 0xA0, 0x40, 0x80, 0x80, 0x10, 0x20};
   int active_saw_start_tick = -1;
   int parked_saw_start_tick = -1;
   int start_frames_on_active = 0;
@@ -7818,7 +7819,10 @@ TEST(OrcaSessionPark, OneWayWakePadDropsInWithoutExtraRoundTripOrRollback)
   for (const auto& [f, pads] : h.p[0].game.m_ran_pads)
   {
     if ((pads[1][0] & PAD_WIRE_START_HIGH) != 0)
+    {
+      EXPECT_EQ(pads[1], start_pad);
       ++start_frames_on_active;
+    }
   }
 
   ASSERT_GE(active_saw_start_tick, wake_tick);
