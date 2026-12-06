@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::replays;
 use crate::settings::Settings;
@@ -383,7 +384,16 @@ impl Game {
                     }
                     wake();
                 }
-                let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
+                // EOF can arrive before the process exits. Leave the child available to Stop
+                // and Kill while waiting for it to finish.
+                let code = loop {
+                    let status = child.lock().unwrap().try_wait();
+                    match status {
+                        Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                        Ok(Some(status)) => break status.code(),
+                        Err(_) => break None,
+                    }
+                };
                 drop(replay_files);
                 let _ = events.send(Event::GameExited(kind, code));
                 wake();
@@ -403,9 +413,7 @@ impl Game {
 
     /// Closes the game now: a replay has nothing to tell anyone first.
     pub fn kill(&self) {
-        if let Ok(mut child) = self.child.try_lock() {
-            let _ = child.kill();
-        }
+        let _ = self.child.lock().unwrap().kill();
     }
 
     /// Asks the game to end the match and close, telling the other game why; kills it if it
@@ -419,15 +427,9 @@ impl Game {
         let child = self.child.clone();
         std::thread::spawn(move || {
             for _ in 0..50 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                match child.try_lock() {
-                    Ok(mut child) => {
-                        if !matches!(child.try_wait(), Ok(None)) {
-                            return;
-                        }
-                    }
-                    // The exit watcher holds it while it reaps the game: it's closing.
-                    Err(_) => return,
+                std::thread::sleep(Duration::from_millis(100));
+                if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
+                    return;
                 }
             }
             let _ = child.lock().unwrap().kill();
@@ -452,6 +454,53 @@ mod tests {
         assert_eq!(ux_stats_env("ping"), Some("1"));
         assert_eq!(ux_stats_env("full"), Some("2"));
         assert_eq!(ux_stats_env("unknown"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_reaps_emulator_that_closes_stdout_before_exiting() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        use super::{Game, Kind, Launch};
+        use crate::settings::Settings;
+        use crate::Event;
+
+        let root =
+            std::env::temp_dir().join(format!("podrace-game-stop-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fake_emu = root.join("fake-emu.sh");
+        std::fs::write(
+            &fake_emu,
+            "#!/bin/sh\nexec 1>&-\nprintf 'stdout closed\\n' >&2\nexec sleep 9\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = Settings {
+            disc: Some(root.join("game.rvz")),
+            ..Settings::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let game = Game::start(
+            &fake_emu,
+            &settings,
+            &root,
+            Launch::Solo { codes: None, record: None },
+            &["P1".into(), String::new()],
+            tx,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let start = std::time::Instant::now();
+        while !std::fs::read_to_string(&game.log).unwrap().contains("stdout closed") {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        game.stop("stopped");
+        let result = rx.recv_timeout(Duration::from_secs(7));
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(matches!(result, Ok(Event::GameExited(Kind::Solo, None))));
     }
 
     #[cfg(unix)]
