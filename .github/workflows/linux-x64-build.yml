@@ -42,7 +42,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: blacksmith-4vcpu-ubuntu-2404 # glibc 2.35, the same base as the Legion's build container
+    runs-on: blacksmith-4vcpu-ubuntu-2204 # glibc 2.35, the same base as the Legion's build container
     timeout-minutes: 150
     defaults:
       run:
@@ -61,7 +61,7 @@ jobs:
           [[ "$FLAVOR" == staging || "$FLAVOR" == prod ]] || { echo "flavor must be staging or prod"; exit 1; }
 
       - name: Check out the release commit
-        uses: useblacksmith/checkout@v1 # v4, pinned 2026-10-24
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1, pinned 2026-12-06
         with:
           ref: ${{ inputs.commit }}
           fetch-depth: 1

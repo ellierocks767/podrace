@@ -29,7 +29,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/podrace-v')
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: useblacksmith/checkout@v1 # v4
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 0
           submodules: false
@@ -41,10 +41,10 @@ jobs:
   linux:
     needs: [link-compat]
     if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404 # glibc 2.35: the oldest the zip runs on
+    runs-on: blacksmith-4vcpu-ubuntu-2204 # glibc 2.35: the oldest the zip runs on
     timeout-minutes: 150
     steps:
-      - uses: useblacksmith/checkout@v1 # v4
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           fetch-depth: 1
           submodules: false
@@ -110,7 +110,7 @@ jobs:
   windows:
     needs: [link-compat]
     if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
-    runs-on: blacksmith-4vcpu-windows-2025 # Visual Studio 2026, the CMake preset's generator
+    runs-on: blacksmith-4vcpu-windows-2025 # its MSVC through msvc-dev-cmd and the Ninja preset
     timeout-minutes: 180
     defaults:
       run:
