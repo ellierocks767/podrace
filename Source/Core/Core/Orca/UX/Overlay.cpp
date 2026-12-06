@@ -1254,12 +1254,12 @@ void DrawDim()
 void Draw()
 {
   DrawScene();
-  // Co-op names, including while the rest of the overlay has nothing to say.
+  // The room timer follows the in-game HUD.
   if (Kit::DemoMode() != 1)
   {
     ImVec2 pic, pic_size;
     PictureRect(&pic, &pic_size);
-    Lsw1::Draw(ImGui::GetForegroundDrawList(), pic.x, pic.y, pic_size.x, pic_size.y);
+    Lsw1::DrawRoomTimer(ImGui::GetForegroundDrawList(), pic.x, pic.y, pic_size.x, pic_size.y);
   }
   DrawDim();
   Rollback::LinkReplay::DrawControls();
