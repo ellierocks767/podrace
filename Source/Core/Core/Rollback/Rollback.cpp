@@ -991,7 +991,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   }
 
   // Skip host rendering for re-run frames. The emulated GPU still runs, so RAM and timing match.
-  VideoCommon_SetSkipRender(IsResimulating() || Orca::TestSkipRender());
+  VideoCommon_SetSkipRender((IsResimulating() && !LinkReplay::ShowSeekPreview()) ||
+                            Orca::TestSkipRender());
   s_frame_shown = !IsResimulating();
   // LSW1 co-op names for the overlay, read from the frame about to be shown. Read only.
   if (s_frame_shown)

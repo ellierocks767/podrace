@@ -24,13 +24,12 @@ pub struct LinkPlan {
     pub record: Option<PathBuf>,
 }
 
-/// A saved run to play back (replays.rs): frames before `from` run unseen and as fast as the
+/// A saved run to play back (replays.rs): frames before `start` run unseen and as fast as the
 /// machine can, and it closes after `to`.
 pub struct ReplayPlan {
     pub path: PathBuf,
     pub seat_names: [String; 2],
     pub start: u32,
-    pub from: u32,
     pub to: Option<u32>,
 }
 
@@ -287,7 +286,7 @@ impl Game {
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
                     .env("ORCA_LINK_REPLAY", &files.pads)
                     .env("ORCA_LINK_REPLAY_START", plan.start.to_string())
-                    .env("ORCA_LINK_REPLAY_FROM", plan.from.to_string());
+                    .env("ORCA_LINK_REPLAY_FROM", plan.start.to_string());
                 if let Some(to) = plan.to {
                     command.env("ORCA_LINK_REPLAY_TO", to.to_string());
                 }

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fmt/format.h>
@@ -17,6 +18,7 @@
 
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
+#include "Core/HW/Memmap.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Session.h"
 #include "Core/Rollback/Loopback.h"
@@ -30,11 +32,10 @@ namespace Rollback::LinkReplay
 {
 namespace
 {
-// The recording's pads reach the session this many frames ahead, as a link run's own input does.
-constexpr int DELAY = 2;
-// LinkMatch's sessions checksum every 60 frames (Config::checksum_every), so the recording has one
-// every 60 frames.
 constexpr int CHECKSUM_EVERY = 60;
+// Retain the start and sparse checkpoints across the whole timeline. The spacing scales with
+// the recording so even a long run keeps its earliest checkpoint.
+constexpr int CHECKPOINT_INTERVALS = 12;
 
 struct Settings
 {
@@ -81,6 +82,11 @@ void Status(const std::string& word, const std::string& detail = {})
 // The CPU thread publishes progress for rendering and window input.
 std::atomic<int> s_frame{-1};
 std::atomic<int> s_last{-1};
+std::atomic<int> s_target{-1};
+std::atomic<int> s_seek_percent{0};
+std::atomic<int> s_requested_frame{-1};
+std::atomic<bool> s_paused{false};
+bool s_show_seek_preview = false;  // CPU thread only.
 
 constexpr float BAR_TOP = 0.90f;
 constexpr float BAR_LEFT = 0.02f;
@@ -100,9 +106,14 @@ std::string Time(int frame)
 struct Player
 {
   std::vector<Loopback::RecordedFrame> recording;
-  std::unique_ptr<Loopback::VirtualRemote> remote;
   std::unique_ptr<RingPort> port;
-  std::unique_ptr<Orca::Net::Session> session;
+  SnapshotRing checkpoints{CHECKPOINT_INTERVALS + 2};
+  int checkpoint_interval = 1;
+  int last = -1;
+  int target = 0;
+  int seek_begin = 0;
+  int checked = 0;
+  std::chrono::steady_clock::time_point next_preview{};
   RamWatch watch;
   bool started = false;
   bool ended = false;
@@ -132,58 +143,62 @@ void Start(Core::System& system, Player& player)
     return;
   }
   const int last = static_cast<int>(player.recording.size()) - 1;
-  s_last = s.to >= 0 ? std::min(s.to, last) : last;
-  Orca::Net::Config config;
-  config.seats = 2;
-  config.local_seat = 0;
-  config.input_delay = DELAY;
-  config.max_delay = DELAY;
-  config.checksum_every = CHECKSUM_EVERY;
-  player.remote = std::make_unique<Loopback::VirtualRemote>(player.recording, std::vector<int>{1},
-                                                            0, 0, 0, DELAY, CHECKSUM_EVERY);
-  player.port = std::make_unique<RingPort>(system, config.max_rollback, false, CHECKSUM_EVERY);
-  player.session = std::make_unique<Orca::Net::Session>(config, *player.port, *player.remote);
+  player.last = s.to >= 0 ? std::min(s.to, last) : last;
+  player.target = std::clamp(s.from, 0, player.last);
+  player.checkpoint_interval =
+      std::max(1, (player.last + CHECKPOINT_INTERVALS - 1) / CHECKPOINT_INTERVALS);
+  player.port = std::make_unique<RingPort>(system, 0, false, CHECKSUM_EVERY);
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
     player.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
+  s_last = player.last;
   NOTICE_LOG_FMT(ROLLBACK, "Replay: {} frames from {}, from frame {}{}", player.recording.size(),
                  s.path, s.from, s.to >= 0 ? fmt::format(" to {}", s.to) : "");
 }
 
-void End(Player& player, const std::string& reason, bool error)
+void End(Core::System& system, Player& player, const std::string& reason, bool error)
 {
-  if (player.ended)
-    return;
   player.ended = true;
   s_frame = -1;
-  if (player.session)
-  {
-    const Orca::Net::Stats& stats = player.session->GetStats();
-    NOTICE_LOG_FMT(ROLLBACK, "Replay: ended at frame {} ({}): {} checksums matched{}",
-                   player.running, reason, stats.checksums_matched, error ? " (error)" : "");
-    // A drifted replay's RAM isn't the run's: keep only what was checked.
-    if (!error)
-      player.watch.Write(player.session->FinalFrame());
-  }
+  s_show_seek_preview = false;
+  NOTICE_LOG_FMT(ROLLBACK, "Replay: ended at frame {} ({}): {} checksums matched", player.running,
+                 reason, player.checked);
   player.watch.Close();
-  Status("ended", reason);
-  player.session.reset();
+  player.checkpoints.Reset(system);
+  player.port->SetCatchingUp(false);
   player.port.reset();
-  player.remote.reset();
+  Status("ended", reason);
   if (error)
     Core::DisplayMessage(fmt::format("Replay stopped: {}", reason), 10000);
   Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
 }
 
-void Seek(Player& player, bool seeking)
+void UpdateSeek(Player& player, int frame, bool new_target)
 {
-  if (seeking == player.seeking && player.reported)
-    return;
-  player.reported = true;
-  player.seeking = seeking;
-  // Catching up: unthrottled, unseen and silent (RingPort::SetCatchingUp), as a joiner does.
-  player.port->SetCatchingUp(seeking);
+  const bool seeking = frame < player.target;
+  if (seeking != player.seeking || !player.reported)
+  {
+    player.reported = true;
+    player.seeking = seeking;
+    player.port->SetCatchingUp(seeking);
+    if (!seeking)
+      Status("playing");
+  }
+  s_target = seeking ? player.target : -1;
+  s_show_seek_preview = false;
   if (!seeking)
-    Status("playing");
+    return;
+
+  if (new_target)
+    player.seek_begin = frame;
+  s_seek_percent = 100LL * (frame - player.seek_begin) / (player.target - player.seek_begin);
+  if (new_target || frame == 0 || frame % 60 == 0)
+    Status("seeking", fmt::format("{}/{}/{}", player.seek_begin, frame, player.target));
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= player.next_preview)
+  {
+    s_show_seek_preview = true;
+    player.next_preview = now + std::chrono::milliseconds(250);
+  }
 }
 }  // namespace
 
@@ -199,7 +214,7 @@ void DrawControls()
   const int frame = s_frame.load();
   const int last = s_last.load();
   const int start = TheSettings()->start;
-  if (frame < start || last < start)
+  if (frame < 0 || last < start)
     return;
 
   const ImVec2 size = ImGui::GetIO().DisplaySize;
@@ -216,12 +231,20 @@ void DrawControls()
     const ImVec2 pos{center * size.x - width / 2, y * size.y - font_size / 2};
     draw->AddText(font, font_size, pos, IM_COL32_WHITE, text.c_str());
   };
-  const auto state = Core::GetState(Core::System::GetInstance());
-  const bool seeking = frame < TheSettings()->from;
-  label((BAR_LEFT + PLAY_END) / 2, 0.94f, state == Core::State::Paused ? "Play" : "Pause");
+  const int target = s_target.load();
+  label((BAR_LEFT + PLAY_END) / 2, 0.94f, s_paused ? "Play" : "Pause");
   label((STOP_START + BAR_RIGHT) / 2, 0.94f, "Stop");
-  label(0.50f, 0.925f,
-        seeking ? "Seeking" : fmt::format("{} / {}", Time(frame - start), Time(last - start)));
+  std::string position;
+  if (target >= 0)
+  {
+    const std::string destination = target == start ? "clip start" : Time(target - start);
+    position = fmt::format("Seeking to {}  ·  {}%", destination, s_seek_percent.load());
+  }
+  else
+  {
+    position = fmt::format("{} / {}", Time(frame - start), Time(last - start));
+  }
+  label(0.50f, 0.925f, position);
 
   const float fraction =
       std::clamp(static_cast<float>(frame - start) / std::max(1, last - start), 0.0f, 1.0f);
@@ -240,7 +263,7 @@ bool ClickControls(float x, float y)
   const int frame = s_frame.load();
   const int last = s_last.load();
   const Settings& settings = *TheSettings();
-  if (frame < settings.start || last < settings.start)
+  if (frame < 0 || last < settings.start)
     return false;
 
   auto& system = Core::System::GetInstance();
@@ -250,31 +273,21 @@ bool ClickControls(float x, float y)
   }
   else if (x <= PLAY_END)
   {
-    const auto state = Core::GetState(system);
-    if (state != Core::State::Paused && state != Core::State::Running)
-      return false;
-    Core::SetState(system,
-                   state == Core::State::Paused ? Core::State::Running : Core::State::Paused);
-    const bool paused = Core::GetState(system) == Core::State::Paused;
-    Status(paused ? "paused" : "playing");
-    if (paused)
-    {
-      Core::RunOnCPUThread(system, [] {
-        AsyncRequests::GetInstance()->PushEvent([] {
-          if (g_presenter)
-            g_presenter->RepresentLast();
-        });
-      });
-    }
+    s_paused = !s_paused.load();
   }
   else if (x >= TRACK_LEFT && x <= TRACK_RIGHT && last > settings.start)
   {
     const float fraction = (x - TRACK_LEFT) / (TRACK_RIGHT - TRACK_LEFT);
-    const int target = settings.start + static_cast<int>(fraction * (last - settings.start));
-    Status("jump", std::to_string(target));
-    Core::Stop(system);
+    s_requested_frame =
+        std::clamp(settings.start + static_cast<int>(fraction * (last - settings.start) + 0.5f),
+                   settings.start, last);
   }
   return true;
+}
+
+bool ShowSeekPreview()
+{
+  return s_show_seek_preview;
 }
 
 std::optional<int> OnBoundary(Core::System& system)
@@ -282,54 +295,92 @@ std::optional<int> OnBoundary(Core::System& system)
   Player& player = ThePlayer();
   if (!player.started)
     Start(system, player);
-  if (player.ended || !player.session)
+  if (player.ended)
     return std::nullopt;
+
+  int frame = player.running + 1;
+  std::optional<int> rewound;
+  int requested = s_requested_frame.exchange(-1);
+  if (s_paused && requested < 0 && !player.seeking && player.running >= player.target)
+  {
+    Status("paused");
+    AsyncRequests::GetInstance()->PushEvent([] {
+      if (g_presenter)
+        g_presenter->RepresentLast();
+    });
+    do
+    {
+      if (Core::GetState(system) == Core::State::Stopping)
+        return std::nullopt;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      requested = s_requested_frame.exchange(-1);
+    } while (s_paused && requested < 0);
+    player.reported = false;
+    player.port->ResetPacing();
+  }
 
   const Settings& s = *TheSettings();
-  // The stand-in player's clock moves on first runs only, as YG_LOOPBACK's does.
-  if (!player.port->Resimulating())
-    player.remote->Tick();
-  const std::size_t target = static_cast<std::size_t>(player.running + 1 + DELAY);
-  const Orca::Net::Pad local =
-      target < player.recording.size() ? player.recording[target].pads[0] : Orca::Net::Pad{};
-  bool past_end = false;
-  bool gave_up = false;
-  const Orca::Net::Step step = StepSession(
-      *player.session, *player.port, player.running, [&local] { return local; },
-      [&] {
-        past_end = player.remote->Exhausted();
-        player.remote->TickWhileWaiting();
-        return past_end || Core::GetState(system) == Core::State::Stopping;
-      },
-      std::chrono::microseconds{0}, std::chrono::milliseconds{5000}, &gave_up);
-
-  if (step.kind == Orca::Net::StepKind::Ended)
+  // A RAM trace is chronological and is used by the launcher to split older recordings.
+  if (requested >= 0 && !player.watch.IsOpen())
   {
-    if (past_end)
-      End(player, "end of the replay", false);
-    else if (!player.session->Error().empty())
-      End(player, fmt::format("it no longer matches the run ({})", player.session->Error()), true);
-    else
-      End(player, "stopped", false);
+    player.target = requested;
+    if (requested < frame)
+    {
+      int checkpoint = requested - requested % player.checkpoint_interval;
+      if (s.from <= requested && player.checkpoints.Has(s.from))
+        checkpoint = std::max(checkpoint, s.from);
+      while (checkpoint > 0 && !player.checkpoints.Has(checkpoint))
+        checkpoint -= player.checkpoint_interval;
+      if (!player.checkpoints.Load(system, checkpoint))
+      {
+        End(system, player, "couldn't restore a replay checkpoint", true);
+        return std::nullopt;
+      }
+      frame = checkpoint;
+      rewound = frame;
+    }
+  }
+
+  if (frame > player.last)
+  {
+    End(system, player,
+        frame == static_cast<int>(player.recording.size()) ? "end of the replay" :
+                                                             "end of the clip",
+        false);
     return std::nullopt;
   }
-  if (step.kind == Orca::Net::StepKind::Run || step.kind == Orca::Net::StepKind::Rollback)
-    player.running = step.frame;
-  if (step.kind == Orca::Net::StepKind::Run)
-    player.watch.Sample(system, step.frame);
-  player.watch.Write(player.session->FinalFrame());
-  if (step.kind == Orca::Net::StepKind::Rollback)
-    return step.frame;
 
-  if (s.to >= 0 && player.running > s.to)
+  const auto& record = player.recording[frame];
+  // The old session-based player starts comparing at frame 60. The checksum and pads are
+  // both from the start of the recorded frame, before its inputs reach the game.
+  if (frame != 0 && frame % CHECKSUM_EVERY == 0)
   {
-    End(player, "end of the clip", false);
-    return std::nullopt;
+    auto& memory = system.GetMemory();
+    const std::span<const u8> mem2 =
+        memory.GetEXRAM() ? std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
+                            std::span<const u8>{};
+    const u64 actual = RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2);
+    if (actual != record.checksum)
+    {
+      End(system, player,
+          fmt::format(
+              "it no longer matches the run (Desync at frame {}: {:016x} here, {:016x} there)",
+              frame, actual, record.checksum),
+          true);
+      return std::nullopt;
+    }
+    ++player.checked;
   }
-  s_frame = player.running;
-  Seek(player, player.running < s.from);
-  if (player.seeking && player.running % 60 == 0)
-    Status("seeking", fmt::format("{}/{}", player.running, s.from));
-  return std::nullopt;
+  if (!player.watch.IsOpen() && !player.checkpoints.Has(frame) &&
+      (frame % player.checkpoint_interval == 0 || frame == s.from))
+    player.checkpoints.Save(system, frame);
+
+  player.watch.Sample(system, frame);
+  player.watch.Write(frame + 1);
+  player.port->SetPads(frame, record.pads);
+  player.running = frame;
+  s_frame = frame;
+  UpdateSeek(player, frame, requested >= 0);
+  return rewound;
 }
 }  // namespace Rollback::LinkReplay
