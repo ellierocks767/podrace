@@ -23,7 +23,7 @@ class GuestMemory;
 }
 
 // Co-op nameplates for LEGO Star Wars (GameCube NTSC-U GL5E4F), so anyone watching a stream can
-// tell the two players apart. While both ports are joined and the game shows its HUD, each
+// tell the players apart. While the game shows its HUD, each joined (dropped-in)
 // player's name floats over their character in their seat colour (P1 blue, P2 green, as in the
 // launcher). A player the game can't see gets its portrait bubble; the name then sits on top of
 // that. Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in
@@ -45,6 +45,7 @@ class GuestMemory;
 //   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble is up, FindContext
 //     (fn_80102BE0) draws it at (+0x90, +0x198 + 0.1, +0x98)
 //   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
+//   lbl_8040A6BC  DrawStats' slide-in, 0 while intros and cutscenes keep the hearts off screen
 //   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
 //     (*(*0x80409410 + 0x1A8) + 4) have 0x2 set and 0x4000 clear
 //
@@ -90,6 +91,8 @@ struct Plate
   Spot spot;
   // The game's bubble is over this player; `spot` is its centre.
   bool bubble = false;
+  // Follows the game's hearts sliding in, 0..1.
+  float fade = 1.0f;
 };
 
 using Names = std::array<std::string, 2>;
@@ -101,8 +104,7 @@ Spot Place(Clip clip);
 // A name as shown: trimmed, at most 20 bytes, never a cut UTF-8 sequence; "P1"/"P2" if empty.
 std::string Shown(std::string_view raw, int port);
 
-// The plates for this frame: none unless both ports are joined, the HUD is up and no menu is;
-// only players on camera.
+// The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
 
 // Host snapshot the video thread draws. Sample publishes (CPU thread); Clear drops it.

@@ -47,6 +47,8 @@ constexpr u32 kClipMtx = 0x801B1778;
 // DrawStats' opening test (fn_800D756C, 0x800D759C..0x800D75CC).
 constexpr u32 kHudFade = 0x80408F00;
 constexpr u32 kHudFadeShown = 0x801A53CC;
+// DrawStats slides the hearts in by sin(this * 0x4000 / 0x10000 turns): 0 off screen, 1 in.
+constexpr u32 kHudSlide = 0x8040A6BC;
 constexpr u32 kLevel = 0x80409410;
 constexpr u32 kLevelInfo = 0x1A8;
 constexpr u32 kHudOn = 0x2;
@@ -152,6 +154,17 @@ bool HudShown(GuestMemory& memory)
     return false;
   const u32 flags = memory.Read32(info + 4);
   return (flags & kHudOn) != 0 && (flags & kHudOff) == 0;
+}
+
+// How far DrawStats has slid the hearts in, 0..1 on the same curve; 0 in intros and cutscenes.
+float HudIn(GuestMemory& memory)
+{
+  if (!Word(memory, kHudSlide))
+    return 0.0f;
+  const float slide = F32(memory, kHudSlide);
+  if (!Finite(slide) || slide <= 0.0f)
+    return 0.0f;
+  return std::sin(std::min(slide, 1.0f) * 1.5707964f);
 }
 
 // The top of the box the camera aims into (fn_800ACAF8), so the name clears the head.
@@ -494,6 +507,9 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
 {
   if (!HudShown(memory) || MenuUp(memory))
     return {};
+  const float fade = HudIn(memory);
+  if (fade <= 0.0f)
+    return {};
   Mtx clip{};
   if (!ReadClip(memory, &clip))
     return {};
@@ -502,12 +518,14 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
   {
     const u32 slot = kPlayers + static_cast<u32>(port * 4);
     if (!Word(memory, slot))
-      return {};
+      continue;
+    // A seat nobody has dropped into holds the AI partner, without the joined flag: no name.
     const u32 object = memory.Read32(slot);
     Vec3 head;
     if (!Head(memory, object, &head))
-      return {};
+      continue;
     Plate plate{port, Shown(names[port], port), Place(Transform(head, clip))};
+    plate.fade = fade;
     Vec3 bubble;
     if (Bubble(memory, object, &bubble))
     {
@@ -624,7 +642,9 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     const float round = std::min(hh, 1.0f * unit);
 
     const int port = l.plate->port;
-    const ImU32 fill = SeatColour(port, 0.5f);
+    const float fade = std::clamp(l.plate->fade, 0.0f, 1.0f);
+    const ImU32 fill = SeatColour(port, 0.5f * fade);
+    const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(std::lround(255.0f * fade)));
 
     // Pointer: from where the line to the tip leaves the backdrop, so the see-through shapes
     // don't overlap and darken.
@@ -648,13 +668,13 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     const ImVec2 text_at(centre.x - l.text_w / 2, l.min.y + pad_y);
     if (font)
     {
-      font->Draw(dl, text_at, px, l.plate->name, IM_COL32_WHITE);
+      font->Draw(dl, text_at, px, l.plate->name, white);
     }
     else
     {
-      dl->AddText(nullptr, px, ImVec2(text_at.x + 1, text_at.y + 1), IM_COL32(0, 0, 0, 200),
+      dl->AddText(nullptr, px, ImVec2(text_at.x + 1, text_at.y + 1), IM_COL32(0, 0, 0, static_cast<int>(std::lround(200.0f * fade))),
                   l.plate->name.c_str());
-      dl->AddText(nullptr, px, text_at, IM_COL32_WHITE, l.plate->name.c_str());
+      dl->AddText(nullptr, px, text_at, white, l.plate->name.c_str());
     }
   }
 }

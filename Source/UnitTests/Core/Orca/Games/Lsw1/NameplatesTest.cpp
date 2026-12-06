@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Co-op nameplates (Games/Lsw1/Nameplates.h). The projection is the decomp's clip multiply
-// (NuVecMtxTransformH), names show only while both ports are joined, the HUD is up and no menu
+// (NuVecMtxTransformH), each joined port gets a name while the HUD is up and no menu
 // is, a player off camera gets none, and a name moves above the game's bubble when that is up.
 
 #include <bit>
@@ -70,6 +70,7 @@ constexpr u32 kP0 = 0x80400000;
 constexpr u32 kP1 = 0x80402000;
 constexpr u32 kHudFade = 0x80408F00;
 constexpr u32 kHudFadeShown = 0x801A53CC;
+constexpr u32 kHudSlide = 0x8040A6BC;
 constexpr u32 kLevel = 0x80409410;
 constexpr u32 kLevelData = 0x80600000;
 constexpr u32 kLevelInfo = 0x80601000;
@@ -97,6 +98,7 @@ void Scene(FakeMemory& memory, u32 flags = 0x2)
   Menu(memory, 0, -1);
   memory.PutF(kHudFade, 1);
   memory.PutF(kHudFadeShown, 1);
+  memory.PutF(kHudSlide, 1);
   memory.Put32(kLevel, kLevelData);
   memory.Fill(kLevelData, 0x1B0);
   memory.Put32(kLevelData + 0x1A8, kLevelInfo);
@@ -224,15 +226,27 @@ TEST(Lsw1Nameplates, NameSitsOnTheGamesBubble)
   EXPECT_FALSE(FromGame(memory, kNames)[1].bubble);
 }
 
-TEST(Lsw1Nameplates, NothingUntilPlayerTwoJoins)
+TEST(Lsw1Nameplates, OnlyJoinedPlayersGetNames)
 {
   // A lone player's partner is the AI, without the joined flag.
   FakeMemory memory;
   Scene(memory);
   Player(memory, 0, kP0, 0, -1, 0, true);
   Player(memory, 1, kP1, 0, -1, 0, false);
-  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  auto plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 1u);
+  EXPECT_EQ(plates[0].port, 0);
   memory.Put32(kPlayers + 4, 0);
+  EXPECT_EQ(FromGame(memory, kNames).size(), 1u);
+
+  // Player two alone, after player one dropped out.
+  Player(memory, 0, kP0, 0, -1, 0, false);
+  Player(memory, 1, kP1, 0, -1, 0, true);
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 1u);
+  EXPECT_EQ(plates[0].port, 1);
+
+  Player(memory, 1, kP1, 0, -1, 0, false);
   EXPECT_TRUE(FromGame(memory, kNames).empty());
 }
 
@@ -250,6 +264,25 @@ TEST(Lsw1Nameplates, HiddenWithTheHud)
   EXPECT_TRUE(FromGame(memory, kNames).empty());
   Scene(memory);
   EXPECT_EQ(FromGame(memory, kNames).size(), 2u);
+}
+
+TEST(Lsw1Nameplates, FollowsTheHeartsSlidingIn)
+{
+  // Intros and cutscenes keep the hearts off screen (slide 0); the names come in with them.
+  FakeMemory memory;
+  Scene(memory);
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, true);
+  memory.PutF(kHudSlide, 0);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  memory.PutF(kHudSlide, 0.5f);
+  auto plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_NEAR(plates[0].fade, 0.7071f, 1e-3f);
+  memory.PutF(kHudSlide, 1);
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_NEAR(plates[0].fade, 1.0f, 1e-6f);
 }
 
 TEST(Lsw1Nameplates, UsesTheCharacterExtentForTheHead)
