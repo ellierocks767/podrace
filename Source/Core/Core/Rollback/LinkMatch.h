@@ -28,6 +28,7 @@ class System;
 //   ORCA_LINK_STUN=<host:port>  STUN server (default stun.cloudflare.com:3478)
 //   ORCA_LINK_TURN=<host:port>, ORCA_LINK_TURN_USER, ORCA_LINK_TURN_PASS  optional relay
 //   ORCA_LINK_PERF=<off|fps|detailed>  the overlay's frame meter (default off)
+//   ORCA_LINK_PARK=<1|on|true>         opt-in: pause rollback while one LSW1 player is dropped out
 //   ORCA_LINK_RECORD=<file>  the run's final pads and checksums, for a replay (LinkReplay.h)
 //   ORCA_LINK_WATCH=<hex address>:<size>,...  with ORCA_LINK_WATCH_OUT=<file>: RAM logged as each
 //                            frame becomes final, a line whenever it changes ("<frame> <hex>"),

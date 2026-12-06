@@ -55,6 +55,8 @@ pub struct Settings {
     pub cpu_cull: bool,
     /// Let the graphics backend record commands on a worker thread.
     pub backend_multithreading: bool,
+    /// Opt-in: pause rollback snapshots/stalls while one LSW1 player is dropped out (ORCA_LINK_PARK).
+    pub pause_rollback_on_dropout: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -91,6 +93,7 @@ impl Default for Settings {
             gpu_texture_decoding: false,
             cpu_cull: false,
             backend_multithreading: true,
+            pause_rollback_on_dropout: false,
         }
     }
 }
@@ -185,5 +188,11 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"name":"ellie","perf":"off"}"#).unwrap();
         assert_eq!(s.link_stats, "ping");
         assert_eq!(s.perf, "off");
+        assert!(!s.pause_rollback_on_dropout);
+    }
+
+    #[test]
+    fn pause_rollback_on_dropout_defaults_off() {
+        assert!(!Settings::default().pause_rollback_on_dropout);
     }
 }
