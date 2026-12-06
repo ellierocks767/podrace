@@ -12,6 +12,7 @@ mod net;
 mod replays;
 mod settings;
 mod ui;
+mod update;
 
 use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, Sender};
@@ -34,6 +35,7 @@ pub enum Event {
     /// From a run's, a solo run's or a replay's game: its status and detail.
     GameStatus(game::Kind, String, String),
     GameExited(game::Kind, Option<i32>),
+    Update(update::Status),
 }
 
 struct Peer {
@@ -133,6 +135,12 @@ struct App {
     solo: Option<Solo>,
     /// The replay folder waiting on a second click of Delete.
     confirm_delete: Option<std::path::PathBuf>,
+    /// How this copy was installed, so how it updates.
+    install: update::Install,
+    /// This program, as it was started (an update moves the running file aside).
+    exe: Option<std::path::PathBuf>,
+    /// A newer release: downloading, ready, or to download by hand.
+    update: Option<update::Status>,
 }
 
 impl App {
@@ -145,6 +153,11 @@ impl App {
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
+        let install = update::install();
+        update::clean_up(&install, &update_downloads(&dirs));
+        if settings.check_updates {
+            check_for_update(&install, &dirs, events_tx.clone(), cc.egui_ctx.clone());
+        }
         Self {
             dirs,
             saved: settings.clone(),
@@ -172,7 +185,48 @@ impl App {
             playback: None,
             solo: None,
             confirm_delete: None,
+            install,
+            exe: std::env::current_exe().ok(),
+            update: None,
         }
+    }
+
+    /// Something that an update's restart would end.
+    pub fn busy_for_update(&self) -> bool {
+        self.run.is_some()
+            || self.solo.is_some()
+            || self.playback.is_some()
+            || self.dolphin.is_some()
+    }
+
+    /// Installs the downloaded update and starts the new version. The window closes after.
+    fn restart_to_update(&mut self, ctx: &egui::Context) {
+        let Some(update::Status::Ready(ready)) = self.update.clone() else {
+            return;
+        };
+        if self.busy_for_update() {
+            self.error = Some("Close the game first, then restart to update.".into());
+            return;
+        }
+        let Some(exe) = self.exe.clone() else {
+            return;
+        };
+        match update::apply(&self.install, &ready, &exe, true) {
+            Ok(()) => {
+                self.update = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => self.update = Some(update::Status::Failed(e)),
+        }
+    }
+
+    /// On closing: installs an update that's ready, for the next start.
+    fn update_on_exit(&mut self) {
+        let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
+        else {
+            return;
+        };
+        let _ = update::apply(&self.install, &ready, exe, false);
     }
 
     /// Whether Podrace Dolphin's window is still open. It shares the runs' emulator data, so the
@@ -376,6 +430,7 @@ impl App {
                     self.leave();
                 }
             }
+            Event::Update(status) => self.update = Some(status),
             Event::GameSignal(data) => {
                 if let Some(lobby) = &self.lobby {
                     lobby.room.send(ClientMsg::Signal { data });
@@ -839,6 +894,72 @@ fn describe_path(path: &str) -> String {
         Some(ms) => format!("{how}, {ms} ms round trip."),
         None => format!("{how}."),
     }
+}
+
+fn update_downloads(dirs: &Dirs) -> std::path::PathBuf {
+    dirs.data.join("Updates")
+}
+
+/// Asks GitHub for a newer release on a thread of its own, and downloads it if this install can
+/// take it. Reports each step as an Event::Update.
+fn check_for_update(
+    install: &update::Install,
+    dirs: &Dirs,
+    events: Sender<Event>,
+    ctx: egui::Context,
+) {
+    let install = install.clone();
+    let downloads = update_downloads(dirs);
+    std::thread::spawn(move || {
+        let send = |status| {
+            let _ = events.send(Event::Update(status));
+            ctx.request_repaint();
+        };
+        // PODRACE_UPDATE_TEST_FROM=0.1.0: check as that version, to test an update.
+        let current = std::env::var("PODRACE_UPDATE_TEST_FROM").unwrap_or_else(|_| VERSION.into());
+        let release = match update::check(&install, &current) {
+            Ok(Some(release)) => release,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("Podrace: {e}");
+                return;
+            }
+        };
+        if let update::Install::Manual(why) = &install {
+            eprintln!(
+                "Podrace {} is out; this copy can't update itself: {why}",
+                release.version
+            );
+            send(update::Status::Manual(release));
+            return;
+        }
+        send(update::Status::Downloading(release.version.clone()));
+        match update::download(&install, &release, &downloads) {
+            Ok(ready) => send(update::Status::Ready(ready)),
+            Err(e) => {
+                eprintln!("Podrace: {e}");
+                send(update::Status::Manual(release));
+            }
+        }
+    });
+}
+
+/// Opens a web page in the player's browser.
+fn open_url(url: &str) {
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        });
+        c.arg(url);
+        c
+    };
+    let _ = command.spawn();
 }
 
 fn open_path(path: &std::path::Path) {
