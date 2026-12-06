@@ -227,6 +227,7 @@ impl Game {
             // The names over the players in LEGO Star Wars (Games/Lsw1/Nameplates.h).
             .env("ORCA_NAME_P1", names[0].trim())
             .env("ORCA_NAME_P2", names[1].trim())
+            .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

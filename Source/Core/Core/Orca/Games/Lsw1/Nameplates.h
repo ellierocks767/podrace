@@ -30,6 +30,7 @@ class GuestMemory;
 // play only happens in camera pans and cuts.
 //
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
+// ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off.
 // Rollback.cpp samples at each frame boundary that will be shown, in link, solo and replay runs.
 //
 // Layout, from the matching decomp (lsw1-decomp, config/GL5E4F):

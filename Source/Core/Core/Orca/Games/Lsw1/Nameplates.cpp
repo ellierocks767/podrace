@@ -541,7 +541,9 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
 
 void Sample(const Core::CPUThreadGuard& guard)
 {
-  if (!Lsw1())
+  // The launcher's "Player names" setting.
+  static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
+  if (off || !Lsw1())
   {
     Clear();
     return;
