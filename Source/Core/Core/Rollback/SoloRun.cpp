@@ -60,6 +60,8 @@ void Start(Run& run)
     else
       ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't open {} to record the run", record);
   }
+  if (Orca::GetEnv("ORCA_ROOM_TIMER") == "1")
+    run.watch.EnableRoomTimer(Orca::GetEnv("ORCA_LINK_WATCH"));
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
     run.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
   NOTICE_LOG_FMT(ROLLBACK, "Solo: a run with no link, no input delay");

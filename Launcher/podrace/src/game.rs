@@ -236,6 +236,11 @@ impl Game {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut replay_files = None;
+        if !matches!(launch, Launch::Replay(_)) {
+            command
+                .env("ORCA_LINK_WATCH", replays::WATCH_SPEC)
+                .env("ORCA_ROOM_TIMER", if settings.room_timer { "1" } else { "0" });
+        }
         match launch {
             Launch::Link(plan) => {
                 command
@@ -252,7 +257,6 @@ impl Game {
                 if let Some(dir) = &plan.record {
                     command
                         .env("ORCA_LINK_RECORD", dir.join(replays::PADS))
-                        .env("ORCA_LINK_WATCH", replays::WATCH_SPEC)
                         .env("ORCA_LINK_WATCH_OUT", dir.join(replays::WATCH));
                 }
                 if !settings.stun.trim().is_empty() {
@@ -275,7 +279,6 @@ impl Game {
                 if let Some(dir) = record {
                     command
                         .env("ORCA_LINK_RECORD", dir.join(replays::PADS))
-                        .env("ORCA_LINK_WATCH", replays::WATCH_SPEC)
                         .env("ORCA_LINK_WATCH_OUT", dir.join(replays::WATCH));
                 }
             }

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@ public:
   // `spec`: "<hex address>:<size>,..." in MEM1, at most 32 ranges and 256 bytes in all. False,
   // logged, if it is malformed or `path` can't be written.
   bool Open(const std::string& spec, const std::string& path);
+  void EnableRoomTimer(const std::string& spec);
   bool IsOpen() const { return m_out.IsOpen(); }
   // The bytes at the start of `frame`, about to run. A rollback's re-runs sample their frames
   // again, so a frame's bytes are final once the frame is.
@@ -43,6 +45,18 @@ public:
   static std::vector<Range> Parse(const std::string& spec);
 
 private:
+  void UpdateRoomTimer(int frame, const std::vector<u8>& bytes);
+
+  struct RoomTimer
+  {
+    int level = -1;
+    int start = 0;
+    int elapsed = 0;
+    bool running = false;
+    bool waiting_for_load = true;
+    bool last_lap_door = false;
+  };
+  std::optional<RoomTimer> m_timer;
   std::vector<Range> m_ranges;
   File::IOFile m_out;
   std::map<int, std::vector<u8>> m_pending;

@@ -42,6 +42,7 @@ pub struct Settings {
     pub nametags: bool,
     /// Save each run to watch again (replays.rs).
     pub save_replays: bool,
+    pub room_timer: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
     pub check_updates: bool,
     /// Shader compilation mode: "async_uber" (Hybrid Ubershaders) or "async_skip" (Skip Drawing).
@@ -81,6 +82,7 @@ impl Default for Settings {
             osd: true,
             nametags: true,
             save_replays: true,
+            room_timer: false,
             check_updates: true,
             shader_mode: "async_uber".into(),
             gpu_texture_decoding: false,

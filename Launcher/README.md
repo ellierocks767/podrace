@@ -145,16 +145,21 @@ and end the run.
 Each completed recording is saved as a compressed `.podrace` file containing controller inputs,
 chapter data and any Gecko codes used. To share one, copy the file to another player's Replays
 folder. Older replay folders also appear on the **Replays** page. The page lists runs newest first
-and splits them the way the LSW1 autosplitter does:
+and splits New Game attempts the way the LSW1 Any% autosplitter does. Negotiations starts when
+you choose New Game, each chapter finishes on its status split, and the attempt ends on the
+Darth Maul outro or a reset. Saved games have chapter clips for practice.
 
-- An **attempt** starts on New Game, or when a loaded save enters its first level, and ends on the
-  title screen or a reset.
-- Within an attempt, each **chapter** shows its time and whether you finished it or left early.
+**Solo golds** and **Co-op golds** show the fastest completed clips from your saved runs, with
+room splits in route order under each chapter. **Remove gold** drops a clip from contention and
+shows the next fastest saved clip. The original run stays in Replays.
 
 **Watch** opens the replay in a window with **Pause**, **Stop** and a timeline. Clicking the
-timeline restarts playback and fast-forwards to that point. An attempt or chapter stops at the
-end of its clip. Leave your room before watching, and use the same game disc revision as the
-recording. You can turn saving off or open the replay folder under *Settings → Replays*.
+timeline restarts playback and fast-forwards to that point. A split clip stops at its end.
+Leave your room before watching, and use the same game disc revision as the recording.
+
+Turn off **Save replays** on Play or Replays before starting a practice run. On Play, **Room
+timer** shows the time for the current room. It holds the last time during a load and starts
+from zero when the next room is ready.
 
 ## Settings
 

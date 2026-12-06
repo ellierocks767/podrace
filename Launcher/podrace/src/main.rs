@@ -36,7 +36,7 @@ pub enum Event {
     GameStatus(game::Kind, String, String),
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
-    ReplaysListed(u64, Vec<replays::Replay>),
+    ReplaysListed(u64, replays::Library),
 }
 
 struct Peer {
@@ -132,7 +132,7 @@ struct App {
     /// Podrace Dolphin, while its window is open.
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
-    replays: Option<Vec<replays::Replay>>,
+    replays: Option<replays::Library>,
     replays_loading: bool,
     replays_generation: u64,
     playback: Option<Playback>,
@@ -426,7 +426,7 @@ impl App {
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
-            let list = replays::list(&root);
+            let list = replays::library(&root);
             if events.send(Event::ReplaysListed(generation, list)).is_ok() {
                 wake();
             }
@@ -788,7 +788,7 @@ impl App {
         if self.playback.is_some() {
             return;
         }
-        let Some(replay) = self.replays.as_ref().and_then(|r| r.get(index)) else {
+        let Some(replay) = self.replays.as_ref().and_then(|library| library.replays.get(index)) else {
             return;
         };
         let plan = game::ReplayPlan {
