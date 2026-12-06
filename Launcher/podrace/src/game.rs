@@ -114,77 +114,6 @@ pub fn find_dolphin(emulator: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The high-resolution UI pack (Data/Sys/Textures/GL5E4F), beside the launcher in a release
-/// or in the checkout when running a debug build.
-pub fn ui_pack_dir() -> Option<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        dirs.push(dir.join("Sys/Textures/GL5E4F"));
-    }
-    if cfg!(debug_assertions) {
-        dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Data/Sys/Textures/GL5E4F"));
-    }
-    dirs.into_iter().find(|dir| dir.is_dir())
-}
-
-/// Puts the UI pack where Dolphin loads custom textures, or removes it.
-///
-/// Dolphin searches `Load/Textures/<game id>` recursively, so the pack stays in its own folder
-/// and turning it off does not touch anything else in that game's texture directory.
-pub fn sync_ui_pack(enabled: bool, user: &Path) {
-    if let Some(src) = ui_pack_dir() {
-        let _ = sync_ui_pack_from(enabled, user, &src);
-    }
-}
-
-fn sync_ui_pack_from(enabled: bool, user: &Path, src: &Path) -> std::io::Result<()> {
-    let dest = user.join("Load/Textures/GL5E4F/podrace-ui");
-    if !enabled {
-        if dest.exists() {
-            std::fs::remove_dir_all(&dest)?;
-        }
-        return Ok(());
-    }
-    let stamp = pack_stamp(src);
-    let stamp_path = dest.join(".stamp");
-    if stamp_path.is_file()
-        && std::fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str())
-    {
-        return Ok(());
-    }
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)?;
-    }
-    std::fs::create_dir_all(&dest)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), dest.join(entry.file_name()))?;
-        }
-    }
-    std::fs::write(stamp_path, stamp)?;
-    Ok(())
-}
-
-fn pack_stamp(src: &Path) -> String {
-    let mut count = 0u64;
-    let mut bytes = 0u64;
-    if let Ok(entries) = std::fs::read_dir(src) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    count += 1;
-                    bytes += meta.len();
-                }
-            }
-        }
-    }
-    format!("{count}:{bytes}")
-}
-
 /// Opens Podrace Dolphin on the runs' own emulator data, so what it changes applies to them.
 pub fn open_dolphin(dolphin: &Path, user: &Path) -> std::io::Result<Child> {
     let _ = std::fs::create_dir_all(user);
@@ -213,8 +142,8 @@ impl Game {
             .ok_or("Choose your game disc first.")?;
         let logs = user.join("Logs");
         let _ = std::fs::create_dir_all(&logs);
-        // The UI pack lives under Load/Textures, which Dolphin reads only while HiresTextures is on.
-        sync_ui_pack(settings.hd_ui, user);
+        // 0.2.10 installed a texture pack here; Podrace no longer ships one.
+        let _ = std::fs::remove_dir_all(user.join("Load/Textures/GL5E4F/podrace-ui"));
         let kind = match launch {
             Launch::Link(_) => Kind::Link,
             Launch::Solo { .. } => Kind::Solo,
@@ -268,30 +197,12 @@ impl Game {
             .arg("-C")
             .arg(format!(
                 "Graphics.Settings.ShaderCompilationMode={}",
-                if settings.shader_mode == "async_skip" {
-                    3
-                } else {
-                    2
-                }
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.HiresTextures={}",
-                if settings.hd_ui { "True" } else { "False" }
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.CacheHiresTextures={}",
-                if settings.hd_ui { "True" } else { "False" }
+                if settings.shader_mode == "async_skip" { 3 } else { 2 }
             ))
             .arg("-C")
             .arg(format!(
                 "Graphics.Settings.EnableGPUTextureDecoding={}",
-                if settings.gpu_texture_decoding {
-                    "True"
-                } else {
-                    "False"
-                }
+                if settings.gpu_texture_decoding { "True" } else { "False" }
             ))
             .arg("-C")
             .arg(format!(
@@ -301,11 +212,7 @@ impl Game {
             .arg("-C")
             .arg(format!(
                 "Graphics.Settings.BackendMultithreading={}",
-                if settings.backend_multithreading {
-                    "True"
-                } else {
-                    "False"
-                }
+                if settings.backend_multithreading { "True" } else { "False" }
             ))
             .arg("-C")
             .arg(format!("Dolphin.DSP.Volume={}", settings.volume.min(100)))
@@ -326,10 +233,7 @@ impl Game {
             // The names over the players in LEGO Star Wars (Games/Lsw1/Nameplates.h).
             .env("ORCA_NAME_P1", names[0].trim())
             .env("ORCA_NAME_P2", names[1].trim())
-            .env(
-                "ORCA_NAMEPLATES",
-                if settings.nametags { "on" } else { "off" },
-            )
+            .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -517,25 +421,6 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::seat_names;
-
-    #[test]
-    fn ui_pack_installs_and_removes() {
-        let root = std::env::temp_dir().join(format!("podrace-ui-pack-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let src = root.join("src");
-        let user = root.join("user");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("tex1_32x32_abc_14.png"), b"png").unwrap();
-        super::sync_ui_pack_from(true, &user, &src).unwrap();
-        let installed = user.join("Load/Textures/GL5E4F/podrace-ui/tex1_32x32_abc_14.png");
-        assert_eq!(std::fs::read(&installed).unwrap(), b"png");
-        // A second install with the same files leaves the copy in place.
-        super::sync_ui_pack_from(true, &user, &src).unwrap();
-        assert!(installed.is_file());
-        super::sync_ui_pack_from(false, &user, &src).unwrap();
-        assert!(!installed.exists());
-        let _ = std::fs::remove_dir_all(&root);
-    }
 
     #[test]
     fn seat_names_put_port_one_first() {

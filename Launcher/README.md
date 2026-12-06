@@ -34,14 +34,13 @@ frame-for-frame identical.
    code and clicks **Join**.
 5. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
-Both players need releases that run the same co-op. Podrace 0.1.5 and later tell each other which
-co-op they run, so a newer release that only changes the launcher still plays with the one before
-it. Older releases need the exact same version. The lobby says when you and your partner can't run
-together.
+Both players need releases that run the same co-op. A newer release that only changes the launcher
+still plays with the one before it. The lobby says when you and your partner can't run together;
+updating both copies fixes it.
 
 ### Updates
 
-From 0.1.6, Podrace looks for a newer release when it opens and downloads it in the background,
+Podrace looks for a newer release when it opens and downloads it in the background,
 checked against the release's `SHA256SUMS`. **Restart for X.Y.Z** in the sidebar installs it now;
 otherwise it installs when you close Podrace. An installed copy updates through the next `.msi`, an
 unzipped one replaces its own files. When a release leaves the emulator as it was, an unzipped copy
@@ -168,9 +167,8 @@ load.
 Everything a run needs is in the launcher, so you don't have to open the emulator's settings.
 
 - **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
-  shader mode (Hybrid ubershaders or Skip drawing), high-resolution UI (sharper icons, HUD and
-  menu font; internal resolution does not enlarge that art), GPU texture decoding, CPU culling,
-  backend multithreading, fullscreen, a frame meter, and on-screen messages.
+  shader mode (Hybrid ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend
+  multithreading, fullscreen, a frame meter, and on-screen messages.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
 - **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
