@@ -7,7 +7,8 @@
 #   Tools/podrace/check-link-compat.sh [PREVIOUS [REF]]
 #
 # REF defaults to HEAD, PREVIOUS to the last podrace-v* tag before it. Co-op is every path but the
-# ones below: docs, art, CI and release tools, the Podrace Dolphin window, unit tests, the MSVC
+# ones below: docs, art, CI and release tools (the workflows and Tools/podrace-package-linux.sh, like
+# the workflow that holds Windows' build switches), the Podrace Dolphin window, unit tests, the MSVC
 # precompiled header (build speed only) and the launcher, except Launcher/podrace/src/game.rs,
 # which sets up the emulator for a run.
 set -euo pipefail
@@ -20,7 +21,7 @@ compat() {
     sed -n 's/^pub const LINK_COMPAT: u32 = \([0-9][0-9]*\);$/\1/p'
 }
 
-not_co_op='(\.md$|^assets/|^\.github/|^Tools/podrace/|^Source/UnitTests/|^Source/PCH/|^Source/Core/DolphinQt/|^Source/Android/|^Launcher/)'
+not_co_op='(\.md$|^assets/|^\.github/|^Tools/podrace/|^Tools/podrace-package-linux\.sh$|^Source/UnitTests/|^Source/PCH/|^Source/Core/DolphinQt/|^Source/Android/|^Launcher/)'
 
 now=$(compat "$ref")
 before=$(compat "$prev")
