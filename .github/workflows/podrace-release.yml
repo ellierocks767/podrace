@@ -1,17 +1,20 @@
 # Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
 # and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
-# A tag podrace-vX.Y.Z (matching Launcher/Cargo.toml's version) builds both and publishes them as a
-# draft GitHub release. Run it by hand to build the packages as workflow artifacts only. Launchers
-# update themselves from the latest published release's packages and SHA256SUMS (update.rs), so
-# package names and the SHA256SUMS format are part of the updater's contract.
+# Every push to main builds both and publishes them as a pre-release, the next version up
+# (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. A pushed podrace-vX.Y.Z tag
+# does the same with its own version. Run it by hand to build the packages as workflow artifacts only.
+#
+# Launchers update themselves from the release marked Latest (update.rs), never a pre-release, so
+# players get a build only once it's made stable: the podrace promote workflow
+# (podrace-promote.yml). Package names and the SHA256SUMS format are part of the updater's contract.
 name: podrace release
 
 on:
   push:
     tags: ["podrace-v*"]
-    # Main builds too, so its compiler caches are there for the tags and branches (GitHub only shares
-    # a cache saved on the default branch).
+    # Main's builds also keep the compiler caches that tags and branches use (GitHub shares only a
+    # cache saved on the default branch).
     branches: [main]
   workflow_dispatch:
 
@@ -23,11 +26,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Launchers with the same LINK_COMPAT run together across versions: a release that changes co-op
-  # must bump it (Tools/podrace/check-link-compat.sh).
-  link-compat:
-    if: startsWith(github.ref, 'refs/tags/podrace-v')
+  # The build's version, and the LINK_COMPAT check: launchers with the same LINK_COMPAT run together
+  # across versions, so a release that changes co-op must bump it (Tools/podrace/check-link-compat.sh).
+  prepare:
     runs-on: blacksmith-4vcpu-ubuntu-2604
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
@@ -35,12 +39,22 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Version
+        id: version
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/podrace-v*) v=$(Tools/podrace/release-version.sh "${GITHUB_REF_NAME#podrace-v}") ;;
+            *) v=$(Tools/podrace/release-version.sh) ;;
+          esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version $v"
+
       - name: LINK_COMPAT bumped if co-op changed
+        if: github.event_name == 'push'
         run: Tools/podrace/check-link-compat.sh
 
   linux:
-    needs: [link-compat]
-    if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
+    needs: [prepare]
     runs-on: blacksmith-4vcpu-ubuntu-2204 # glibc 2.35: the oldest the zip runs on
     timeout-minutes: 150
     steps:
@@ -49,6 +63,9 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
+
+      - name: Version
+        run: Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
 
       - name: Submodules (all but Qt and FFmpeg-bin)
         run: |
@@ -108,8 +125,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: [link-compat]
-    if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
+    needs: [prepare]
     runs-on: windows-2025 # Visual Studio 2026, which pch.h requires; Blacksmith's Windows image only has the 2022 Build Tools
     timeout-minutes: 180
     defaults:
@@ -136,8 +152,7 @@ jobs:
       - name: Version
         shell: bash
         run: |
-          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Launcher/Cargo.toml | head -n 1)
-          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no version in Launcher/Cargo.toml"; exit 1; }
+          v=$(Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}")
           echo "VERSION=$v" >> "$GITHUB_ENV"
 
       # The emulator builds with Ninja and sccache (Visual Studio's generator can't use a compiler
@@ -258,8 +273,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/podrace-v')
-    needs: [linux, windows]
+    if: github.event_name == 'push'
+    needs: [prepare, linux, windows]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: write
@@ -269,12 +284,13 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Draft the release
+      # A pre-release: launchers don't update to it until it's made stable (podrace-promote.yml).
+      - name: Publish the pre-release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           cat dist/SHA256SUMS-* > dist/SHA256SUMS
           rm dist/SHA256SUMS-*
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft \
-            --title "Podrace ${TAG#podrace-v}" --generate-notes
+          gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "Podrace $VERSION" --generate-notes
