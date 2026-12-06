@@ -83,11 +83,7 @@ jobs:
         run: Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
 
       - name: Submodules (all but Qt and FFmpeg-bin)
-        run: |
-          for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
-            case "$m" in Externals/Qt|Externals/FFmpeg-bin) continue ;; esac
-            git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
-          done
+        run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
 
       - name: Packages
         run: |
@@ -156,14 +152,13 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Submodules (all but FFmpeg-bin)
-        if: needs.prepare.outputs.emulator_from == ''
-        shell: bash
-        run: |
-          for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
-            case "$m" in Externals/FFmpeg-bin) continue ;; esac
-            git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
-          done
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            Launcher/target
+          key: podrace-windows-cargo-${{ github.sha }}
+          restore-keys: podrace-windows-cargo-
 
       - name: Version
         shell: bash
@@ -171,35 +166,57 @@ jobs:
           v=$(Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}")
           echo "VERSION=$v" >> "$GITHUB_ENV"
 
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
       # The emulator builds with Ninja and sccache (Visual Studio's generator can't use a compiler
       # cache), its objects cached in GitHub's cache.
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        if: needs.prepare.outputs.emulator_from == ''
         with:
           arch: x64
 
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         if: needs.prepare.outputs.emulator_from == ''
 
-      - name: Configure the emulator
-        if: needs.prepare.outputs.emulator_from == ''
+      # The launcher and room server build in the background while the submodules download and the
+      # emulator configures, which leave the CPU mostly idle. It all has to be one step: Windows
+      # runners end a step's processes when the step does.
+      - name: Submodules, emulator configure and the launcher
         env:
           SCCACHE_GHA_ENABLED: "true"
+          BUILD_EMULATOR: ${{ needs.prepare.outputs.emulator_from == '' }}
         run: |
-          $switches = [ordered]@{
-            ENABLE_QT = 'ON'; ENABLE_NOGUI = 'ON'; USE_SYSTEM_LIBS = 'OFF'; ENCODE_FRAMEDUMPS = 'OFF'
-            ENABLE_LLVM = 'OFF'; ENABLE_ANALYTICS = 'OFF'; ENABLE_AUTOUPDATE = 'OFF'; USE_DISCORD_PRESENCE = 'OFF'
-            USE_RETRO_ACHIEVEMENTS = 'OFF'; USE_MGBA = 'OFF'; USE_UPNP = 'OFF'; ENABLE_VULKAN = 'ON'
-            ENABLE_CLI_TOOL = 'OFF'; USE_SANITIZERS = 'OFF'; ORCA_BUILD_DISC_TOOLS = 'OFF'
-            ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
+          $log = "$env:RUNNER_TEMP\launcher.log"
+          $launcher = Start-Process cargo -NoNewWindow -PassThru -RedirectStandardError $log `
+            -ArgumentList 'build', '--release', '--locked', '--manifest-path', 'Launcher/Cargo.toml', '-p', 'podrace', '-p', 'podrace-server'
+          $handle = $launcher.Handle # keeps the exit code readable after it exits
+
+          if ($env:BUILD_EMULATOR -eq 'true') {
+            # Submodules, all but FFmpeg-bin.
+            & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/fetch-submodules.sh Externals/FFmpeg-bin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $switches = [ordered]@{
+              ENABLE_QT = 'ON'; ENABLE_NOGUI = 'ON'; USE_SYSTEM_LIBS = 'OFF'; ENCODE_FRAMEDUMPS = 'OFF'
+              ENABLE_LLVM = 'OFF'; ENABLE_ANALYTICS = 'OFF'; ENABLE_AUTOUPDATE = 'OFF'; USE_DISCORD_PRESENCE = 'OFF'
+              USE_RETRO_ACHIEVEMENTS = 'OFF'; USE_MGBA = 'OFF'; USE_UPNP = 'OFF'; ENABLE_VULKAN = 'ON'
+              ENABLE_CLI_TOOL = 'OFF'; USE_SANITIZERS = 'OFF'; ORCA_BUILD_DISC_TOOLS = 'OFF'
+              ORCA_BUNDLE_TRUST_TEST_KEY = 'OFF'
+            }
+            $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
+            $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=sccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
+            # sccache can't cache a compile that uses a precompiled header (SDL, SFML and glslang make
+            # their own), so they build without: about 240 more compiles cached.
+            $cmakeArgs += '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON'
+            cmake --preset ninja-release-x64 @cmakeArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $cmakeArgs = @($switches.GetEnumerator() | ForEach-Object { "-D$($_.Key)=$($_.Value)" }) + "-DORCA_VERSION=$env:VERSION"
-          $cmakeArgs += '-DCMAKE_C_COMPILER_LAUNCHER=sccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
-          # sccache can't cache a compile that uses a precompiled header (SDL, SFML and glslang make
-          # their own), so they build without: about 240 more compiles cached.
-          $cmakeArgs += '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON'
-          cmake --preset ninja-release-x64 @cmakeArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $launcher.WaitForExit()
+          Get-Content $log
+          if ($launcher.ExitCode -ne 0) { throw "the launcher build failed (exit $($launcher.ExitCode))" }
 
       - name: Build the emulator
         if: needs.prepare.outputs.emulator_from == ''
@@ -228,21 +245,6 @@ jobs:
           Copy-Item "$old\podrace-dolphin.exe" "$bin\Dolphin.exe"
           Copy-Item "$old\Qt6*.dll" $bin
           Copy-Item -Recurse "$old\QtPlugins" "$bin\QtPlugins"
-
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            Launcher/target
-          key: podrace-windows-cargo-${{ github.sha }}
-          restore-keys: podrace-windows-cargo-
-
-      - name: Build the launcher and room server
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: WiX
         run: |
@@ -314,24 +316,48 @@ jobs:
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
 
+  # The release goes out as soon as Linux is built, and Windows' packages join it when theirs
+  # finish. Launchers wait for their own package (update.rs), so Windows ones don't see it until then.
   release:
     if: github.event_name == 'push'
-    needs: [prepare, linux, windows]
+    needs: [prepare, linux]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: podrace-linux-x64
           path: dist
-          merge-multiple: true
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          cat dist/SHA256SUMS-* > dist/SHA256SUMS
-          rm dist/SHA256SUMS-*
+          mv dist/SHA256SUMS-linux dist/SHA256SUMS
           gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --latest --title "Podrace $VERSION" --generate-notes
+
+  release-windows:
+    if: github.event_name == 'push'
+    needs: [prepare, release, windows]
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: podrace-windows-x64
+          path: dist
+
+      # SHA256SUMS first, so a launcher that finds its package also finds its checksum.
+      - name: Add Windows to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: podrace-v${{ needs.prepare.outputs.version }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D sums
+          cat sums/SHA256SUMS dist/SHA256SUMS-windows > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" dist/podrace-*-windows-x64.* --repo "$GITHUB_REPOSITORY"
