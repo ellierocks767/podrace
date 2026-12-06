@@ -158,9 +158,10 @@ timeline restarts playback and fast-forwards to that point. A split clip stops a
 Leave your room before watching, and use the same game disc revision as the recording.
 
 Turn off **Save replays** on Play or Replays before starting a practice run. On Play, **Room
-timer** shows the time for the current room. In New Game runs it measures the same split-to-split
-intervals as the autosplitter and room golds, holding the finished time through loads; in loaded
-saves it resets to zero on each room load.
+timer** shows the current room time in the bottom right of the in-game HUD (hidden during
+cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter and
+room golds, holding the finished time through loads; in loaded saves it resets to zero on each room
+load.
 
 ## Settings
 

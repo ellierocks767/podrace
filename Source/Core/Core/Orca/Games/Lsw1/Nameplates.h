@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -107,11 +108,18 @@ std::string Shown(std::string_view raw, int port);
 
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
+// Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
+// level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.
+bool FpsHudVisible(GuestMemory& memory);
 
 // Host snapshot the video thread draws. Sample publishes (CPU thread); Clear drops it.
 void Sample(const Core::CPUThreadGuard& guard);
 void Clear();
 std::vector<Plate> Current();
+// Host-side room timer text (e.g. "0:15.700"), shown at the in-game FPS HUD spot while
+// FpsHudVisible is true. Cleared with std::nullopt or Clear().
+void SetRoomTimer(std::optional<std::string> text);
+std::optional<std::string> CurrentRoomTimer();
 
 // `x,y,w,h` is the presented picture in overlay pixels. Names use Podrace Menu from
 // Sys/Orca/Fonts, with white letters and a dark outline on a translucent seat-colour backdrop.

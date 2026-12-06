@@ -5,9 +5,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cfloat>
 #include <cmath>
 #include <cstdlib>
-#include <cfloat>
 #include <mutex>
 #include <string_view>
 
@@ -41,9 +41,17 @@ constexpr u32 kHudFadeShown = 0x801A53CC;
 // DrawStats slides the hearts in by sin(this * 0x4000 / 0x10000 turns): 0 off screen, 1 in.
 constexpr u32 kHudSlide = 0x8040A6BC;
 constexpr u32 kLevel = 0x80409410;
+constexpr u32 kLevelId = 0x198;
+constexpr u32 kLevelHiddenId = 0x7E;
 constexpr u32 kLevelInfo = 0x1A8;
 constexpr u32 kHudOn = 0x2;
 constexpr u32 kHudOff = 0x4000;
+// fn_800D8038 (levels_6.c) and fn_8011D6A4 (cut.c): in-game FPS HUD visibility.
+constexpr u32 kCutsceneActive = 0x8040AFAC;
+constexpr u32 kCutsceneHideHud = 0x8040AFE0;
+constexpr u32 kStreamLevel = 0x8040AF64;
+constexpr u32 kStreamHide = 0x8040AF90;
+constexpr s16 kFpsHiddenMenu = 0x18;
 // GetMenuID (fn_800B2ED4): the halfword at +0x14 of gMenuStack[gMenuDepth] is -1 with no menu up.
 // The game's own hidden-player test (0x800AD23C) skips while it isn't, as the pause menu shows.
 constexpr u32 kMenuDepth = 0x80408A24;
@@ -74,6 +82,8 @@ constexpr std::size_t kNameBytes = 20;
 
 std::mutex g_lock;
 std::vector<Plate> g_plates;
+std::optional<std::string> g_room_timer;
+bool g_room_timer_hud_visible = false;
 
 bool Finite(float v)
 {
@@ -95,17 +105,23 @@ float F32(GuestMemory& memory, u32 address)
   return std::bit_cast<float>(memory.Read32(address));
 }
 
-bool MenuUp(GuestMemory& memory)
+std::optional<s16> MenuId(GuestMemory& memory)
 {
   if (!Word(memory, kMenuDepth))
-    return true;
+    return std::nullopt;
   const u32 depth = memory.Read32(kMenuDepth);
   if (depth >= kMenuEntries)
-    return true;
+    return std::nullopt;
   const u32 at = kMenuStack + depth * kMenuEntry + kMenuId;
   if (!memory.Valid(at) || !memory.Valid(at + 1))
-    return true;
-  return static_cast<s16>(memory.Read16(at)) != -1;
+    return std::nullopt;
+  return static_cast<s16>(memory.Read16(at));
+}
+
+bool MenuUp(GuestMemory& memory)
+{
+  const auto id = MenuId(memory);
+  return !id || *id != -1;
 }
 
 // Where the game draws its bubble over this player, when it does.
@@ -364,31 +380,75 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
   return plates;
 }
 
+bool FpsHudVisible(GuestMemory& memory)
+{
+  if (!Word(memory, kCutsceneActive) || !Word(memory, kCutsceneHideHud) || !Word(memory, kLevel) ||
+      !Word(memory, kStreamLevel) || !Word(memory, kStreamHide))
+  {
+    return false;
+  }
+  if (memory.Read32(kCutsceneActive) != 0 || memory.Read32(kCutsceneHideHud) != 0)
+    return false;
+  if (static_cast<s32>(memory.Read32(kStreamLevel)) != -1 && memory.Read32(kStreamHide) != 0)
+    return false;
+  const auto menu = MenuId(memory);
+  if (!menu || *menu == kFpsHiddenMenu)
+    return false;
+  const u32 level = memory.Read32(kLevel);
+  if (!InMem1(level) || !Word(memory, level + kLevelId) || !Word(memory, level + kLevelInfo))
+    return false;
+  if (memory.Read32(level + kLevelId) == kLevelHiddenId)
+    return false;
+  const u32 info = memory.Read32(level + kLevelInfo);
+  if (!InMem1(info) || !Word(memory, info + 4))
+    return false;
+  const u32 flags = memory.Read32(info + 4);
+  return (flags & kHudOn) != 0 && (flags & kHudOff) == 0;
+}
+
 void Sample(const Core::CPUThreadGuard& guard)
 {
-  // The launcher's "Player names" setting.
-  static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
-  if (off || !Lsw1())
+  if (!Lsw1())
   {
     Clear();
     return;
   }
   GuardMemory memory(guard);
-  std::vector<Plate> plates = FromGame(memory, LauncherNames());
+  const bool fps_hud = FpsHudVisible(memory);
+  // The launcher's "Player names" setting.
+  static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
+  std::vector<Plate> plates = off ? std::vector<Plate>{} : FromGame(memory, LauncherNames());
   std::lock_guard lock(g_lock);
   g_plates = std::move(plates);
+  g_room_timer_hud_visible = fps_hud;
 }
 
 void Clear()
 {
   std::lock_guard lock(g_lock);
   g_plates.clear();
+  g_room_timer.reset();
+  g_room_timer_hud_visible = false;
 }
 
 std::vector<Plate> Current()
 {
   std::lock_guard lock(g_lock);
   return g_plates;
+}
+
+void SetRoomTimer(std::optional<std::string> text)
+{
+  std::lock_guard lock(g_lock);
+  g_room_timer = std::move(text);
+}
+
+std::optional<std::string> CurrentRoomTimer()
+{
+  std::lock_guard lock(g_lock);
+  if (!g_room_timer_hud_visible)
+    return std::nullopt;
+  return g_room_timer;
 }
 
 void LoadFont()
@@ -409,17 +469,18 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
   if (!dl || !(w >= 1.0f) || !(h >= 1.0f))
     return;
   const std::vector<Plate> plates = Current();
-  if (plates.empty())
+  const std::optional<std::string> room_timer = CurrentRoomTimer();
+  if (plates.empty() && !room_timer)
     return;
   const float unit = Orca::UX::OverlayUnit(h);
   if (!(unit > 0))
     return;
 
-  const float px = 4.2f * unit;      // letter height
+  const float px = 4.2f * unit;  // letter height
   const float pad_x = 0.9f * unit, pad_y = 0.35f * unit;
-  const float tip = 1.1f * unit;     // the pointer's length
-  const float gap = 0.5f * unit;     // between the head and the pointer's tip
-  const float half = 0.9f * unit;    // the pointer's half width at its base
+  const float tip = 1.1f * unit;   // the pointer's length
+  const float gap = 0.5f * unit;   // between the head and the pointer's tip
+  const float half = 0.9f * unit;  // the pointer's half width at its base
 
   struct Laid
   {
@@ -450,8 +511,8 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
   {
     Laid& a = laid[0];
     Laid& b = laid[1];
-    const bool overlap = a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y &&
-                         b.min.y < a.max.y;
+    const bool overlap =
+        a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
     if (overlap)
     {
       Laid& upper = a.min.y <= b.min.y ? a : b;
@@ -466,8 +527,10 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
   for (Laid& l : laid)
   {
     // Keep the name on the picture.
-    const float sx = std::clamp(l.min.x, x + margin, x + w - margin - (l.max.x - l.min.x)) - l.min.x;
-    const float sy = std::clamp(l.min.y, y + margin, y + h - margin - (l.max.y - l.min.y)) - l.min.y;
+    const float sx =
+        std::clamp(l.min.x, x + margin, x + w - margin - (l.max.x - l.min.x)) - l.min.x;
+    const float sy =
+        std::clamp(l.min.y, y + margin, y + h - margin - (l.max.y - l.min.y)) - l.min.y;
     l.min = ImVec2(l.min.x + sx, l.min.y + sy);
     l.max = ImVec2(l.max.x + sx, l.max.y + sy);
     const ImVec2 centre((l.min.x + l.max.x) / 2, (l.min.y + l.max.y) / 2);
@@ -502,12 +565,36 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     const char* const text = l.plate->name.c_str();
     const float stroke = std::max(1.0f, std::round(px * 0.035f));
     const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
-    for (const ImVec2 offset : {ImVec2(-stroke, 0), ImVec2(stroke, 0), ImVec2(0, -stroke),
-                                ImVec2(0, stroke)})
+    for (const ImVec2 offset :
+         {ImVec2(-stroke, 0), ImVec2(stroke, 0), ImVec2(0, -stroke), ImVec2(0, stroke)})
     {
       dl->AddText(l.font, px, ImVec2(text_at.x + offset.x, text_at.y + offset.y), outline, text);
     }
     dl->AddText(l.font, px, text_at, white, text);
+  }
+
+  if (room_timer && !room_timer->empty())
+  {
+    // Matches LSW1's in-game FPS display (levels_6.c fn_800D8038):
+    // Text3D(buf, 0.85f, -0.85f, 1.0f, 0.4f, 0.4f, 0.4f, 0xC, 0xFF, 0xFF, 0xFF)
+    // NDC (0.85, -0.85) -> picture (0.925, 0.925), right/bottom-aligned in the HUD font.
+    const float timer_px = 4.6f * unit;
+    ImFont* const font = FontForName(*room_timer);
+    const char* const text = room_timer->c_str();
+    const ImVec2 size = font->CalcTextSizeA(timer_px, FLT_MAX, 0, text);
+    const ImVec2 text_at(std::round(x + 0.925f * w - size.x), std::round(y + 0.925f * h - size.y));
+    const float stroke = std::max(1.0f, std::round(timer_px * 0.045f));
+    const ImU32 outline = IM_COL32(0, 0, 0, 230);
+    const ImU32 white = IM_COL32(255, 255, 255, 255);
+    for (const ImVec2 offset :
+         {ImVec2(-stroke, 0), ImVec2(stroke, 0), ImVec2(0, -stroke), ImVec2(0, stroke),
+          ImVec2(-stroke, -stroke), ImVec2(stroke, -stroke), ImVec2(-stroke, stroke),
+          ImVec2(stroke, stroke)})
+    {
+      dl->AddText(font, timer_px, ImVec2(text_at.x + offset.x, text_at.y + offset.y), outline,
+                  text);
+    }
+    dl->AddText(font, timer_px, text_at, white, text);
   }
 }
 }  // namespace Orca::UX::Lsw1

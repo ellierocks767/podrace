@@ -76,6 +76,10 @@ constexpr u32 kLevelData = 0x80600000;
 constexpr u32 kLevelInfo = 0x80601000;
 constexpr u32 kMenuDepth = 0x80408A24;
 constexpr u32 kMenuStack = 0x803D906C;
+constexpr u32 kCutsceneActive = 0x8040AFAC;
+constexpr u32 kCutsceneHideHud = 0x8040AFE0;
+constexpr u32 kStreamLevel = 0x8040AF64;
+constexpr u32 kStreamHide = 0x8040AF90;
 
 Mtx Identity()
 {
@@ -104,6 +108,10 @@ void Scene(FakeMemory& memory, u32 flags = 0x2)
   memory.Put32(kLevelData + 0x1A8, kLevelInfo);
   memory.Fill(kLevelInfo, 8);
   memory.Put32(kLevelInfo + 4, flags);
+  memory.Put32(kCutsceneActive, 0);
+  memory.Put32(kCutsceneHideHud, 0);
+  memory.Put32(kStreamLevel, 0xFFFFFFFFu);
+  memory.Put32(kStreamHide, 0);
   memory.Fill(kClip, 64);
   for (int i = 0; i < 4; ++i)
     memory.PutF(kClip + static_cast<u32>(i * 20), 1);
@@ -323,4 +331,43 @@ TEST(Lsw1Nameplates, ShownNames)
   // 19 ASCII bytes then a two-byte letter cut at 20: the cut letter goes.
   EXPECT_EQ(Shown(std::string(19, 'x') + "\xc3\xa9z", 0), std::string(19, 'x'));
   EXPECT_EQ(Shown(std::string(18, 'x') + "\xc3\xa9z", 0), std::string(18, 'x') + "\xc3\xa9");
+}
+
+TEST(Lsw1Nameplates, FpsHudHiddenDuringCutscenesAndHudOffLevels)
+{
+  FakeMemory memory;
+  Scene(memory);
+  EXPECT_TRUE(FpsHudVisible(memory));
+
+  memory.Put32(kCutsceneActive, 1);
+  EXPECT_FALSE(FpsHudVisible(memory));
+  memory.Put32(kCutsceneActive, 0);
+
+  memory.Put32(kCutsceneHideHud, 1);
+  EXPECT_FALSE(FpsHudVisible(memory));
+  memory.Put32(kCutsceneHideHud, 0);
+
+  memory.Put32(kStreamLevel, 1);
+  memory.Put32(kStreamHide, 1);
+  EXPECT_FALSE(FpsHudVisible(memory));
+  memory.Put32(kStreamLevel, 0xFFFFFFFFu);
+  memory.Put32(kStreamHide, 0);
+
+  Menu(memory, 0, 0x18);
+  EXPECT_FALSE(FpsHudVisible(memory));
+  Menu(memory, 0, -1);
+
+  memory.Put32(kLevelData + 0x198, 0x7E);
+  EXPECT_FALSE(FpsHudVisible(memory));
+  memory.Put32(kLevelData + 0x198, 1);
+
+  Scene(memory, 0);
+  EXPECT_FALSE(FpsHudVisible(memory));
+  Scene(memory, 0x4002);
+  EXPECT_FALSE(FpsHudVisible(memory));
+
+  Scene(memory);
+  const int before = memory.writes;
+  EXPECT_TRUE(FpsHudVisible(memory));
+  EXPECT_EQ(memory.writes, before);
 }
