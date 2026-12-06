@@ -110,7 +110,7 @@ jobs:
   windows:
     needs: [link-compat]
     if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
-    runs-on: blacksmith-4vcpu-windows-2025 # its MSVC through msvc-dev-cmd and the Ninja preset
+    runs-on: windows-2025 # Visual Studio 2026, which the tree requires (Source/PCH/pch.h); Blacksmith's Windows image has only 2022
     timeout-minutes: 180
     defaults:
       run:
