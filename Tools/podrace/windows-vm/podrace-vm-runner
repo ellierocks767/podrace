@@ -64,7 +64,8 @@ stop_vm() {
     fi
   fi
   log "No job for $VM: shutting it down."
-  vsh shutdown "$VM" >/dev/null
+  # Windows ignores ACPI's power button here, so ask Windows itself first.
+  "${VM_SSH[@]}" shutdown /s /t 0 /f >/dev/null 2>&1 || vsh shutdown "$VM" >/dev/null
   local _
   for _ in $(seq 1 36); do
     running "$VM" || break
