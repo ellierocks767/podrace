@@ -34,6 +34,10 @@ fail() {
 for tool in git cmake ninja pkg-config zip cargo readelf objdump strip patchelf ldd; do
   command -v "$tool" >/dev/null || fail "needs $tool"
 done
+# ccache, when there is one, makes rebuilds after small changes take minutes.
+if [ -z "${CMAKE_CXX_COMPILER_LAUNCHER:-}" ] && command -v ccache >/dev/null; then
+  export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+fi
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
