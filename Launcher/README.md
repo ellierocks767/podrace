@@ -33,6 +33,11 @@ frame-for-frame identical.
    code and clicks **Join**.
 5. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
+Both players need releases that run the same co-op. Podrace 0.1.5 and later tell each other which
+co-op they run, so a newer release that only changes the launcher still plays with the one before
+it. Older releases need the exact same version. The lobby says when you and your partner can't run
+together.
+
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
 
@@ -171,7 +176,10 @@ cargo build --release --manifest-path Launcher/Cargo.toml
 
 A debug launcher finds the emulator in `build/Binaries`. `Tools/podrace-package-linux.sh` builds the
 release zip. `.github/workflows/podrace-release.yml`
-builds the Linux and Windows releases on a `podrace-v*` tag. [LSW1.md](../LSW1.md) covers how
+builds the Linux and Windows releases on a `podrace-v*` tag. A release that changes what the games run in
+co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`) bumps `LINK_COMPAT` in
+`Launcher/proto/src/lib.rs`; the workflow stops it otherwise (`Tools/podrace/check-link-compat.sh`,
+which you can run before tagging). [LSW1.md](../LSW1.md) covers how
 the rollback works for this game.
 
 ## License

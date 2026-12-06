@@ -26,6 +26,8 @@ interface PlayerInfo {
   game: string | null;
   revision: number | null;
   codes: string | null;
+  /** LINK_COMPAT (podrace-proto); null from launchers before 0.1.5. */
+  link: number | null;
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -149,6 +151,7 @@ export class Rooms extends DurableObject<Env> {
       game: hello.player.game === null ? null : chars(hello.player.game, 64),
       revision: hello.player.revision,
       codes: hello.player.codes === null ? null : chars(hello.player.codes, 64),
+      link: hello.player.link,
     };
 
     let code: string;
@@ -329,12 +332,14 @@ function parse(text: string): ClientMsg | null {
       const game = opt(p.game, isStr);
       const revision = opt(p.revision, (r): r is number => isUint(r, 255));
       const codes = opt(p.codes, isStr);
-      if (room === undefined || game === undefined || revision === undefined || codes === undefined) return null;
+      const link = opt(p.link, (l): l is number => isUint(l, 0xffff_ffff));
+      if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined)
+        return null;
       return {
         t: "hello",
         protocol: v.protocol,
         room,
-        player: { name: p.name, version: p.version, game, revision, codes },
+        player: { name: p.name, version: p.version, game, revision, codes, link },
       };
     }
     case "ready":

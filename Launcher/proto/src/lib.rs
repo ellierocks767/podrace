@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 /// Bumped whenever a message changes shape. A server refuses launchers of another protocol.
 pub const PROTOCOL: u32 = 1;
 
+/// What the two games run in co-op: the emulator, its game data (Data/Sys) and what the launcher
+/// tells it (podrace/src/game.rs). Two launchers that send the same number can run together
+/// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
+/// before it. Bump it with any change to those; the release workflow checks
+/// (Tools/podrace/check-link-compat.sh).
+pub const LINK_COMPAT: u32 = 1;
+
 /// Largest message either side accepts, in bytes.
 pub const MAX_MESSAGE: usize = 16 * 1024;
 
@@ -23,7 +30,8 @@ pub const DEFAULT_PORT: u16 = 47_800;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerInfo {
     pub name: String,
-    /// The launcher's version: both players must run the same release.
+    /// The launcher's version, shown to the other player. Launchers before 0.1.5 send no `link` and
+    /// need the same version as their partner's.
     pub version: String,
     /// The game disc's ID and revision ("GL5E4F", 0), when the launcher could read them.
     pub game: Option<String>,
@@ -32,6 +40,20 @@ pub struct PlayerInfo {
     /// ("2:9f…"), or none. Both players must match, or their games would differ.
     #[serde(default)]
     pub codes: Option<String>,
+    /// LINK_COMPAT: both players must send the same. None from launchers before 0.1.5.
+    #[serde(default)]
+    pub link: Option<u32>,
+}
+
+impl PlayerInfo {
+    /// The two launchers run the same co-op: the same LINK_COMPAT, or the same version when either
+    /// is older than LINK_COMPAT.
+    pub fn same_co_op(&self, other: &PlayerInfo) -> bool {
+        match (self.link, other.link) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.version == other.version,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +138,32 @@ mod tests {
         assert_eq!(normalize_code("ABC"), None);
         assert_eq!(normalize_code("AB0D"), None);
         assert_eq!(normalize_code("ABID"), None);
+    }
+
+    #[test]
+    fn co_op() {
+        let player = |version: &str, link| PlayerInfo {
+            name: "x".into(),
+            version: version.into(),
+            game: None,
+            revision: None,
+            codes: None,
+            link,
+        };
+        // Releases with one LINK_COMPAT play together; another number doesn't.
+        assert!(player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(1))));
+        assert!(!player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(2))));
+        // A launcher before LINK_COMPAT needs the same version.
+        assert!(!player("0.1.5", Some(1)).same_co_op(&player("0.1.4", None)));
+        assert!(player("0.1.4", None).same_co_op(&player("0.1.4", None)));
+        // Sent as `link`, and read as None when an old launcher or room server left it out.
+        let json = serde_json::to_string(&player("0.1.5", Some(1))).unwrap();
+        assert!(json.contains(r#""link":1"#));
+        let old: PlayerInfo = serde_json::from_str(
+            r#"{"name":"x","version":"0.1.4","game":null,"revision":null,"codes":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.link, None);
     }
 
     #[test]
