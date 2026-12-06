@@ -1,0 +1,11 @@
+[Unit]
+Description=Podrace's Windows release VM: starts it for release builds and stops it after
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/podrace-vm-runner
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

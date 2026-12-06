@@ -32,6 +32,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       emulator_from: ${{ steps.emulator.outputs.from }}
+      windows_vm: ${{ steps.runner.outputs.vm }}
+      windows_runs_on: ${{ steps.runner.outputs.runs_on }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
@@ -49,6 +51,23 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Version $v"
 
+      # Windows builds on star's Windows VM when it's there (Tools/podrace/windows-vm): it keeps its
+      # build folder, so only what changed compiles. podrace-vm-runner on star starts the VM for the
+      # job and stamps WINDOWS_VM_SEEN every minute while it can; otherwise GitHub's runner builds.
+      - name: Windows runner
+        id: runner
+        env:
+          SEEN: ${{ vars.WINDOWS_VM_SEEN }}
+        run: |
+          if [[ "$SEEN" =~ ^[0-9]+$ ]] && [ $(($(date +%s) - SEEN)) -lt 180 ]; then
+            echo "vm=1" >> "$GITHUB_OUTPUT"
+            echo 'runs_on=["self-hosted","podrace-vm"]' >> "$GITHUB_OUTPUT"
+            echo "Windows builds on star's VM."
+          else
+            echo 'runs_on="windows-2025"' >> "$GITHUB_OUTPUT"
+            echo "Windows builds on GitHub's runner."
+          fi
+
       # A build that leaves the emulator's sources alone (launcher fixes, docs) takes the Windows
       # emulator from the last release instead of compiling it again, which takes most of that job.
       - name: Emulator changed since the last release
@@ -56,7 +75,9 @@ jobs:
         run: |
           last=$(git tag -l 'podrace-v*' --sort=-v:refname | head -n 1)
           # Not for a pushed tag: its own release doesn't exist yet.
-          if [[ "$GITHUB_REF" != refs/tags/* ]] && [ -n "$last" ] &&
+          # Nor on the VM: its build folder is already up to date, and copying in older binaries would
+          # leave them newer than their sources for the next build.
+          if [[ "$GITHUB_REF" != refs/tags/* ]] && [ "${{ steps.runner.outputs.vm }}" != 1 ] && [ -n "$last" ] &&
             git diff --quiet "$last" HEAD -- . ':!Launcher' ':!Tools/podrace' ':!Data/Sys' ':!*.md'; then
             echo "from=$last" >> "$GITHUB_OUTPUT"
             echo "The emulator is unchanged since $last: Windows reuses its build."
@@ -137,7 +158,8 @@ jobs:
 
   windows:
     needs: [prepare]
-    runs-on: windows-2025 # Visual Studio 2026, which pch.h requires; Blacksmith's Windows image only has the 2022 Build Tools
+    # windows-2025 has Visual Studio 2026, which pch.h requires; Blacksmith's Windows image only has the 2022 Build Tools.
+    runs-on: ${{ fromJSON(needs.prepare.outputs.windows_runs_on) }}
     timeout-minutes: 180
     defaults:
       run:
@@ -151,8 +173,11 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
+          # The VM keeps its submodules and build folder between runs.
+          clean: ${{ needs.prepare.outputs.windows_vm != '1' }}
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.prepare.outputs.windows_vm != '1'
         with:
           path: |
             ~/.cargo/registry
@@ -168,6 +193,8 @@ jobs:
 
       - name: Rust
         run: |
+          # The VM's runner has its own Rust (CARGO_HOME in its .env).
+          if ($env:CARGO_HOME) { $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"; "$env:CARGO_HOME\bin" >> $env:GITHUB_PATH }
           rustup toolchain install stable --profile minimal
           rustup default stable
 
@@ -248,6 +275,9 @@ jobs:
 
       - name: WiX
         run: |
+          $tools = "$env:USERPROFILE\.dotnet\tools"
+          $tools >> $env:GITHUB_PATH
+          if (Test-Path "$tools\wix.exe") { exit 0 }
           dotnet tool install --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

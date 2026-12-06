@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Runs a Windows VM on star as the release workflow's Windows runner (podrace-release.yml).
+#
+# Every 30 seconds it asks GitHub for release jobs waiting on the runner label. When one is
+# waiting it starts the VM, whose Actions runner service takes the job; once no job has needed it
+# for a few minutes it shuts the VM down again. It only shuts down a VM it started itself.
+#
+# While the VM could run, it also stamps the repo variable WINDOWS_VM_SEEN with the time. The
+# workflow's prepare job sends Windows to the VM only while that's under three minutes old, so
+# with star off, this service stopped or a VM that shares the VM's disk running, releases build
+# on GitHub's runner instead.
+set -u
+
+REPO=${PODRACE_REPO:-ellierocks767/podrace}
+VM=${PODRACE_VM:-win11-desk}
+LABEL=podrace-vm
+# VMs that can't run alongside it: win11 passes through the same Windows SSD.
+BLOCKERS=(win11)
+POLL=30
+IDLE_POLLS=6 # 3 minutes without a job
+MAX_UP=$((4 * 3600))
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/podrace-vm-runner
+mkdir -p "$STATE"
+
+log() { echo "$*"; }
+vsh() { virsh -c qemu:///system "$@"; }
+running() { [ "$(vsh domstate "$1" 2>/dev/null)" = running ]; }
+blocked() {
+  local b
+  for b in "${BLOCKERS[@]}"; do running "$b" && return 0; done
+  return 1
+}
+
+# Prints how many unfinished jobs want this runner; fails if GitHub didn't answer.
+waiting_jobs() {
+  local ids id n=0 c
+  ids=$({
+    gh api "repos/$REPO/actions/runs?status=queued&per_page=20" --jq '.workflow_runs[].id' &&
+      gh api "repos/$REPO/actions/runs?status=in_progress&per_page=20" --jq '.workflow_runs[].id'
+  }) || return 1
+  for id in $(printf '%s\n' "$ids" | sort -u); do
+    c=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+      --jq "[.jobs[] | select(.status != \"completed\") | select(.labels | index(\"$LABEL\"))] | length") || return 1
+    n=$((n + c))
+  done
+  echo "$n"
+}
+
+stop_vm() {
+  log "No job for $VM: shutting it down."
+  vsh shutdown "$VM" >/dev/null
+  local _
+  for _ in $(seq 1 36); do
+    running "$VM" || break
+    sleep 5
+  done
+  if running "$VM"; then
+    log "$VM didn't shut down: forcing it off."
+    vsh destroy "$VM" >/dev/null
+  fi
+  rm -f "$STATE/started"
+}
+
+idle=0
+beat=0
+while true; do
+  if ! blocked; then
+    # Once a minute is enough for a three-minute window.
+    if [ $((beat % 2)) -eq 0 ]; then
+      gh variable set WINDOWS_VM_SEEN --repo "$REPO" --body "$(date +%s)" >/dev/null 2>&1 ||
+        log "Couldn't update WINDOWS_VM_SEEN."
+    fi
+    beat=$((beat + 1))
+  fi
+
+  if n=$(waiting_jobs); then
+    if [ "$n" -gt 0 ]; then
+      idle=0
+      if ! running "$VM"; then
+        if blocked; then
+          log "$n job(s) waiting, but a VM sharing $VM's disk is running: waiting for it to stop."
+        elif vsh start "$VM" >/dev/null; then
+          log "$n job(s) waiting: started $VM."
+          date +%s >"$STATE/started"
+        fi
+      fi
+    elif [ -e "$STATE/started" ] && running "$VM"; then
+      idle=$((idle + 1))
+      [ "$idle" -ge "$IDLE_POLLS" ] && stop_vm && idle=0
+    fi
+  fi
+
+  # A VM it started that a stuck job keeps up goes off after MAX_UP all the same.
+  if [ -e "$STATE/started" ] && running "$VM" &&
+    [ $(($(date +%s) - $(cat "$STATE/started"))) -gt "$MAX_UP" ]; then
+    stop_vm
+  fi
+  # Started but gone (shut down by hand): forget it.
+  [ -e "$STATE/started" ] && ! running "$VM" && rm -f "$STATE/started"
+
+  sleep "$POLL"
+done
