@@ -16,6 +16,7 @@
 #include "DolphinNoGUI/EmbedMacTiming.h"
 #include "InputCommon/Shortcuts.h"
 #include "VideoCommon/EFBInterface.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "VideoCommon/Present.h"
 
 #include <AppKit/AppKit.h>
@@ -906,9 +907,13 @@ void PlatformMacOS::ProcessEvents()
         const bool down = [event type] == NSEventTypeLeftMouseDown;
         m_left_down = down;
         Orb::UpdateControlsPointer(pixel.x, bounds.size.height - pixel.y, down);
-        handled = down ? Orb::ClickControls(pixel.x, bounds.size.height - pixel.y,
-                                            IsEmbedded() ? OutKey : nullptr) :
-                         Orb::HitControls(pixel.x, bounds.size.height - pixel.y);
+        if (down && bounds.size.width > 0 && bounds.size.height > 0)
+          handled = Rollback::LinkReplay::ClickControls(pixel.x / bounds.size.width,
+                                                        1.0 - pixel.y / bounds.size.height);
+        if (!handled)
+          handled = down ? Orb::ClickControls(pixel.x, bounds.size.height - pixel.y,
+                                              IsEmbedded() ? OutKey : nullptr) :
+                           Orb::HitControls(pixel.x, bounds.size.height - pixel.y);
       }
       // The embedded app owns keyboard focus and relays feedback / host-menu on stdin.
       else if (!handled && !IsEmbedded() && [event type] == NSEventTypeKeyDown &&

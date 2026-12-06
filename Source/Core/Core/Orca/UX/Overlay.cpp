@@ -30,6 +30,7 @@
 #include "Core/Orca/UX/UX.h"
 #include "Core/Orca/UX/YgCard.h"
 #include "Core/Orca/UX/YgOrbDraw.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "VideoCommon/AsyncRequests.h"
 #include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/Present.h"
@@ -1261,6 +1262,7 @@ void Draw()
     Lsw1::Draw(ImGui::GetForegroundDrawList(), pic.x, pic.y, pic_size.x, pic_size.y);
   }
   DrawDim();
+  Rollback::LinkReplay::DrawControls();
 }
 }  // namespace
 

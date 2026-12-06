@@ -76,6 +76,7 @@
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/State.h"
 #include "Core/Rollback/Cow.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/OnlineMatch.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
@@ -721,7 +722,8 @@ void SetState(Core::System& system, State state, bool report_state_change,
 #endif  // USE_RETRO_ACHIEVEMENTS
       // Orca: a session pauses only while this player is alone in it. With a friend, the other
       // game keeps running and the CPU thread may be blocked waiting on the room.
-      if (Orca::SessionActive() && !Rollback::OnlineMatch::BeginPause())
+      if (Orca::SessionActive() && !Rollback::LinkReplay::Enabled() &&
+          !Rollback::OnlineMatch::BeginPause())
         return;
       // NOTE: GetState() will return State::Paused immediately, even before anything has
       //   stopped (including the CPU).

@@ -20,3 +20,4 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 sha2 = "0.10"
+tempfile = "3"

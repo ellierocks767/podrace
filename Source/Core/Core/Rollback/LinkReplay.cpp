@@ -2,6 +2,8 @@
 
 #include "Core/Rollback/LinkReplay.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +12,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <imgui.h>
 #include <picojson.h>
 
 #include "Common/Logging/Log.h"
@@ -20,6 +23,8 @@
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
+#include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/Present.h"
 
 namespace Rollback::LinkReplay
 {
@@ -34,6 +39,7 @@ constexpr int CHECKSUM_EVERY = 60;
 struct Settings
 {
   std::string path;
+  int start = 0;
   int from = 0;
   int to = -1;
 };
@@ -46,6 +52,8 @@ std::optional<Settings> SettingsFromEnv()
   s.path = Orca::GetEnv("ORCA_LINK_REPLAY");
   if (s.path.empty())
     return std::nullopt;
+  if (const std::string start = Orca::GetEnv("ORCA_LINK_REPLAY_START"); !start.empty())
+    s.start = std::max(0, std::atoi(start.c_str()));
   if (const std::string from = Orca::GetEnv("ORCA_LINK_REPLAY_FROM"); !from.empty())
     s.from = std::max(0, std::atoi(from.c_str()));
   if (const std::string to = Orca::GetEnv("ORCA_LINK_REPLAY_TO"); !to.empty())
@@ -68,6 +76,25 @@ void Status(const std::string& word, const std::string& detail = {})
   const std::string line = fmt::format("lk {}\n", picojson::value(message).serialize());
   std::fwrite(line.data(), 1, line.size(), stdout);
   std::fflush(stdout);
+}
+
+// The CPU thread publishes progress for rendering and window input.
+std::atomic<int> s_frame{-1};
+std::atomic<int> s_last{-1};
+
+constexpr float BAR_TOP = 0.90f;
+constexpr float BAR_LEFT = 0.02f;
+constexpr float PLAY_END = 0.17f;
+constexpr float TRACK_LEFT = 0.20f;
+constexpr float TRACK_RIGHT = 0.80f;
+constexpr float STOP_START = 0.83f;
+constexpr float BAR_RIGHT = 0.98f;
+constexpr float BAR_BOTTOM = 0.98f;
+
+std::string Time(int frame)
+{
+  const int seconds = frame / 60;
+  return fmt::format("{}:{:02}", seconds / 60, seconds % 60);
 }
 
 struct Player
@@ -104,6 +131,8 @@ void Start(Core::System& system, Player& player)
     Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
     return;
   }
+  const int last = static_cast<int>(player.recording.size()) - 1;
+  s_last = s.to >= 0 ? std::min(s.to, last) : last;
   Orca::Net::Config config;
   config.seats = 2;
   config.local_seat = 0;
@@ -125,12 +154,12 @@ void End(Player& player, const std::string& reason, bool error)
   if (player.ended)
     return;
   player.ended = true;
+  s_frame = -1;
   if (player.session)
   {
     const Orca::Net::Stats& stats = player.session->GetStats();
     NOTICE_LOG_FMT(ROLLBACK, "Replay: ended at frame {} ({}): {} checksums matched{}",
-                   player.running, reason, stats.checksums_matched,
-                   error ? " (error)" : "");
+                   player.running, reason, stats.checksums_matched, error ? " (error)" : "");
     // A drifted replay's RAM isn't the run's: keep only what was checked.
     if (!error)
       player.watch.Write(player.session->FinalFrame());
@@ -161,6 +190,91 @@ void Seek(Player& player, bool seeking)
 bool Enabled()
 {
   return TheSettings().has_value();
+}
+
+void DrawControls()
+{
+  if (!Enabled())
+    return;
+  const int frame = s_frame.load();
+  const int last = s_last.load();
+  const int start = TheSettings()->start;
+  if (frame < start || last < start)
+    return;
+
+  const ImVec2 size = ImGui::GetIO().DisplaySize;
+  if (size.x < 120 || size.y < 120)
+    return;
+  const auto point = [size](float x, float y) { return ImVec2{x * size.x, y * size.y}; };
+  ImDrawList* draw = ImGui::GetForegroundDrawList();
+  draw->AddRectFilled(point(BAR_LEFT, BAR_TOP), point(BAR_RIGHT, BAR_BOTTOM),
+                      IM_COL32(18, 21, 28, 235), 6);
+  const float font_size = std::clamp(size.y * 0.031f, 10.0f, 24.0f);
+  auto label = [&](float center, float y, const std::string& text) {
+    ImFont* font = ImGui::GetFont();
+    const float width = font->CalcTextSizeA(font_size, size.x, 0.0f, text.c_str()).x;
+    const ImVec2 pos{center * size.x - width / 2, y * size.y - font_size / 2};
+    draw->AddText(font, font_size, pos, IM_COL32_WHITE, text.c_str());
+  };
+  const auto state = Core::GetState(Core::System::GetInstance());
+  const bool seeking = frame < TheSettings()->from;
+  label((BAR_LEFT + PLAY_END) / 2, 0.94f, state == Core::State::Paused ? "Play" : "Pause");
+  label((STOP_START + BAR_RIGHT) / 2, 0.94f, "Stop");
+  label(0.50f, 0.925f,
+        seeking ? "Seeking" : fmt::format("{} / {}", Time(frame - start), Time(last - start)));
+
+  const float fraction =
+      std::clamp(static_cast<float>(frame - start) / std::max(1, last - start), 0.0f, 1.0f);
+  const float progress = TRACK_LEFT + (TRACK_RIGHT - TRACK_LEFT) * fraction;
+  draw->AddLine(point(TRACK_LEFT, 0.957f), point(TRACK_RIGHT, 0.957f), IM_COL32(111, 120, 134, 255),
+                3);
+  draw->AddLine(point(TRACK_LEFT, 0.957f), point(progress, 0.957f), IM_COL32(115, 201, 255, 255),
+                3);
+  draw->AddCircleFilled(point(progress, 0.957f), 4, IM_COL32(115, 201, 255, 255));
+}
+
+bool ClickControls(float x, float y)
+{
+  if (!Enabled() || y < BAR_TOP || y > BAR_BOTTOM || x < BAR_LEFT || x > BAR_RIGHT)
+    return false;
+  const int frame = s_frame.load();
+  const int last = s_last.load();
+  const Settings& settings = *TheSettings();
+  if (frame < settings.start || last < settings.start)
+    return false;
+
+  auto& system = Core::System::GetInstance();
+  if (x >= STOP_START)
+  {
+    Core::Stop(system);
+  }
+  else if (x <= PLAY_END)
+  {
+    const auto state = Core::GetState(system);
+    if (state != Core::State::Paused && state != Core::State::Running)
+      return false;
+    Core::SetState(system,
+                   state == Core::State::Paused ? Core::State::Running : Core::State::Paused);
+    const bool paused = Core::GetState(system) == Core::State::Paused;
+    Status(paused ? "paused" : "playing");
+    if (paused)
+    {
+      Core::RunOnCPUThread(system, [] {
+        AsyncRequests::GetInstance()->PushEvent([] {
+          if (g_presenter)
+            g_presenter->RepresentLast();
+        });
+      });
+    }
+  }
+  else if (x >= TRACK_LEFT && x <= TRACK_RIGHT && last > settings.start)
+  {
+    const float fraction = (x - TRACK_LEFT) / (TRACK_RIGHT - TRACK_LEFT);
+    const int target = settings.start + static_cast<int>(fraction * (last - settings.start));
+    Status("jump", std::to_string(target));
+    Core::Stop(system);
+  }
+  return true;
 }
 
 std::optional<int> OnBoundary(Core::System& system)
@@ -212,6 +326,7 @@ std::optional<int> OnBoundary(Core::System& system)
     End(player, "end of the clip", false);
     return std::nullopt;
   }
+  s_frame = player.running;
   Seek(player, player.running < s.from);
   if (player.seeking && player.running % 60 == 0)
     Status("seeking", fmt::format("{}/{}", player.running, s.from));
