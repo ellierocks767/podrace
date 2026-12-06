@@ -35,6 +35,7 @@
 #include "Core/IOS/FS/HostBackend/FS.h"
 #include "Core/IOS/IOS.h"
 #include "Core/Orca/Activity.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/JitWarm.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
@@ -963,6 +964,9 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   // Skip host rendering for re-run frames. The emulated GPU still runs, so RAM and timing match.
   VideoCommon_SetSkipRender(IsResimulating() || Orca::TestSkipRender());
   s_frame_shown = !IsResimulating();
+  // LSW1 co-op names for the overlay, read from the frame about to be shown. Read only.
+  if (s_frame_shown)
+    Orca::UX::Lsw1::Sample(guard);
   // The app's activity lines read this machine's controllers before a frame that runs for the
   // first time in real time. Host-only: nothing it does reaches emulation.
   if (Orca::SessionActive())

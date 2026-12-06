@@ -68,8 +68,6 @@ void Init()
     // The game module's steps, in its own order (Games/Brawl/BrawlModule.cpp).
     if (Orca::Engine::Module* module = Orca::Engine::ActiveModule())
       module->OnBoundary(guard, frame, resimulating, ports, alone);
-    // Read only. LSW1 co-op names for the overlay; other games clear the snapshot.
-    Lsw1::Sample(guard, ports);
     // Must run last. Toggled patch groups follow the state the writers above left, so a re-run of
     // this boundary decides the same and writes nothing new.
     ApplyToggledGamePatches(guard);

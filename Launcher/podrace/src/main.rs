@@ -696,6 +696,7 @@ impl App {
             &self.settings,
             &self.dirs.user,
             game::Launch::Link(&plan),
+            &game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
             self.events_tx.clone(),
             self.wake.clone(),
         ) {
@@ -765,6 +766,7 @@ impl App {
             &self.settings,
             &self.dirs.user,
             game::Launch::Replay(&plan),
+            &game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
             self.events_tx.clone(),
             self.wake.clone(),
         ) {
@@ -846,6 +848,7 @@ impl App {
                 codes: codes.as_deref(),
                 record: record.as_deref(),
             },
+            &game::seat_names(0, &self.settings.name, ""),
             self.events_tx.clone(),
             self.wake.clone(),
         ) {

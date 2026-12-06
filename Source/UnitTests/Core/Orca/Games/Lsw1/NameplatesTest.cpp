@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Co-op nameplates (Games/Lsw1/Nameplates.h). The projection is the decomp's clip multiply
-// (NuVecMtxTransformH), and a player off that clip lands on the picture edge.
+// (NuVecMtxTransformH), a player off that clip lands on the picture edge, and names show only
+// while both ports are joined and the HUD is up.
 
 #include <bit>
 #include <cmath>
@@ -14,7 +15,6 @@
 
 #include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
-#include "Core/Orca/Session/Events.h"
 
 using namespace Orca::UX::Lsw1;
 
@@ -68,6 +68,11 @@ constexpr u32 kPlayers = 0x801D5338;
 constexpr u32 kClip = 0x801B1778;
 constexpr u32 kP0 = 0x80400000;
 constexpr u32 kP1 = 0x80402000;
+constexpr u32 kHudFade = 0x80408F00;
+constexpr u32 kHudFadeShown = 0x801A53CC;
+constexpr u32 kLevel = 0x80409410;
+constexpr u32 kLevelData = 0x80600000;
+constexpr u32 kLevelInfo = 0x80601000;
 
 Mtx Identity()
 {
@@ -76,31 +81,33 @@ Mtx Identity()
   return m;
 }
 
-void ClipIdentity(FakeMemory& memory)
+// The HUD up, an identity clip matrix.
+void Scene(FakeMemory& memory, u32 flags = 0x2)
 {
+  memory.PutF(kHudFade, 1);
+  memory.PutF(kHudFadeShown, 1);
+  memory.Put32(kLevel, kLevelData);
+  memory.Fill(kLevelData, 0x1B0);
+  memory.Put32(kLevelData + 0x1A8, kLevelInfo);
+  memory.Fill(kLevelInfo, 8);
+  memory.Put32(kLevelInfo + 4, flags);
   memory.Fill(kClip, 64);
   for (int i = 0; i < 4; ++i)
     memory.PutF(kClip + static_cast<u32>(i * 20), 1);
 }
 
-// In play, no character data, so the name sits 1.5 above `pos`.
-void Player(FakeMemory& memory, int port, u32 object, float x, float y, float z, bool playing)
+// No character data, so the head is 1 above `pos`.
+void Player(FakeMemory& memory, int port, u32 object, float x, float y, float z, bool joined)
 {
   memory.Put32(kPlayers + static_cast<u32>(port * 4), object);
   memory.Fill(object, 0x1020);
-  memory.Put32(object + 0x20C, playing ? 0x01000000 : 0);
+  memory.Put32(object + 0x20C, joined ? 0x01000000 : 0);
   memory.PutF(object + 0x6C, x);
   memory.PutF(object + 0x70, y);
   memory.PutF(object + 0x74, z);
 }
 
-Orca::Events::PortInfo Port(int port, std::string name)
-{
-  Orca::Events::PortInfo info;
-  info.port = port;
-  info.name = std::move(name);
-  return info;
-}
+const Names kNames{"Ada", "  Bo  "};
 }  // namespace
 
 TEST(Lsw1Nameplates, ClipMultiplyMatchesTheDecomp)
@@ -114,12 +121,12 @@ TEST(Lsw1Nameplates, ClipMultiplyMatchesTheDecomp)
   EXPECT_FLOAT_EQ(clip.w, 8);
 }
 
-TEST(Lsw1Nameplates, OnCameraSitsAboveThePoint)
+TEST(Lsw1Nameplates, OnCameraIsThePoint)
 {
-  const Spot spot = Place(Transform({0, 0, 0}, Identity()));
+  const Spot spot = Place(Transform({0.5f, 0.5f, 0}, Identity()));
   EXPECT_FALSE(spot.off_screen);
-  EXPECT_NEAR(spot.u, 0.5f, 1e-4f);
-  EXPECT_LT(spot.v, 0.5f);
+  EXPECT_NEAR(spot.u, 0.75f, 1e-4f);
+  EXPECT_NEAR(spot.v, 0.25f, 1e-4f);
 }
 
 TEST(Lsw1Nameplates, OffCameraClampsToThatEdge)
@@ -127,6 +134,7 @@ TEST(Lsw1Nameplates, OffCameraClampsToThatEdge)
   const Spot right = Place({4, 0, 0, 1});
   EXPECT_TRUE(right.off_screen);
   EXPECT_GT(right.u, 0.9f);
+  EXPECT_LT(right.u, 1.0f);
   EXPECT_NEAR(right.v, 0.5f, 1e-3f);
 
   const Spot behind = Place({0.2f, 0, 0, -1});
@@ -134,58 +142,91 @@ TEST(Lsw1Nameplates, OffCameraClampsToThatEdge)
   EXPECT_LT(behind.u, 0.1f);
 }
 
-TEST(Lsw1Nameplates, NamesFollowThePlayersInPlay)
+TEST(Lsw1Nameplates, NamesFollowBothPlayers)
 {
   FakeMemory memory;
-  ClipIdentity(memory);
-  // Head y = -1.5 + 1.5 = 0, so the identity clip puts them on the centre.
-  Player(memory, 0, kP0, 0, -1.5f, 0, true);
-  Player(memory, 1, kP1, 5, -1.5f, 0, true);
+  Scene(memory);
+  // Head y = -1 + 1 = 0, so the identity clip puts them on the centre.
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 5, -1, 0, true);
   const int writes = memory.writes;
-  const std::vector<Plate> plates =
-      FromGame(memory, std::vector{Port(0, "Ada"), Port(1, "  Bo  ")});
+  const std::vector<Plate> plates = FromGame(memory, kNames);
   EXPECT_EQ(memory.writes, writes);
   ASSERT_EQ(plates.size(), 2u);
   EXPECT_EQ(plates[0].name, "Ada");
   EXPECT_EQ(plates[0].port, 0);
-  EXPECT_FALSE(plates[0].off_screen);
-  EXPECT_NEAR(plates[0].u, 0.5f, 1e-3f);
+  EXPECT_FALSE(plates[0].spot.off_screen);
+  EXPECT_NEAR(plates[0].spot.u, 0.5f, 1e-3f);
+  EXPECT_NEAR(plates[0].spot.v, 0.5f, 1e-3f);
   EXPECT_EQ(plates[1].name, "Bo");
-  EXPECT_TRUE(plates[1].off_screen);
-  EXPECT_GT(plates[1].u, 0.9f);
+  EXPECT_TRUE(plates[1].spot.off_screen);
+  EXPECT_GT(plates[1].spot.u, 0.9f);
 }
 
-TEST(Lsw1Nameplates, SkipsAPlayerWhoIsNotInPlay)
+TEST(Lsw1Nameplates, NothingUntilPlayerTwoJoins)
+{
+  // A lone player's partner is the AI, without the joined flag.
+  FakeMemory memory;
+  Scene(memory);
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, false);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  memory.Put32(kPlayers + 4, 0);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+}
+
+TEST(Lsw1Nameplates, HiddenWithTheHud)
 {
   FakeMemory memory;
-  ClipIdentity(memory);
-  Player(memory, 0, kP0, 0, -1.5f, 0, false);
-  memory.Put32(kPlayers + 4, 0);
-  const std::vector<Plate> plates = FromGame(memory, std::vector{Port(0, "Ada"), Port(1, "Bo")});
-  EXPECT_TRUE(plates.empty());
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, true);
+  Scene(memory, 0x2 | 0x4000);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  Scene(memory, 0);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  Scene(memory);
+  memory.PutF(kHudFade, 0.5f);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  Scene(memory);
+  EXPECT_EQ(FromGame(memory, kNames).size(), 2u);
 }
 
 TEST(Lsw1Nameplates, UsesTheCharacterExtentForTheHead)
 {
   FakeMemory memory;
-  ClipIdentity(memory);
+  Scene(memory);
   Player(memory, 0, kP0, 0, 0, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, true);
   constexpr u32 kData = 0x80500000;
   memory.Put32(kP0 + 0x64, kData);
   memory.Fill(kData, 0x40);
-  memory.PutF(kData + 0x38, 2);
+  memory.PutF(kData + 0x38, 0.25f);
   memory.PutF(kP0 + 0x1014, 1);
   memory.PutF(kP0 + 0x1018, 1);
-  // Full extent (1+1)*2 = 4, so the head is at y=4, off the top of an identity clip.
-  const std::vector<Plate> plates = FromGame(memory, std::vector{Port(0, "Ada")});
-  ASSERT_EQ(plates.size(), 1u);
-  EXPECT_TRUE(plates[0].off_screen);
-  EXPECT_LT(plates[0].v, 0.1f);
+  // Full extent (1+1)*0.25 = 0.5, so the head is at y=0.5: v = 0.25.
+  const std::vector<Plate> plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_FALSE(plates[0].spot.off_screen);
+  EXPECT_NEAR(plates[0].spot.v, 0.25f, 1e-4f);
 }
 
 TEST(Lsw1Nameplates, NoClipMatrixDrawsNothing)
 {
   FakeMemory memory;
-  Player(memory, 0, kP0, 0, -1.5f, 0, true);
-  EXPECT_TRUE(FromGame(memory, std::vector{Port(0, "Ada")}).empty());
+  Scene(memory);
+  memory.Fill(kClip, 64);
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, true);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+}
+
+TEST(Lsw1Nameplates, ShownNames)
+{
+  EXPECT_EQ(Shown("  Ada\t", 0), "Ada");
+  EXPECT_EQ(Shown("", 0), "P1");
+  EXPECT_EQ(Shown("   ", 1), "P2");
+  EXPECT_EQ(Shown("a\nb", 0), "a b");
+  // 19 ASCII bytes then a two-byte letter cut at 20: the cut letter goes.
+  EXPECT_EQ(Shown(std::string(19, 'x') + "\xc3\xa9z", 0), std::string(19, 'x'));
+  EXPECT_EQ(Shown(std::string(18, 'x') + "\xc3\xa9z", 0), std::string(18, 'x') + "\xc3\xa9");
 }
