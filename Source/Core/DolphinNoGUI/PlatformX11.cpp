@@ -37,6 +37,7 @@ static constexpr auto X_None = None;
 #ifdef HAVE_XSHAPE
 #include <X11/extensions/shape.h>
 #endif
+#include "Core/Rollback/LinkReplay.h"
 #include "UICommon/UICommon.h"
 #include "UICommon/X11Utils.h"
 #include "VideoCommon/Present.h"
@@ -176,7 +177,8 @@ bool PlatformX11::Init()
   m_window = XCreateSimpleWindow(m_display, DefaultRootWindow(m_display), m_window_x, m_window_y,
                                  m_window_width, m_window_height, 0, 0, BlackPixel(m_display, 0));
   XSelectInput(m_display, m_window,
-               StructureNotifyMask | KeyPressMask | KeyReleaseMask | FocusChangeMask);
+               StructureNotifyMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
+                   (Rollback::LinkReplay::Enabled() ? ButtonPressMask : 0));
   Atom wmProtocols[1];
   wmProtocols[0] = XInternAtom(m_display, "WM_DELETE_WINDOW", True);
   XSetWMProtocols(m_display, m_window, wmProtocols, 1);
@@ -609,6 +611,11 @@ void PlatformX11::ProcessEvents()
     }
     switch (event.type)
     {
+    case ButtonPress:
+      if (event.xbutton.button == Button1 && m_window_width > 0 && m_window_height > 0)
+        Rollback::LinkReplay::ClickControls(static_cast<float>(event.xbutton.x) / m_window_width,
+                                           static_cast<float>(event.xbutton.y) / m_window_height);
+      break;
     case KeyPress:
       key = XLookupKeysym((XKeyEvent*)&event, 0);
       if (key == XK_Escape)
@@ -685,6 +692,8 @@ void PlatformX11::ProcessEvents()
     break;
     case ConfigureNotify:
     {
+      m_window_width = event.xconfigure.width;
+      m_window_height = event.xconfigure.height;
       if (g_presenter)
         g_presenter->ResizeSurface(event.xconfigure.width, event.xconfigure.height);
     }

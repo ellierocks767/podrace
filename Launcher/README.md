@@ -141,19 +141,19 @@ and end the run.
 
 ## Replays
 
-Podrace saves each run as a replay: the inputs of both players, not a video, so an hour takes
-about 20 MB. The **Replays** page lists them, newest first, split the way the LSW1
-autosplitter splits a run:
+Each completed recording is saved as a compressed `.podrace` file containing controller inputs,
+chapter data and any Gecko codes used. To share one, copy the file to another player's Replays
+folder. Older replay folders also appear on the **Replays** page. The page lists runs newest first
+and splits them the way the LSW1 autosplitter does:
 
 - An **attempt** starts on New Game, or when a loaded save enters its first level, and ends on the
   title screen or a reset.
 - Within an attempt, each **chapter** shows its time and whether you finished it or left early.
 
-**Watch** plays an attempt or chapter in a game window. The game runs from the start of the run to
-get there, as fast as your computer allows, then plays at normal speed. It stops on its own at the
-end of the clip, or with **Stop**. A replay plays only while you are not in a room, and needs the
-same disc and the run's Gecko codes, which Podrace keeps with it. Turn saving off, or open the
-replays folder, under *Settings → Replays*.
+**Watch** opens the replay in a window with **Pause**, **Stop** and a timeline. Clicking the
+timeline restarts playback and fast-forwards to that point. An attempt or chapter stops at the
+end of its clip. Leave your room before watching, and use the same game disc revision as the
+recording. You can turn saving off or open the replay folder under *Settings → Replays*.
 
 ## Settings
 

@@ -25,6 +25,7 @@
 #include <windowsx.h>
 
 #include "InputCommon/Shortcuts.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "VideoCommon/Present.h"
 #include "resource.h"
 
@@ -628,6 +629,14 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
   case WM_LBUTTONDOWN:
   case WM_RBUTTONDOWN:
   case WM_MBUTTONDOWN:
+    if (msg == WM_LBUTTONDOWN && Rollback::LinkReplay::Enabled())
+    {
+      RECT area{};
+      if (GetClientRect(hwnd, &area) && area.right > 0 && area.bottom > 0 &&
+          Rollback::LinkReplay::ClickControls(static_cast<float>(GET_X_LPARAM(lParam)) / area.right,
+                                             static_cast<float>(GET_Y_LPARAM(lParam)) / area.bottom))
+        return 0;
+    }
     if (msg == WM_LBUTTONDOWN)
       Orca::UX::YgOrb::UpdateControlsPointer(static_cast<float>(GET_X_LPARAM(lParam)),
                                              static_cast<float>(GET_Y_LPARAM(lParam)), true);

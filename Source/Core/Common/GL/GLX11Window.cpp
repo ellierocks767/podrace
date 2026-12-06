@@ -44,7 +44,7 @@ std::unique_ptr<GLX11Window> GLX11Window::Create(Display* display, Window parent
   Window window =
       XCreateWindow(display, parent_window, 0, 0, parent_attribs.width, parent_attribs.height, 0,
                     vi->depth, InputOutput, vi->visual, CWColormap | CWBorderPixel, &attribs);
-  XSelectInput(display, parent_window, StructureNotifyMask);
+  XSelectInput(display, parent_window, parent_attribs.your_event_mask | StructureNotifyMask);
   XMapWindow(display, window);
   // Orca: not discarding the queue. This runs on the emulation thread, on the connection the
   // frontend's main loop reads its own window's events from (DolphinNoGUI/PlatformX11.cpp).

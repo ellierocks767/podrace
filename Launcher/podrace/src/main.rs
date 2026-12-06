@@ -87,6 +87,9 @@ struct Solo {
 /// A replay playing in the emulator.
 struct Playback {
     game: Game,
+    plan: game::ReplayPlan,
+    seek: Option<u32>,
+    stopping: bool,
     /// What's playing ("Negotiations, 5 Dec 2026").
     title: String,
     status: String,
@@ -445,7 +448,9 @@ impl App {
             Event::GameExited(game::Kind::Solo, code) => {
                 if let Some(solo) = self.solo.take() {
                     if let Some(dir) = &solo.replay {
-                        replays::discard_if_empty(dir);
+                        if let Err(error) = replays::finish(dir) {
+                            self.log.push(format!("Couldn't finalize the replay: {error}"));
+                        }
                         self.replays = None;
                     }
                     match code {
@@ -468,12 +473,24 @@ impl App {
             }
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
-                    playback.status = status;
-                    playback.detail = detail;
+                    if status == "jump" {
+                        playback.seek = detail.parse().ok();
+                    } else {
+                        playback.status = status;
+                        playback.detail = detail;
+                    }
                 }
             }
             Event::GameExited(game::Kind::Replay, code) => {
-                if let Some(playback) = self.playback.take() {
+                if let Some(mut playback) = self.playback.take() {
+                    if playback.stopping {
+                        return;
+                    }
+                    if let Some(frame) = playback.seek {
+                        playback.plan.from = frame;
+                        self.start_playback(playback.plan, playback.title);
+                        return;
+                    }
                     let reason = if playback.status == "ended" {
                         playback.detail
                     } else {
@@ -528,7 +545,9 @@ impl App {
             Event::GameExited(game::Kind::Link, code) => {
                 if let Some(run) = self.run.take() {
                     if let Some(dir) = &run.replay {
-                        replays::discard_if_empty(dir);
+                        if let Err(error) = replays::finish(dir) {
+                            self.log.push(format!("Couldn't finalize the replay: {error}"));
+                        }
                         self.replays = None;
                     }
                     if run.status != "ended" {
@@ -745,34 +764,42 @@ impl App {
             self.error = Some("Close your solo run to watch a replay.".into());
             return;
         }
-        if let Some(playback) = self.playback.take() {
-            playback.game.kill();
+        if self.playback.is_some() {
+            return;
         }
         let Some(replay) = self.replays.as_ref().and_then(|r| r.get(index)) else {
             return;
         };
+        let plan = game::ReplayPlan {
+            path: replay.path.clone(),
+            seat_names: game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
+            start: from,
+            from,
+            to,
+        };
+        self.start_playback(plan, title);
+    }
+
+    fn start_playback(&mut self, plan: game::ReplayPlan, title: String) {
         let Some(emulator) = game::find_emulator(&self.settings) else {
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
-        };
-        let plan = game::ReplayPlan {
-            pads: replay.pads(),
-            codes: replay.codes(),
-            from,
-            to,
         };
         match Game::start(
             &emulator,
             &self.settings,
             &self.dirs.user,
             game::Launch::Replay(&plan),
-            &game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
+            &plan.seat_names,
             self.events_tx.clone(),
             self.wake.clone(),
         ) {
             Ok(game) => {
                 self.playback = Some(Playback {
                     game,
+                    plan,
+                    seek: None,
+                    stopping: false,
                     title,
                     status: "starting".into(),
                     detail: String::new(),

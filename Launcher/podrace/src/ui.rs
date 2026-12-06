@@ -1377,7 +1377,7 @@ impl App {
                         ui.label(RichText::new("Runs you play from now on are saved here.").color(WEAK));
                     });
                 }
-                let in_room = self.lobby.is_some();
+                let can_watch = self.lobby.is_none() && self.playback.is_none();
                 for (index, replay) in list.iter().enumerate() {
                     let meta = &replay.meta;
                     let partner = if meta.partner.is_empty() { "your partner" } else { &meta.partner };
@@ -1398,22 +1398,30 @@ impl App {
                                 heading(ui, &format!("With {partner}"));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let confirming = self.confirm_delete.as_ref() == Some(&replay.dir);
+                                let can_delete = self
+                                    .playback
+                                    .as_ref()
+                                    .is_none_or(|playback| playback.plan.path != replay.path);
+                                let confirming =
+                                    can_delete && self.confirm_delete.as_ref() == Some(&replay.path);
                                 if confirming {
                                     if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
-                                        delete = Some(replay.dir.clone());
+                                        delete = Some(replay.path.clone());
                                     }
                                     if ui.button("Keep").clicked() {
                                         confirm = Some(None);
                                     }
-                                } else if ui.button("Delete").clicked() {
-                                    confirm = Some(Some(replay.dir.clone()));
+                                } else if ui
+                                    .add_enabled(can_delete, egui::Button::new("Delete"))
+                                    .clicked()
+                                {
+                                    confirm = Some(Some(replay.path.clone()));
                                 }
                                 if ui.button("Folder").clicked() {
-                                    open_folder = Some(replay.dir.clone());
+                                    open_folder = Some(replay.folder().to_path_buf());
                                 }
                                 if ui
-                                    .add_enabled(!in_room, egui::Button::new("Watch all"))
+                                    .add_enabled(can_watch, egui::Button::new("Watch all"))
                                     .clicked()
                                 {
                                     let title = if meta.solo {
@@ -1442,7 +1450,7 @@ impl App {
                                     .color(TEXT),
                                 );
                                 if ui
-                                    .add_enabled(!in_room, egui::Button::new("Watch"))
+                                    .add_enabled(can_watch, egui::Button::new("Watch"))
                                     .clicked()
                                 {
                                     play = Some((index, attempt.start, Some(attempt.end), format!("{title} with {partner}")));
@@ -1462,7 +1470,7 @@ impl App {
                                         pill(ui, "Left early", WEAK);
                                     }
                                     if ui
-                                        .add_enabled(!in_room, egui::Button::new("Watch"))
+                                        .add_enabled(can_watch, egui::Button::new("Watch"))
                                         .clicked()
                                     {
                                         play = Some((index, chapter.start, Some(chapter.end), format!("{} with {partner}", chapter.name)));
@@ -1478,7 +1486,8 @@ impl App {
             });
         });
         if stop {
-            if let Some(playback) = self.playback.take() {
+            if let Some(playback) = &mut self.playback {
+                playback.stopping = true;
                 playback.game.kill();
             }
         }
@@ -1486,7 +1495,7 @@ impl App {
             self.confirm_delete = confirm;
         }
         if let Some(dir) = delete {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
+            if let Err(e) = replays::delete(&dir) {
                 self.error = Some(format!("Couldn't delete the replay: {e}"));
             }
             self.confirm_delete = None;
@@ -1607,8 +1616,12 @@ fn solo_status(solo: &crate::Solo) -> String {
 fn playback_status(playback: &crate::Playback) -> String {
     match playback.status.as_str() {
         "preparing" => format!("Preparing shaders {}", playback.detail),
-        "seeking" => "Skipping ahead to the start".to_string(),
+        "seeking" => format!(
+            "Seeking to {}",
+            replays::duration(playback.plan.from - playback.plan.start)
+        ),
         "playing" => "Playing in the game window.".to_string(),
+        "paused" => "Paused in the game window.".to_string(),
         "ended" => playback.detail.clone(),
         _ => "Starting the game".to_string(),
     }

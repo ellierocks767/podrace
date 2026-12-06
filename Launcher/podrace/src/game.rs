@@ -27,8 +27,9 @@ pub struct LinkPlan {
 /// A saved run to play back (replays.rs): frames before `from` run unseen and as fast as the
 /// machine can, and it closes after `to`.
 pub struct ReplayPlan {
-    pub pads: PathBuf,
-    pub codes: Option<PathBuf>,
+    pub path: PathBuf,
+    pub seat_names: [String; 2],
+    pub start: u32,
     pub from: u32,
     pub to: Option<u32>,
 }
@@ -169,7 +170,11 @@ impl Game {
             .arg("-C")
             .arg(format!(
                 "Dolphin.Display.Fullscreen={}",
-                if settings.fullscreen { "True" } else { "False" }
+                if kind != Kind::Replay && settings.fullscreen {
+                    "True"
+                } else {
+                    "False"
+                }
             ))
             .arg("-C")
             .arg(format!(
@@ -231,6 +236,7 @@ impl Game {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let mut replay_files = None;
         match launch {
             Launch::Link(plan) => {
                 command
@@ -275,15 +281,20 @@ impl Game {
                 }
             }
             Launch::Replay(plan) => {
+                let files = replays::PlaybackFiles::open(&plan.path)
+                    .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
-                    .env("ORCA_LINK_REPLAY", &plan.pads)
+                    .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
+                    .env("ORCA_LINK_REPLAY", &files.pads)
+                    .env("ORCA_LINK_REPLAY_START", plan.start.to_string())
                     .env("ORCA_LINK_REPLAY_FROM", plan.from.to_string());
                 if let Some(to) = plan.to {
                     command.env("ORCA_LINK_REPLAY_TO", to.to_string());
                 }
-                if let Some(codes) = &plan.codes {
+                if let Some(codes) = &files.codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
+                replay_files = Some(files);
             }
         }
         #[cfg(windows)]
@@ -349,6 +360,7 @@ impl Game {
                     wake();
                 }
                 let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
+                drop(replay_files);
                 let _ = events.send(Event::GameExited(kind, code));
                 wake();
             });

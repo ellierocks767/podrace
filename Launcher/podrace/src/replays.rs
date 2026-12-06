@@ -6,15 +6,26 @@
 //! one, each chapter runs from loading its first level to leaving it, and is complete once the
 //! game raises its level-complete status outside the podrace lap doors.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 pub const PADS: &str = "run.pads";
 pub const WATCH: &str = "run.watch";
 pub const META: &str = "run.json";
 pub const CODES: &str = "codes.ini";
+const MANIFEST: &str = "manifest.json";
+const EXTENSION: &str = "podrace";
+const FORMAT_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    format: u32,
+    last_frame: u32,
+}
 
 /// The RAM a run's watch log keeps, in the order the bytes are written: status (u8), gamestate
 /// (i32), level (i32), new game (u32), cutscene (u8) and the last door's name (16 bytes). The
@@ -106,7 +117,7 @@ pub fn parse_watch(text: &str) -> Vec<(u32, Watched)> {
         .filter_map(|line| {
             let (frame, hex) = line.split_once(' ')?;
             let frame = frame.parse().ok()?;
-            if hex.len() != WATCH_BYTES * 2 {
+            if hex.len() != WATCH_BYTES * 2 || !hex.is_ascii() {
                 return None;
             }
             let bytes = (0..WATCH_BYTES)
@@ -240,7 +251,7 @@ pub struct Meta {
 }
 
 pub struct Replay {
-    pub dir: PathBuf,
+    pub path: PathBuf,
     pub meta: Meta,
     /// The run's last frame.
     pub last: u32,
@@ -248,14 +259,48 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn pads(&self) -> PathBuf {
-        self.dir.join(PADS)
+    pub fn folder(&self) -> &Path {
+        if self.path.is_dir() {
+            &self.path
+        } else {
+            self.path.parent().unwrap_or(&self.path)
+        }
     }
+}
 
-    /// The Gecko codes the run ran with, if it had any.
-    pub fn codes(&self) -> Option<PathBuf> {
-        let path = self.dir.join(CODES);
-        path.is_file().then_some(path)
+pub struct PlaybackFiles {
+    pub pads: PathBuf,
+    pub codes: Option<PathBuf>,
+    // Keep extracted inputs alive until the emulator process has exited.
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl PlaybackFiles {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let temp = if path.is_dir() {
+            None
+        } else {
+            let temp = tempfile::tempdir()?;
+            let mut archive = ZipArchive::new(File::open(path)?)?;
+            io::copy(
+                &mut archive.by_name(PADS)?,
+                &mut File::create(temp.path().join(PADS))?,
+            )?;
+            if archive.index_for_name(CODES).is_some() {
+                io::copy(
+                    &mut archive.by_name(CODES)?,
+                    &mut File::create(temp.path().join(CODES))?,
+                )?;
+            }
+            Some(temp)
+        };
+        let dir = temp.as_ref().map_or(path, |temp| temp.path());
+        let codes = dir.join(CODES);
+        Ok(Self {
+            pads: dir.join(PADS),
+            codes: codes.is_file().then_some(codes),
+            _temp: temp,
+        })
     }
 }
 
@@ -275,17 +320,37 @@ fn last_frame(pads: &Path) -> Option<u32> {
     line.split_whitespace().next()?.parse().ok()
 }
 
-pub fn load(dir: &Path) -> Option<Replay> {
-    let last = last_frame(&dir.join(PADS))?;
-    let meta = std::fs::read_to_string(dir.join(META))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+pub fn load(path: &Path) -> Option<Replay> {
+    let (last, meta, watch) = if path.is_dir() {
+        (
+            last_frame(&path.join(PADS))?,
+            fs::read_to_string(path.join(META)).ok(),
+            fs::read_to_string(path.join(WATCH)).ok(),
+        )
+    } else {
+        if path.extension()?.to_str()? != EXTENSION {
+            return None;
+        }
+        let mut archive = ZipArchive::new(File::open(path).ok()?).ok()?;
+        let manifest: Manifest = serde_json::from_reader(archive.by_name(MANIFEST).ok()?).ok()?;
+        if manifest.format != FORMAT_VERSION || archive.index_for_name(PADS).is_none() {
+            return None;
+        }
+        let mut read = |name| {
+            let mut data = String::new();
+            archive.by_name(name).ok()?.read_to_string(&mut data).ok()?;
+            Some(data)
+        };
+        (manifest.last_frame, read(META), read(WATCH))
+    };
+    let meta = meta
+        .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    let samples = std::fs::read_to_string(dir.join(WATCH))
-        .map(|t| parse_watch(&t))
-        .unwrap_or_default();
+    let mut samples = watch.map(|text| parse_watch(&text)).unwrap_or_default();
+    samples.retain(|(frame, _)| *frame <= last);
+    samples.sort_by_key(|(frame, _)| *frame);
     Some(Replay {
-        dir: dir.to_path_buf(),
+        path: path.to_path_buf(),
         meta,
         last,
         attempts: split(&samples, last),
@@ -299,11 +364,10 @@ pub fn list(root: &Path) -> Vec<Replay> {
     };
     let mut replays: Vec<Replay> = entries
         .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
         .filter_map(|e| load(&e.path()))
         .collect();
     replays.sort_by(|a, b| {
-        (b.meta.started, b.dir.file_name()).cmp(&(a.meta.started, a.dir.file_name()))
+        (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
     replays
 }
@@ -314,7 +378,7 @@ pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> std::io::Result
     let name = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
     let mut dir = root.join(&name);
     let mut n = 2;
-    while dir.exists() {
+    while dir.exists() || dir.with_extension(EXTENSION).exists() {
         dir = root.join(format!("{name}-{n}"));
         n += 1;
     }
@@ -329,10 +393,42 @@ pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> std::io::Result
     Ok(dir)
 }
 
-/// A run too short to watch (it never got past linking): its folder goes.
-pub fn discard_if_empty(dir: &Path) {
-    if last_frame(&dir.join(PADS)).is_none_or(|last| last < FPS) {
-        let _ = std::fs::remove_dir_all(dir);
+/// Finalize after the recorder exits. Keep the original files if writing the archive fails.
+pub fn finish(dir: &Path) -> io::Result<()> {
+    let Some(last_frame) = last_frame(&dir.join(PADS)).filter(|&last| last >= FPS) else {
+        return fs::remove_dir_all(dir);
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(dir.parent().unwrap_or(dir))?;
+    let mut zip = ZipWriter::new(temp.as_file_mut());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file(MANIFEST, options)?;
+    zip.write_all(&serde_json::to_vec(&Manifest {
+        format: FORMAT_VERSION,
+        last_frame,
+    })?)?;
+    for name in [PADS, META, WATCH, CODES] {
+        let mut file = match File::open(dir.join(name)) {
+            Ok(file) => file,
+            Err(error)
+                if matches!(name, WATCH | CODES) && error.kind() == io::ErrorKind::NotFound =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        zip.start_file(name, options)?;
+        io::copy(&mut file, &mut zip)?;
+    }
+    zip.finish()?.sync_all()?;
+    temp.persist_noclobber(dir.with_extension(EXTENSION))?;
+    fs::remove_dir_all(dir)
+}
+
+pub fn delete(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     }
 }
 
@@ -484,11 +580,60 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pads = dir.join(PADS);
         let line = |f: u32| {
-            format!("{f} 0000ffffffff0010 0000000000000000 0000000000000000 0000000000000000 0000000000000000\n")
+            format!(
+                "{f} 0000ffffffff0010 0000000000000000 0000000000000000 0000000000000000 0000000000000000\n"
+            )
         };
         std::fs::write(&pads, (0..3632).map(line).collect::<String>()).unwrap();
         assert_eq!(last_frame(&pads), Some(3631));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finalized_replay_keeps_playback_inputs_and_chapters() {
+        let root = tempfile::tempdir().unwrap();
+        let meta = Meta {
+            solo: true,
+            codes: true,
+            ..Meta::default()
+        };
+        let codes = root.path().join(CODES);
+        fs::write(&codes, "[Gecko]\n").unwrap();
+        let dir = create(root.path(), &meta, Some(&codes)).unwrap();
+        let pads: String = (0..120)
+            .map(|frame| format!("{frame} 0000ffffffff0010 0000000000000000 0000000000000000 0000000000000000 0000000000000000\n"))
+            .collect();
+        fs::write(dir.join(PADS), &pads).unwrap();
+        fs::write(
+            dir.join(WATCH),
+            format!(
+                "# {WATCH_SPEC}\n60 00ffffffff00000000000000000000000000000000000000000000000000\n"
+            ),
+        )
+        .unwrap();
+
+        let legacy = load(&dir).unwrap();
+        assert_eq!(legacy.attempts.len(), 1);
+        finish(&dir).unwrap();
+
+        let path = dir.with_extension(EXTENSION);
+        assert!(!dir.exists());
+        assert!(path.metadata().unwrap().len() < pads.len() as u64);
+        let archive = list(root.path()).pop().unwrap();
+        assert_eq!(archive.path, path);
+        assert_eq!(archive.last, 119);
+        assert_eq!(archive.attempts, legacy.attempts);
+        assert!(archive.meta.solo && archive.meta.codes);
+
+        let files = PlaybackFiles::open(&path).unwrap();
+        assert_eq!(fs::read_to_string(&files.pads).unwrap(), pads);
+        assert_eq!(
+            fs::read_to_string(files.codes.as_ref().unwrap()).unwrap(),
+            "[Gecko]\n"
+        );
+        let extracted = files.pads.clone();
+        drop(files);
+        assert!(!extracted.exists());
     }
 
     #[test]
