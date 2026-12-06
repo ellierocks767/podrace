@@ -10,7 +10,9 @@ use podrace_proto::{normalize_code, ClientMsg};
 use crate::art::{self, GameFont};
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
-use crate::{controls, describe_path, disc, game, open_path, replays, App, Page, VERSION};
+use crate::{
+    controls, describe_path, disc, game, open_path, open_url, replays, update, App, Page, VERSION,
+};
 
 /// The gold of the game's studs and menus.
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0xc2, 0x2e);
@@ -162,6 +164,7 @@ impl eframe::App for App {
         if let Some(solo) = &self.solo {
             solo.game.kill();
         }
+        self.update_on_exit();
     }
 }
 
@@ -208,6 +211,7 @@ impl App {
                         .color(FAINT),
                 );
             });
+            self.update_line(ui);
             ui.add_space(4.0);
             let (room_ok, room_text) = match &self.lobby {
                 Some(l) if l.offline => (false, "Room server lost".to_string()),
@@ -227,6 +231,57 @@ impl App {
             };
             status_line(ui, disc_ok, &disc_text);
         });
+    }
+
+    /// A newer release, above the version: its download, or a button to put it in.
+    fn update_line(&mut self, ui: &mut egui::Ui) {
+        let Some(status) = self.update.clone() else {
+            return;
+        };
+        ui.add_space(2.0);
+        match status {
+            update::Status::Downloading(version) => {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(format!("Downloading Podrace {version}"))
+                            .small()
+                            .color(WEAK),
+                    );
+                });
+            }
+            update::Status::Ready(ready) => {
+                let busy = self.busy_for_update();
+                let clicked = ui
+                    .add_enabled(!busy, egui::Button::new(format!("Restart for {}", ready.version)))
+                    .on_hover_text(format!("Install Podrace {} and open it again.", ready.version))
+                    .on_disabled_hover_text(format!(
+                        "Podrace {} installs when you close Podrace, or here once the game is closed.",
+                        ready.version
+                    ))
+                    .clicked();
+                if clicked {
+                    self.restart_to_update(ui.ctx());
+                }
+            }
+            update::Status::Manual(release) => {
+                let clicked = ui
+                    .button(format!("Get Podrace {}", release.version))
+                    .on_hover_text("Open the release's page to download it.")
+                    .clicked();
+                if clicked {
+                    open_url(&release.page);
+                }
+            }
+            update::Status::Failed(error) => {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Update failed").small().color(BAD))
+                        .on_hover_text(error);
+                });
+            }
+        }
     }
 
     /// The error and notice above a page's content, each dismissible.
@@ -1200,6 +1255,28 @@ impl App {
                     row(ui, "Folder", |ui| {
                         open_replays = ui.button("Replays").clicked();
                     });
+                });
+                settings_card(ui, "Updates", "updates", |ui| {
+                    row(ui, "Check for updates", |ui| {
+                        toggle(ui, &mut s.check_updates).on_hover_text(
+                            "When Podrace opens, it looks for a newer release on GitHub, downloads \
+                             it, and installs it when you restart or close Podrace.",
+                        );
+                    });
+                    if let update::Install::Manual(why) = &self.install {
+                        row(ui, "", |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "This copy only links new releases: {why}."
+                                    ))
+                                    .small()
+                                    .color(WEAK),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
                 });
                 if open_replays {
                     open_path(&replays::root(&self.dirs.data));

@@ -17,3 +17,6 @@ eframe = { version = "0.38", default-features = false, features = ["clipboard", 
 rfd = "0.18"
 directories = "6"
 image = { version = "0.25", default-features = false, features = ["png"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+sha2 = "0.10"

@@ -1,7 +1,10 @@
-# Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server).
+# Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
+# and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
 # A tag podrace-vX.Y.Z (matching Launcher/Cargo.toml's version) builds both and publishes them as a
-# draft GitHub release. Run it by hand to build the zips as workflow artifacts only.
+# draft GitHub release. Run it by hand to build the packages as workflow artifacts only. Launchers
+# update themselves from the latest published release's packages and SHA256SUMS (update.rs), so
+# package names and the SHA256SUMS format are part of the updater's contract.
 name: podrace release
 
 on:
@@ -157,6 +160,11 @@ jobs:
           cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: WiX
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package
         run: |
           $out = "$env:RUNNER_TEMP\out"; New-Item -ItemType Directory -Force $out | Out-Null
@@ -202,14 +210,23 @@ jobs:
           ) | Set-Content "$pkg\SOURCE.txt" -Encoding utf8
           $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\stage\podrace" -DestinationPath $zip
-          $h = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          "$h  $(Split-Path -Leaf $zip)" | Set-Content "$out\SHA256SUMS-windows" -Encoding ascii
+          # The installer: the same folder, marked as the installer's so the launcher updates it
+          # through the next .msi (Launcher/podrace/src/update.rs).
+          "Installed by the Podrace installer. Podrace updates through the next release's installer." | Set-Content "$pkg\installer.txt" -Encoding utf8
+          $msi = "$out\podrace-$env:VERSION-windows-x64.msi"
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build Tools\podrace\podrace.wxs -arch x64 -d "Version=$env:VERSION" -d "Stage=$pkg" -o $msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sums = foreach ($file in $zip, $msi) {
+            "$((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower())  $(Split-Path -Leaf $file)"
+          }
+          $sums | Set-Content "$out\SHA256SUMS-windows" -Encoding ascii
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: podrace-windows-x64
           path: |
             ${{ runner.temp }}/out/podrace-*-windows-x64.zip
+            ${{ runner.temp }}/out/podrace-*-windows-x64.msi
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
 

@@ -1,0 +1,48 @@
+<!--
+  Podrace's Windows installer (WiX 5): the release zip's folder, installed for the current user in
+  %LocalAppData%\Programs\Podrace with Start menu and desktop shortcuts. It needs no administrator,
+  and a newer installer replaces an older Podrace in place (MajorUpgrade on the UpgradeCode, which
+  never changes). Settings, codes and replays live in %APPDATA%\Podrace and stay on uninstall.
+
+  installer.txt beside podrace.exe tells the launcher it updates through the next release's .msi
+  (Launcher/podrace/src/update.rs).
+
+  Built by .github/workflows/podrace-release.yml:
+    wix build Tools\podrace\podrace.wxs -arch x64 -d Version=X.Y.Z -d Stage=<the zip's podrace folder> -o podrace-X.Y.Z-windows-x64.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Podrace" Manufacturer="Podrace" Version="$(Version)" Scope="perUser"
+           UpgradeCode="35cc7fe9-b097-4ec8-9cf3-4a5d2043e779" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer Podrace is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ellierocks767/podrace" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Podrace" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Podrace">
+      <Files Directory="INSTALLFOLDER" Include="$(Stage)\**" />
+
+      <Component Id="Shortcuts" Directory="INSTALLFOLDER">
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Podrace"
+                  Description="Rollback co-op for LEGO Star Wars: The Video Game"
+                  Target="[INSTALLFOLDER]podrace.exe" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Podrace"
+                  Description="Rollback co-op for LEGO Star Wars: The Video Game"
+                  Target="[INSTALLFOLDER]podrace.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <!-- A per-user component keys on the registry, not a file. -->
+        <RegistryValue Root="HKCU" Key="Software\Podrace" Name="Installed" Type="integer" Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>
