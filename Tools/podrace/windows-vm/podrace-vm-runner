@@ -20,6 +20,9 @@ BLOCKERS=(win11)
 POLL=60
 IDLE_POLLS=3 # 3 minutes without a job
 MAX_UP=$((4 * 3600))
+# The Actions runner service inside the VM, reached over the VM's forwarded SSH port.
+RUNNER_SERVICE=actions.runner.ellierocks767-podrace.star-vm
+VM_SSH=(ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 -p 2222 localhost)
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/podrace-vm-runner
 mkdir -p "$STATE"
 
@@ -47,7 +50,19 @@ waiting_jobs() {
   echo "$n"
 }
 
+# Shuts the VM down. Without "force", it first stops the runner so it can't take a job while
+# Windows shuts down, then checks GitHub once more: if a job came in meanwhile, the runner starts
+# again, the VM stays up and this fails.
 stop_vm() {
+  if [ "${1-}" != force ]; then
+    "${VM_SSH[@]}" sc.exe stop "$RUNNER_SERVICE" >/dev/null 2>&1 ||
+      log "Couldn't stop the runner in $VM."
+    if [ "$(waiting_jobs || echo 1)" != 0 ]; then
+      log "A job came in for $VM: keeping it up."
+      "${VM_SSH[@]}" sc.exe start "$RUNNER_SERVICE" >/dev/null 2>&1
+      return 1
+    fi
+  fi
   log "No job for $VM: shutting it down."
   vsh shutdown "$VM" >/dev/null
   local _
@@ -89,7 +104,7 @@ while true; do
   # A VM it started that a stuck job keeps up goes off after MAX_UP all the same.
   if [ -e "$STATE/started" ] && running "$VM" &&
     [ $(($(date +%s) - $(cat "$STATE/started"))) -gt "$MAX_UP" ]; then
-    stop_vm
+    stop_vm force
   fi
   # Started but gone (shut down by hand): forget it.
   [ -e "$STATE/started" ] && ! running "$VM" && rm -f "$STATE/started"

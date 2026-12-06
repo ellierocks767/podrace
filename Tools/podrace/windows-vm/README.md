@@ -26,8 +26,9 @@ systemctl --user enable --now podrace-vm-runner
 journalctl --user -u podrace-vm-runner -f
 ```
 
-It needs `gh` signed in with admin rights on the repo (to set the variable) and access to
-`qemu:///system`. User lingering (`loginctl enable-linger`) keeps it running without a login.
+It needs `gh` signed in with admin rights on the repo (to set the variable), access to
+`qemu:///system`, and SSH into the VM (`ssh -p 2222 localhost`) to stop the runner before it
+shuts the VM down, so the runner can't take a job while Windows shuts down. User lingering (`loginctl enable-linger`) keeps it running without a login.
 
 ## Set up the VM
 
