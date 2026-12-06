@@ -43,7 +43,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-2025 # Visual Studio 2026 (the preset's generator, as on the PC)
+    runs-on: windows-2025 # Visual Studio 2026 (the preset's generator, as on the PC); Blacksmith's Windows image only has the 2022 Build Tools
     timeout-minutes: 180
     defaults:
       run:
