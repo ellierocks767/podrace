@@ -43,7 +43,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-2025 # Visual Studio 2026 (the preset's generator, as on the PC)
+    runs-on: blacksmith-4vcpu-windows-2025 # Visual Studio 2026 (the preset's generator, as on the PC)
     timeout-minutes: 180
     defaults:
       run:
