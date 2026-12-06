@@ -465,17 +465,27 @@ picojson::object PacketToJson(const Packet& packet)
   if (packet.park && packet.park->epoch > 0)
   {
     const ParkPlan& p = *packet.park;
-    d["pk"] = picojson::value(picojson::array{
+    picojson::array pk{
         picojson::value(static_cast<double>(p.epoch)),
         picojson::value(static_cast<double>(p.seat)),
         picojson::value(static_cast<double>(p.from == NEVER ? -1 : p.from)),
         picojson::value(static_cast<double>(p.until == NEVER ? -1 : p.until)),
-    });
+    };
+    if (p.wake_frames > 0)
+    {
+      pk.emplace_back(static_cast<double>(p.wake_frames));
+      pk.emplace_back(ToHex(p.wake_pad.data(), p.wake_pad.size()));
+    }
+    d["pk"] = picojson::value(pk);
   }
   if (packet.park_want > 0)
     d["pw"] = picojson::value(static_cast<double>(packet.park_want));
   if (packet.park_wake > 0)
+  {
     d["pu"] = picojson::value(static_cast<double>(packet.park_wake));
+    if (packet.park_wake_pad)
+      d["pp"] = picojson::value(ToHex(packet.park_wake_pad->data(), packet.park_wake_pad->size()));
+  }
   return d;
 }
 
@@ -743,7 +753,8 @@ bool PacketFromJson(const picojson::object& d, Packet* packet)
   if (d.count("pk"))
   {
     const auto& pk = d.at("pk");
-    if (!pk.is<picojson::array>() || pk.get<picojson::array>().size() != 4)
+    if (!pk.is<picojson::array>() ||
+        (pk.get<picojson::array>().size() != 4 && pk.get<picojson::array>().size() != 6))
       return false;
     const auto& arr = pk.get<picojson::array>();
     auto elem = [&](size_t i, int lo, int hi) -> std::optional<int> {
@@ -765,6 +776,18 @@ bool PacketFromJson(const picojson::object& d, Packet* packet)
     plan.seat = *pseat;
     plan.from = *from < 0 ? NEVER : *from;
     plan.until = *until < 0 ? NEVER : *until;
+    if (arr.size() == 6)
+    {
+      const auto wf = elem(4, 1, 4);
+      std::vector<u8> wp;
+      if (!wf || !arr[5].is<std::string>() || !FromHex(arr[5].get<std::string>(), &wp) ||
+          wp.size() != sizeof(Pad))
+      {
+        return false;
+      }
+      plan.wake_frames = *wf;
+      std::copy_n(wp.begin(), sizeof(Pad), plan.wake_pad.begin());
+    }
     out.park = plan;
   }
   if (d.count("pw"))
@@ -780,6 +803,15 @@ bool PacketFromJson(const picojson::object& d, Packet* packet)
     if (!pu)
       return false;
     out.park_wake = *pu;
+  }
+  if (d.count("pp"))
+  {
+    std::vector<u8> wp;
+    if (!FromHex(Str(d, "pp"), &wp) || wp.size() != sizeof(Pad))
+      return false;
+    Pad pad{};
+    std::copy_n(wp.begin(), sizeof(Pad), pad.begin());
+    out.park_wake_pad = pad;
   }
   *packet = std::move(out);
   return true;

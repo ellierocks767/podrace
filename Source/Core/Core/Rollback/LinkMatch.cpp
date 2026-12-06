@@ -70,8 +70,8 @@ constexpr int PARK_WAKE_COOLDOWN_FRAMES = 60;
 constexpr u8 WAKE_BUTTONS_HI =
     Orca::Net::PAD_WIRE_START_HIGH | static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
 // Spectator catch-up hysteresis when a parked peer falls behind the active seat.
-constexpr int PARK_CATCHUP_START_LAG = 8;
-constexpr int PARK_CATCHUP_STOP_LAG = 2;
+constexpr int PARK_CATCHUP_START_LAG = 4;
+constexpr int PARK_CATCHUP_STOP_LAG = 1;
 // Suppress normal short spectator pacing waits from showing the link stall banner.
 constexpr std::chrono::milliseconds PARK_WAIT_BANNER_DELAY{500};
 
@@ -311,7 +311,6 @@ struct Match
   int dropped_seat_streak = 0;
   int wake_cooldown_until = 0;
   u8 latched_wake_hi = 0;
-  int wake_hold_until = -1;
   bool was_parked = false;
   bool was_local_parked = false;
 
@@ -554,7 +553,8 @@ bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
   const bool fresh = !last_sent || newest > last_newest || first < last_first || ack > last_ack ||
                      packet.checksum_frame.has_value() || packet.leaving ||
                      packet.park != last_park || packet.park_want != last_park_want ||
-                     packet.park_wake != last_park_wake;
+                     packet.park_wake != last_park_wake ||
+                     packet.park_wake_pad != last_park_wake_pad;
   if (!fresh && now - *last_sent < GAP)
     return false;
   last_sent = now;
@@ -564,6 +564,7 @@ bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
   last_park = packet.park;
   last_park_want = packet.park_want;
   last_park_wake = packet.park_wake;
+  last_park_wake_pad = packet.park_wake_pad;
   return true;
 }
 
@@ -699,17 +700,8 @@ std::optional<int> OnBoundary(Core::System& system,
     const u8 wake_bits = raw_pad[0] & WAKE_BUTTONS_HI;
     if (match.session->LocalSeatParked() && wake_bits != 0)
       match.latched_wake_hi |= wake_bits;
-    const int park_until = match.session->ParkUntilFrame();
-    if (park_until != Orca::Net::NEVER && match.latched_wake_hi != 0 &&
-        match.wake_hold_until < park_until)
-    {
-      match.wake_hold_until = park_until + 1;
-    }
-    if (match.wake_hold_until >= 0 && match.session->CurrentFrame() > match.wake_hold_until)
-    {
+    if (!match.session->LocalSeatParked() || match.session->ParkUntilFrame() != Orca::Net::NEVER)
       match.latched_wake_hi = 0;
-      match.wake_hold_until = -1;
-    }
     const bool local_wants_wake =
         wake_bits != 0 || match.latched_wake_hi != 0 || !dropped || *dropped != seat;
     if (local_wants_wake && match.session->LocalSeatParked())
@@ -722,7 +714,11 @@ std::optional<int> OnBoundary(Core::System& system,
                                 match.session->CurrentFrame() >= match.wake_cooldown_until &&
                                 !local_wants_wake;
     const bool peer_can_park = dropped && *dropped == PeerSeat();
-    match.session->SetParkPolicy(local_can_park, peer_can_park, local_wants_wake);
+    const std::optional<Orca::Net::Pad> wake_pad =
+        match.latched_wake_hi != 0 ?
+            std::optional<Orca::Net::Pad>(Orca::Net::Pad{match.latched_wake_hi, 0, 0, 0, 0, 0, 0, 0}) :
+            std::nullopt;
+    match.session->SetParkPolicy(local_can_park, peer_can_park, local_wants_wake, wake_pad);
   }
   const int running_before = match.running;
   bool gave_up = false;
@@ -733,13 +729,7 @@ std::optional<int> OnBoundary(Core::System& system,
   std::optional<Orca::Perf::StepScope> perf_scope;
   perf_scope.emplace();
   const Orca::Net::Step step = StepSessionWithWait(
-      *match.session, *match.port, match.running,
-      [&] {
-        Orca::Net::Pad pad = local_pad(seat);
-        if (match.latched_wake_hi != 0)
-          pad[0] |= match.latched_wake_hi;
-        return pad;
-      },
+      *match.session, *match.port, match.running, [&] { return local_pad(seat); },
       [&] {
         const auto poll_time = Clock::now();
         if (match.park_enabled && match.session->LocalSeatParked())
@@ -749,7 +739,8 @@ std::optional<int> OnBoundary(Core::System& system,
             match.latched_wake_hi |= bits;
             match.wake_cooldown_until = std::max(
                 match.wake_cooldown_until, match.session->CurrentFrame() + PARK_WAKE_COOLDOWN_FRAMES);
-            match.session->SetParkPolicy(false, false, true);
+            match.session->SetParkPolicy(
+                false, false, true, Orca::Net::Pad{match.latched_wake_hi, 0, 0, 0, 0, 0, 0, 0});
           }
         }
         const bool suppress_park_banner =
@@ -826,7 +817,15 @@ std::optional<int> OnBoundary(Core::System& system,
                          step.frame, match.session->ParkEpoch(), stats.parked_frames);
         }
       }
-      if (local_parked)
+      if (match.session->ParkUnparking())
+      {
+        const int buffered = match.session->ParkBufferedFrames();
+        if (!match.port->CatchingUp() && buffered > 1)
+          match.port->SetCatchingUp(true);
+        else if (match.port->CatchingUp() && buffered <= 1)
+          match.port->SetCatchingUp(false);
+      }
+      else if (local_parked)
       {
         const int lag = match.session->ParkLag();
         if (!match.port->CatchingUp() && lag > PARK_CATCHUP_START_LAG)

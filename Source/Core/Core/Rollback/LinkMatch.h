@@ -72,5 +72,6 @@ struct StallSendGate
   std::optional<Orca::Net::ParkPlan> last_park;
   int last_park_want = 0;
   int last_park_wake = 0;
+  std::optional<Orca::Net::Pad> last_park_wake_pad;
 };
 }  // namespace Rollback::LinkMatch
