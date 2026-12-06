@@ -6,7 +6,9 @@
 # does the same with its own version. Run it by hand to build the packages as workflow artifacts only.
 #
 # Launchers update themselves from the Latest release's packages and SHA256SUMS (update.rs), so
-# package names and the SHA256SUMS format are part of the updater's contract.
+# package names and the SHA256SUMS format are part of the updater's contract. Each zip comes with a
+# small update zip (-update.zip): the package without its emulator part, whose files and SHA-256s
+# are in emulator.sha256. A launcher whose emulator part matches downloads only that.
 name: podrace release
 
 on:
@@ -68,30 +70,30 @@ jobs:
             echo "Windows builds on GitHub's runner."
           fi
 
-      # A build that leaves the emulator's sources alone (launcher fixes, docs) takes the Windows
-      # emulator from the last release instead of compiling it again, which takes most of that job.
+      # A build that leaves the emulator's sources alone (launcher fixes, docs) takes the emulator
+      # part from the last release instead of compiling it again, which takes most of each job. The
+      # files stay byte for byte the same, so launchers update from the small update zip.
       - name: Emulator changed since the last release
         id: emulator
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           last=$(git tag -l 'podrace-v*' --sort=-v:refname | head -n 1)
-          # Only from a release that has its Windows zip: one whose Windows build failed or is
-          # still running has none.
-          has_windows() {
+          # Only from a release that has both zips: one whose Windows build failed or is still
+          # running has no Windows zip.
+          has_zips() {
             [ "$(gh release view "$1" -R "$GITHUB_REPOSITORY" --json assets \
-              --jq '[.assets[].name | select(endswith("-windows-x64.zip"))] | length' 2>/dev/null)" = 1 ]
+              --jq '[.assets[].name | select(endswith("-windows-x64.zip") or endswith("-linux-x64.zip"))] | length' 2>/dev/null)" = 2 ]
           }
-          # Not for a pushed tag: its own release doesn't exist yet.
-          # Nor on the VM: its build folder is already up to date, and copying in older binaries would
-          # leave them newer than their sources for the next build.
-          if [[ "$GITHUB_REF" != refs/tags/* ]] && [ "${{ steps.runner.outputs.vm }}" != 1 ] && [ -n "$last" ] &&
+          # Not for a pushed tag: its own release doesn't exist yet. Any change to the workflow or
+          # the Linux package script rebuilds too.
+          if [[ "$GITHUB_REF" != refs/tags/* ]] && [ -n "$last" ] &&
             git diff --quiet "$last" HEAD -- . ':!Launcher' ':!Tools/podrace' ':!Data/Sys' ':!*.md' &&
-            has_windows "$last"; then
+            has_zips "$last"; then
             echo "from=$last" >> "$GITHUB_OUTPUT"
-            echo "The emulator is unchanged since $last: Windows reuses its build."
+            echo "The emulator is unchanged since $last: both builds reuse its emulator part."
           else
-            echo "The Windows emulator builds from source."
+            echo "The emulator builds from source."
           fi
 
       - name: LINK_COMPAT bumped if co-op changed
@@ -113,6 +115,7 @@ jobs:
         run: Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
 
       - name: Submodules (all but Qt and FFmpeg-bin)
+        if: needs.prepare.outputs.emulator_from == ''
         run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
 
       - name: Packages
@@ -129,6 +132,7 @@ jobs:
 
       # Podrace Dolphin's window: Qt 6.8.3, the version the Windows build uses (Externals/Qt).
       - name: Qt
+        if: needs.prepare.outputs.emulator_from == ''
         run: |
           python3 -m pip install --user aqtinstall==3.3.0
           python3 -m aqt install-qt linux desktop 6.8.3 linux_gcc_64 --outputdir "$RUNNER_TEMP/qt"
@@ -143,6 +147,18 @@ jobs:
           key: podrace-linux-${{ github.sha }}
           restore-keys: podrace-linux-
 
+      # The last release's emulator part, which the package script copies instead of building.
+      - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
+        if: needs.prepare.outputs.emulator_from != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ needs.prepare.outputs.emulator_from }}
+        run: |
+          dl="$RUNNER_TEMP/previous"
+          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p '*-linux-x64.zip' -D "$dl"
+          unzip -q "$dl"/*.zip -d "$dl"
+          echo "PODRACE_EMULATOR_FROM=$dl/podrace" >> "$GITHUB_ENV"
+
       - name: Build and package
         env:
           CC: gcc-12
@@ -155,13 +171,14 @@ jobs:
           ccache --zero-stats
           Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
           ccache --show-stats
-          cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip > SHA256SUMS-linux
+          cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: podrace-linux-x64
           path: |
             ${{ runner.temp }}/out/podrace-*-linux-x64.zip
+            ${{ runner.temp }}/out/podrace-*-linux-x64-update.zip
             ${{ runner.temp }}/out/SHA256SUMS-linux
           if-no-files-found: error
 
@@ -263,8 +280,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           sccache --show-stats
 
-      # The last release's emulator, put where the build would leave it. Its version resource keeps
-      # that release's number.
+      # The last release's emulator part, which Package copies as it shipped (its version resource
+      # keeps that release's number). Not into the build folder: on the VM that would leave older
+      # binaries looking newer than their sources for the next build.
       - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
         if: needs.prepare.outputs.emulator_from != ''
         env:
@@ -272,15 +290,11 @@ jobs:
           FROM: ${{ needs.prepare.outputs.emulator_from }}
         run: |
           $dl = "$env:RUNNER_TEMP\previous"
+          if (Test-Path $dl) { Remove-Item -Recurse -Force $dl }
           gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $dl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -Path (Get-ChildItem "$dl\*.zip").FullName -DestinationPath $dl
-          $old = "$dl\podrace"
-          $bin = 'build\release\x64\Binaries'; New-Item -ItemType Directory -Force $bin | Out-Null
-          Copy-Item "$old\podrace-emu.exe" "$bin\DolphinNoGUI.exe"
-          Copy-Item "$old\podrace-dolphin.exe" "$bin\Dolphin.exe"
-          Copy-Item "$old\Qt6*.dll" $bin
-          Copy-Item -Recurse "$old\QtPlugins" "$bin\QtPlugins"
+          "EMULATOR_FROM=$dl\podrace" >> $env:GITHUB_ENV
 
       - name: WiX
         run: |
@@ -293,31 +307,44 @@ jobs:
       - name: Package
         run: |
           $out = "$env:RUNNER_TEMP\out"; New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($dir in "$env:RUNNER_TEMP\stage", "$env:RUNNER_TEMP\stage-update") { if (Test-Path $dir) { Remove-Item -Recurse -Force $dir } }
           $pkg = "$env:RUNNER_TEMP\stage\podrace"; New-Item -ItemType Directory -Force $pkg | Out-Null
-          $bin = 'build\release\x64\Binaries'
-          Copy-Item "$bin\DolphinNoGUI.exe" "$pkg\podrace-emu.exe"
-          # Podrace Dolphin, the window for the emulator's options, with the Qt windeployqt put beside it.
-          Copy-Item "$bin\Dolphin.exe" "$pkg\podrace-dolphin.exe"
-          Copy-Item "$bin\Qt6*.dll" $pkg
-          Copy-Item -Recurse "$bin\QtPlugins" "$pkg\QtPlugins"
-          Copy-Item 'Source\Core\DolphinQt\qt.conf.win' "$pkg\qt.conf"
+          # The emulator part, which only changes with the emulator: the emulator, Podrace Dolphin,
+          # Qt, and the D3D compiler and MSVC runtime they load.
+          $runtime = 'd3dcompiler_47.dll','msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll'
+          if ($env:EMULATOR_FROM) {
+            $old = $env:EMULATOR_FROM
+            foreach ($name in @('podrace-emu.exe', 'podrace-dolphin.exe', 'qt.conf') + $runtime) { Copy-Item "$old\$name" $pkg }
+            Copy-Item "$old\Qt6*.dll" $pkg
+            Copy-Item -Recurse "$old\QtPlugins" "$pkg\QtPlugins"
+          } else {
+            $bin = 'build\release\x64\Binaries'
+            Copy-Item "$bin\DolphinNoGUI.exe" "$pkg\podrace-emu.exe"
+            # Podrace Dolphin, the window for the emulator's options, with the Qt windeployqt put beside it.
+            Copy-Item "$bin\Dolphin.exe" "$pkg\podrace-dolphin.exe"
+            Copy-Item "$bin\Qt6*.dll" $pkg
+            Copy-Item -Recurse "$bin\QtPlugins" "$pkg\QtPlugins"
+            Copy-Item 'Source\Core\DolphinQt\qt.conf.win' "$pkg\qt.conf"
+            # The pinned D3D shader compiler and the MSVC runtime, so it runs without installers.
+            $d3d = '.github\windows-runtime\d3dcompiler_47.dll'
+            if ((Get-FileHash -Algorithm SHA256 $d3d).Hash.ToLower() -ne 'a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb') { throw 'D3D compiler checksum mismatch' }
+            Copy-Item $d3d $pkg
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $crt) { throw 'x64 Microsoft CRT redistributables unavailable' }
+            foreach ($name in $runtime | Select-Object -Skip 1) {
+              Copy-Item (Join-Path $crt.FullName $name) $pkg
+            }
+          }
           if (-not (Test-Path "$pkg\Qt6Widgets.dll") -or -not (Test-Path "$pkg\QtPlugins\platforms\qwindows.dll")) { throw 'Qt not deployed beside Dolphin.exe' }
+          $base = (Get-Item $pkg).FullName
+          $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
           Copy-Item 'Launcher\target\release\podrace.exe' "$pkg\podrace.exe"
           Copy-Item 'Launcher\target\release\podrace-server.exe' "$pkg\podrace-server.exe"
           # Source Sys, not build output: no generated or test files.
           Copy-Item -Recurse 'Data\Sys' "$pkg\Sys"
           if (-not (Test-Path "$pkg\Sys\Orca\GL5E4F.ini")) { throw 'no Sys\Orca\GL5E4F.ini' }
-          # The pinned D3D shader compiler and the MSVC runtime, so it runs without installers.
-          $d3d = '.github\windows-runtime\d3dcompiler_47.dll'
-          if ((Get-FileHash -Algorithm SHA256 $d3d).Hash.ToLower() -ne 'a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb') { throw 'D3D compiler checksum mismatch' }
-          Copy-Item $d3d $pkg
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $crt) { throw 'x64 Microsoft CRT redistributables unavailable' }
-          foreach ($name in 'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll') {
-            Copy-Item (Join-Path $crt.FullName $name) $pkg
-          }
           Copy-Item 'Launcher\README.md' "$pkg\README.md"
           Copy-Item 'COPYING' "$pkg\COPYING.txt"
           Copy-Item -Recurse 'LICENSES' "$pkg\LICENSES"
@@ -333,15 +360,28 @@ jobs:
             "(LICENSES\LGPL-3.0-only.txt). Its Qt6*.dll files and QtPlugins can be replaced with any compatible"
             "Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/."
           ) | Set-Content "$pkg\SOURCE.txt" -Encoding utf8
+          # The emulator part's files and SHA-256s, for launchers to check their copy against
+          # (Launcher/podrace/src/update.rs), then the package and the update zip without that part.
+          $lines = foreach ($rel in $emulator | Sort-Object) {
+            "$((Get-FileHash -Algorithm SHA256 "$pkg\$rel").Hash.ToLower())  $($rel -replace '\\', '/')"
+          }
+          [IO.File]::WriteAllText("$pkg\emulator.sha256", (($lines -join "`n") + "`n"))
           $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\stage\podrace" -DestinationPath $zip
+          $upd = "$env:RUNNER_TEMP\stage-update\podrace"
+          New-Item -ItemType Directory -Force (Split-Path $upd) | Out-Null
+          Copy-Item -Recurse $pkg $upd
+          foreach ($rel in $emulator) { Remove-Item -Force "$upd\$rel" }
+          Remove-Item -Recurse -Force "$upd\QtPlugins"
+          $update = "$out\podrace-$env:VERSION-windows-x64-update.zip"
+          Compress-Archive -Path $upd -DestinationPath $update
           # The installer: the same folder, marked as the installer's so the launcher updates it
           # through the next .msi (Launcher/podrace/src/update.rs).
           "Installed by the Podrace installer. Podrace updates through the next release's installer." | Set-Content "$pkg\installer.txt" -Encoding utf8
           $msi = "$out\podrace-$env:VERSION-windows-x64.msi"
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" build Tools\podrace\podrace.wxs -arch x64 -d "Version=$env:VERSION" -d "Stage=$pkg" -o $msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sums = foreach ($file in $zip, $msi) {
+          $sums = foreach ($file in $zip, $update, $msi) {
             "$((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower())  $(Split-Path -Leaf $file)"
           }
           $sums | Set-Content "$out\SHA256SUMS-windows" -Encoding ascii
@@ -351,6 +391,7 @@ jobs:
           name: podrace-windows-x64
           path: |
             ${{ runner.temp }}/out/podrace-*-windows-x64.zip
+            ${{ runner.temp }}/out/podrace-*-windows-x64-update.zip
             ${{ runner.temp }}/out/podrace-*-windows-x64.msi
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
@@ -399,4 +440,4 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D sums
           cat sums/SHA256SUMS dist/SHA256SUMS-windows > SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
-          gh release upload "$TAG" dist/podrace-*-windows-x64.* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" dist/podrace-*-windows-x64* --repo "$GITHUB_REPOSITORY"
