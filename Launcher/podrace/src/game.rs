@@ -351,6 +351,22 @@ impl Game {
             let child = child.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let message = if let Some(json) = line.strip_prefix("lk ") {
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+                            continue;
+                        };
+                        if let Some(signal) = value.get("signal") {
+                            // ICE descriptions and candidates carry addresses and session keys.
+                            if kind == Kind::Link {
+                                let _ = events.send(Event::GameSignal(signal.clone()));
+                                wake();
+                            }
+                            continue;
+                        }
+                        Some(value)
+                    } else {
+                        None
+                    };
                     if let Some(file) = log_file.lock().unwrap().as_mut() {
                         let _ = writeln!(file, "{line}");
                     }
@@ -366,15 +382,10 @@ impl Game {
                         }
                         continue;
                     }
-                    let Some(json) = line.strip_prefix("lk ") else {
+                    let Some(value) = message else {
                         continue;
                     };
-                    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-                        continue;
-                    };
-                    if let Some(signal) = value.get("signal").filter(|_| kind == Kind::Link) {
-                        let _ = events.send(Event::GameSignal(signal.clone()));
-                    } else if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
+                    if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
                         let detail = value
                             .get("detail")
                             .and_then(|d| d.as_str())
@@ -505,7 +516,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn game_start_passes_ux_stats_and_perf_env() {
+    fn game_start_passes_ux_env_and_forwards_signalling_without_logging_it() {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -527,7 +538,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\"\n",
+            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -535,6 +546,7 @@ mod tests {
         std::fs::write(&fake_disc, b"").unwrap();
 
         let run = |settings: &Settings, launch: Launch| -> String {
+            let is_link = matches!(launch, Launch::Link(_));
             let (tx, rx) = mpsc::channel();
             let game = Game::start(
                 &fake_emu,
@@ -546,13 +558,21 @@ mod tests {
                 Arc::new(|| {}),
             )
             .unwrap();
+            let mut signal = None;
             loop {
                 match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                     Event::GameExited(_, _) => break,
+                    Event::GameSignal(data) => signal = Some(data),
                     _ => {}
                 }
             }
-            std::fs::read_to_string(&game.log).unwrap()
+            let log = std::fs::read_to_string(&game.log).unwrap();
+            if is_link {
+                assert_eq!(signal, Some(serde_json::json!({"key": "test-key"})));
+                assert!(log.contains(r#"lk {"status":"playing"}"#));
+                assert!(!log.contains("test-key"));
+            }
+            log
         };
 
         let plan = LinkPlan {
