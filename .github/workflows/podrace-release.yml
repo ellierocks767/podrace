@@ -31,6 +31,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
+      emulator_from: ${{ steps.emulator.outputs.from }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
@@ -47,6 +48,21 @@ jobs:
           esac
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Version $v"
+
+      # A build that leaves the emulator's sources alone (launcher fixes, docs) takes the Windows
+      # emulator from the last release instead of compiling it again, which takes most of that job.
+      - name: Emulator changed since the last release
+        id: emulator
+        run: |
+          last=$(git tag -l 'podrace-v*' --sort=-v:refname | head -n 1)
+          # Not for a pushed tag: its own release doesn't exist yet.
+          if [[ "$GITHUB_REF" != refs/tags/* ]] && [ -n "$last" ] &&
+            git diff --quiet "$last" HEAD -- . ':!Launcher' ':!Tools/podrace' ':!Data/Sys' ':!*.md'; then
+            echo "from=$last" >> "$GITHUB_OUTPUT"
+            echo "The emulator is unchanged since $last: Windows reuses its build."
+          else
+            echo "The Windows emulator builds from source."
+          fi
 
       - name: LINK_COMPAT bumped if co-op changed
         if: github.event_name == 'push'
@@ -141,6 +157,7 @@ jobs:
           persist-credentials: false
 
       - name: Submodules (all but FFmpeg-bin)
+        if: needs.prepare.outputs.emulator_from == ''
         shell: bash
         run: |
           for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
@@ -157,12 +174,15 @@ jobs:
       # The emulator builds with Ninja and sccache (Visual Studio's generator can't use a compiler
       # cache), its objects cached in GitHub's cache.
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: needs.prepare.outputs.emulator_from == ''
         with:
           arch: x64
 
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        if: needs.prepare.outputs.emulator_from == ''
 
       - name: Configure the emulator
+        if: needs.prepare.outputs.emulator_from == ''
         env:
           SCCACHE_GHA_ENABLED: "true"
         run: |
@@ -182,12 +202,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build the emulator
+        if: needs.prepare.outputs.emulator_from == ''
         env:
           SCCACHE_GHA_ENABLED: "true"
         run: |
           cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           sccache --show-stats
+
+      # The last release's emulator, put where the build would leave it. Its version resource keeps
+      # that release's number.
+      - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
+        if: needs.prepare.outputs.emulator_from != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ needs.prepare.outputs.emulator_from }}
+        run: |
+          $dl = "$env:RUNNER_TEMP\previous"
+          gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $dl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -Path (Get-ChildItem "$dl\*.zip").FullName -DestinationPath $dl
+          $old = "$dl\podrace"
+          $bin = 'build\release\x64\Binaries'; New-Item -ItemType Directory -Force $bin | Out-Null
+          Copy-Item "$old\podrace-emu.exe" "$bin\DolphinNoGUI.exe"
+          Copy-Item "$old\podrace-dolphin.exe" "$bin\Dolphin.exe"
+          Copy-Item "$old\Qt6*.dll" $bin
+          Copy-Item -Recurse "$old\QtPlugins" "$bin\QtPlugins"
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
