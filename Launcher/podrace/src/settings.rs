@@ -49,6 +49,10 @@ pub struct Settings {
     pub shader_mode: String,
     /// Decode GameCube textures on the GPU instead of the CPU.
     pub gpu_texture_decoding: bool,
+    /// Sharper icons, HUD and menu font. Dolphin's internal resolution does not enlarge these.
+    /// On when the key is missing, so copies saved before the pack still get it.
+    #[serde(default = "default_hd_ui")]
+    pub hd_ui: bool,
     /// Cull off-screen draws on the CPU before handing them to the graphics backend.
     pub cpu_cull: bool,
     /// Let the graphics backend record commands on a worker thread.
@@ -86,10 +90,15 @@ impl Default for Settings {
             check_updates: true,
             shader_mode: "async_uber".into(),
             gpu_texture_decoding: false,
+            hd_ui: true,
             cpu_cull: false,
             backend_multithreading: true,
         }
     }
+}
+
+fn default_hd_ui() -> bool {
+    true
 }
 
 pub fn default_backend() -> &'static str {
@@ -163,5 +172,18 @@ impl Settings {
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(dirs.config.join("settings.json"), text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn saved_settings_without_the_key_keep_the_ui_pack_on() {
+        let settings: Settings = serde_json::from_str(r#"{"name":"Ada"}"#).unwrap();
+        assert!(settings.hd_ui);
+        let off: Settings = serde_json::from_str(r#"{"hd_ui":false}"#).unwrap();
+        assert!(!off.hd_ui);
     }
 }
