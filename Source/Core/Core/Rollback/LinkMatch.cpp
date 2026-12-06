@@ -385,8 +385,8 @@ void Start(Core::System& system, Match& match)
     else
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't open {} to record the run", record);
   }
-  if (Orca::GetEnv("ORCA_ROOM_TIMER") == "1")
-    match.watch.EnableRoomTimer(Orca::GetEnv("ORCA_LINK_WATCH"));
+  if (const std::string rooms = Orca::GetEnv("ORCA_ROOM_TIMER"); !rooms.empty())
+    match.watch.EnableRoomTimer(Orca::GetEnv("ORCA_LINK_WATCH"), rooms);
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
     match.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
   NOTICE_LOG_FMT(ROLLBACK, "Link: match {} as port {} with {}, input delay {}", s.room, s.seat + 1,

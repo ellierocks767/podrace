@@ -237,9 +237,12 @@ impl Game {
             .stderr(Stdio::piped());
         let mut replay_files = None;
         if !matches!(launch, Launch::Replay(_)) {
-            command
-                .env("ORCA_LINK_WATCH", replays::WATCH_SPEC)
-                .env("ORCA_ROOM_TIMER", if settings.room_timer { "1" } else { "0" });
+            command.env("ORCA_LINK_WATCH", replays::WATCH_SPEC);
+            if settings.room_timer {
+                command.env("ORCA_ROOM_TIMER", replays::room_timer_rules());
+            } else {
+                command.env_remove("ORCA_ROOM_TIMER");
+            }
         }
         match launch {
             Launch::Link(plan) => {
