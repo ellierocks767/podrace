@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a Windows VM on star as the release workflow's Windows runner (podrace-release.yml).
 #
-# Every 30 seconds it asks GitHub for release jobs waiting on the runner label. When one is
+# Every minute it asks GitHub for release jobs waiting on the runner label. When one is
 # waiting it starts the VM, whose Actions runner service takes the job; once no job has needed it
 # for a few minutes it shuts the VM down again. It only shuts down a VM it started itself.
 #
@@ -13,11 +13,12 @@ set -u
 
 REPO=${PODRACE_REPO:-ellierocks767/podrace}
 VM=${PODRACE_VM:-win11-desk}
+WORKFLOW=podrace-release.yml
 LABEL=podrace-vm
 # VMs that can't run alongside it: win11 passes through the same Windows SSD.
 BLOCKERS=(win11)
-POLL=30
-IDLE_POLLS=6 # 3 minutes without a job
+POLL=60
+IDLE_POLLS=3 # 3 minutes without a job
 MAX_UP=$((4 * 3600))
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/podrace-vm-runner
 mkdir -p "$STATE"
@@ -34,11 +35,11 @@ blocked() {
 # Prints how many unfinished jobs want this runner; fails if GitHub didn't answer.
 waiting_jobs() {
   local ids id n=0 c
-  ids=$({
-    gh api "repos/$REPO/actions/runs?status=queued&per_page=20" --jq '.workflow_runs[].id' &&
-      gh api "repos/$REPO/actions/runs?status=in_progress&per_page=20" --jq '.workflow_runs[].id'
-  }) || return 1
-  for id in $(printf '%s\n' "$ids" | sort -u); do
+  # One call for the release workflow's recent runs, then one per unfinished run: GitHub allows
+  # 5,000 calls an hour across everything signed in as this user.
+  ids=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?per_page=10" \
+    --jq '.workflow_runs[] | select(.status != "completed") | .id') || return 1
+  for id in $ids; do
     c=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
       --jq "[.jobs[] | select(.status != \"completed\") | select(.labels | index(\"$LABEL\"))] | length") || return 1
     n=$((n + c))
@@ -62,15 +63,10 @@ stop_vm() {
 }
 
 idle=0
-beat=0
 while true; do
   if ! blocked; then
-    # Once a minute is enough for a three-minute window.
-    if [ $((beat % 2)) -eq 0 ]; then
-      gh variable set WINDOWS_VM_SEEN --repo "$REPO" --body "$(date +%s)" >/dev/null 2>&1 ||
-        log "Couldn't update WINDOWS_VM_SEEN."
-    fi
-    beat=$((beat + 1))
+    gh variable set WINDOWS_VM_SEEN --repo "$REPO" --body "$(date +%s)" >/dev/null 2>&1 ||
+      log "Couldn't update WINDOWS_VM_SEEN."
   fi
 
   if n=$(waiting_jobs); then

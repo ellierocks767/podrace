@@ -7,7 +7,7 @@ job runs on GitHub's `windows-2025` runner as before.
 
 How it fits together:
 
-- `podrace-vm-runner` runs on star as a user service. Every 30 seconds it asks GitHub for jobs
+- `podrace-vm-runner` runs on star as a user service. Every minute it asks GitHub for jobs
   waiting on the `podrace-vm` label and starts the VM (`win11-desk`) when there is one. It shuts
   the VM down after 3 minutes without a job, but only if it started the VM itself.
 - While the VM could run, the service stamps the repo variable `WINDOWS_VM_SEEN` with the time
