@@ -14,6 +14,7 @@
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Session.h"
+#include "Core/Orca/UX/Overlay.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/Rollback.h"
@@ -50,6 +51,10 @@ Run& TheRun()
 void Start(Run& run)
 {
   run.started = true;
+  const std::string perf_mode = Orca::GetEnv("ORCA_LINK_PERF");
+  Orca::UX::SetPerf(perf_mode == "fps"      ? Orca::UX::Perf::Fps :
+                    perf_mode == "detailed" ? Orca::UX::Perf::Detailed :
+                                              Orca::UX::Perf::Off);
   if (const std::string record = Orca::GetEnv("ORCA_LINK_RECORD"); !record.empty())
   {
     if (run.record.Open(record, "wb"))

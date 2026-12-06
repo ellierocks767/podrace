@@ -1148,6 +1148,24 @@ impl App {
                             (4, "16x anisotropic".to_string()),
                         ]);
                     });
+                    row(ui, "Shaders", |ui| {
+                        combo(ui, "shader_mode", &mut s.shader_mode, vec![
+                            ("async_uber".to_string(), "Hybrid ubershaders (recommended)".to_string()),
+                            ("async_skip".to_string(), "Skip drawing (lighter on slow GPUs)".to_string()),
+                        ]);
+                    });
+                    row(ui, "GPU texture decoding", |ui| {
+                        toggle(ui, &mut s.gpu_texture_decoding)
+                            .on_hover_text("Decodes GameCube textures on the graphics card instead of the CPU.");
+                    });
+                    row(ui, "CPU culling", |ui| {
+                        toggle(ui, &mut s.cpu_cull)
+                            .on_hover_text("Skips off-screen draws on the CPU before sending them to the graphics card.");
+                    });
+                    row(ui, "Backend multithreading", |ui| {
+                        toggle(ui, &mut s.backend_multithreading)
+                            .on_hover_text("Records graphics commands on a worker thread (Vulkan and Direct3D 12).");
+                    });
                     row(ui, "Fullscreen", |ui| {
                         toggle(ui, &mut s.fullscreen);
                     });

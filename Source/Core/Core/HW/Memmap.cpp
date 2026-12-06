@@ -519,13 +519,14 @@ void MemoryManager::RemoveAllPageTableMappings()
 std::vector<GuestRamView> MemoryManager::GetGuestRamViews() const
 {
   std::vector<GuestRamView> views;
-  // MEM1 and MEM2 only: the locked L1 cache and fake VMEM are copied whole by snapshots.
-  const auto is_ram = [this](const PhysicalMemoryRegion& region) {
-    return region.active && (region.out_pointer == &m_ram || region.out_pointer == &m_exram);
+  // MEM1, MEM2 and FakeVMEM: the locked L1 cache is copied whole by snapshots.
+  const auto is_tracked = [this](const PhysicalMemoryRegion& region) {
+    return region.active && (region.out_pointer == &m_ram || region.out_pointer == &m_exram ||
+                             region.out_pointer == &m_fake_vmem);
   };
   for (const PhysicalMemoryRegion& region : m_physical_regions)
   {
-    if (!is_ram(region))
+    if (!is_tracked(region))
       continue;
     views.push_back(GuestRamView{*region.out_pointer, region.physical_address, region.size, true});
     if (m_is_fastmem_arena_initialized)
@@ -545,14 +546,18 @@ std::vector<GuestRamView> MemoryManager::GetGuestRamViews() const
   return views;
 }
 
-u8* MemoryManager::GetRollbackAlias(bool exram)
+u8* MemoryManager::GetRollbackAlias(RollbackRegion region)
 {
-  const PhysicalMemoryRegion& region = m_physical_regions[exram ? 3 : 0];
-  if (!region.active)
+  const std::size_t region_index = region == RollbackRegion::Mem1 ? 0 :
+                                   region == RollbackRegion::Mem2 ? 3 :
+                                                                    2;
+  const std::size_t alias_index = static_cast<std::size_t>(region);
+  const PhysicalMemoryRegion& physical = m_physical_regions[region_index];
+  if (!physical.active)
     return nullptr;
-  u8*& alias = m_rollback_alias[exram ? 1 : 0];
+  u8*& alias = m_rollback_alias[alias_index];
   if (!alias)
-    alias = static_cast<u8*>(m_arena.CreateView(region.shm_position, region.size));
+    alias = static_cast<u8*>(m_arena.CreateView(physical.shm_position, physical.size));
   return alias;
 }
 
@@ -603,9 +608,10 @@ void MemoryManager::DoState(PointerWrap& p)
     p.DoArray(m_l1_cache, current_l1_cache_size);
   }
   p.DoMarker("Memory RAM");
-  // The ring copies MEM1, MEM2 and the L1 cache only; fake VMEM (GameCube without MMU emulation)
-  // stays in the state.
-  if (current_have_fake_vmem)
+  // FakeVMEM (32 MB on GameCube without MMU) is tracked copy-on-write when armed for ring
+  // snapshots; full-copy snapshots, keyframes and normal savestates still serialize it here.
+  const bool skip_fake_vmem = Rollback::InRingSnapshotWithCowFakeVMem();
+  if (current_have_fake_vmem && !skip_fake_vmem)
     p.DoArray(m_fake_vmem, current_fake_vmem_size);
   p.DoMarker("Memory FakeVMEM");
   if (current_have_exram && !skip_ram)
@@ -627,10 +633,11 @@ void MemoryManager::Shutdown()
     m_arena.ReleaseView(*region.out_pointer, region.size);
     *region.out_pointer = nullptr;
   }
+  const std::array<u32, 3> alias_sizes = {GetRamSize(), GetExRamSize(), GetFakeVMemSize()};
   for (std::size_t i = 0; i < m_rollback_alias.size(); ++i)
   {
     if (m_rollback_alias[i])
-      m_arena.ReleaseView(m_rollback_alias[i], i == 0 ? GetRamSize() : GetExRamSize());
+      m_arena.ReleaseView(m_rollback_alias[i], alias_sizes[i]);
     m_rollback_alias[i] = nullptr;
   }
   m_arena.ReleaseSHMSegment();

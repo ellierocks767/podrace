@@ -3,10 +3,13 @@
 
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 #include "Common/Event.h"
 #include "Common/Flag.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
@@ -47,4 +50,8 @@ private:
   Common::Event m_flush_trigger;
   Common::Flag m_dirty;
   u32 m_memory_card_size;
+  // Content-hash-keyed snapshots for rollback ring states so untouched cards copy 0 bytes per
+  // frame and identical card bytes always produce the same ring state token.
+  u64 m_rollback_hash = 0;
+  std::deque<std::pair<u64, std::vector<u8>>> m_rollback_versions;
 };

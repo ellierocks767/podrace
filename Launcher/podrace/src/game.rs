@@ -178,6 +178,26 @@ impl Game {
                 settings.anisotropy.clamp(-1, 4)
             ))
             .arg("-C")
+            .arg(format!(
+                "Graphics.Settings.ShaderCompilationMode={}",
+                if settings.shader_mode == "async_skip" { 3 } else { 2 }
+            ))
+            .arg("-C")
+            .arg(format!(
+                "Graphics.Settings.EnableGPUTextureDecoding={}",
+                if settings.gpu_texture_decoding { "True" } else { "False" }
+            ))
+            .arg("-C")
+            .arg(format!(
+                "Graphics.Settings.CPUCull={}",
+                if settings.cpu_cull { "True" } else { "False" }
+            ))
+            .arg("-C")
+            .arg(format!(
+                "Graphics.Settings.BackendMultithreading={}",
+                if settings.backend_multithreading { "True" } else { "False" }
+            ))
+            .arg("-C")
             .arg(format!("Dolphin.DSP.Volume={}", settings.volume.min(100)))
             .arg("-C")
             .arg(format!(
@@ -226,7 +246,9 @@ impl Game {
                 }
             }
             Launch::Solo { codes, record } => {
-                command.env("ORCA_SOLO", "1");
+                command
+                    .env("ORCA_SOLO", "1")
+                    .env("ORCA_LINK_PERF", &settings.perf);
                 if let Some(codes) = codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
