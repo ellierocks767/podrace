@@ -630,6 +630,8 @@ add_library(core
   Orca/Games/Brawl/MenuText.h
   Orca/Games/Brawl/NameTags.cpp
   Orca/Games/Brawl/NameTags.h
+  Orca/Games/Lsw1/Nameplates.cpp
+  Orca/Games/Lsw1/Nameplates.h
   Orca/Games/Brawl/NativeText.cpp
   Orca/Games/Brawl/NativeText.h
   Orca/Games/Brawl/OnlineMenu.cpp

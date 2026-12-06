@@ -92,6 +92,7 @@ add_dolphin_test(OrcaKeyframeTest Orca/KeyframeTest.cpp)
 add_dolphin_test(OrcaFreshStartTest Orca/FreshStartTest.cpp)
 add_dolphin_test(OrcaSnapshotTest Orca/SnapshotTest.cpp)
 add_dolphin_test(OrcaGenericModuleTest Orca/GenericModuleTest.cpp)
+add_dolphin_test(OrcaLsw1NameplatesTest Orca/Games/Lsw1/NameplatesTest.cpp)
 add_dolphin_test(OrcaUXTest Orca/UXTest.cpp)
 add_dolphin_test(OrcaSearchWaitTest Orca/SearchWaitTest.cpp)
 # The overlay draw tests set up ImGui frames of their own.
