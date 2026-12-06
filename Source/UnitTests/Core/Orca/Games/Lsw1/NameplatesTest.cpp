@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Co-op nameplates (Games/Lsw1/Nameplates.h). The projection is the decomp's clip multiply
-// (NuVecMtxTransformH), a player off that clip lands on the picture edge, and names show only
-// while both ports are joined and the HUD is up.
+// (NuVecMtxTransformH), names show only while both ports are joined, the HUD is up and no menu
+// is, a player off camera gets none, and a name moves above the game's bubble when that is up.
 
 #include <bit>
 #include <cmath>
@@ -73,6 +73,8 @@ constexpr u32 kHudFadeShown = 0x801A53CC;
 constexpr u32 kLevel = 0x80409410;
 constexpr u32 kLevelData = 0x80600000;
 constexpr u32 kLevelInfo = 0x80601000;
+constexpr u32 kMenuDepth = 0x80408A24;
+constexpr u32 kMenuStack = 0x803D906C;
 
 Mtx Identity()
 {
@@ -81,9 +83,18 @@ Mtx Identity()
   return m;
 }
 
-// The HUD up, an identity clip matrix.
+// Menu `id` open at stack depth `depth`; -1 is none.
+void Menu(FakeMemory& memory, u32 depth, s16 id)
+{
+  memory.Put32(kMenuDepth, depth);
+  memory.Fill(kMenuStack, 0x8C0, 0xFF);
+  memory.Write16(kMenuStack + depth * 0xE0 + 0x14, static_cast<u16>(id));
+}
+
+// The HUD up, no menu, an identity clip matrix.
 void Scene(FakeMemory& memory, u32 flags = 0x2)
 {
+  Menu(memory, 0, -1);
   memory.PutF(kHudFade, 1);
   memory.PutF(kHudFadeShown, 1);
   memory.Put32(kLevel, kLevelData);
@@ -100,7 +111,7 @@ void Scene(FakeMemory& memory, u32 flags = 0x2)
 void Player(FakeMemory& memory, int port, u32 object, float x, float y, float z, bool joined)
 {
   memory.Put32(kPlayers + static_cast<u32>(port * 4), object);
-  memory.Fill(object, 0x1020);
+  memory.Fill(object, 0x1080);
   memory.Put32(object + 0x20C, joined ? 0x01000000 : 0);
   memory.PutF(object + 0x6C, x);
   memory.PutF(object + 0x70, y);
@@ -152,15 +163,65 @@ TEST(Lsw1Nameplates, NamesFollowBothPlayers)
   const int writes = memory.writes;
   const std::vector<Plate> plates = FromGame(memory, kNames);
   EXPECT_EQ(memory.writes, writes);
-  ASSERT_EQ(plates.size(), 2u);
+  ASSERT_EQ(plates.size(), 1u);
   EXPECT_EQ(plates[0].name, "Ada");
   EXPECT_EQ(plates[0].port, 0);
   EXPECT_FALSE(plates[0].spot.off_screen);
   EXPECT_NEAR(plates[0].spot.u, 0.5f, 1e-3f);
   EXPECT_NEAR(plates[0].spot.v, 0.5f, 1e-3f);
-  EXPECT_EQ(plates[1].name, "Bo");
-  EXPECT_TRUE(plates[1].spot.off_screen);
-  EXPECT_GT(plates[1].spot.u, 0.9f);
+  // Bo is off camera, which in play is a pan or a cut: no name.
+  Player(memory, 1, kP1, 0.5f, -1, 0, true);
+  const std::vector<Plate> both = FromGame(memory, kNames);
+  ASSERT_EQ(both.size(), 2u);
+  EXPECT_EQ(both[1].name, "Bo");
+  EXPECT_NEAR(both[1].spot.u, 0.75f, 1e-3f);
+}
+
+TEST(Lsw1Nameplates, HiddenWhileAMenuIsUp)
+{
+  FakeMemory memory;
+  Scene(memory);
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, true);
+  ASSERT_EQ(FromGame(memory, kNames).size(), 2u);
+  Menu(memory, 1, 26);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  Menu(memory, 0, 2);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+  Menu(memory, 1, -1);
+  EXPECT_EQ(FromGame(memory, kNames).size(), 2u);
+  memory.Put32(kMenuDepth, 40);
+  EXPECT_TRUE(FromGame(memory, kNames).empty());
+}
+
+TEST(Lsw1Nameplates, NameSitsOnTheGamesBubble)
+{
+  FakeMemory memory;
+  Scene(memory);
+  Player(memory, 0, kP0, 0, -1, 0, true);
+  Player(memory, 1, kP1, 0, -1, 0, true);
+  // The bubble's point: (+0x90, +0x198 + 0.1, +0x98).
+  memory.PutF(kP1 + 0x90, 0.5f);
+  memory.PutF(kP1 + 0x198, 0.3f);
+  memory.PutF(kP1 + 0x98, 0);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].bubble);
+  // Hidden from the camera long enough.
+  memory.Put32(kP1 + 0xF28, 0x40);
+  std::vector<Plate> plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_FALSE(plates[0].bubble);
+  EXPECT_TRUE(plates[1].bubble);
+  EXPECT_NEAR(plates[1].spot.u, 0.75f, 1e-3f);
+  EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f);
+  // Respawning shows it too.
+  memory.Put32(kP1 + 0xF28, 0);
+  constexpr u32 kState = 0x80500100;
+  memory.Fill(kState, 0x700);
+  memory.Put32(kP1 + 0xEEC, kState);
+  memory.PutF(kState + 0x6F8, 1.5f);
+  EXPECT_TRUE(FromGame(memory, kNames)[1].bubble);
+  memory.PutF(kState + 0x6F8, 0);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].bubble);
 }
 
 TEST(Lsw1Nameplates, NothingUntilPlayerTwoJoins)

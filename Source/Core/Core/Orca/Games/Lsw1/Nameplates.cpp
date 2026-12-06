@@ -51,6 +51,27 @@ constexpr u32 kLevel = 0x80409410;
 constexpr u32 kLevelInfo = 0x1A8;
 constexpr u32 kHudOn = 0x2;
 constexpr u32 kHudOff = 0x4000;
+// GetMenuID (fn_800B2ED4): the halfword at +0x14 of gMenuStack[gMenuDepth] is -1 with no menu up.
+// The game's own hidden-player test (0x800AD23C) skips while it isn't, as the pause menu shows.
+constexpr u32 kMenuDepth = 0x80408A24;
+constexpr u32 kMenuStack = 0x803D906C;
+constexpr u32 kMenuEntry = 0xE0;
+constexpr u32 kMenuEntries = 10;  // gMenuStack is 0x8C0 bytes
+constexpr u32 kMenuId = 0x14;
+// The game's portrait bubble over a player it can't see (FindContext, fn_80102BE0,
+// 0x80103010..0x80103194). 0x800AD23C sets +0xF28 bit 0x40 once the camera's ray to the player has
+// been blocked for HIDDENTIME; a respawning player (+0xEEC -> +0x6F8 above 0) gets it too. It sits
+// at (+0x90 x, +0x198 + 0.1, +0x98 z).
+constexpr u32 kHiddenWord = 0xF28;
+constexpr u32 kHidden = 0x40;
+constexpr u32 kState = 0xEEC;
+constexpr u32 kRespawn = 0x6F8;
+constexpr u32 kBubbleX = 0x90;
+constexpr u32 kBubbleZ = 0x98;
+constexpr u32 kBubbleY = 0x198;
+constexpr float kBubbleLift = 0.1f;
+// The bubble's radius as a share of the picture height, measured off a 918-pixel capture.
+constexpr float kBubbleRadius = 0.04f;
 // GameCube MEM1.
 constexpr u32 kMem1 = 0x80000000;
 constexpr u32 kMem1End = 0x81800000;
@@ -79,6 +100,42 @@ bool Word(GuestMemory& memory, u32 address)
 float F32(GuestMemory& memory, u32 address)
 {
   return std::bit_cast<float>(memory.Read32(address));
+}
+
+bool MenuUp(GuestMemory& memory)
+{
+  if (!Word(memory, kMenuDepth))
+    return true;
+  const u32 depth = memory.Read32(kMenuDepth);
+  if (depth >= kMenuEntries)
+    return true;
+  const u32 at = kMenuStack + depth * kMenuEntry + kMenuId;
+  if (!memory.Valid(at) || !memory.Valid(at + 1))
+    return true;
+  return static_cast<s16>(memory.Read16(at)) != -1;
+}
+
+// Where the game draws its bubble over this player, when it does.
+bool Bubble(GuestMemory& memory, u32 object, Vec3* centre)
+{
+  if (!Word(memory, object + kHiddenWord) || !Word(memory, object + kBubbleY))
+    return false;
+  bool shown = (memory.Read32(object + kHiddenWord) & kHidden) != 0;
+  if (!shown && Word(memory, object + kState))
+  {
+    const u32 state = memory.Read32(object + kState);
+    shown = InMem1(state) && Word(memory, state + kRespawn) && F32(memory, state + kRespawn) > 0;
+  }
+  if (!shown)
+    return false;
+  const Vec3 at{F32(memory, object + kBubbleX), F32(memory, object + kBubbleY) + kBubbleLift,
+                F32(memory, object + kBubbleZ)};
+  if (!Finite(at.x) || !Finite(at.y) || !Finite(at.z))
+    return false;
+  if (std::fabs(at.x) > 1.0e5f || std::fabs(at.y) > 1.0e5f || std::fabs(at.z) > 1.0e5f)
+    return false;
+  *centre = at;
+  return true;
 }
 
 bool HudShown(GuestMemory& memory)
@@ -435,7 +492,7 @@ std::string Shown(std::string_view raw, int port)
 
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
 {
-  if (!HudShown(memory))
+  if (!HudShown(memory) || MenuUp(memory))
     return {};
   Mtx clip{};
   if (!ReadClip(memory, &clip))
@@ -446,10 +503,20 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
     const u32 slot = kPlayers + static_cast<u32>(port * 4);
     if (!Word(memory, slot))
       return {};
+    const u32 object = memory.Read32(slot);
     Vec3 head;
-    if (!Head(memory, memory.Read32(slot), &head))
+    if (!Head(memory, object, &head))
       return {};
-    plates.push_back(Plate{port, Shown(names[port], port), Place(Transform(head, clip))});
+    Plate plate{port, Shown(names[port], port), Place(Transform(head, clip))};
+    Vec3 bubble;
+    if (Bubble(memory, object, &bubble))
+    {
+      plate.spot = Place(Transform(bubble, clip));
+      plate.bubble = true;
+    }
+    // In play the game keeps both players on camera; off it is a pan or a cut, so no name.
+    if (!plate.spot.off_screen)
+      plates.push_back(std::move(plate));
   }
   return plates;
 }
@@ -519,23 +586,10 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     const float pw = tw + 2 * pad_x, ph = px + 2 * pad_y;
     const ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
     Laid l{&plate, {}, {}, {}, tw};
-    if (!plate.spot.off_screen)
-    {
-      // Above the head, pointer down to it.
-      l.tip = ImVec2(at.x, at.y - gap);
-      l.min = ImVec2(at.x - pw / 2, l.tip.y - tip - ph);
-    }
-    else
-    {
-      // On the edge, pointer out toward the player.
-      float dx = at.x - (x + w / 2), dy = at.y - (y + h / 2);
-      const float len = std::max(std::sqrt(dx * dx + dy * dy), 1.0f);
-      dx /= len;
-      dy /= len;
-      l.tip = at;
-      const ImVec2 centre(at.x - dx * (tip + pw / 2), at.y - dy * (tip + ph / 2));
-      l.min = ImVec2(centre.x - pw / 2, centre.y - ph / 2);
-    }
+    // Above the head, pointer down to it; over the game's bubble, pointer down to the bubble.
+    const float clear = plate.bubble ? kBubbleRadius * h : 0.0f;
+    l.tip = ImVec2(at.x, at.y - clear - gap);
+    l.min = ImVec2(at.x - pw / 2, l.tip.y - tip - ph);
     l.max = ImVec2(l.min.x + pw, l.min.y + ph);
     laid.push_back(l);
   }

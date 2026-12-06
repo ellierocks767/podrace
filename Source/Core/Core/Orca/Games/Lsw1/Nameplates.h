@@ -25,7 +25,9 @@ class GuestMemory;
 // Co-op nameplates for LEGO Star Wars (GameCube NTSC-U GL5E4F), so anyone watching a stream can
 // tell the two players apart. While both ports are joined and the game shows its HUD, each
 // player's name floats over their character in their seat colour (P1 blue, P2 green, as in the
-// launcher). A player off camera gets their name on the screen edge with an arrow toward them.
+// launcher). A player the game can't see gets its portrait bubble; the name then sits on top of
+// that. Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in
+// play only happens in camera pans and cuts.
 //
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
 // Rollback.cpp samples at each frame boundary that will be shown, in link, solo and replay runs.
@@ -40,6 +42,9 @@ class GuestMemory;
 //   character data +0x38  the scale those extents are multiplied by
 //   lbl_801B1778  the clip matrix NuCameraTransformClip multiplies world points by
 //   NuVecMtxTransformH (src/numath/nuvec.c) does that multiply and divides by w
+//   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble is up, FindContext
+//     (fn_80102BE0) draws it at (+0x90, +0x198 + 0.1, +0x98)
+//   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
 //   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
 //     (*(*0x80409410 + 0x1A8) + 4) have 0x2 set and 0x4000 clear
 //
@@ -69,8 +74,8 @@ struct Clip
 };
 
 // Picture position, origin top-left, both axes 0..1 of the presented picture. On camera, the
-// player's head. Off camera, the point on the inset edge toward them; the arrow points away from
-// the picture's centre through it.
+// player's head (or the centre of the game's bubble over them). Off camera, the point on the inset
+// edge toward them.
 struct Spot
 {
   float u = 0;
@@ -83,6 +88,8 @@ struct Plate
   int port = 0;
   std::string name;
   Spot spot;
+  // The game's bubble is over this player; `spot` is its centre.
+  bool bubble = false;
 };
 
 using Names = std::array<std::string, 2>;
@@ -94,7 +101,8 @@ Spot Place(Clip clip);
 // A name as shown: trimmed, at most 20 bytes, never a cut UTF-8 sequence; "P1"/"P2" if empty.
 std::string Shown(std::string_view raw, int port);
 
-// The plates for this frame: none unless both ports are joined and the HUD is up.
+// The plates for this frame: none unless both ports are joined, the HUD is up and no menu is;
+// only players on camera.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
 
 // Host snapshot the video thread draws. Sample publishes (CPU thread); Clear drops it.
