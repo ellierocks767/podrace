@@ -122,6 +122,30 @@ const ROOM_RULES: &[(i32, RoomRule)] = &[
     (44, Enter(b"door_8")),
 ];
 
+/// Pass the same ordered rules to the live emulator timer.
+pub fn room_timer_rules() -> String {
+    let rooms: Vec<_> = ROOM_RULES
+        .iter()
+        .map(|(first, rule)| {
+            let last = CHAPTERS
+                .iter()
+                .find(|chapter| chapter.0 == *first)
+                .unwrap()
+                .1;
+            match rule {
+                Enter(door) => {
+                    serde_json::json!([first, last, "in", std::str::from_utf8(door).unwrap()])
+                }
+                Leave(door) => {
+                    serde_json::json!([first, last, "out", std::str::from_utf8(door).unwrap()])
+                }
+                Load(level) => serde_json::json!([first, last, "level", level]),
+            }
+        })
+        .collect();
+    serde_json::Value::Array(rooms).to_string()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RoomBoundary {
     Start,
@@ -403,7 +427,7 @@ fn split_any_percent(attempt: &mut Attempt, samples: &[(u32, Watched)]) {
             if let Some(i) = chapter {
                 seen_chapter = Some(i);
             }
-            room_start = chapter.map(|_| (frame, RoomBoundary::Start));
+            room_start = chapter.map(|_| (segment_start, RoomBoundary::Start));
         }
 
         let maul = chapter == Some(5) && cur.door() == b"door_8" && cur.cutscene == 1;
@@ -981,14 +1005,31 @@ mod tests {
         assert_eq!(
             rooms,
             [
-                (150, 200),
+                (100, 200),
                 (200, 300),
-                (400, 450),
+                (300, 450),
                 (450, 500),
                 (500, 600),
+                (600, 700),
                 (700, 750),
                 (750, 800)
             ]
+        );
+    }
+
+    #[test]
+    fn room_timer_rules_serialize_all_rules() {
+        let parsed: serde_json::Value = serde_json::from_str(&room_timer_rules()).unwrap();
+        let array = parsed.as_array().unwrap();
+        assert_eq!(array.len(), ROOM_RULES.len());
+        assert_eq!(array[0], serde_json::json!([0, 6, "in", "door_to_hangar"]));
+        assert_eq!(
+            array.iter().find(|entry| entry[2] == "out").unwrap(),
+            &serde_json::json!([7, 13, "out", "door_into_ruins2"])
+        );
+        assert_eq!(
+            array.iter().find(|entry| entry[2] == "level").unwrap(),
+            &serde_json::json!([88, 97, "level", 89])
         );
     }
 
