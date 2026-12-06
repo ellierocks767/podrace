@@ -898,6 +898,16 @@ TEST(OrcaDirectLink, StallSendGateThrottlesDuplicatesAndAllowsFresh)
   // Leave notice goes out immediately.
   p.leaving = true;
   EXPECT_TRUE(gate.Allow(p, 1, t0 + 18ms));
+  p.leaving = false;
+
+  // Park plan / want / wake transitions go out immediately.
+  p.park_want = 1;
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 19ms));
+  EXPECT_FALSE(gate.Allow(p, 1, t0 + 20ms));
+  p.park = Orca::Net::ParkPlan{1, 1, 100, Orca::Net::NEVER};
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 21ms));
+  p.park_wake = 1;
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 22ms));
 }
 
 TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)

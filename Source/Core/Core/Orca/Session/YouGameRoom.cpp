@@ -462,6 +462,20 @@ picojson::object PacketToJson(const Packet& packet)
   }
   if (packet.leaving)
     d["lv"] = picojson::value(true);
+  if (packet.park && packet.park->epoch > 0)
+  {
+    const ParkPlan& p = *packet.park;
+    d["pk"] = picojson::value(picojson::array{
+        picojson::value(static_cast<double>(p.epoch)),
+        picojson::value(static_cast<double>(p.seat)),
+        picojson::value(static_cast<double>(p.from == NEVER ? -1 : p.from)),
+        picojson::value(static_cast<double>(p.until == NEVER ? -1 : p.until)),
+    });
+  }
+  if (packet.park_want > 0)
+    d["pw"] = picojson::value(static_cast<double>(packet.park_want));
+  if (packet.park_wake > 0)
+    d["pu"] = picojson::value(static_cast<double>(packet.park_wake));
   return d;
 }
 
@@ -726,6 +740,47 @@ bool PacketFromJson(const picojson::object& d, Packet* packet)
     }
   }
   out.leaving = d.count("lv") && d.at("lv").evaluate_as_boolean();
+  if (d.count("pk"))
+  {
+    const auto& pk = d.at("pk");
+    if (!pk.is<picojson::array>() || pk.get<picojson::array>().size() != 4)
+      return false;
+    const auto& arr = pk.get<picojson::array>();
+    auto elem = [&](size_t i, int lo, int hi) -> std::optional<int> {
+      if (!arr[i].is<double>() || !std::isfinite(arr[i].get<double>()))
+        return std::nullopt;
+      const double v = arr[i].get<double>();
+      if (v < lo || v > hi || std::floor(v) != v)
+        return std::nullopt;
+      return static_cast<int>(v);
+    };
+    const auto epoch = elem(0, 1, MAX_FRAME);
+    const auto pseat = elem(1, 0, MAX_SEATS - 1);
+    const auto from = elem(2, -1, MAX_FRAME);
+    const auto until = elem(3, -1, MAX_FRAME);
+    if (!epoch || !pseat || !from || !until)
+      return false;
+    ParkPlan plan;
+    plan.epoch = *epoch;
+    plan.seat = *pseat;
+    plan.from = *from < 0 ? NEVER : *from;
+    plan.until = *until < 0 ? NEVER : *until;
+    out.park = plan;
+  }
+  if (d.count("pw"))
+  {
+    const auto pw = Int(d, "pw", 1, MAX_FRAME);
+    if (!pw)
+      return false;
+    out.park_want = *pw;
+  }
+  if (d.count("pu"))
+  {
+    const auto pu = Int(d, "pu", 1, MAX_FRAME);
+    if (!pu)
+      return false;
+    out.park_wake = *pu;
+  }
   *packet = std::move(out);
   return true;
 }

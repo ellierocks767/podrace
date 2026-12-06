@@ -26,10 +26,13 @@
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
+#include "Core/Orca/Games/Lsw1/DropOut.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/DirectLink.h"
 #include "Core/Orca/Session/Events.h"
+#include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
 #include "Core/Rollback/Loopback.h"
@@ -59,6 +62,18 @@ constexpr std::chrono::milliseconds RTT_SAMPLE_PERIOD{1000};
 // absorb jitter without stalling, while keeping steady-state input delay and rollbacks unchanged.
 constexpr int LINK_MAX_ROLLBACK = 12;
 constexpr int LINK_TARGET_ROLLBACK = 7;
+// Consecutive dropped-out gameplay frames before advertising park readiness (~0.5 s), and
+// cooldown after a local wake so drop-in finishes before parking can re-engage (~1 s).
+constexpr int PARK_STABLE_FRAMES = 30;
+constexpr int PARK_WAKE_COOLDOWN_FRAMES = 60;
+// Wake buttons on the high wire byte (Pad[0]): Start (0x10) drops back in; synced Reset (0x40).
+constexpr u8 WAKE_BUTTONS_HI =
+    Orca::Net::PAD_WIRE_START_HIGH | static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
+// Spectator catch-up hysteresis when a parked peer falls behind the active seat.
+constexpr int PARK_CATCHUP_START_LAG = 8;
+constexpr int PARK_CATCHUP_STOP_LAG = 2;
+// Suppress normal short spectator pacing waits from showing the link stall banner.
+constexpr std::chrono::milliseconds PARK_WAIT_BANNER_DELAY{500};
 
 struct Settings
 {
@@ -247,17 +262,21 @@ public:
       if (Orca::Net::DecodePacket(received.payload, &packet) && packet.seat == received.slot &&
           packet.seat == PeerSeat())
       {
+        m_last_received = Clock::now();
         packets.push_back(std::move(packet));
       }
     }
     return packets;
   }
 
+  std::optional<Clock::time_point> LastReceived() const { return m_last_received; }
+
   bool Connected() const override { return true; }
 
 private:
   DirectLink& m_link;
   StallSendGate m_gate;
+  std::optional<Clock::time_point> m_last_received;
 };
 
 struct Match
@@ -286,6 +305,15 @@ struct Match
   int stats_rollbacks = 0;
   int stats_rbmax = 0;
   bool stats_init = false;
+  // Drop-out solo parking state (LSW1).
+  bool park_enabled = false;
+  int last_dropped_seat = -1;
+  int dropped_seat_streak = 0;
+  int wake_cooldown_until = 0;
+  u8 latched_wake_hi = 0;
+  int wake_hold_until = -1;
+  bool was_parked = false;
+  bool was_local_parked = false;
 
   ~Match()
   {
@@ -384,6 +412,11 @@ void Start(Core::System& system, Match& match)
   config.input_delay = s.delay > 0 ? s.delay : 2;
   if (s.delay > 0)
     config.fixed_delay = s.delay;
+  const Orca::Profile* profile = Orca::ActiveProfile();
+  const std::string park_env = Orca::GetEnv("ORCA_LINK_PARK");
+  match.park_enabled = profile && profile->game_id == Orca::UX::Lsw1::GAME_ID &&
+                       park_env != "0" && park_env != "off";
+  config.allow_park = match.park_enabled;
   match.transport = std::make_unique<LinkTransport>(match.link);
   match.port = std::make_unique<RingPort>(system, config.max_rollback, false);
   match.session = std::make_unique<Orca::Net::Session>(config, *match.port, *match.transport);
@@ -462,10 +495,11 @@ void End(Match& match, const std::string& reason, bool error)
   {
     const Orca::Net::Stats& stats = match.session->GetStats();
     NOTICE_LOG_FMT(ROLLBACK,
-                   "Link: match ended at frame {} ({}): {} rollbacks, {} re-run frames, {} stalls, "
-                   "{} checksums matched",
-                   match.running, reason, stats.rollbacks, stats.resimulated_frames, stats.stalls,
-                   stats.checksums_matched);
+                   "Link: match ended at frame {} ({}): {} saves, {} rollbacks, {} re-run frames, "
+                   "{} stalls, {} checksums matched, {} parked frames ({} episodes)",
+                   match.running, reason, stats.saves, stats.rollbacks, stats.resimulated_frames,
+                   stats.stalls, stats.checksums_matched, stats.parked_frames,
+                   stats.park_episodes);
   }
   if (const auto link = match.link.Stats(TheSettings()->peer))
   {
@@ -518,13 +552,18 @@ bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
     last_ack = -1;
   }
   const bool fresh = !last_sent || newest > last_newest || first < last_first || ack > last_ack ||
-                     packet.checksum_frame.has_value() || packet.leaving;
+                     packet.checksum_frame.has_value() || packet.leaving ||
+                     packet.park != last_park || packet.park_want != last_park_want ||
+                     packet.park_wake != last_park_wake;
   if (!fresh && now - *last_sent < GAP)
     return false;
   last_sent = now;
   last_newest = std::max(last_newest, newest);
   last_first = first;
   last_ack = std::max(last_ack, ack);
+  last_park = packet.park;
+  last_park_want = packet.park_want;
+  last_park_wake = packet.park_wake;
   return true;
 }
 
@@ -635,6 +674,56 @@ std::optional<int> OnBoundary(Core::System& system,
   }
 
   const int seat = TheSettings()->seat;
+  if (match.park_enabled && match.heard_peer && match.session->PeerSeatParked())
+  {
+    if (const auto last_rx = match.transport->LastReceived();
+        last_rx && now - *last_rx > PEER_SILENCE)
+    {
+      End(match, "the other player stopped answering", true);
+      return std::nullopt;
+    }
+  }
+  if (match.park_enabled && !match.session->Resimulating())
+  {
+    const std::optional<int> dropped = Orca::Lsw1::DroppedOutSeat(system);
+    if (dropped && *dropped == match.last_dropped_seat)
+    {
+      ++match.dropped_seat_streak;
+    }
+    else
+    {
+      match.last_dropped_seat = dropped.value_or(-1);
+      match.dropped_seat_streak = dropped ? 1 : 0;
+    }
+    const Orca::Net::Pad raw_pad = local_pad(seat);
+    const u8 wake_bits = raw_pad[0] & WAKE_BUTTONS_HI;
+    if (match.session->LocalSeatParked() && wake_bits != 0)
+      match.latched_wake_hi |= wake_bits;
+    const int park_until = match.session->ParkUntilFrame();
+    if (park_until != Orca::Net::NEVER && match.latched_wake_hi != 0 &&
+        match.wake_hold_until < park_until)
+    {
+      match.wake_hold_until = park_until + 1;
+    }
+    if (match.wake_hold_until >= 0 && match.session->CurrentFrame() > match.wake_hold_until)
+    {
+      match.latched_wake_hi = 0;
+      match.wake_hold_until = -1;
+    }
+    const bool local_wants_wake =
+        wake_bits != 0 || match.latched_wake_hi != 0 || !dropped || *dropped != seat;
+    if (local_wants_wake && match.session->LocalSeatParked())
+    {
+      match.wake_cooldown_until =
+          std::max(match.wake_cooldown_until, match.session->CurrentFrame() + PARK_WAKE_COOLDOWN_FRAMES);
+    }
+    const bool local_can_park = dropped && *dropped == seat &&
+                                match.dropped_seat_streak >= PARK_STABLE_FRAMES &&
+                                match.session->CurrentFrame() >= match.wake_cooldown_until &&
+                                !local_wants_wake;
+    const bool peer_can_park = dropped && *dropped == PeerSeat();
+    match.session->SetParkPolicy(local_can_park, peer_can_park, local_wants_wake);
+  }
   const int running_before = match.running;
   bool gave_up = false;
   bool stall_shown = false;
@@ -644,10 +733,28 @@ std::optional<int> OnBoundary(Core::System& system,
   std::optional<Orca::Perf::StepScope> perf_scope;
   perf_scope.emplace();
   const Orca::Net::Step step = StepSessionWithWait(
-      *match.session, *match.port, match.running, [&] { return local_pad(seat); },
+      *match.session, *match.port, match.running,
+      [&] {
+        Orca::Net::Pad pad = local_pad(seat);
+        if (match.latched_wake_hi != 0)
+          pad[0] |= match.latched_wake_hi;
+        return pad;
+      },
       [&] {
         const auto poll_time = Clock::now();
-        if (poll_time - stall_published > std::chrono::milliseconds(10))
+        if (match.park_enabled && match.session->LocalSeatParked())
+        {
+          if (const u8 bits = local_pad(seat)[0] & WAKE_BUTTONS_HI; bits != 0)
+          {
+            match.latched_wake_hi |= bits;
+            match.wake_cooldown_until = std::max(
+                match.wake_cooldown_until, match.session->CurrentFrame() + PARK_WAKE_COOLDOWN_FRAMES);
+            match.session->SetParkPolicy(false, false, true);
+          }
+        }
+        const bool suppress_park_banner =
+            match.session->ParkWaiting() && poll_time - step_start < PARK_WAIT_BANNER_DELAY;
+        if (!suppress_park_banner && poll_time - stall_published > std::chrono::milliseconds(10))
         {
           stall_published = poll_time;
           stall_shown = true;
@@ -697,6 +804,41 @@ std::optional<int> OnBoundary(Core::System& system,
       match.stats_rbmax = std::max(match.stats_rbmax, depth);
     }
     match.running = step.frame;
+    if (match.park_enabled)
+    {
+      const bool parked_now = match.session->AnySeatParked();
+      const bool local_parked = match.session->LocalSeatParked();
+      if (parked_now != match.was_parked)
+      {
+        match.was_parked = parked_now;
+        match.was_local_parked = local_parked;
+        if (parked_now)
+        {
+          NOTICE_LOG_FMT(ROLLBACK, "Link: frame {}: player {} dropped out; pausing rollback ({})",
+                         step.frame, (local_parked ? seat : PeerSeat()) + 1,
+                         local_parked ? "watching live" : "solo active");
+        }
+        else
+        {
+          const Orca::Net::Stats& stats = match.session->GetStats();
+          NOTICE_LOG_FMT(ROLLBACK,
+                         "Link: frame {}: resuming rollback (epoch {}, {} parked frames total)",
+                         step.frame, match.session->ParkEpoch(), stats.parked_frames);
+        }
+      }
+      if (local_parked)
+      {
+        const int lag = match.session->ParkLag();
+        if (!match.port->CatchingUp() && lag > PARK_CATCHUP_START_LAG)
+          match.port->SetCatchingUp(true);
+        else if (match.port->CatchingUp() && lag <= PARK_CATCHUP_STOP_LAG)
+          match.port->SetCatchingUp(false);
+      }
+      else if (match.port->CatchingUp())
+      {
+        match.port->SetCatchingUp(false);
+      }
+    }
     if (step.kind == Orca::Net::StepKind::Run && !match.session->Resimulating())
       PublishLinkStats(match, 0);
     if (step.kind == Orca::Net::StepKind::Run)

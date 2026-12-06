@@ -42,6 +42,8 @@ public:
   RingPort& operator=(const RingPort&) = delete;
 
   bool Save(int frame) override;
+  bool SaveChecksum(int frame) override;
+  void ReleaseSnapshots() override;
   bool Load(int frame) override;
   void SetPads(int frame, const Orca::Net::Pads& pads) override;
   void SetResimulating(bool resimulating) override;
@@ -76,6 +78,9 @@ private:
   // confirms each checksum frame.
   std::optional<int> m_replay_checksum_every;
   std::vector<std::optional<std::pair<int, u64>>> m_replay_checksums;
+  // Direct RAM checksums recorded while rollback snapshots are paused (e.g. parked solo mode).
+  std::array<std::optional<std::pair<int, u64>>, 16> m_direct_checksums{};
+  std::size_t m_direct_checksum_next = 0;
   // Smoothed wall time of one Save; 0 until measured. Saves that allocate are skipped.
   double m_save_ms = 0;
   std::array<GCPadStatus, Orca::Net::MAX_SEATS> m_pads;
