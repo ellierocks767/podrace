@@ -143,6 +143,7 @@ void TextureCacheBase::Invalidate()
     bind.reset();
   m_textures_by_hash.clear();
   m_textures_by_address.clear();
+  m_last_xfb_copy.reset();
 
   m_texture_pool.clear();
 }
@@ -2277,9 +2278,17 @@ void TextureCacheBase::CopyRenderTargetToTexture(
     return;
   }
 
-  // Orca: no GPU copy on a skipped frame. A texture-only copy still writes its placeholder, so
-  // RAM matches a rendered frame; a copy to RAM leaves the old pixels.
-  if (VideoCommon_IsSkippingRender())
+  // Orca: a skipped frame (a rollback's re-run) draws nothing, so the EFB holds whatever the host
+  // drew last, often not a finished frame. Its XFB copies, copies to RAM and depth copies are
+  // skipped: a texture-only copy still writes its placeholder, so RAM matches a rendered frame, and
+  // a copy to RAM leaves the old pixels. A texture-only color copy instead takes its picture from
+  // the last frame shown: a game can keep one for many frames (LSW1's pause menu shows a copy of
+  // the frame it paused on), and skipping it would leave an older picture, or none, there.
+  const bool skipping = VideoCommon_IsSkippingRender();
+  const bool from_last_xfb = skipping && copy_to_vram && !copy_to_ram && !is_xfb_copy &&
+                             !is_depth_copy && m_last_xfb_copy && m_last_xfb_copy->texture &&
+                             m_last_xfb_rect.GetWidth() > 0 && m_last_xfb_rect.GetHeight() > 0;
+  if (skipping && !from_last_xfb)
   {
     if (!copy_to_ram)
     {
@@ -2368,9 +2377,31 @@ void TextureCacheBase::CopyRenderTargetToTexture(
       entry->may_have_overlapping_textures = false;
       entry->is_custom_tex = false;
 
-      CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,
-                          isIntensity, gamma, clamp_top, clamp_bottom,
-                          GetVRAMCopyFilterCoefficients(filter_coefficients));
+      if (from_last_xfb)
+      {
+        // srcRect in the last XFB copy's texture, which shows m_last_xfb_rect of the EFB.
+        const AbstractTexture* xfb = m_last_xfb_copy->texture.get();
+        const float sx = static_cast<float>(xfb->GetWidth()) / m_last_xfb_rect.GetWidth();
+        const float sy = static_cast<float>(xfb->GetHeight()) / m_last_xfb_rect.GetHeight();
+        const MathUtil::Rectangle<int> xfb_rect(
+            static_cast<int>((srcRect.left - m_last_xfb_rect.left) * sx),
+            static_cast<int>((srcRect.top - m_last_xfb_rect.top) * sy),
+            static_cast<int>((srcRect.right - m_last_xfb_rect.left) * sx),
+            static_cast<int>((srcRect.bottom - m_last_xfb_rect.top) * sy));
+        g_gfx->ScaleTexture(entry->framebuffer.get(), entry->texture->GetConfig().GetRect(), xfb,
+                            xfb_rect);
+      }
+      else
+      {
+        CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,
+                            isIntensity, gamma, clamp_top, clamp_bottom,
+                            GetVRAMCopyFilterCoefficients(filter_coefficients));
+      }
+      if (is_xfb_copy)
+      {
+        m_last_xfb_copy = entry;
+        m_last_xfb_rect = srcRect;
+      }
 
       if (g_ActiveConfig.bGraphicMods)
       {

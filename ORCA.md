@@ -707,7 +707,9 @@ the live build.
 - **Snapshots** hold device state and MEM1/MEM2, copy-on-write (`Rollback/Cow.h`). The session NAND
   is kept as a journal mark, not bytes. A load restores only the 4 KB pages that changed, and drops
   the JIT blocks in those pages; the rest of the JIT is kept across loads. The EFB is left alone:
-  re-run frames draw nothing.
+  re-run frames draw nothing. A texture-only color copy made on a re-run frame takes its picture
+  from the last frame shown instead (`TextureCacheBase.cpp`), so a game that keeps one for many
+  frames, like LSW1's pause menu backdrop, doesn't show an older picture or black.
 - **Window:** 7 frames of rollback, 3 frames of input delay by default, fixed
   ([Input delay](#input-delay)). Peers exchange a checksum every 60 frames; a mismatch is a desync,
   which unplugs the friend rather than letting the games drift.
