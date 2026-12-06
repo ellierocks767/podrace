@@ -1588,7 +1588,10 @@ std::optional<int> Session::LatencyDelay(double margin_ms) const
     one_way = (*m_typical_rtt + *peer) / 2.0 + margin_ms;
   }
   const int frames = static_cast<int>(std::ceil(FramesFromMs(one_way) - 1e-6));
-  const int wanted = frames + LATENCY_SLACK_FRAMES - m_config.max_rollback;
+  const int budget = m_config.target_rollback > 0 ?
+                         std::min(m_config.target_rollback, m_config.max_rollback) :
+                         m_config.max_rollback;
+  const int wanted = frames + LATENCY_SLACK_FRAMES - budget;
   return std::clamp(wanted, m_config.input_delay, m_config.max_delay);
 }
 
@@ -2460,8 +2463,9 @@ void Session::SendPacket()
                                 std::max({oldest_unacked, newest - m_config.max_pads_per_packet + 1,
                                           m_local.begin()->first});
   int last = newest;
-  // A catching-up player needs the oldest inputs first, as many as fit.
-  if (drop_in && !m_local.empty() && oldest_unacked != INT_MAX &&
+  // Whenever unacked inputs span more than max_pads_per_packet (a catching-up peer or a high-ping
+  // spike after a dropped packet), send from oldest_unacked first, as many as fit.
+  if (!m_local.empty() && oldest_unacked != INT_MAX &&
       oldest_unacked >= m_local.begin()->first &&
       newest - oldest_unacked + 1 > m_config.max_pads_per_packet)
   {

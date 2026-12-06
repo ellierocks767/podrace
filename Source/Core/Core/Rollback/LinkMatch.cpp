@@ -55,6 +55,10 @@ constexpr std::chrono::milliseconds PEER_SILENCE{15'000};
 constexpr std::chrono::milliseconds HITCH_TIME{35};
 // How often direct-link RTT is sampled into the session's adaptive-delay rule.
 constexpr std::chrono::milliseconds RTT_SAMPLE_PERIOD{1000};
+// Reserve extra rollback depth beyond the steady-state 7-frame budget so high-ping latency spikes
+// absorb jitter without stalling, while keeping steady-state input delay and rollbacks unchanged.
+constexpr int LINK_MAX_ROLLBACK = 12;
+constexpr int LINK_TARGET_ROLLBACK = 7;
 
 struct Settings
 {
@@ -228,6 +232,8 @@ public:
 
   void Send(const Orca::Net::Packet& packet) override
   {
+    if (!m_gate.Allow(packet, PeerSeat(), Clock::now()))
+      return;
     m_link.Send(Orca::Net::EncodeDirectPacket(packet), PeerSeat());
   }
 
@@ -251,6 +257,7 @@ public:
 
 private:
   DirectLink& m_link;
+  StallSendGate m_gate;
 };
 
 struct Match
@@ -372,6 +379,8 @@ void Start(Core::System& system, Match& match)
   config.seats = 2;
   config.local_seat = s.seat;
   config.direct_rtt = true;
+  config.max_rollback = LINK_MAX_ROLLBACK;
+  config.target_rollback = LINK_TARGET_ROLLBACK;
   config.input_delay = s.delay > 0 ? s.delay : 2;
   if (s.delay > 0)
     config.fixed_delay = s.delay;
@@ -492,6 +501,31 @@ bool Enabled()
 int LocalSeat()
 {
   return Enabled() ? TheSettings()->seat : 0;
+}
+
+bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
+                          std::chrono::steady_clock::time_point now)
+{
+  const int newest =
+      packet.pads.empty() ? -1 : packet.first_frame + static_cast<int>(packet.pads.size()) - 1;
+  const int first = packet.pads.empty() ? INT_MAX : packet.first_frame;
+  const int ack = (peer_seat >= 0 && peer_seat < Orca::Net::MAX_SEATS) ? packet.ack[peer_seat] :
+                                                                          -1;
+  if (newest >= 0 && newest < last_newest - 600)
+  {
+    last_newest = -1;
+    last_first = INT_MAX;
+    last_ack = -1;
+  }
+  const bool fresh = !last_sent || newest > last_newest || first < last_first || ack > last_ack ||
+                     packet.checksum_frame.has_value() || packet.leaving;
+  if (!fresh && now - *last_sent < GAP)
+    return false;
+  last_sent = now;
+  last_newest = std::max(last_newest, newest);
+  last_first = first;
+  last_ack = std::max(last_ack, ack);
+  return true;
 }
 
 namespace

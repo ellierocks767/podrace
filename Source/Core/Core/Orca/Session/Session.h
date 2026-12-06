@@ -219,6 +219,10 @@ struct Config
   bool direct_rtt = false;
   // Deepest rollback allowed; beyond it the session stalls until inputs arrive.
   int max_rollback = 7;
+  // Rollback depth LatencyDelay targets in steady state (0: max_rollback). Setting this below
+  // max_rollback keeps normal rollbacks shallow while reserving the remaining frames of
+  // max_rollback to absorb latency spikes without stalling.
+  int target_rollback = 0;
   // Players exchange a state checksum every this many confirmed frames (a full RAM hash costs a few
   // ms, so not every frame).
   int checksum_every = 60;

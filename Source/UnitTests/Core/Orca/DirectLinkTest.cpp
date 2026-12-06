@@ -29,6 +29,7 @@
 #include "Common/Timer.h"
 #include "Core/Orca/Session/DirectLink.h"
 #include "Core/Orca/Session/YouGameRoom.h"
+#include "Core/Rollback/LinkMatch.h"
 
 using namespace Orca::Net;
 using namespace std::chrono_literals;
@@ -854,4 +855,89 @@ TEST(OrcaDirectLink, WaitForPacketWakesImmediatelyOnArrival)
   const auto got = mesh.At(1).link->Receive();
   ASSERT_EQ(got.size(), 1u);
   EXPECT_EQ(got[0].payload, "wake-now");
+}
+
+TEST(OrcaDirectLink, StallSendGateThrottlesDuplicatesAndAllowsFresh)
+{
+  Rollback::LinkMatch::StallSendGate gate;
+  const auto t0 = std::chrono::steady_clock::now();
+  Orca::Net::Packet p;
+  p.first_frame = 10;
+  p.pads.resize(4);
+  p.ack[1] = 8;
+
+  // First send always goes out.
+  EXPECT_TRUE(gate.Allow(p, 1, t0));
+  // Duplicate polls inside GAP (8 ms) are suppressed.
+  EXPECT_FALSE(gate.Allow(p, 1, t0 + 1ms));
+  EXPECT_FALSE(gate.Allow(p, 1, t0 + 7ms));
+  // Allowed once GAP has elapsed.
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 8ms));
+  EXPECT_FALSE(gate.Allow(p, 1, t0 + 12ms));
+
+  // New peer ack goes out immediately.
+  p.ack[1] = 9;
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 13ms));
+
+  // New input frame goes out immediately.
+  p.pads.resize(5);
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 14ms));
+
+  // Rewind to an older unacked first_frame goes out immediately.
+  p.first_frame = 8;
+  p.pads.resize(7);
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 15ms));
+
+  // Checksum goes out immediately.
+  p.checksum_frame = 8;
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 16ms));
+  p.checksum_frame.reset();
+
+  // Duplicate after checksum is throttled again.
+  EXPECT_FALSE(gate.Allow(p, 1, t0 + 17ms));
+  // Leave notice goes out immediately.
+  p.leaving = true;
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 18ms));
+}
+
+TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)
+{
+  Mesh mesh(2, [](DirectOptions& options, int) { options.net_delay_ms = 120; });
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 5s));
+
+  Rollback::LinkMatch::StallSendGate gate;
+  Orca::Net::Packet stalled;
+  stalled.first_frame = 100;
+  stalled.pads.resize(12);
+  stalled.ack[1] = 95;
+
+  // Simulate a 1 ms stalled poll loop for 400 ms on a 240 ms RTT link while seat 1 also echoes.
+  int sent_count = 0;
+  const auto start = std::chrono::steady_clock::now();
+  for (int ms = 0; ms < 400; ++ms)
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (gate.Allow(stalled, 1, now))
+    {
+      mesh.At(0).link->Send("stall-pad", 1);
+      ++sent_count;
+    }
+    if (ms % 16 == 0)
+      mesh.At(1).link->Send("peer-pad", 0);
+    std::this_thread::sleep_for(1ms);
+  }
+  // Recovery packet right after the stall must not be flood-dropped.
+  stalled.pads.resize(13);
+  ASSERT_TRUE(gate.Allow(stalled, 1, std::chrono::steady_clock::now()));
+  mesh.At(0).link->Send("recovery-pad", 1);
+
+  ASSERT_TRUE(mesh.WaitFor([&] { return Count(mesh.At(1).received, "recovery-pad") == 1; }, 3s));
+  const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
+          .count();
+  std::printf("[ stall-gate ] sent %d stall packets over %lld ms; peer floods=%llu, rtt=%d ms\n",
+              sent_count, static_cast<long long>(elapsed),
+              static_cast<unsigned long long>(mesh.Stats(1, 0).floods), mesh.Stats(0, 1).rtt_ms);
+  EXPECT_EQ(mesh.Stats(1, 0).floods, 0u);
+  EXPECT_GT(mesh.Stats(0, 1).rtt_ms, 0);
 }

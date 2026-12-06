@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <chrono>
+#include <climits>
 #include <functional>
 #include <optional>
 #include <string>
@@ -51,4 +53,21 @@ std::optional<int> OnBoundary(Core::System& system,
 
 // This player's seat (valid when Enabled()).
 int LocalSeat();
+
+// Throttles duplicate direct-link sends while a session is stalled (polling every ms), so a stall
+// stays well under DirectLink's flood limiter (FLOOD_RATE / FLOOD_BURST) even when packets burst
+// after a network spike. New inputs, older unacked retransmits, fresh peer acks, checksums and
+// leave notices still go out immediately.
+struct StallSendGate
+{
+  static constexpr std::chrono::milliseconds GAP{8};
+
+  bool Allow(const Orca::Net::Packet& packet, int peer_seat,
+             std::chrono::steady_clock::time_point now);
+
+  std::optional<std::chrono::steady_clock::time_point> last_sent;
+  int last_newest = -1;
+  int last_first = INT_MAX;
+  int last_ack = -1;
+};
 }  // namespace Rollback::LinkMatch

@@ -116,7 +116,8 @@ constexpr size_t MAX_CANDIDATE_LENGTH = 255;
 constexpr size_t MAX_DESCRIPTION = 4096;
 constexpr size_t MAX_INBOX = 1024;
 constexpr size_t RTT_SAMPLES_KEPT = 16;
-constexpr size_t SENT_RING = 64;
+// Keeps recent transmit timestamps for RTT echo matching across high-ping stalls without wrapping.
+constexpr size_t SENT_RING = 256;
 
 std::atomic<u64> s_link_serial{0};
 
