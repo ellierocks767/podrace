@@ -31,6 +31,11 @@ namespace Rollback
 {
 // True while a rollback snapshot is being saved or loaded (CPU thread; single core only).
 bool InSnapshotDoState();
+// True only for local SnapshotRing saves/loads (not keyframes, which must be self-contained).
+bool InRingSnapshotDoState();
+// True when the active ring snapshot tracks GameCube FakeVMEM via Cow / ARAM via UndoLog.
+bool InRingSnapshotWithCowFakeVMem();
+bool InRingSnapshotWithAram();
 
 // True while frames are re-run after a load: host rendering is skipped and their audio dropped.
 bool IsResimulating();
@@ -40,7 +45,7 @@ void SetResimulating(bool resimulating);
 class SnapshotScope
 {
 public:
-  SnapshotScope();
+  explicit SnapshotScope(bool ring = false, bool cow_fake_vmem = false, bool aram_undo = false);
   ~SnapshotScope();
   SnapshotScope(const SnapshotScope&) = delete;
   SnapshotScope& operator=(const SnapshotScope&) = delete;
@@ -100,14 +105,20 @@ private:
     Common::UniqueBuffer<u8> state;
     std::size_t state_size = 0;
     u64 nand_journal_mark = 0;  // NAND journal position at save time
-    // Copy-on-write snapshot id for MEM1/MEM2, or 0 when they are copied into mem1/mem2.
+    // Copy-on-write snapshot id for MEM1/MEM2/FakeVMEM, or 0 when they are copied whole.
     u64 cow_id = 0;
+    // Software UndoLog snapshot id for GameCube ARAM, or 0 when serialized in `state`.
+    u64 aram_id = 0;
+    // How `state` was serialized (SnapshotScope flags), so LoadSlot decodes it identically.
+    bool ring_state = false;
+    bool cow_fake_vmem = false;
+    bool aram_undo = false;
   };
 
   Slot* Find(s64 frame);
   const Slot* Find(s64 frame) const;
   // Empties a slot; its copy-on-write pages merge into the previous snapshot.
-  void Forget(Slot* slot);
+  void Forget(Slot* slot, Core::System* system = nullptr);
   // Whether saves are copy-on-write; decided, and tracking armed, at the first save.
   bool UseCow(Core::System& system, bool* armed_now);
 
@@ -115,6 +126,7 @@ private:
   std::size_t m_next = 0;
   std::size_t m_last = 0;
   std::optional<bool> m_cow;
+  Core::System* m_system = nullptr;
 };
 
 // XXH3 of MEM1 then MEM2: the checksum players compare to detect a desync.

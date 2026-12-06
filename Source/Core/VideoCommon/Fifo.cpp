@@ -31,6 +31,7 @@
 #include "VideoCommon/VertexLoaderManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoBackendBase.h"
+#include "VideoCommon/VideoState.h"
 
 namespace Fifo
 {
@@ -52,6 +53,33 @@ void FifoManager::RefreshConfig()
 
 void FifoManager::DoState(PointerWrap& p)
 {
+  if (VideoCommon_IsRollbackSnapshot())
+  {
+    u8* write_ptr = m_video_buffer_write_ptr;
+    if (!p.DoPointer(write_ptr, m_video_buffer, FIFO_SIZE))
+      return;
+    m_video_buffer_write_ptr = write_ptr;
+    if (!p.DoPointer(m_video_buffer_read_ptr, m_video_buffer, FIFO_SIZE))
+      return;
+    if (p.IsReadMode() && m_video_buffer_read_ptr > write_ptr)
+    {
+      p.SetMeasureMode();
+      return;
+    }
+    const std::size_t live = static_cast<std::size_t>(write_ptr - m_video_buffer_read_ptr);
+    if (live > 0)
+      p.DoArray(m_video_buffer_read_ptr, live);
+    if (p.IsReadMode() && m_use_deterministic_gpu_thread)
+    {
+      // We're good and paused, right?
+      m_video_buffer_seen_ptr = m_video_buffer_pp_read_ptr = m_video_buffer_read_ptr;
+    }
+
+    p.Do(m_sync_ticks);
+    p.Do(m_syncing_suspended);
+    return;
+  }
+
   p.DoArray(m_video_buffer, FIFO_SIZE);
   u8* write_ptr = m_video_buffer_write_ptr;
   if (!p.DoPointer(write_ptr, m_video_buffer, FIFO_SIZE))

@@ -90,7 +90,7 @@ did. The sync test (fuzzed co-op, 7200 frames) passes.
 **To verify:** press to glass on a real screen, a heavy story level on real hardware speeds, and a
 run over a real link.
 
-## First-run shaders
+## First-run shaders and JIT warm-up
 
 The GL5E4F pipeline UID seeds in `Data/Sys/Orca/ShaderUIDs` were recorded from a solo run
 through startup and Dex's Diner. A session uses them to populate a missing or incompatible
@@ -98,6 +98,28 @@ local UID cache, then compiles through the usual startup shader wait on the play
 The seeds describe GX pipelines and EFB copies. To refresh them after a cache format change,
 run the route again with a fresh user directory and collect the two GL5E4F UID files from
 `Cache/`.
+
+`Data/Sys/Orca/GL5E4F.jitwarm` seeds JIT warm-up (`Orca/JitWarm.cpp`) for cold starts: because
+LSW1's DOL code is already in MEM1 from boot, sessions precompile the recorded PowerPC blocks
+paced across the opening frames (~8 ms/frame) and reserve JIT tables up front, eliminating cold
+JIT compile spikes entering Dex's Diner and levels.
+
+## Rollback snapshot slimming (GameCube)
+
+Unlike Wii games (where ARAM is MEM2 and FakeVMEM is absent), GameCube sessions allocate
+32 MB of FakeVMEM, 16 MB of ARAM, a 2 MB FIFO ring buffer, and (for LSW1) a 512 KB session
+memory card. Ring snapshots keep all four out of full per-frame copies:
+
+- **FakeVMEM (32 MB):** tracked copy-on-write alongside MEM1 in `Rollback::Cow` (excluded from
+  `RamChecksum`), costing 0 bytes/frame while untouched.
+- **ARAM (16 MB):** tracked via a software `Rollback::UndoLog` hooked on `DSPManager::Do_ARAM_DMA`
+  and `DSPManager::WriteARAM`.
+- **GPU FIFO (2 MB):** only the live `[read_ptr, write_ptr)` bytes are serialized in rollback
+  snapshots.
+- **Session memory card (512 KB):** content-hash-keyed snapshots in `MemoryCard::DoState`, copying
+  0 bytes on frames that do not write to the card.
+- **Rollback JIT invalidation:** uses `ValidBlockBitSet::AnyIn4KPage` to skip pure data pages and
+  invalidates only changed 32-byte code lines on mixed code+data pages.
 
 ## Constraints from the upstream session
 
