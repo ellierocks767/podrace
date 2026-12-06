@@ -659,7 +659,25 @@ bool PeekHeader(const u8* data, size_t size, Header* header)
   return header->counter != 0;
 }
 
-std::vector<u8> Seal(const Key& key, const Header& header, std::string_view payload)
+// Each one-shot operation restarts the context with the packet's nonce and keeps its key.
+class Cipher
+{
+public:
+  Cipher() { mbedtls_chachapoly_init(&m_context); }
+  ~Cipher() { mbedtls_chachapoly_free(&m_context); }
+  Cipher(const Cipher&) = delete;
+  Cipher& operator=(const Cipher&) = delete;
+
+  bool SetKey(const Key& key) { return mbedtls_chachapoly_setkey(&m_context, key.data()) == 0; }
+  std::vector<u8> Seal(const Header& header, std::string_view payload);
+  // The caller has already parsed and validated the header with PeekHeader.
+  std::optional<std::string> Open(const u8* data, size_t size, const Header& header);
+
+private:
+  mbedtls_chachapoly_context m_context;
+};
+
+std::vector<u8> Cipher::Seal(const Header& header, std::string_view payload)
 {
   if (header.counter == 0 || payload.size() > DirectLink::MAX_PAYLOAD)
     return {};
@@ -674,40 +692,48 @@ std::vector<u8> Seal(const Key& key, const Header& header, std::string_view payl
   // reused under one key.
   std::array<u8, 12> nonce{};
   PutU64(&nonce[4], header.counter);
-  mbedtls_chachapoly_context context;
-  mbedtls_chachapoly_init(&context);
-  const bool ok =
-      mbedtls_chachapoly_setkey(&context, key.data()) == 0 &&
-      mbedtls_chachapoly_encrypt_and_tag(
-          &context, payload.size(), nonce.data(), out.data(), DirectLink::HEADER_SIZE,
+  if (mbedtls_chachapoly_encrypt_and_tag(
+          &m_context, payload.size(), nonce.data(), out.data(), DirectLink::HEADER_SIZE,
           reinterpret_cast<const u8*>(payload.data()), out.data() + DirectLink::HEADER_SIZE,
-          out.data() + DirectLink::HEADER_SIZE + payload.size()) == 0;
-  mbedtls_chachapoly_free(&context);
-  if (!ok)
+          out.data() + DirectLink::HEADER_SIZE + payload.size()) != 0)
+  {
     return {};
+  }
   return out;
+}
+
+std::optional<std::string> Cipher::Open(const u8* data, size_t size, const Header& header)
+{
+  const size_t length = size - DirectLink::HEADER_SIZE - DirectLink::TAG_SIZE;
+  std::string payload(length, '\0');
+  std::array<u8, 12> nonce{};
+  PutU64(&nonce[4], header.counter);
+  if (mbedtls_chachapoly_auth_decrypt(
+          &m_context, length, nonce.data(), data, DirectLink::HEADER_SIZE,
+          data + DirectLink::HEADER_SIZE + length, data + DirectLink::HEADER_SIZE,
+          reinterpret_cast<u8*>(payload.data())) != 0)
+  {
+    return std::nullopt;
+  }
+  return payload;
+}
+
+std::vector<u8> Seal(const Key& key, const Header& header, std::string_view payload)
+{
+  Cipher cipher;
+  if (!cipher.SetKey(key))
+    return {};
+  return cipher.Seal(header, payload);
 }
 
 std::optional<std::string> Open(const Key& key, const u8* data, size_t size, Header* header)
 {
   if (!PeekHeader(data, size, header))
     return std::nullopt;
-  const size_t length = size - DirectLink::HEADER_SIZE - DirectLink::TAG_SIZE;
-  std::string payload(length, '\0');
-  std::array<u8, 12> nonce{};
-  PutU64(&nonce[4], header->counter);
-  mbedtls_chachapoly_context context;
-  mbedtls_chachapoly_init(&context);
-  const bool ok =
-      mbedtls_chachapoly_setkey(&context, key.data()) == 0 &&
-      mbedtls_chachapoly_auth_decrypt(&context, length, nonce.data(), data, DirectLink::HEADER_SIZE,
-                                      data + DirectLink::HEADER_SIZE + length,
-                                      data + DirectLink::HEADER_SIZE,
-                                      reinterpret_cast<u8*>(payload.data())) == 0;
-  mbedtls_chachapoly_free(&context);
-  if (!ok)
+  Cipher cipher;
+  if (!cipher.SetKey(key))
     return std::nullopt;
-  return payload;
+  return cipher.Open(data, size, *header);
 }
 
 bool ReplayWindow::Fresh(u64 counter) const
@@ -871,7 +897,7 @@ struct Link : std::enable_shared_from_this<Link>
 
   std::mutex m;  // guards everything below
   bool keyed = false;
-  DirectCrypto::Key tx_key{}, rx_key{};
+  DirectCrypto::Cipher tx_cipher, rx_cipher;
   u64 tx_counter = 0;
   DirectCrypto::ReplayWindow replay;
   // The newest datagram received (echoed back for the peer's round trip), and when.
@@ -940,7 +966,7 @@ struct Link : std::enable_shared_from_this<Link>
       header.echo = static_cast<u32>(echo_counter);
       header.hold = static_cast<u16>(std::clamp<s64>(held.count() / 100, 0, 0xFFFF));
     }
-    std::vector<u8> out = DirectCrypto::Seal(tx_key, header, payload);
+    std::vector<u8> out = tx_cipher.Seal(header, payload);
     if (out.empty())
       return std::nullopt;
     sent_at[header.counter % SENT_RING] = {header.counter, now};
@@ -972,7 +998,7 @@ struct Link : std::enable_shared_from_this<Link>
       ++replays;
       return std::nullopt;
     }
-    auto payload = DirectCrypto::Open(rx_key, data, size, &header);
+    auto payload = rx_cipher.Open(data, size, header);
     if (!payload)
     {
       ++auth_drops;
@@ -1788,9 +1814,8 @@ struct DirectLink::Impl
         peer.generation, low ? options.me : peer.id, low ? peer.id : options.me);
     {
       std::lock_guard lock(peer.link->m);
-      peer.link->tx_key = low ? low_key : high_key;
-      peer.link->rx_key = low ? high_key : low_key;
-      peer.link->keyed = true;
+      peer.link->keyed = peer.link->tx_cipher.SetKey(low ? low_key : high_key) &&
+                         peer.link->rx_cipher.SetKey(low ? high_key : low_key);
     }
     peer.their_hosts.clear();
     peer.their_srflx.clear();

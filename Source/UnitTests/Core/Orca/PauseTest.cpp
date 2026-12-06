@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Status.h"
 #include "Core/Rollback/OnlineMatch.h"
@@ -28,6 +29,7 @@ void SetEnv(const char* name, const char* value)
   else
     unsetenv(name);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 // A session's environment for one test, put back as it was afterwards.

@@ -402,7 +402,8 @@ void Record(Match& match)
     return;
   const Orca::Net::Session& session = *match.session;
   const auto& checksums = session.LocalChecksums();
-  bool wrote = false;
+  constexpr int FLUSH_EVERY_FRAMES = 60;
+  const int seconds_recorded = match.recorded / FLUSH_EVERY_FRAMES;
   while (match.recorded < session.FinalFrame())
   {
     const Orca::Net::Pads* pads = session.LoggedPads(match.recorded);
@@ -419,10 +420,13 @@ void Record(Match& match)
       return;
     }
     ++match.recorded;
-    wrote = true;
   }
-  if (wrote)
-    match.record.Flush();
+  // A batch can pass a second boundary without ending exactly on it.
+  if (match.recorded / FLUSH_EVERY_FRAMES != seconds_recorded && !match.record.Flush())
+  {
+    ERROR_LOG_FMT(ROLLBACK, "Link: couldn't flush the run's recording at frame {}", match.recorded);
+    match.record.Close();
+  }
 }
 
 void End(Match& match, const std::string& reason, bool error)
@@ -436,8 +440,12 @@ void End(Match& match, const std::string& reason, bool error)
   match.watch.Close();
   if (match.record.IsOpen())
   {
-    match.record.Close();
-    NOTICE_LOG_FMT(ROLLBACK, "Link: recorded {} frames", match.recorded);
+    // Close flushes any frames buffered since the last periodic flush.
+    if (match.record.Close())
+      NOTICE_LOG_FMT(ROLLBACK, "Link: recorded {} frames", match.recorded);
+    else
+      ERROR_LOG_FMT(ROLLBACK, "Link: couldn't finish the run's recording at frame {}",
+                    match.recorded);
   }
   if (match.session)
   {

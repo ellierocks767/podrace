@@ -33,6 +33,7 @@ void Session(const std::string& value)
 #else
   setenv("ORCA_SESSION", value.c_str(), 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 std::string FileList(const std::vector<HiresTextureFile>& files)

@@ -45,7 +45,8 @@ void SetResimulating(bool resimulating);
 class SnapshotScope
 {
 public:
-  explicit SnapshotScope(bool ring = false, bool cow_fake_vmem = false, bool aram_undo = false);
+  explicit SnapshotScope(bool ring = false, bool cow_fake_vmem = false, bool aram_undo = false,
+                         u64 tmem_snapshot = 0);
   ~SnapshotScope();
   SnapshotScope(const SnapshotScope&) = delete;
   SnapshotScope& operator=(const SnapshotScope&) = delete;
@@ -109,6 +110,7 @@ private:
     u64 cow_id = 0;
     // Software UndoLog snapshot id for GameCube ARAM, or 0 when serialized in `state`.
     u64 aram_id = 0;
+    u64 tmem_id = 0;
     // How `state` was serialized (SnapshotScope flags), so LoadSlot decodes it identically.
     bool ring_state = false;
     bool cow_fake_vmem = false;
@@ -139,6 +141,8 @@ std::optional<GCPadStatus> InputOverride(int port);
 // The pad before the input gate: the session's, the test harness's, or a neutral pad during boot
 // in a session. This is what YG_PADREC records.
 std::optional<GCPadStatus> RawInputOverride(int port);
+// Whether the player's base configuration maps the first port to the GameCube adapter.
+bool UsesLocalGameCubeAdapter();
 
 // Any thread: this player pressed reset in a session. Their pad carries PAD_SYNCED_RESET for the
 // next half second of sampled frames, and every machine holds the reset button on exactly the

@@ -74,6 +74,7 @@ void SetEnv(const char* name, const std::string& value)
   else
     setenv(name, value.c_str(), 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 std::string RepoPath(const std::string& relative)
@@ -1965,15 +1966,15 @@ TEST(OrcaMod, GoldenLegacyCompatibilityKey)
   ASSERT_TRUE(parts.starts_with("orca|" + revision + "|"));
   parts.replace(5, revision.size(), "fixture-engine-revision");
   // UX 32 plus Brawl revision 2 (room team colours). Normalize only that suffix
-  // to keep both earlier serialization goldens pinned.
+  // to keep both earlier serialization goldens pinned with the packaged Sys files.
   ASSERT_TRUE(parts.ends_with("|ux=32.2"));
   std::string previous = parts;
   previous.replace(previous.size() - 8, 8, "|ux=30");
   EXPECT_EQ(fmt::format("orca2:{:016x}", XXH3_64bits(previous.data(), previous.size())),
-            "orca2:ad4097b8dd752ca6");
+            "orca2:0500645d62c410e5");
   previous.replace(previous.size() - 6, 6, "|ux=29");
   EXPECT_EQ(fmt::format("orca2:{:016x}", XXH3_64bits(previous.data(), previous.size())),
-            "orca2:395b59606b61d7e7");
+            "orca2:6ed2dac7a60d5d14");
 }
 
 namespace

@@ -348,14 +348,46 @@ std::string GetEnv(const char* name)
 #endif
 }
 
+namespace
+{
+enum SessionEnvFlag : int
+{
+  SESSION_ACTIVE = 1 << 0,
+  SOLO_RUN = 1 << 1,
+  TEST_FULL_SNAPSHOTS = 1 << 2,
+  TEST_SKIP_RENDER = 1 << 3,
+};
+
+std::atomic<int> s_session_env_flags{-1};
+
+bool HasSessionEnvFlag(SessionEnvFlag flag)
+{
+  int flags = s_session_env_flags.load(std::memory_order_relaxed);
+  if (flags < 0)
+  {
+    flags = (EnvIs("ORCA_SESSION", "1") ? SESSION_ACTIVE : 0) |
+            (EnvIs("ORCA_SOLO", "1") ? SOLO_RUN : 0) |
+            (EnvIs("ORCA_TEST_FULL_SNAPSHOTS", "1") ? TEST_FULL_SNAPSHOTS : 0) |
+            (EnvIs("ORCA_TEST_SKIP_RENDER", "1") ? TEST_SKIP_RENDER : 0);
+    s_session_env_flags.store(flags, std::memory_order_relaxed);
+  }
+  return (flags & flag) != 0;
+}
+}  // namespace
+
+void InvalidateSessionEnvironmentCache()
+{
+  s_session_env_flags.store(-1, std::memory_order_relaxed);
+}
+
 bool SessionActive()
 {
-  return Mod::LocalPackRequested() || EnvIs("ORCA_SESSION", "1");
+  return HasSessionEnvFlag(SESSION_ACTIVE) || Mod::LocalPackRequested();
 }
 
 bool SoloRun()
 {
-  return SessionActive() && EnvIs("ORCA_SOLO", "1");
+  return SessionActive() && HasSessionEnvFlag(SOLO_RUN);
 }
 
 std::string LinkCodesFile()
@@ -387,7 +419,7 @@ int TestPads()
 
 bool TestSkipRender()
 {
-  return SessionActive() && EnvIs("ORCA_TEST_SKIP_RENDER", "1");
+  return SessionActive() && HasSessionEnvFlag(TEST_SKIP_RENDER);
 }
 
 std::optional<int> TestNetDelayMs()
@@ -491,7 +523,7 @@ int TestSnapshotEvery()
 
 bool TestFullSnapshots()
 {
-  return SessionActive() && EnvIs("ORCA_TEST_FULL_SNAPSHOTS", "1");
+  return SessionActive() && HasSessionEnvFlag(TEST_FULL_SNAPSHOTS);
 }
 
 std::optional<PowerPC::CPUCore> TestCpuCore()

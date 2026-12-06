@@ -32,6 +32,7 @@ void SetEnv(const char* name, const std::string& value)
   else
     setenv(name, value.c_str(), 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 }  // namespace
 

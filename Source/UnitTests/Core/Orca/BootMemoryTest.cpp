@@ -11,6 +11,7 @@
 
 #include "Common/ScopeGuard.h"
 #include "Core/Orca/BootMemory.h"
+#include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
 
 namespace
@@ -22,6 +23,7 @@ void EnableOrcaSession()
 #else
   setenv("ORCA_SESSION", "1", 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 }  // namespace
 

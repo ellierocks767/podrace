@@ -6,6 +6,7 @@
 #include <span>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include "Common/Logging/Log.h"
 #include "Core/HW/Memmap.h"
@@ -88,10 +89,7 @@ void RamWatch::Write(int final_frame)
   {
     if (it->second == m_last)
       continue;
-    std::string line = fmt::format("{} ", it->first);
-    for (const u8 byte : it->second)
-      line += fmt::format("{:02x}", byte);
-    line += '\n';
+    const std::string line = fmt::format("{} {:02x}\n", it->first, fmt::join(it->second, ""));
     if (!m_out.WriteString(line))
     {
       ERROR_LOG_FMT(ROLLBACK, "RAM watch: couldn't write; it stops at frame {}", it->first);

@@ -116,6 +116,8 @@ std::string GetEnv(const char* name);
 // True when this process runs an Orca rollback session: ORCA_SESSION=1, which Orca.app sets for
 // itself unless the environment already sets it (ORCA_SESSION=0 turns it off), or --pack is selected.
 bool SessionActive();
+// Call after changing a session environment flag in-process, before starting emulation or in tests.
+void InvalidateSessionEnvironmentCache();
 
 // A Podrace solo run: a session the launcher starts with no link (ORCA_SOLO=1), for one player on
 // their own. It reads the GameCube adapter and plays the launcher's Gecko codes, as a link run

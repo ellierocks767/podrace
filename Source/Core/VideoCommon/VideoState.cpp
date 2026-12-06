@@ -4,9 +4,12 @@
 #include "VideoCommon/VideoState.h"
 
 #include <atomic>
+#include <cstring>
 
 #include "Common/ChunkFile.h"
 #include "Common/Logging/Log.h"
+#include "Core/Rollback/Rollback.h"
+#include "Core/Rollback/UndoLog.h"
 #include "Core/System.h"
 #include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/BPMemory.h"
@@ -27,6 +30,7 @@
 #include "VideoCommon/VertexLoaderManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
+#include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/Widescreen.h"
 #include "VideoCommon/XFMemory.h"
 #include "VideoCommon/XFStateManager.h"
@@ -34,10 +38,65 @@
 static std::atomic<bool> s_skip_render{false};
 static bool s_rollback_snapshot = false;
 static bool s_snapshot_redisplays = false;
+static u64 s_tmem_snapshot = 0;
 
-void VideoCommon_SetRollbackSnapshot(bool snapshot)
+namespace
+{
+constexpr std::size_t TMEM_PAGE_SIZE = 4096;
+static_assert(TMEM_SIZE % TMEM_PAGE_SIZE == 0);
+
+Rollback::UndoLog& TmemSnapshots()
+{
+  // The harness's static SnapshotRing can release its slots during process teardown.
+  static auto* const log = new Rollback::UndoLog(TMEM_PAGE_SIZE, TMEM_SIZE / TMEM_PAGE_SIZE);
+  return *log;
+}
+
+void RestoreTmem(u64 id)
+{
+  auto& log = TmemSnapshots();
+  log.ForEachPreImage(id, [](std::size_t page, const u8* bytes) {
+    std::memcpy(s_tex_mem.data() + page * TMEM_PAGE_SIZE, bytes, TMEM_PAGE_SIZE);
+  });
+  log.RewindTo(id);
+}
+}  // namespace
+
+u64 VideoCommon_SnapshotTmem()
+{
+  return TmemSnapshots().Open();
+}
+
+bool VideoCommon_HasTmemSnapshot(u64 id)
+{
+  return TmemSnapshots().Has(id);
+}
+
+void VideoCommon_DropTmemSnapshot(u64 id)
+{
+  TmemSnapshots().Drop(id);
+}
+
+void VideoCommon_ResetTmemSnapshots()
+{
+  TmemSnapshots().Clear();
+}
+
+void VideoCommon_TouchTmem(std::size_t offset, std::size_t length)
+{
+  auto& log = TmemSnapshots();
+  if (length == 0 || log.Newest() == 0)
+    return;
+  const std::size_t first = offset / TMEM_PAGE_SIZE;
+  const std::size_t last = (offset + length - 1) / TMEM_PAGE_SIZE;
+  for (std::size_t page = first; page <= last; ++page)
+    log.Record(page, s_tex_mem.data() + page * TMEM_PAGE_SIZE);
+}
+
+void VideoCommon_SetRollbackSnapshot(bool snapshot, u64 tmem_snapshot)
 {
   s_rollback_snapshot = snapshot;
+  s_tmem_snapshot = tmem_snapshot;
 }
 
 bool VideoCommon_IsRollbackSnapshot()
@@ -104,7 +163,17 @@ void VideoCommon_DoState(PointerWrap& p)
   p.DoMarker("XF Memory");
 
   // Texture decoder
-  p.DoArray(s_tex_mem);
+  if (Rollback::InRingSnapshotDoState())
+  {
+    if (p.IsReadMode())
+      RestoreTmem(s_tmem_snapshot);
+  }
+  else
+  {
+    if (p.IsReadMode())
+      VideoCommon_TouchTmem(0, s_tex_mem.size());
+    p.DoArray(s_tex_mem);
+  }
   p.DoMarker("texMem");
 
   // TMEM
@@ -169,9 +238,8 @@ void VideoCommon_DoState(PointerWrap& p)
     VertexLoaderManager::MarkAllDirty();
   }
 
-  // Orca: a full save submits GPU work through its EFB readback, but a rollback snapshot skips
-  // that. Submit encoded work here (no wait): some backends (Metal) otherwise submit only on
-  // present, and re-run frames present nothing.
-  if (s_rollback_snapshot && !p.IsMeasureMode())
+  // Metal needs to commit pending encoders during stretches without a present. Its Flush
+  // submits only work still queued, including uploads, and does not wait for the GPU.
+  if (s_rollback_snapshot && !p.IsMeasureMode() && g_backend_info.api_type == APIType::Metal)
     g_gfx->Flush();
 }

@@ -21,6 +21,7 @@
 #include "Common/ScopeGuard.h"
 #include "Core/BroadcastSink.h"
 #include "Core/Config/MainSettings.h"
+#include "Core/Orca/Profile.h"
 #include "Core/System.h"
 
 using namespace std::chrono_literals;
@@ -34,6 +35,7 @@ void SetEnv(const char* name, const char* value)
 #else
   setenv(name, value, 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 class SinkFixture
