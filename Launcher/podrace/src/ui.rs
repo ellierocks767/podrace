@@ -1339,20 +1339,26 @@ impl App {
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
+                            let stop_width = 60.0;
+                            let text_width =
+                                (ui.available_width() - stop_width - ui.spacing().item_spacing.x)
+                                    .max(0.0);
                             ui.vertical(|ui| {
-                                heading(ui, &format!("Watching {}", playback.title));
+                                ui.set_width(text_width);
+                                let title = format!("Watching {}", playback.title);
+                                ui.label(RichText::new(title).font(display(21.0)).color(TEXT));
                                 ui.label(RichText::new(playback_status(playback)).color(WEAK));
                             });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                stop = ui.button("Stop").clicked();
-                            });
+                            stop = ui
+                                .add_sized([stop_width, ui.spacing().interact_size.y], egui::Button::new("Stop"))
+                                .clicked();
                         });
                         if playback.status == "seeking" {
-                            let fraction = playback
-                                .detail
-                                .split_once('/')
-                                .and_then(|(at, to)| Some((at.parse::<f32>().ok()?, to.parse::<f32>().ok()?)))
-                                .map(|(at, to)| if to > 0.0 { (at / to).clamp(0.0, 1.0) } else { 0.0 })
+                            let fraction = seek_progress(&playback.detail)
+                                .map(|(begin, at, target)| {
+                                    at.saturating_sub(begin) as f32
+                                        / target.saturating_sub(begin).max(1) as f32
+                                })
                                 .unwrap_or(0.0);
                             ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).desired_height(8.0));
                         }
@@ -1381,6 +1387,13 @@ impl App {
                 for (index, replay) in list.iter().enumerate() {
                     let meta = &replay.meta;
                     let partner = if meta.partner.is_empty() { "your partner" } else { &meta.partner };
+                    let clip_title = |name: &str| {
+                        if meta.solo {
+                            format!("{name} (solo)")
+                        } else {
+                            format!("{name} with {partner}")
+                        }
+                    };
                     let date = replays::date(meta.started);
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1453,7 +1466,7 @@ impl App {
                                     .add_enabled(can_watch, egui::Button::new("Watch"))
                                     .clicked()
                                 {
-                                    play = Some((index, attempt.start, Some(attempt.end), format!("{title} with {partner}")));
+                                    play = Some((index, attempt.start, Some(attempt.end), clip_title(&title)));
                                 }
                             });
                             for chapter in &attempt.chapters {
@@ -1473,7 +1486,7 @@ impl App {
                                         .add_enabled(can_watch, egui::Button::new("Watch"))
                                         .clicked()
                                     {
-                                        play = Some((index, chapter.start, Some(chapter.end), format!("{} with {partner}", chapter.name)));
+                                        play = Some((index, chapter.start, Some(chapter.end), clip_title(chapter.name)));
                                     }
                                 });
                             }
@@ -1614,13 +1627,25 @@ fn solo_status(solo: &crate::Solo) -> String {
     }
 }
 
+fn seek_progress(detail: &str) -> Option<(u32, u32, u32)> {
+    let (begin, rest) = detail.split_once('/')?;
+    let (at, target) = rest.split_once('/')?;
+    Some((begin.parse().ok()?, at.parse().ok()?, target.parse().ok()?))
+}
+
 fn playback_status(playback: &crate::Playback) -> String {
     match playback.status.as_str() {
         "preparing" => format!("Preparing shaders {}", playback.detail),
-        "seeking" => format!(
-            "Seeking to {}",
-            replays::duration(playback.plan.from - playback.plan.start)
-        ),
+        "seeking" => seek_progress(&playback.detail)
+            .map(|(_, _, target)| target)
+            .map(|to| {
+                if to == playback.plan.start {
+                    format!("Seeking to the clip start ({})", replays::duration(to))
+                } else {
+                    format!("Seeking to {}", replays::duration(to.saturating_sub(playback.plan.start)))
+                }
+            })
+            .unwrap_or_else(|| "Seeking in the recording".to_string()),
         "playing" => "Playing in the game window.".to_string(),
         "paused" => "Paused in the game window.".to_string(),
         "ended" => playback.detail.clone(),

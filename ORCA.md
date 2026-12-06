@@ -604,7 +604,7 @@ flag, the cutscene flag and the door name) and splits the run as it does (`repla
 `ORCA_LINK_REPLAY_FROM`/`_TO` to pick a clip and `ORCA_LINK_GECKO` for the run's codes
 (`LinkReplay.cpp`). It catches up from boot to `FROM` as fast as the machine allows (about six times
 real time), then plays at speed and checks each recorded RAM checksum. It reports on stdout as `lk`
-lines: `seeking` (`detail` is `<frame>/<from>`), `playing`, then `ended` with the reason: the end of
+lines: `seeking` (`detail` is `<begin>/<frame>/<target>`), `playing`, then `ended` with the reason: the end of
 the replay or clip, or that the playback no longer matches the run.
 
 ```bash

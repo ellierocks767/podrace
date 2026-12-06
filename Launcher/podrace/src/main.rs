@@ -89,7 +89,6 @@ struct Solo {
 struct Playback {
     game: Game,
     plan: game::ReplayPlan,
-    seek: Option<u32>,
     stopping: bool,
     /// What's playing ("Negotiations, 5 Dec 2026").
     title: String,
@@ -506,22 +505,13 @@ impl App {
             }
             Event::GameStatus(game::Kind::Replay, status, detail) => {
                 if let Some(playback) = &mut self.playback {
-                    if status == "jump" {
-                        playback.seek = detail.parse().ok();
-                    } else {
-                        playback.status = status;
-                        playback.detail = detail;
-                    }
+                    playback.status = status;
+                    playback.detail = detail;
                 }
             }
             Event::GameExited(game::Kind::Replay, code) => {
-                if let Some(mut playback) = self.playback.take() {
+                if let Some(playback) = self.playback.take() {
                     if playback.stopping {
-                        return;
-                    }
-                    if let Some(frame) = playback.seek {
-                        playback.plan.from = frame;
-                        self.start_playback(playback.plan, playback.title);
                         return;
                     }
                     let reason = if playback.status == "ended" {
@@ -807,7 +797,6 @@ impl App {
             path: replay.path.clone(),
             seat_names: game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
             start: from,
-            from,
             to,
         };
         self.start_playback(plan, title);
@@ -831,7 +820,6 @@ impl App {
                 self.playback = Some(Playback {
                     game,
                     plan,
-                    seek: None,
                     stopping: false,
                     title,
                     status: "starting".into(),
