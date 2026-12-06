@@ -417,6 +417,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     static_assert(MAX_LOADABLE_TMEM_ADDR + MAX_TMEM_LINE_COUNT < TMEM_SIZE);
 
     auto& memory = system.GetMemory();
+    VideoCommon_TouchTmem(tmem_addr, tmem_transfer_count);
     memory.CopyFromEmu(s_tex_mem.data() + tmem_addr, addr, tmem_transfer_count);
 
     if (OpcodeDecoder::g_record_fifo_data)
@@ -615,6 +616,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
 
           auto& system = Core::System::GetInstance();
           auto& memory = system.GetMemory();
+          VideoCommon_TouchTmem(tmem_addr_even, bytes_read);
           memory.CopyFromEmu(s_tex_mem.data() + tmem_addr_even, src_addr, bytes_read);
         }
       }
@@ -635,6 +637,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
             break;
           }
 
+          VideoCommon_TouchTmem(tmem_addr_even, TMEM_LINE_SIZE);
+          VideoCommon_TouchTmem(tmem_addr_odd, TMEM_LINE_SIZE);
           memory.CopyFromEmu(s_tex_mem.data() + tmem_addr_even, src_addr + bytes_read,
                              TMEM_LINE_SIZE);
           memory.CopyFromEmu(s_tex_mem.data() + tmem_addr_odd,

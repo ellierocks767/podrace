@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 #include "Core/CoreTiming.h"
@@ -34,7 +35,8 @@ class RingPort final : public Orca::Net::Game
 {
 public:
   // `max_rollback` is the session's Config::max_rollback. `unthrottled` is for tests.
-  RingPort(Core::System& system, int max_rollback, bool unthrottled = false);
+  RingPort(Core::System& system, int max_rollback, bool unthrottled = false,
+           std::optional<int> replay_checksum_every = std::nullopt);
   ~RingPort() override;
   RingPort(const RingPort&) = delete;
   RingPort& operator=(const RingPort&) = delete;
@@ -69,7 +71,11 @@ private:
   // Holds the newest max_rollback + 2 saves. That is enough: the session stalls once it is
   // max_rollback frames past the confirmed one, so any frame it loads or checksums has at most
   // max_rollback newer saves. This also holds with sparse snapshots (Config::snapshot_every).
-  SnapshotRing m_ring;
+  std::optional<SnapshotRing> m_ring;
+  // Recorded inputs are known ahead of playback. Keep only the RAM hashes until Session
+  // confirms each checksum frame.
+  std::optional<int> m_replay_checksum_every;
+  std::vector<std::optional<std::pair<int, u64>>> m_replay_checksums;
   // Smoothed wall time of one Save; 0 until measured. Saves that allocate are skipped.
   double m_save_ms = 0;
   std::array<GCPadStatus, Orca::Net::MAX_SEATS> m_pads;

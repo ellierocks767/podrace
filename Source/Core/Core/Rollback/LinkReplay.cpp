@@ -141,7 +141,7 @@ void Start(Core::System& system, Player& player)
   config.checksum_every = CHECKSUM_EVERY;
   player.remote = std::make_unique<Loopback::VirtualRemote>(player.recording, std::vector<int>{1},
                                                             0, 0, 0, DELAY, CHECKSUM_EVERY);
-  player.port = std::make_unique<RingPort>(system, config.max_rollback, false);
+  player.port = std::make_unique<RingPort>(system, config.max_rollback, false, CHECKSUM_EVERY);
   player.session = std::make_unique<Orca::Net::Session>(config, *player.port, *player.remote);
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
     player.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);

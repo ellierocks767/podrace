@@ -15,6 +15,7 @@
 #include "Common/ScopeGuard.h"
 #include "Core/Core.h"
 #include "Core/Orca/BootThrottle.h"
+#include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Session.h"
@@ -29,6 +30,7 @@ void SetEnv(const char* name, const char* value)
 #else
   setenv(name, value, 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 using namespace Orca::Net;
@@ -93,11 +95,11 @@ void ScriptedRun(bool online)
   InputLink links[2];
   links[0].peer = &links[1];
   links[1].peer = &links[0];
-  Config a;
+  Orca::Net::Config a;
   a.input_delay = 2;
   a.max_delay = 2;
   a.time_sync = false;  // Expose pacing errors instead of hiding them in time-sync waits.
-  Config b = a;
+  Orca::Net::Config b = a;
   b.local_seat = 1;
   Session sessions[] = {Session(a, games[0], links[0]), Session(b, games[1], links[1])};
   int stalls = 0;

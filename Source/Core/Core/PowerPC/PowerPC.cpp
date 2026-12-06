@@ -118,16 +118,24 @@ void PowerPCManager::DoState(PointerWrap& p)
 
   auto& memory = m_system.GetMemory();
   m_ppc_state.iCache.DoState(memory, p);
-  m_ppc_state.dCache.DoState(memory, p);
+  const bool ring_snapshot = Rollback::InRingSnapshotDoState();
+  bool has_dcache = !ring_snapshot || m_ppc_state.m_enable_dcache;
+  if (ring_snapshot)
+    p.Do(has_dcache);
+  if (has_dcache)
+    m_ppc_state.dCache.DoState(memory, p);
+  else if (p.IsReadMode() && m_ppc_state.m_enable_dcache)
+    m_ppc_state.dCache.Reset();
 
   auto& mmu = m_system.GetMMU();
   if (p.IsReadMode())
   {
     mmu.DoState(p, old_sr != m_ppc_state.sr);
 
-    if (!m_ppc_state.m_enable_dcache)
+    if (has_dcache && !m_ppc_state.m_enable_dcache)
     {
-      INFO_LOG_FMT(POWERPC, "Flushing data cache");
+      if (!ring_snapshot)
+        INFO_LOG_FMT(POWERPC, "Flushing data cache");
       m_ppc_state.dCache.FlushAll(memory);
     }
 

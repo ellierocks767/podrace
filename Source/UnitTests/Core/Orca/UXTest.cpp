@@ -37,27 +37,28 @@
 #include <gtest/gtest.h>
 #include <imgui.h>
 
-#include "Core/Orca/Session/Events.h"
 #include "Core/Core.h"
 #include "Core/Orca/Bridge.h"
+#include "Core/Orca/Engine/GuestMemory.h"
+#include "Core/Orca/Games/Brawl/FreeSpace.h"
+#include "Core/Orca/Games/Brawl/MatchBlock.h"
+#include "Core/Orca/Games/Brawl/NameTags.h"
+#include "Core/Orca/Profile.h"
+#include "Core/Orca/Session/Events.h"
 #include "Core/Orca/Session/Replay.h"
 #include "Core/Orca/Status.h"
 #include "Core/Orca/UX/Chat.h"
 #include "Core/Orca/UX/ControllerSource.h"
 #include "Core/Orca/UX/Controllers.h"
-#include "Core/Orca/Games/Brawl/FreeSpace.h"
-#include "Core/Orca/Games/Brawl/MatchBlock.h"
 #include "Core/Orca/UX/GamePatches.h"
-#include "Core/Orca/Engine/GuestMemory.h"
-#include "Core/Orca/Games/Brawl/NameTags.h"
 #include "Core/Orca/UX/OrbCombo.h"
 #include "Core/Orca/UX/Overlay.h"
 #include "Core/Orca/UX/OverlayKey.h"
 #include "Core/Orca/UX/YgOrbDraw.h"
 #include "Core/Rollback/Rollback.h"
 #include "InputCommon/GCPadStatus.h"
-#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/FrameDumper.h"
+#include "VideoCommon/OnScreenDisplay.h"
 
 using namespace Orca::UX;
 
@@ -4291,6 +4292,7 @@ TEST(OrcaUXOrbCombo, TheLocalPadPrintsItsPressAndReleaseWithTalk)
     else
       unsetenv("ORCA_SESSION");
 #endif
+    Orca::InvalidateSessionEnvironmentCache();
   };
   // Status lines print only in a session; the app agreed "talk".
   Orca::Status::SetAppCaps("talk");
@@ -4432,6 +4434,7 @@ private:
     else
       unsetenv("ORCA_SESSION");
 #endif
+    Orca::InvalidateSessionEnvironmentCache();
   }
   std::FILE* m_out = nullptr;
   long m_taken = 0;

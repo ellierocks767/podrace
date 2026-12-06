@@ -190,12 +190,20 @@ void CoreTimingManager::DoState(PointerWrap& p)
   p.DoMarker("CoreTimingData");
 
   MoveEvents();
-  p.DoEachElement(m_event_queue, [this](PointerWrap& pw, Event& ev) {
+  const bool ring_snapshot = Rollback::InRingSnapshotDoState();
+  p.DoEachElement(m_event_queue, [this, ring_snapshot](PointerWrap& pw, Event& ev) {
     pw.Do(ev.time);
     pw.Do(ev.fifo_order);
 
     // this is why we can't have (nice things) pointers as userdata
     pw.Do(ev.userdata);
+
+    // Ring snapshots stay within this CoreTiming instance and event types live until shutdown.
+    if (ring_snapshot)
+    {
+      pw.DoArray(&ev.type, 1);
+      return;
+    }
 
     // we can't savestate ev.type directly because events might not get registered in the same
     // order (or at all) every time.

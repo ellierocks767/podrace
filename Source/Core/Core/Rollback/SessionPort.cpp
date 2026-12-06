@@ -10,6 +10,7 @@
 
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
+#include "Core/HW/Memmap.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Replay.h"
 #include "Core/Rollback/Diag.h"
@@ -26,10 +27,16 @@ RingPort* s_active = nullptr;
 constexpr std::chrono::microseconds FRAME_PERIOD{16'667};
 }  // namespace
 
-RingPort::RingPort(Core::System& system, int max_rollback, bool unthrottled)
-    : m_system(system), m_ring(static_cast<std::size_t>(max_rollback) + 2),
-      m_unthrottled(unthrottled)
+RingPort::RingPort(Core::System& system, int max_rollback, bool unthrottled,
+                   std::optional<int> replay_checksum_every)
+    : m_system(system), m_replay_checksum_every(replay_checksum_every), m_unthrottled(unthrottled)
 {
+  const auto capacity = static_cast<std::size_t>(max_rollback) + 2;
+  if (m_replay_checksum_every)
+    m_replay_checksums.resize(capacity);
+  else
+    m_ring.emplace(capacity);
+
   // Until the session sets them, every port reads as connected with nothing pressed.
   m_pads.fill(Orca::Net::DecodePad(Orca::Net::Pad{}));
   s_active = this;
@@ -41,7 +48,8 @@ RingPort::~RingPort()
 {
   if (s_active == this)
     s_active = nullptr;
-  m_ring.Reset(m_system);
+  if (m_ring)
+    m_ring->Reset(m_system);
   Rollback::SetResimulating(false);
   if (m_unthrottled)
     Core::SetIsThrottlerTempDisabled(false);
@@ -57,8 +65,23 @@ bool RingPort::Save(int frame)
   // A stalled boundary asks for the same frame again; nothing has run since.
   if (m_saved_since_run == frame)
     return true;
+  if (m_replay_checksum_every)
+  {
+    const int interval = *m_replay_checksum_every;
+    if (frame % interval == 0)
+    {
+      auto& memory = m_system.GetMemory();
+      const auto mem2 = memory.GetEXRAM() ?
+                            std::span<const u8>(memory.GetEXRAM(), memory.GetExRamSize()) :
+                            std::span<const u8>{};
+      m_replay_checksums[(frame / interval) % m_replay_checksums.size()] =
+          std::pair{frame, RamChecksum({memory.GetRAM(), memory.GetRamSize()}, mem2)};
+    }
+    m_saved_since_run = frame;
+    return true;
+  }
   const auto start = std::chrono::steady_clock::now();
-  const bool allocated = m_ring.Save(m_system, frame);
+  const bool allocated = m_ring->Save(m_system, frame);
   double ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   if (Diag::SnapTime())
@@ -77,13 +100,16 @@ bool RingPort::Save(int frame)
 
 bool RingPort::Load(int frame)
 {
+  if (!m_ring)
+    return false;
+
   // Loading re-anchors the throttle. Keep the current reference so the time the rollback takes is
   // made up afterwards.
   if (!m_resimulating && !m_reference_before_load)
     m_reference_before_load = m_system.GetCoreTiming().GetThrottleReference();
   m_saved_since_run = -1;
   const auto start = std::chrono::steady_clock::now();
-  const bool loaded = m_ring.Load(m_system, frame);
+  const bool loaded = m_ring->Load(m_system, frame);
   if (Diag::SnapTime())
   {
     Diag::AddPortLoad(
@@ -117,7 +143,7 @@ void RingPort::SetCatchingUp(bool catching_up)
 bool RingPort::LoadImage(MachineImage image, int frame)
 {
   m_saved_since_run = -1;
-  return m_ring.LoadMachineImage(m_system, std::move(image), frame);
+  return m_ring && m_ring->LoadMachineImage(m_system, std::move(image), frame);
 }
 
 void RingPort::SetResimulating(bool resimulating)
@@ -134,7 +160,13 @@ void RingPort::SetResimulating(bool resimulating)
 
 std::optional<u64> RingPort::SnapshotChecksum(int frame)
 {
-  return m_ring.RamChecksum(frame);
+  if (m_ring)
+    return m_ring->RamChecksum(frame);
+  const int interval = *m_replay_checksum_every;
+  const auto& entry = m_replay_checksums[(frame / interval) % m_replay_checksums.size()];
+  if (entry && entry->first == frame)
+    return entry->second;
+  return std::nullopt;
 }
 
 void RingPort::ResetPacing()

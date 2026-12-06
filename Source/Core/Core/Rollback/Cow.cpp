@@ -77,6 +77,9 @@ struct Tracker
   // Per page: bit v set when the page is writable in views[v]. Only pages in the newest log may be.
   std::vector<u64> open_in;
   std::vector<u32> open_pages;  // pages whose open_in is nonzero
+  std::vector<u32> cold_pages;  // scratch for batched write protection
+  std::vector<u8*> aliases;
+  u32 cooling_phase = 0;
   // Per page: remaining heat, and whether a fault (not a snapshot copy) saved it since the newest
   // snapshot.
   std::vector<u8> heat;
@@ -120,14 +123,6 @@ bool Protect(u8* address, std::size_t size, bool writable)
   ERROR_LOG_FMT(MEMMAP, "Rollback COW: could not make {} bytes at {} {}", size, fmt::ptr(address),
                 writable ? "writable" : "read-only");
   return false;
-}
-
-u8* AliasOf(const Tracker& t, std::size_t page)
-{
-  const std::size_t area = static_cast<std::size_t>(
-      std::upper_bound(t.area_first_page.begin(), t.area_first_page.end(), page) -
-      t.area_first_page.begin() - 1);
-  return t.areas[area].alias + (page - t.area_first_page[area]) * t.page_size;
 }
 
 u32 PhysicalOf(const Tracker& t, std::size_t page)
@@ -226,24 +221,32 @@ void Reprotect(Tracker& t, const std::vector<u32>& pages)
 // it has just discarded those copies.
 void SettleOpenPages(Tracker& t, bool measure)
 {
-  std::vector<u32> hot, cold;
+  constexpr u32 COOLING_INTERVAL = 4;
+  if (measure)
+    t.cooling_phase = (t.cooling_phase + 1) % COOLING_INTERVAL;
+
+  t.cold_pages.clear();
+  std::size_t hot_count = 0;
   for (const u32 page : t.open_pages)
   {
-    // Pages saved by a fault keep the heat the fault gave them.
-    if (measure && !t.fault_recorded[page])
+    // Sample a quarter of the hot pages each time. The other pages only need the snapshot copy.
+    if (measure && !t.fault_recorded[page] && page % COOLING_INTERVAL == t.cooling_phase)
     {
       const u8* const pre_image = t.log->NewestPreImage(page);
-      const bool changed =
-          pre_image && std::memcmp(pre_image, AliasOf(t, page), t.page_size) != 0;
+      const bool changed = pre_image && std::memcmp(pre_image, t.aliases[page], t.page_size) != 0;
       t.heat[page] =
-          changed ? HEAT_WHILE_CHANGING : static_cast<u8>(t.heat[page] > 0 ? t.heat[page] - 1 : 0);
+          changed ? HEAT_WHILE_CHANGING :
+                    static_cast<u8>(std::max(0, t.heat[page] - static_cast<int>(COOLING_INTERVAL)));
     }
     t.fault_recorded[page] = 0;
-    (t.heat[page] > 0 ? hot : cold).push_back(page);
+    if (t.heat[page] > 0)
+      t.open_pages[hot_count++] = page;
+    else
+      t.cold_pages.push_back(page);
   }
-  std::sort(cold.begin(), cold.end());
-  Reprotect(t, cold);
-  t.open_pages = std::move(hot);
+  t.open_pages.resize(hot_count);
+  std::sort(t.cold_pages.begin(), t.cold_pages.end());
+  Reprotect(t, t.cold_pages);
 }
 
 // Saves the hot pages into the newest log now, since they stay writable and will not fault.
@@ -251,7 +254,7 @@ void CopyHotPages(Tracker& t)
 {
   for (const u32 page : t.open_pages)
   {
-    if (t.log->Record(page, AliasOf(t, page)))
+    if (t.log->Record(page, t.aliases[page]))
       ++t.counters.pages_copied;
   }
 }
@@ -263,7 +266,7 @@ bool OpenPage(Tracker& t, std::size_t v, std::size_t page)
   const u64 bit = u64{1} << v;
   if (t.open_in[page] & bit)
     return false;
-  if (t.log->Record(page, AliasOf(t, page)))
+  if (t.log->Record(page, t.aliases[page]))
   {
     ++t.counters.pages_recorded;
     t.fault_recorded[page] = 1;
@@ -295,6 +298,9 @@ void ResetLocked(Tracker& t)
   t.area_first_page.clear();
   t.open_in.clear();
   t.open_pages.clear();
+  t.cold_pages.clear();
+  t.aliases.clear();
+  t.cooling_phase = 0;
   t.heat.clear();
   t.fault_recorded.clear();
   t.log.reset();
@@ -338,6 +344,13 @@ bool Arm(const void* owner, const std::vector<Area>& areas, const std::vector<Vi
   t.log->Reserve(RESERVE_PAGES);
   t.open_in.assign(pages, 0);
   t.open_pages.reserve(pages);
+  t.cold_pages.reserve(pages);
+  t.aliases.reserve(pages);
+  for (const Area& area : areas)
+  {
+    for (std::size_t offset = 0; offset < area.size; offset += t.page_size)
+      t.aliases.push_back(area.alias + offset);
+  }
   t.heat.assign(pages, 0);
   t.fault_recorded.assign(pages, 0);
   t.owner = owner;
@@ -444,7 +457,7 @@ bool RestoreWithDiff(
     return false;
   // Writes go through the private mapping, so protection does not matter here.
   t.log->ForEachPreImage(id, [&](std::size_t page, const u8* pre_image) {
-    u8* const live = AliasOf(t, page);
+    u8* const live = t.aliases[page];
     const u32 physical = PhysicalOf(t, page);
     for (std::size_t offset = 0; offset < t.page_size; offset += RESTORE_BLOCK)
     {

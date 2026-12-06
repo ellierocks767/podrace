@@ -145,16 +145,16 @@ constexpr u32 PHYSICAL_MASK = 0x1FFFFFFFu;
 
 // Copies saved RAM back one page at a time, skipping pages that already match. Only changed
 // 32-byte code lines have their JIT blocks invalidated; clearing the whole JIT (as a normal state
-// load does) would recompile hot code after every rollback. Changed pages are collected by
-// physical address.
-void RestoreRam(Core::System& system, u8* live, const std::vector<u8>& saved, u32 virtual_base,
-                std::vector<u32>* changed_pages)
+// load does) would recompile hot code after every rollback.
+std::size_t RestoreRam(Core::System& system, u8* live, const std::vector<u8>& saved,
+                       u32 virtual_base, std::vector<u32>& changed_code_lines)
 {
   auto& jit = system.GetJitInterface();
   auto* jit_base = static_cast<JitBase*>(jit.GetCore());
   const ValidBlockBitSet* valid_blocks =
       jit_base ? &jit_base->GetBlockCache()->GetValidBlockBitSet() : nullptr;
   const std::size_t size = saved.size();
+  std::size_t restored_pages = 0;
   for (std::size_t offset = 0; offset < size; offset += RESTORE_PAGE)
   {
     const std::size_t length = std::min(RESTORE_PAGE, size - offset);
@@ -169,50 +169,51 @@ void RestoreRam(Core::System& system, u8* live, const std::vector<u8>& saved, u3
     }
     else if (length == RESTORE_PAGE && valid_blocks->AnyIn4KPage(physical))
     {
-      std::vector<u32> changed_lines;
+      const std::size_t first_line = changed_code_lines.size();
       for (u32 line = 0; line < RESTORE_PAGE; line += 32)
       {
         if (valid_blocks->Test((physical + line) / 32) &&
             std::memcmp(live + offset + line, saved.data() + offset + line, 32) != 0)
         {
-          changed_lines.push_back(address + line);
+          changed_code_lines.push_back(physical + line);
         }
       }
       std::memcpy(live + offset, saved.data() + offset, length);
-      for (const u32 line_addr : changed_lines)
-        jit.InvalidateICache(line_addr, 32, true);
+      for (std::size_t i = first_line; i < changed_code_lines.size(); ++i)
+        jit.InvalidateICache(changed_code_lines[i] | MEM1_VIRTUAL, 32, true);
     }
     else
     {
       std::memcpy(live + offset, saved.data() + offset, length);
     }
-    changed_pages->push_back(physical);
+    ++restored_pages;
   }
+  return restored_pages;
 }
 
-// The JIT also remembers per-instruction facts (GPU FIFO writes, paired quantization, no
-// speculative constants). A restored page may hold different instructions, so forget its entries.
-// Done here in bulk because the JIT's own per-word invalidation is too slow for thousands of pages.
-void ForgetLearnedJitAddresses(Core::System& system, std::vector<u32>* changed_pages)
+// Forget learned facts only for the changed code lines, preserving the facts for unchanged
+// instructions even when their page also holds data.
+void ForgetLearnedJitAddresses(Core::System& system, std::vector<u32>& changed_code_lines)
 {
   // JitInterface only holds a JitBase (null for the interpreter). static_cast because MSVC builds
   // have RTTI off.
   auto* jit = static_cast<JitBase*>(system.GetJitInterface().GetCore());
-  if (!jit || changed_pages->empty())
+  if (!jit || changed_code_lines.empty())
     return;
   if (jit->js.fifoWriteAddresses.empty() && jit->js.pairedQuantizeAddresses.empty() &&
       jit->js.noSpeculativeConstantsAddresses.empty())
   {
     return;
   }
-  std::sort(changed_pages->begin(), changed_pages->end());
-  const auto in_changed_page = [changed_pages](u32 address) {
-    const u32 page = address & PHYSICAL_MASK & ~static_cast<u32>(RESTORE_PAGE - 1);
-    return std::binary_search(changed_pages->begin(), changed_pages->end(), page);
+  std::sort(changed_code_lines.begin(), changed_code_lines.end());
+  const auto in_changed_line = [&changed_code_lines](u32 address) {
+    const u32 physical = address < 0x80000000u ? address : address & PHYSICAL_MASK;
+    return std::binary_search(changed_code_lines.begin(), changed_code_lines.end(),
+                              physical & ~31u);
   };
-  std::erase_if(jit->js.fifoWriteAddresses, in_changed_page);
-  std::erase_if(jit->js.pairedQuantizeAddresses, in_changed_page);
-  std::erase_if(jit->js.noSpeculativeConstantsAddresses, in_changed_page);
+  std::erase_if(jit->js.fifoWriteAddresses, in_changed_line);
+  std::erase_if(jit->js.pairedQuantizeAddresses, in_changed_line);
+  std::erase_if(jit->js.noSpeculativeConstantsAddresses, in_changed_line);
 }
 
 // The NAND file system, which is always the host backend. Its journal undoes NAND writes.
@@ -264,7 +265,7 @@ void SetResimulating(bool resimulating)
   s_resimulating.store(resimulating, std::memory_order_relaxed);
 }
 
-SnapshotScope::SnapshotScope(bool ring, bool cow_fake_vmem, bool aram_undo)
+SnapshotScope::SnapshotScope(bool ring, bool cow_fake_vmem, bool aram_undo, u64 tmem_snapshot)
 {
   s_in_snapshot.store(true, std::memory_order_relaxed);
   s_in_ring_snapshot.store(ring, std::memory_order_relaxed);
@@ -272,7 +273,7 @@ SnapshotScope::SnapshotScope(bool ring, bool cow_fake_vmem, bool aram_undo)
   s_ring_aram_undo.store(ring && aram_undo, std::memory_order_relaxed);
   // In a session, host GPU state (EFB, texture cache, bounding box) never reaches emulated RAM, so
   // snapshots skip it: no GPU readback on save, no texture-cache reload on load.
-  VideoCommon_SetRollbackSnapshot(true);
+  VideoCommon_SetRollbackSnapshot(true, tmem_snapshot);
 }
 
 SnapshotScope::~SnapshotScope()
@@ -290,6 +291,11 @@ SnapshotRing::SnapshotRing(std::size_t slots) : m_slots(std::max<std::size_t>(sl
 
 SnapshotRing::~SnapshotRing()
 {
+  for (const Slot& slot : m_slots)
+  {
+    if (slot.tmem_id != 0)
+      VideoCommon_DropTmemSnapshot(slot.tmem_id);
+  }
   Cow::Disarm(this);
 }
 
@@ -303,6 +309,9 @@ void SnapshotRing::Forget(Slot* slot, Core::System* system)
       sys->GetDSP().DropARAMSnapshot(slot->aram_id);
   }
   slot->cow_id = 0;
+  if (slot->tmem_id != 0)
+    VideoCommon_DropTmemSnapshot(slot->tmem_id);
+  slot->tmem_id = 0;
   slot->aram_id = 0;
   slot->ring_state = false;
   slot->cow_fake_vmem = false;
@@ -320,10 +329,7 @@ bool SnapshotRing::UseCow(Core::System& system, bool* armed_now)
     for (Slot& slot : m_slots)
     {
       if (slot.cow_id != 0)
-      {
-        slot.cow_id = 0;
-        slot.frame = -1;
-      }
+        Forget(&slot, &system);
     }
     m_cow.reset();
   }
@@ -367,6 +373,9 @@ void SnapshotRing::Reset(Core::System& system)
   {
     slot.frame = -1;
     slot.cow_id = 0;
+    if (slot.tmem_id != 0)
+      VideoCommon_DropTmemSnapshot(slot.tmem_id);
+    slot.tmem_id = 0;
     slot.aram_id = 0;
     slot.ring_state = false;
     slot.cow_fake_vmem = false;
@@ -427,6 +436,7 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
   }
   if (aram_undo)
     slot->aram_id = system.GetDSP().SnapshotARAM();
+  slot->tmem_id = VideoCommon_SnapshotTmem();
   slot->ring_state = true;
   slot->cow_fake_vmem = cow_fake_vmem;
   slot->aram_undo = slot->aram_id != 0;
@@ -479,12 +489,18 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     return false;
   }
 
+  if (slot->ring_state && !VideoCommon_HasTmemSnapshot(slot->tmem_id))
+  {
+    ERROR_LOG_FMT(CORE, "Rollback: the TMEM snapshot for frame {} is gone", frame);
+    return false;
+  }
   // Restore RAM before device state: some devices (emulated Bluetooth) re-parse pending IOS
   // requests from RAM while loading, and live RAM may already hold a newer reply. The device-state
   // load writes no RAM in a session, since EFB copies stay on the GPU.
   const auto start = std::chrono::steady_clock::now();
   auto& memory = system.GetMemory();
-  std::vector<u32> changed_pages;
+  std::vector<u32> changed_code_lines;
+  std::size_t restored_pages = 0;
   if (slot->cow_id != 0)
   {
     // The undo logs of this snapshot and every newer one list exactly the pages written since.
@@ -494,26 +510,20 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     auto* jit_base = static_cast<JitBase*>(jit.GetCore());
     const ValidBlockBitSet* valid_blocks =
         jit_base ? &jit_base->GetBlockCache()->GetValidBlockBitSet() : nullptr;
-    std::vector<std::pair<u32, u32>> changed_code_ranges;
     if (!Cow::RestoreWithDiff(
             slot->cow_id, [&](u32 physical, const u8* live, const u8* pre_image, u32 length) {
               for (u32 offset = 0; offset < length; offset += static_cast<u32>(RESTORE_PAGE))
               {
                 const u32 page_phys = physical + offset;
-                changed_pages.push_back(page_phys);
-                if (!valid_blocks)
-                {
-                  changed_code_ranges.emplace_back(page_phys, static_cast<u32>(RESTORE_PAGE));
-                  continue;
-                }
-                if (!valid_blocks->AnyIn4KPage(page_phys))
+                ++restored_pages;
+                if (!valid_blocks || !valid_blocks->AnyIn4KPage(page_phys))
                   continue;
                 for (u32 line = 0; line < RESTORE_PAGE; line += 32)
                 {
                   if (valid_blocks->Test((page_phys + line) / 32) &&
                       std::memcmp(live + offset + line, pre_image + offset + line, 32) != 0)
                   {
-                    changed_code_ranges.emplace_back(page_phys + line, 32u);
+                    changed_code_lines.push_back(page_phys + line);
                   }
                 }
               }
@@ -524,17 +534,19 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     }
     // MEM1 is at 0x80000000 and MEM2 at 0x90000000: both are physical | 0x80000000.
     // FakeVMEM sits at 0x7E000000 (not OR'd with MEM1_VIRTUAL).
-    for (const auto& [physical, length] : changed_code_ranges)
+    for (const u32 physical : changed_code_lines)
     {
       const u32 virtual_addr = physical < 0x20000000u ? (physical | MEM1_VIRTUAL) : physical;
-      jit.InvalidateICache(virtual_addr, length, true);
+      jit.InvalidateICache(virtual_addr, 32, true);
     }
   }
   else
   {
-    RestoreRam(system, memory.GetRAM(), slot->mem1, MEM1_VIRTUAL, &changed_pages);
+    restored_pages =
+        RestoreRam(system, memory.GetRAM(), slot->mem1, MEM1_VIRTUAL, changed_code_lines);
     if (memory.GetEXRAM() && !slot->mem2.empty())
-      RestoreRam(system, memory.GetEXRAM(), slot->mem2, MEM2_VIRTUAL, &changed_pages);
+      restored_pages +=
+          RestoreRam(system, memory.GetEXRAM(), slot->mem2, MEM2_VIRTUAL, changed_code_lines);
   }
   if (slot->aram_id != 0 && !system.GetDSP().RestoreARAM(slot->aram_id))
   {
@@ -542,11 +554,11 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     return false;
   }
   std::memcpy(memory.GetL1Cache(), slot->l1_cache.data(), slot->l1_cache.size());
-  ForgetLearnedJitAddresses(system, &changed_pages);
+  ForgetLearnedJitAddresses(system, changed_code_lines);
 
   bool ok;
   {
-    SnapshotScope scope(slot->ring_state, slot->cow_fake_vmem, slot->aram_undo);
+    SnapshotScope scope(slot->ring_state, slot->cow_fake_vmem, slot->aram_undo, slot->tmem_id);
     VideoCommon_SetSnapshotRedisplays(redisplay);
     ok = State::LoadFromBufferForRollback(
         system, std::span<u8>(slot->state.data(), slot->state_size));
@@ -575,7 +587,7 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   {
     Diag::AddRingLoad(
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
-        changed_pages.size());
+        restored_pages);
   }
   return true;
 }
@@ -750,8 +762,7 @@ private:
 GCPadStatus ReadLocalPad()
 {
   const bool adapter =
-      Config::GetBase(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER &&
-      GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(0);
+      UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(0);
   static int s_logged = -1;
   if (s_logged != static_cast<int>(adapter))
   {
@@ -766,6 +777,24 @@ GCPadStatus ReadLocalPad()
   return Pad::GetStatus(0);
 }
 }  // namespace
+
+bool UsesLocalGameCubeAdapter()
+{
+  // The callback can run on the UI thread. Resolve the setting on the next CPU-thread read.
+  static std::atomic<u64> generation{1};
+  [[maybe_unused]] static const auto callback =
+      Config::AddConfigChangedCallback([] { generation.fetch_add(1, std::memory_order_relaxed); });
+  static thread_local u64 cached_generation = 0;
+  static thread_local bool uses_adapter = false;
+  const u64 current_generation = generation.load(std::memory_order_relaxed);
+  if (cached_generation != current_generation)
+  {
+    uses_adapter =
+        Config::GetBase(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER;
+    cached_generation = current_generation;
+  }
+  return uses_adapter;
+}
 
 u64 HostFloatControlForTests()
 {

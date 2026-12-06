@@ -41,6 +41,7 @@
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
+#include "Core/Orca/Profile.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/MMU.h"
@@ -157,6 +158,7 @@ void SetEnv(const char* name, const char* value)
   else
     unsetenv(name);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 bool IsNaN(u64 value)

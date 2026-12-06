@@ -81,6 +81,7 @@ void SetEnv(const char* name, const char* value)
   else
     unsetenv(name);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 // Sets a variable for one scope, then puts back what was there.

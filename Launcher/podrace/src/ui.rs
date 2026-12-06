@@ -1317,9 +1317,7 @@ impl App {
     }
 
     fn replays_page(&mut self, ui: &mut egui::Ui) {
-        if self.replays.is_none() {
-            self.replays = Some(replays::list(&replays::root(&self.dirs.data)));
-        }
+        self.load_replays();
         let mut play: Option<(usize, u32, Option<u32>, String)> = None;
         let mut stop = false;
         let mut refresh = false;
@@ -1370,7 +1368,9 @@ impl App {
                     refresh = ui.button("Refresh").clicked();
                 });
                 let list = self.replays.as_deref().unwrap_or_default();
-                if list.is_empty() {
+                if self.replays.is_none() {
+                    ui.spinner();
+                } else if list.is_empty() {
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         heading(ui, "No replays yet");
@@ -1505,7 +1505,8 @@ impl App {
             open_path(&path);
         }
         if refresh {
-            self.replays = None;
+            self.invalidate_replays();
+            self.load_replays();
         }
         if let Some((index, from, to, title)) = play {
             self.play_replay(index, from, to, title);

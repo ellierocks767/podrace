@@ -426,6 +426,7 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
   // Orca.app always runs a session unless ORCA_SESSION is already set. Sessions start from an empty
   // NAND, not the player's save. TODO: seed from a canonical save once one exists.
   setenv("ORCA_SESSION", "1", 0);
+  Orca::InvalidateSessionEnvironmentCache();
   Orca::SetSeedSessionSave(false);
 #endif
 

@@ -8,9 +8,10 @@
 
 #include <gtest/gtest.h>
 
-#include "Core/Orca/Bridge.h"
-#include "Core/Orca/Status.h"
 #include "Common/ScopeGuard.h"
+#include "Core/Orca/Bridge.h"
+#include "Core/Orca/Profile.h"
+#include "Core/Orca/Status.h"
 #include "Core/Orca/UX/ControllerSource.h"
 #include "InputCommon/ControlReference/ControlReference.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -42,6 +43,7 @@ private:
     else
       unsetenv(m_name);
 #endif
+    Orca::InvalidateSessionEnvironmentCache();
   }
   const char* m_name;
   std::optional<std::string> m_old;

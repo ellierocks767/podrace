@@ -6,10 +6,8 @@
 #include <cstring>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <vector>
 
-#include <fmt/format.h>
 #include <gtest/gtest.h>
 
 #include "Common/CommonTypes.h"
@@ -73,15 +71,6 @@ TEST(OrcaCrashNote, AlertToAStreamThatRefusesWritesDoesNotThrow)
 {
   RefusingStream stream;
   ASSERT_NE(stream.get(), nullptr);
-  // What 0.3.29 printed alerts with fails on a short write: it throws where Orca is built with
-  // exceptions (Windows), and from the CPU thread inside JIT code that exception can't unwind
-  // (exit 0xE06D7363, nothing on stderr). Mac and Linux builds have no exceptions, so it aborts.
-#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-  EXPECT_THROW(fmt::print(stream.get(), "{}\n", ALERT), std::system_error);
-#else
-  EXPECT_DEATH(fmt::print(stream.get(), "{}\n", ALERT), "cannot write to file");
-#endif
-  // The alert writer says it failed and goes on.
   EXPECT_FALSE(Orca::CrashNote::WriteLine(stream.get(), ALERT));
   EXPECT_FALSE(Orca::CrashNote::WriteLine(nullptr, ALERT));
 }

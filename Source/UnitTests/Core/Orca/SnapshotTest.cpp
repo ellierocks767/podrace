@@ -23,8 +23,8 @@
 #include "Core/HW/HW.h"
 #include "Core/HW/Memmap.h"
 #include "Core/MemTools.h"
-#include "Core/Orca/Games/Brawl/BrawlModule.h"
 #include "Core/Orca/Engine/GuestMemory.h"
+#include "Core/Orca/Games/Brawl/BrawlModule.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Keyframe.h"
 #include "Core/Orca/Session/Online.h"
@@ -33,11 +33,14 @@
 #include "Core/Orca/UX/UX.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/OnlineMatch.h"
-#include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/ReplayStream.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 #include "UICommon/UICommon.h"
 #include "VideoBackends/Null/VideoBackend.h"
+#include "VideoCommon/BPMemory.h"
+#include "VideoCommon/BPStructs.h"
+#include "VideoCommon/TextureDecoder.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace
@@ -52,6 +55,7 @@ void SetSession(const std::string& value)
   else
     setenv("ORCA_SESSION", value.c_str(), 1);
 #endif
+  Orca::InvalidateSessionEnvironmentCache();
 }
 
 // Real GC device state with null graphics and a temporary user root. No disc, IOS, audio device,
@@ -432,8 +436,8 @@ TEST_F(OrcaSnapshot, GameCubeRingSnapshotsStaySlimAndRestoreAramAndFakeVMem)
 
   Rollback::SnapshotRing ring(4);
   ring.Save(m_system, 10);
-  // FakeVMEM (32 MB), ARAM (16 MB), and empty FIFO (2 MB) must not bloat the ring state buffer.
-  EXPECT_LT(ring.LastState().size(), 2u * 1024u * 1024u);
+  // FakeVMEM, ARAM, the empty FIFO and texture decoder TMEM stay out of the ring state buffer.
+  EXPECT_LT(ring.LastState().size(), 256u * 1024u);
 
   dsp.WriteARAM(0xAA, 0x0010);
   dsp.WriteARAM(0xBB, 0x5000);
@@ -449,5 +453,62 @@ TEST_F(OrcaSnapshot, GameCubeRingSnapshotsStaySlimAndRestoreAramAndFakeVMem)
   dsp.WriteARAM(0xDD, 0x0010);
   ASSERT_TRUE(ring.Load(m_system, 10));
   EXPECT_EQ(dsp.ReadARAM(0x0010), 0x11);
+  ring.Reset(m_system);
+}
+
+TEST_F(OrcaSnapshot, RingSnapshotsRestoreTmemAcrossDroppedFramesAndRewinds)
+{
+  constexpr u32 TLUT_DEST = 7 * 512;
+  constexpr u32 PRELOAD_EVEN = 0x8000;
+  constexpr u32 PRELOAD_ODD = 0xC000;
+  constexpr u32 SOURCE = 0x1000;
+  constexpr u32 TLUT_LINES = 17;
+
+  auto* const source = m_system.GetMemory().GetRAM() + SOURCE;
+  const auto load_tlut = [&](u8 value) {
+    std::fill_n(source, TLUT_LINES * TMEM_LINE_SIZE, value);
+    BPU_LoadTlutInfo tlut{};
+    tlut.tmem_addr = TLUT_DEST / 512;
+    tlut.tmem_line_count = TLUT_LINES;
+    LoadBPReg(BPMEM_LOADTLUT0, SOURCE / 32, 0);
+    LoadBPReg(BPMEM_LOADTLUT1, tlut.hex, 0);
+  };
+  const auto preload = [&](u8 even, u8 odd) {
+    std::fill_n(source, TMEM_LINE_SIZE, even);
+    std::fill_n(source + TMEM_LINE_SIZE, TMEM_LINE_SIZE, odd);
+    BPU_PreloadTileInfo tile{};
+    tile.count = 1;
+    tile.type = 3;
+    LoadBPReg(BPMEM_PRELOAD_ADDR, SOURCE / 32, 0);
+    LoadBPReg(BPMEM_PRELOAD_TMEMEVEN, PRELOAD_EVEN / TMEM_LINE_SIZE, 0);
+    LoadBPReg(BPMEM_PRELOAD_TMEMODD, PRELOAD_ODD / TMEM_LINE_SIZE, 0);
+    LoadBPReg(BPMEM_PRELOAD_MODE, tile.hex, 0);
+  };
+
+  load_tlut(0x11);
+  Rollback::SnapshotRing ring(4);
+  ring.Save(m_system, 10);
+  load_tlut(0x22);
+  ring.Save(m_system, 11);
+  preload(0x33, 0x44);
+  ring.Save(m_system, 12);
+  ring.Save(m_system, 11);  // Drop the original frame 11 and merge its pre-images into frame 10.
+  EXPECT_EQ(s_tex_mem[TLUT_DEST], 0x22);
+  EXPECT_EQ(s_tex_mem[4096], 0x22);
+  EXPECT_EQ(s_tex_mem[PRELOAD_EVEN], 0x33);
+  EXPECT_EQ(s_tex_mem[PRELOAD_ODD], 0x44);
+
+  ASSERT_TRUE(ring.Load(m_system, 10));
+  EXPECT_FALSE(ring.Has(11));
+  EXPECT_FALSE(ring.Has(12));
+  EXPECT_EQ(s_tex_mem[TLUT_DEST], 0x11);
+  EXPECT_EQ(s_tex_mem[4096], 0x11);
+  EXPECT_EQ(s_tex_mem[PRELOAD_EVEN], 0x00);
+  EXPECT_EQ(s_tex_mem[PRELOAD_ODD], 0x00);
+
+  preload(0x55, 0x66);
+  ASSERT_TRUE(ring.Load(m_system, 10));
+  EXPECT_EQ(s_tex_mem[PRELOAD_EVEN], 0x00);
+  EXPECT_EQ(s_tex_mem[PRELOAD_ODD], 0x00);
   ring.Reset(m_system);
 }

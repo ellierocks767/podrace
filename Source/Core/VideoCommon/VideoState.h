@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <cstddef>
+
+#include "Common/CommonTypes.h"
+
 class PointerWrap;
 
 void VideoCommon_DoState(PointerWrap& p);
@@ -18,8 +22,15 @@ bool VideoCommon_IsSkippingRender();
 // state is then skipped: no EFB readback, texture cache or bounding box. None of it reaches RAM in
 // a session, and skipping it saves a GPU sync per snapshot. After a load, EFB-copy effects may show
 // the newest frame's copy for one frame.
-void VideoCommon_SetRollbackSnapshot(bool snapshot);
+void VideoCommon_SetRollbackSnapshot(bool snapshot, u64 tmem_snapshot = 0);
 bool VideoCommon_IsRollbackSnapshot();
+
+// Local ring snapshots track the texture decoder's TMEM backing bytes on first write.
+u64 VideoCommon_SnapshotTmem();
+bool VideoCommon_HasTmemSnapshot(u64 id);
+void VideoCommon_DropTmemSnapshot(u64 id);
+void VideoCommon_ResetTmemSnapshots();
+void VideoCommon_TouchTmem(std::size_t offset, std::size_t length);
 
 // Orca: whether loading a state shows its last frame again. Savestates and drop-in keyframes do,
 // so something is on screen until the next frame. Rollback snapshots don't: the re-run frames end

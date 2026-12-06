@@ -36,6 +36,7 @@ pub enum Event {
     GameStatus(game::Kind, String, String),
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
+    ReplaysListed(u64, Vec<replays::Replay>),
 }
 
 struct Peer {
@@ -134,6 +135,8 @@ struct App {
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
     replays: Option<Vec<replays::Replay>>,
+    replays_loading: bool,
+    replays_generation: u64,
     playback: Option<Playback>,
     solo: Option<Solo>,
     /// The replay folder waiting on a second click of Delete.
@@ -185,6 +188,8 @@ impl App {
             notice: None,
             dolphin: None,
             replays: None,
+            replays_loading: false,
+            replays_generation: 0,
             playback: None,
             solo: None,
             confirm_delete: None,
@@ -414,6 +419,28 @@ impl App {
         Ok(())
     }
 
+    fn load_replays(&mut self) {
+        if self.replays.is_some() || self.replays_loading {
+            return;
+        }
+        self.replays_loading = true;
+        let generation = self.replays_generation;
+        let root = replays::root(&self.dirs.data);
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let list = replays::list(&root);
+            if events.send(Event::ReplaysListed(generation, list)).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    fn invalidate_replays(&mut self) {
+        self.replays = None;
+        self.replays_generation += 1;
+    }
+
     fn handle(&mut self, event: Event) {
         match event {
             Event::Server(msg) => self.on_server(msg),
@@ -434,6 +461,12 @@ impl App {
                 }
             }
             Event::Update(status) => self.update = Some(status),
+            Event::ReplaysListed(generation, list) => {
+                self.replays_loading = false;
+                if generation == self.replays_generation {
+                    self.replays = Some(list);
+                }
+            }
             Event::GameSignal(data) => {
                 if let Some(lobby) = &self.lobby {
                     lobby.room.send(ClientMsg::Signal { data });
@@ -451,7 +484,7 @@ impl App {
                         if let Err(error) = replays::finish(dir) {
                             self.log.push(format!("Couldn't finalize the replay: {error}"));
                         }
-                        self.replays = None;
+                        self.invalidate_replays();
                     }
                     match code {
                         _ if solo.stopping => {}
@@ -548,7 +581,7 @@ impl App {
                         if let Err(error) = replays::finish(dir) {
                             self.log.push(format!("Couldn't finalize the replay: {error}"));
                         }
-                        self.replays = None;
+                        self.invalidate_replays();
                     }
                     if run.status != "ended" {
                         let reason = match code {

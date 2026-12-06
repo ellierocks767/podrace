@@ -8,9 +8,7 @@
 
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
-#include "Core/Config/MainSettings.h"
 #include "Core/HW/Memmap.h"
-#include "Core/HW/SI/SI_Device.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Session.h"
@@ -71,8 +69,7 @@ void Start(Run& run)
 Orca::Net::Pad PortTwo(Run& run)
 {
   const bool adapter =
-      Config::GetBase(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER &&
-      GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(1);
+      UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(1);
   GCPadStatus pad;
   if (adapter)
     pad = GCAdapter::Input(1);
