@@ -185,7 +185,14 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
         })
         .unwrap_or_default();
     let find = |name: &str| assets.iter().find(|(n, _)| n == name).cloned();
-    let package = package_name(install, version).and_then(|name| find(&name));
+    let name = package_name(install, version);
+    let package = name.as_deref().and_then(find);
+    let sums = find("SHA256SUMS").map(|(_, url)| url);
+    // A release goes out with Linux's package and gets Windows' when that build finishes (SHA256SUMS
+    // first, then the package): until this system's package is up, there's nothing to update to.
+    if name.is_some() && (package.is_none() || sums.is_none()) {
+        return Ok(None);
+    }
     Ok(Some(Release {
         version: version.to_string(),
         page: json["html_url"]
@@ -193,7 +200,7 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
             .map(str::to_string)
             .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/tag/{tag}")),
         package,
-        sums: find("SHA256SUMS").map(|(_, url)| url),
+        sums,
     }))
 }
 

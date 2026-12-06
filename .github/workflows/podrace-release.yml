@@ -84,10 +84,16 @@ jobs:
 
       - name: Submodules (all but Qt and FFmpeg-bin)
         run: |
+          # Shallow and in parallel; if a shallow fetch can't reach one, each comes in on its own.
+          paths=()
           for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
             case "$m" in Externals/Qt|Externals/FFmpeg-bin) continue ;; esac
-            git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
+            paths+=("$m")
           done
+          git submodule update --init --recursive --depth 1 --jobs 8 -- "${paths[@]}" ||
+            for m in "${paths[@]}"; do
+              git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
+            done
 
       - name: Packages
         run: |
@@ -156,14 +162,39 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            Launcher/target
+          key: podrace-windows-cargo-${{ github.sha }}
+          restore-keys: podrace-windows-cargo-
+
+      # The launcher and room server build in the background while the submodules download and the
+      # emulator configures, which leave the CPU mostly idle. "Finish the launcher" waits for it.
+      - name: Start the launcher
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          $cmd = 'cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server *> "$env:RUNNER_TEMP\launcher.log"; Set-Content "$env:RUNNER_TEMP\launcher.rc" $LASTEXITCODE'
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+          $p = Start-Process pwsh -ArgumentList '-NoProfile', '-EncodedCommand', $encoded -NoNewWindow -PassThru
+          "LAUNCHER_PID=$($p.Id)" >> $env:GITHUB_ENV
+
       - name: Submodules (all but FFmpeg-bin)
         if: needs.prepare.outputs.emulator_from == ''
         shell: bash
         run: |
+          # Shallow and in parallel; if a shallow fetch can't reach one, each comes in on its own.
+          paths=()
           for m in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
             case "$m" in Externals/FFmpeg-bin) continue ;; esac
-            git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
+            paths+=("$m")
           done
+          git submodule update --init --recursive --depth 1 --jobs 8 -- "${paths[@]}" ||
+            for m in "${paths[@]}"; do
+              git submodule update --init --recursive --depth 1 -- "$m" || git submodule update --init --recursive -- "$m"
+            done
 
       - name: Version
         shell: bash
@@ -229,20 +260,12 @@ jobs:
           Copy-Item "$old\Qt6*.dll" $bin
           Copy-Item -Recurse "$old\QtPlugins" "$bin\QtPlugins"
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            Launcher/target
-          key: podrace-windows-cargo-${{ github.sha }}
-          restore-keys: podrace-windows-cargo-
-
-      - name: Build the launcher and room server
+      - name: Finish the launcher
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          cargo build --release --locked --manifest-path Launcher/Cargo.toml -p podrace -p podrace-server
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Wait-Process -Id $env:LAUNCHER_PID -ErrorAction SilentlyContinue
+          Get-Content "$env:RUNNER_TEMP\launcher.log"
+          $rc = Get-Content "$env:RUNNER_TEMP\launcher.rc" -ErrorAction SilentlyContinue
+          if ("$rc".Trim() -ne '0') { throw "the launcher build failed (exit $rc)" }
 
       - name: WiX
         run: |
@@ -314,24 +337,48 @@ jobs:
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
 
+  # The release goes out as soon as Linux is built, and Windows' packages join it when theirs
+  # finish. Launchers wait for their own package (update.rs), so Windows ones don't see it until then.
   release:
     if: github.event_name == 'push'
-    needs: [prepare, linux, windows]
+    needs: [prepare, linux]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: podrace-linux-x64
           path: dist
-          merge-multiple: true
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          cat dist/SHA256SUMS-* > dist/SHA256SUMS
-          rm dist/SHA256SUMS-*
+          mv dist/SHA256SUMS-linux dist/SHA256SUMS
           gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --latest --title "Podrace $VERSION" --generate-notes
+
+  release-windows:
+    if: github.event_name == 'push'
+    needs: [prepare, release, windows]
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: podrace-windows-x64
+          path: dist
+
+      # SHA256SUMS first, so a launcher that finds its package also finds its checksum.
+      - name: Add Windows to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: podrace-v${{ needs.prepare.outputs.version }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D sums
+          cat sums/SHA256SUMS dist/SHA256SUMS-windows > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" dist/podrace-*-windows-x64.* --repo "$GITHUB_REPOSITORY"
