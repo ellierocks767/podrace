@@ -18,6 +18,8 @@ pub struct Settings {
     /// Internal resolution multiplier (1 = native 640x480).
     pub resolution: u8,
     pub fullscreen: bool,
+    /// The in-game connection overlay (ORCA_UX_STATS): "off", "ping" or "full".
+    pub link_stats: String,
     /// The in-game frame meter: "off", "fps" or "detailed".
     pub perf: String,
     /// The emulator, when not beside the launcher.
@@ -68,6 +70,7 @@ impl Default for Settings {
             backend: default_backend().into(),
             resolution: 2,
             fullscreen: false,
+            link_stats: "ping".into(),
             perf: "off".into(),
             emulator: None,
             stun: "stun.cloudflare.com:3478".into(),
@@ -163,5 +166,24 @@ impl Settings {
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(dirs.config.join("settings.json"), text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn default_shows_ping_not_frame_meter() {
+        let s = Settings::default();
+        assert_eq!(s.link_stats, "ping");
+        assert_eq!(s.perf, "off");
+    }
+
+    #[test]
+    fn existing_settings_without_link_stats_default_to_ping() {
+        let s: Settings = serde_json::from_str(r#"{"name":"ellie","perf":"off"}"#).unwrap();
+        assert_eq!(s.link_stats, "ping");
+        assert_eq!(s.perf, "off");
     }
 }

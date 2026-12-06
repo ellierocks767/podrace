@@ -1181,12 +1181,25 @@ impl App {
                     row(ui, "Fullscreen", |ui| {
                         toggle(ui, &mut s.fullscreen);
                     });
+                    row(ui, "Connection stats", |ui| {
+                        combo(ui, "link_stats", &mut s.link_stats, vec![
+                            ("off".to_string(), "Off".to_string()),
+                            ("ping".to_string(), "Ping".to_string()),
+                            ("full".to_string(), "Ping, delay and rollbacks".to_string()),
+                        ])
+                        .on_hover_text(
+                            "Shown in the top left during co-op runs: round-trip ping to your partner, or ping with direct/TURN path, input delay and rollbacks per second.",
+                        );
+                    });
                     row(ui, "Frame meter", |ui| {
                         combo(ui, "perf", &mut s.perf, vec![
                             ("off".to_string(), "Off".to_string()),
-                            ("fps".to_string(), "FPS".to_string()),
-                            ("detailed".to_string(), "FPS and frame times".to_string()),
-                        ]);
+                            ("fps".to_string(), "FPS and frame time".to_string()),
+                            ("detailed".to_string(), "FPS, frame time and graph".to_string()),
+                        ])
+                        .on_hover_text(
+                            "Shown in the top left: frame rate and longest frame time in ms per frame (not ping), optionally with a 2-second frame-time graph.",
+                        );
                     });
                     row(ui, "On-screen messages", |ui| {
                         toggle(ui, &mut s.osd).on_hover_text("The emulator's notes over the game, like the link's status.");
@@ -1798,7 +1811,7 @@ fn combo<T: PartialEq + Clone>(
     id: &str,
     value: &mut T,
     options: Vec<(T, String)>,
-) {
+) -> egui::Response {
     let shown = options
         .iter()
         .find(|(v, _)| v == value)
@@ -1811,7 +1824,8 @@ fn combo<T: PartialEq + Clone>(
             for (v, name) in options {
                 ui.selectable_value(value, v, name);
             }
-        });
+        })
+        .response
 }
 
 fn field(ui: &mut egui::Ui, text: &str) {

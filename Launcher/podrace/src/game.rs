@@ -33,6 +33,15 @@ pub struct ReplayPlan {
     pub to: Option<u32>,
 }
 
+/// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
+fn ux_stats_env(mode: &str) -> Option<&'static str> {
+    match mode {
+        "ping" => Some("1"),
+        "full" => Some("2"),
+        _ => None,
+    }
+}
+
 /// The two seats' names, port 1 first, from this player's seat and name and their partner's.
 pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
     let (me, partner) = (me.trim().to_string(), partner.trim().to_string());
@@ -234,6 +243,7 @@ impl Game {
             .env("ORCA_NAME_P1", names[0].trim())
             .env("ORCA_NAME_P2", names[1].trim())
             .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
+            .env_remove("ORCA_UX_STATS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -256,6 +266,9 @@ impl Game {
                     .env("ORCA_LINK_ROOM", &plan.run)
                     .env("ORCA_LINK_DELAY", plan.delay.to_string())
                     .env("ORCA_LINK_PERF", &settings.perf);
+                if let Some(stats) = ux_stats_env(&settings.link_stats) {
+                    command.env("ORCA_UX_STATS", stats);
+                }
                 if let Some(codes) = &plan.codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
@@ -420,12 +433,116 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use super::seat_names;
+    use super::{seat_names, ux_stats_env};
 
     #[test]
     fn seat_names_put_port_one_first() {
         assert_eq!(seat_names(0, " Ada ", "Bo"), ["Ada", "Bo"]);
         assert_eq!(seat_names(1, "Ada", "Bo"), ["Bo", "Ada"]);
         assert_eq!(seat_names(0, "Ada", ""), ["Ada", ""]);
+    }
+
+    #[test]
+    fn ux_stats_env_maps_modes() {
+        assert_eq!(ux_stats_env("off"), None);
+        assert_eq!(ux_stats_env("ping"), Some("1"));
+        assert_eq!(ux_stats_env("full"), Some("2"));
+        assert_eq!(ux_stats_env("unknown"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn game_start_passes_ux_stats_and_perf_env() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{mpsc, Arc};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        use super::{Game, Launch, LinkPlan};
+        use crate::settings::Settings;
+        use crate::Event;
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "podrace-game-env-test-{}-{uniq}",
+            std::process::id()
+        ));
+        let user = root.join("User");
+        std::fs::create_dir_all(&user).unwrap();
+        let fake_emu = root.join("fake-emu.sh");
+        std::fs::write(
+            &fake_emu,
+            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake_disc = root.join("game.rvz");
+        std::fs::write(&fake_disc, b"").unwrap();
+
+        let run = |settings: &Settings, launch: Launch| -> String {
+            let (tx, rx) = mpsc::channel();
+            let game = Game::start(
+                &fake_emu,
+                settings,
+                &user,
+                launch,
+                &["P1".into(), "P2".into()],
+                tx,
+                Arc::new(|| {}),
+            )
+            .unwrap();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    Event::GameExited(_, _) => break,
+                    _ => {}
+                }
+            }
+            std::fs::read_to_string(&game.log).unwrap()
+        };
+
+        let plan = LinkPlan {
+            seat: 0,
+            me: "p1".into(),
+            peer: "p2".into(),
+            run: "ABCD".into(),
+            delay: 0,
+            codes: None,
+            record: None,
+        };
+
+        // Default: ping on ("1"), frame meter off ("off").
+        let mut settings = Settings::default();
+        settings.disc = Some(fake_disc.clone());
+        let out = run(&settings, Launch::Link(&plan));
+        assert!(out.contains("STATS=1\n"), "got:\n{out}");
+        assert!(out.contains("PERF=off\n"), "got:\n{out}");
+
+        // Full stats ("2") + fps frame meter.
+        settings.link_stats = "full".into();
+        settings.perf = "fps".into();
+        let out = run(&settings, Launch::Link(&plan));
+        assert!(out.contains("STATS=2\n"), "got:\n{out}");
+        assert!(out.contains("PERF=fps\n"), "got:\n{out}");
+
+        // Off removes ORCA_UX_STATS.
+        settings.link_stats = "off".into();
+        let out = run(&settings, Launch::Link(&plan));
+        assert!(out.contains("STATS=unset\n"), "got:\n{out}");
+
+        // Solo never sets ORCA_UX_STATS even when link_stats is "ping".
+        settings.link_stats = "ping".into();
+        let out = run(
+            &settings,
+            Launch::Solo {
+                codes: None,
+                record: None,
+            },
+        );
+        assert!(out.contains("STATS=unset\n"), "got:\n{out}");
+        assert!(out.contains("PERF=fps\n"), "got:\n{out}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
