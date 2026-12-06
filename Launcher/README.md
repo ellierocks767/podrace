@@ -24,9 +24,10 @@ frame-for-frame identical.
 
 ## Playing a run
 
-1. Download the zip for your system from the
-   [latest release](https://github.com/ellierocks767/podrace/releases/latest), unzip it and start
-   **podrace** (`podrace.exe` on Windows).
+1. Get Podrace from the [latest release](https://github.com/ellierocks767/podrace/releases/latest).
+   On Windows, run the `.msi` installer: it needs no administrator and adds Podrace to the Start
+   menu and desktop. Otherwise unzip the zip for your system and start **podrace** (`podrace.exe`
+   on Windows).
 2. Enter your name and choose your disc image.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
@@ -37,6 +38,15 @@ Both players need releases that run the same co-op. Podrace 0.1.5 and later tell
 co-op they run, so a newer release that only changes the launcher still plays with the one before
 it. Older releases need the exact same version. The lobby says when you and your partner can't run
 together.
+
+### Updates
+
+From 0.1.6, Podrace looks for a newer release when it opens and downloads it in the background,
+checked against the release's `SHA256SUMS`. **Restart for X.Y.Z** in the sidebar installs it now;
+otherwise it installs when you close Podrace. An installed copy updates through the next `.msi`, an
+unzipped one replaces its own files. A copy in a folder it can't write to only links the new
+release. Turn it off under *Settings → Updates*. Updating never touches your settings, codes or
+replays.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
@@ -176,7 +186,7 @@ cargo build --release --manifest-path Launcher/Cargo.toml
 
 A debug launcher finds the emulator in `build/Binaries`. `Tools/podrace-package-linux.sh` builds the
 release zip. `.github/workflows/podrace-release.yml`
-builds the Linux and Windows releases on a `podrace-v*` tag. A release that changes what the games run in
+builds the Linux and Windows releases, and the Windows installer (`Tools/podrace/podrace.wxs`, WiX 5), on a `podrace-v*` tag. The package names and `SHA256SUMS` are what the updater (`podrace/src/update.rs`) looks for. A release that changes what the games run in
 co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`) bumps `LINK_COMPAT` in
 `Launcher/proto/src/lib.rs`; the workflow stops it otherwise (`Tools/podrace/check-link-compat.sh`,
 which you can run before tagging). [LSW1.md](../LSW1.md) covers how

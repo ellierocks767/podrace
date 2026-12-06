@@ -40,6 +40,8 @@ pub struct Settings {
     pub osd: bool,
     /// Save each run to watch again (replays.rs).
     pub save_replays: bool,
+    /// Look for a newer release when Podrace opens, and install it (update.rs).
+    pub check_updates: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -68,6 +70,7 @@ impl Default for Settings {
             volume: 100,
             osd: true,
             save_replays: true,
+            check_updates: true,
         }
     }
 }
