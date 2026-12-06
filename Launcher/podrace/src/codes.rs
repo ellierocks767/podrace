@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::disc::LSW1;
 use crate::settings::Dirs;
@@ -80,8 +81,41 @@ impl Codes {
     /// The saved codes, or on first launch (no codes.json yet) the bundled ones, all off.
     pub fn load(dirs: &Dirs) -> Self {
         match std::fs::read_to_string(dirs.config.join("codes.json")) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Ok(text) => {
+                let mut saved: Self = serde_json::from_str(&text).unwrap_or_default();
+                saved.upgrade_nocuts();
+                saved
+            }
             Err(_) => Self::bundled(),
+        }
+    }
+
+    /// Replaces an unmodified copy of the original 354-line Nocuts Noships 2.2 with the smaller
+    /// bundled version, keeping the user's enabled toggle and notes intact.
+    fn upgrade_nocuts(&mut self) {
+        const ORIGINAL_SHA256: &str =
+            "fbec5fdb357e67afd48e599f757688a428c7eb8317c39a28a2168e2c9f09a220";
+        self.upgrade_nocuts_matching(ORIGINAL_SHA256);
+    }
+
+    fn upgrade_nocuts_matching(&mut self, expected_sha256: &str) {
+        let bundled = Self::bundled();
+        let Some(replacement) = bundled
+            .list
+            .iter()
+            .find(|code| code.name == "Nocuts Noships 2.2" && code.creator == "coolestto")
+        else {
+            return;
+        };
+        for saved in &mut self.list {
+            if saved.name == replacement.name
+                && saved.creator == replacement.creator
+                && saved.words().is_ok_and(|words| {
+                    format!("{:x}", Sha256::digest(words.join("\n"))) == expected_sha256
+                })
+            {
+                saved.lines.clone_from(&replacement.lines);
+            }
         }
     }
 
@@ -305,6 +339,58 @@ mod tests {
             assert_eq!(code.problem(&codes.list), None);
         }
         assert_eq!(codes.hash(), None);
+        // Dolphin's Gecko codelist holds 3,256 bytes (407 8-byte records).
+        let total_bytes: usize = codes
+            .list
+            .iter()
+            .map(|c| c.words().unwrap().len() * 8)
+            .sum();
+        assert!(total_bytes <= 1800, "bundled codes grew to {total_bytes} bytes");
+    }
+
+    #[test]
+    fn upgrade_nocuts_replaces_matching_and_preserves_state() {
+        let old_lines = "0040911b 00000000\n044093b0 0000007b";
+        let old_hash = format!(
+            "{:x}",
+            Sha256::digest("0040911B 00000000\n044093B0 0000007B")
+        );
+        let mut codes = Codes {
+            list: vec![Code {
+                name: "Nocuts Noships 2.2".into(),
+                creator: "coolestto".into(),
+                notes: "keep me".into(),
+                lines: old_lines.into(),
+                enabled: true,
+            }],
+        };
+        codes.upgrade_nocuts_matching(&old_hash);
+        let bundled = Codes::bundled();
+        let expected = bundled
+            .list
+            .iter()
+            .find(|c| c.name == "Nocuts Noships 2.2")
+            .unwrap();
+        assert_eq!(codes.list[0].lines, expected.lines);
+        assert!(codes.list[0].enabled);
+        assert_eq!(codes.list[0].notes, "keep me");
+    }
+
+    #[test]
+    fn upgrade_nocuts_leaves_modified_copy_alone() {
+        let mut codes = Codes {
+            list: vec![Code {
+                name: "Nocuts Noships 2.2".into(),
+                creator: "coolestto".into(),
+                notes: "custom".into(),
+                lines: "0440911B 00000000".into(),
+                enabled: true,
+            }],
+        };
+        codes.upgrade_nocuts();
+        assert_eq!(codes.list[0].lines, "0440911B 00000000");
+        assert!(codes.list[0].enabled);
+        assert_eq!(codes.list[0].notes, "custom");
     }
 
     #[test]
