@@ -479,6 +479,11 @@ private:
   // It's valid for textures to live be in here after they've been invalidated
   std::vector<RcTcacheEntry> m_pending_efb_copies;
 
+  // Orca: the last XFB copy drawn, and the EFB rectangle it shows. A rollback's re-run frames
+  // draw nothing, so a texture copy they make takes its picture from this (CopyRenderTargetToTexture).
+  RcTcacheEntry m_last_xfb_copy;
+  MathUtil::Rectangle<int> m_last_xfb_rect;
+
   // Staging texture used for readbacks.
   // We store this in the class so that the same staging texture can be used for multiple
   // readbacks, saving the overhead of allocating a new buffer every time.
