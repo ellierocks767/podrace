@@ -20,7 +20,6 @@ enum class MessageType
   NetPlayBuffer,
   // Orca: status line for a player joining a match; each one replaces the last.
   OrcaJoin,
-  Lsw1RoomTimer,
 
   // This entry must be kept last so that persistent typed messages are
   // displayed before other messages

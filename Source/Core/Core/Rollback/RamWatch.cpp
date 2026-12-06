@@ -14,9 +14,9 @@
 
 #include "Common/Logging/Log.h"
 #include "Core/HW/Memmap.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/SafeJson.h"
 #include "Core/System.h"
-#include "VideoCommon/OnScreenDisplay.h"
 
 namespace Rollback
 {
@@ -196,7 +196,7 @@ void RamWatch::UpdateRoomTimer(int frame, const std::vector<u8>& bytes)
   if (level < 0 || pending == 124 || (level == 124 && !new_game))
   {
     if (timer.level >= 0 || timer.any_percent)
-      OSD::DiscardTypedMessage(OSD::MessageType::Lsw1RoomTimer);
+      Orca::UX::Lsw1::SetRoomTimer(std::nullopt);
     timer = RoomTimer{};
     for (auto& rule : m_room_rules)
       rule.taken = false;
@@ -276,7 +276,7 @@ void RamWatch::UpdateRoomTimer(int frame, const std::vector<u8>& bytes)
   else if (level >= 123)
   {
     if (timer.level >= 0)
-      OSD::DiscardTypedMessage(OSD::MessageType::Lsw1RoomTimer);
+      Orca::UX::Lsw1::SetRoomTimer(std::nullopt);
     timer = RoomTimer{};
     return;
   }
@@ -310,12 +310,8 @@ void RamWatch::UpdateRoomTimer(int frame, const std::vector<u8>& bytes)
     return;
 
   const int ms = timer.elapsed % 60 * 1000 / 60;
-  // Keep the last time visible while the emulator is paused or waiting on a load.
-  constexpr u32 hold_ms = 24 * 60 * 60 * 1000;
-  OSD::AddTypedMessage(
-      OSD::MessageType::Lsw1RoomTimer,
-      fmt::format("Room  {}:{:02}.{:03}", timer.elapsed / 3600, timer.elapsed / 60 % 60, ms),
-      hold_ms);
+  Orca::UX::Lsw1::SetRoomTimer(
+      fmt::format("{}:{:02}.{:03}", timer.elapsed / 3600, timer.elapsed / 60 % 60, ms));
 }
 
 void RamWatch::Sample(Core::System& system, int frame)
@@ -366,7 +362,7 @@ void RamWatch::Close()
   m_out.Close();
   m_pending.clear();
   if (m_timer)
-    OSD::DiscardTypedMessage(OSD::MessageType::Lsw1RoomTimer);
+    Orca::UX::Lsw1::SetRoomTimer(std::nullopt);
   m_timer.reset();
 }
 }  // namespace Rollback
