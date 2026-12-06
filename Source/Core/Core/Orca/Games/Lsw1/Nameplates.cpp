@@ -464,21 +464,20 @@ void ClearFont()
   g_menu_font = nullptr;
 }
 
-void Draw(ImDrawList* dl, float x, float y, float w, float h)
+void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
 {
   if (!dl || !(w >= 1.0f) || !(h >= 1.0f))
     return;
   const std::vector<Plate> plates = Current();
-  const std::optional<std::string> room_timer = CurrentRoomTimer();
-  if (plates.empty() && !room_timer)
+  if (plates.empty())
     return;
   const float unit = Orca::UX::OverlayUnit(h);
   if (!(unit > 0))
     return;
 
-  const float px = 4.2f * unit;  // letter height
+  const float px = 3.6f * unit;  // letter height
   const float pad_x = 0.9f * unit, pad_y = 0.35f * unit;
-  const float tip = 1.1f * unit;   // the pointer's length
+  const float tip = 0.85f * unit;  // the pointer's length
   const float gap = 0.5f * unit;   // between the head and the pointer's tip
   const float half = 0.9f * unit;  // the pointer's half width at its base
 
@@ -535,11 +534,11 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     l.max = ImVec2(l.max.x + sx, l.max.y + sy);
     const ImVec2 centre((l.min.x + l.max.x) / 2, (l.min.y + l.max.y) / 2);
     const float hw = (l.max.x - l.min.x) / 2, hh = (l.max.y - l.min.y) / 2;
-    const float round = std::min(hh, 1.0f * unit);
+    const float round = std::min(hh, 0.6f * unit);
 
     const int port = l.plate->port;
     const float fade = std::clamp(l.plate->fade, 0.0f, 1.0f);
-    const ImU32 fill = SeatColour(port, 0.5f * fade);
+    const ImU32 fill = SeatColour(port, 0.4f * fade);
     const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(std::lround(255.0f * fade)));
 
     // Pointer: from where the line to the tip leaves the backdrop, so the see-through shapes
@@ -572,8 +571,15 @@ void Draw(ImDrawList* dl, float x, float y, float w, float h)
     }
     dl->AddText(l.font, px, text_at, white, text);
   }
+}
 
-  if (room_timer && !room_timer->empty())
+void DrawRoomTimer(ImDrawList* dl, float x, float y, float w, float h)
+{
+  if (!dl || !(w >= 1.0f))
+    return;
+  const std::optional<std::string> room_timer = CurrentRoomTimer();
+  const float unit = Orca::UX::OverlayUnit(h);
+  if (room_timer && !room_timer->empty() && unit > 0)
   {
     // Matches LSW1's in-game FPS display (levels_6.c fn_800D8038):
     // Text3D(buf, 0.85f, -0.85f, 1.0f, 0.4f, 0.4f, 0.4f, 0xC, 0xFF, 0xFF, 0xFF)

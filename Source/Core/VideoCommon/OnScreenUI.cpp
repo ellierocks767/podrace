@@ -3,6 +3,9 @@
 
 #include "VideoCommon/OnScreenUI.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "Common/CommonPaths.h"
 #include "Common/EnumMap.h"
 #include "Common/FileUtil.h"
@@ -16,8 +19,10 @@
 #include "Core/Config/NetplaySettings.h"
 #include "Core/Movie.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
+#include "Core/Orca/UX/Kit.h"
 #include "Core/System.h"
 
+#include "VideoCommon/AbstractFramebuffer.h"
 #include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/AbstractPipeline.h"
 #include "VideoCommon/AbstractShader.h"
@@ -40,6 +45,17 @@
 
 namespace VideoCommon
 {
+namespace
+{
+AbstractTextureFormat NameplateTargetFormat(AbstractTextureFormat backbuffer_format)
+{
+  return backbuffer_format == AbstractTextureFormat::RGBA16F ? AbstractTextureFormat::RGBA16F :
+                                                               AbstractTextureFormat::RGBA8;
+}
+}  // namespace
+
+OnScreenUI::OnScreenUI() = default;
+
 bool OnScreenUI::Initialize(u32 width, u32 height, float scale)
 {
   std::unique_lock<std::mutex> imgui_lock(m_imgui_mutex);
@@ -100,6 +116,7 @@ bool OnScreenUI::Initialize(u32 width, u32 height, float scale)
   if (!io.FontDefault)
     io.FontDefault = io.Fonts->AddFontDefault();
   Orca::UX::Lsw1::LoadFont();
+  m_nameplate_list = std::make_unique<ImDrawList>(ImGui::GetDrawListSharedData());
 
   // Setup new font management behavior
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
@@ -119,6 +136,7 @@ OnScreenUI::~OnScreenUI()
   std::unique_lock<std::mutex> imgui_lock(m_imgui_mutex);
 
   ImGui::EndFrame();
+  m_nameplate_list.reset();
   Orca::UX::Lsw1::ClearFont();
   ImPlot::DestroyContext();
   ImGui::DestroyContext();
@@ -188,6 +206,22 @@ bool OnScreenUI::RecompileImGuiPipeline()
     return false;
   }
 
+  const BlendingState imgui_blending = pconfig.blending_state;
+  // Draw the tags onto transparent black, storing premultiplied colour and coverage.
+  pconfig.geometry_shader = nullptr;
+  pconfig.framebuffer_state.color_texture_format =
+      NameplateTargetFormat(g_presenter->GetBackbufferFormat());
+  pconfig.blending_state.src_factor_alpha = SrcBlendFactor::One;
+  pconfig.blending_state.dst_factor_alpha = DstBlendFactor::InvSrcAlpha;
+  pconfig.blending_state.alpha_update = true;
+  m_nameplate_pipeline = g_gfx->CreatePipeline(pconfig);
+
+  pconfig.geometry_shader = geometry_shader.get();
+  pconfig.framebuffer_state.color_texture_format = g_presenter->GetBackbufferFormat();
+  pconfig.blending_state = imgui_blending;
+  pconfig.blending_state.src_factor = SrcBlendFactor::One;
+  m_nameplate_composite_pipeline = g_gfx->CreatePipeline(pconfig);
+
   return true;
 }
 
@@ -222,51 +256,19 @@ void OnScreenUI::DrawImGui()
   if (!draw_data)
     return;
 
-  g_gfx->SetViewport(0.0f, 0.0f, static_cast<float>(m_backbuffer_width),
-                     static_cast<float>(m_backbuffer_height), 0.0f, 1.0f);
-
-  // Uniform buffer for draws.
-  struct ImGuiUbo
+  if (!m_nameplate_list->VtxBuffer.empty())
   {
-    float u_rcp_viewport_size_mul2[2];
-    float padding[2];
-  };
-  ImGuiUbo ubo = {{1.0f / m_backbuffer_width * 2.0f, 1.0f / m_backbuffer_height * 2.0f}};
-
-  // Set up common state for drawing.
-  g_gfx->SetPipeline(m_imgui_pipeline.get());
-  g_gfx->SetSamplerState(0, RenderState::GetPointSamplerState());
-  g_vertex_manager->UploadUtilityUniforms(&ubo, sizeof(ubo));
-
-  for (int i = 0; i < draw_data->CmdListsCount; i++)
-  {
-    const ImDrawList* cmdlist = draw_data->CmdLists[i];
-    if (cmdlist->VtxBuffer.empty() || cmdlist->IdxBuffer.empty())
-      return;
-
-    u32 base_vertex, base_index;
-    g_vertex_manager->UploadUtilityVertices(cmdlist->VtxBuffer.Data, sizeof(ImDrawVert),
-                                            cmdlist->VtxBuffer.Size, cmdlist->IdxBuffer.Data,
-                                            cmdlist->IdxBuffer.Size, &base_vertex, &base_index);
-
-    for (const ImDrawCmd& cmd : cmdlist->CmdBuffer)
-    {
-      if (cmd.UserCallback)
-      {
-        cmd.UserCallback(cmdlist, &cmd);
-        continue;
-      }
-
-      g_gfx->SetScissorRect(g_gfx->ConvertFramebufferRectangle(
-          MathUtil::Rectangle<int>(
-              static_cast<int>(cmd.ClipRect.x), static_cast<int>(cmd.ClipRect.y),
-              static_cast<int>(cmd.ClipRect.z), static_cast<int>(cmd.ClipRect.w)),
-          g_gfx->GetCurrentFramebuffer()));
-      g_gfx->SetTexture(0, reinterpret_cast<const AbstractTexture*>(cmd.GetTexID()));
-      g_gfx->DrawIndexed(base_index, cmd.ElemCount, base_vertex);
-      base_index += cmd.ElemCount;
-    }
+    AbstractFramebuffer* const backbuffer = g_gfx->GetCurrentFramebuffer();
+    g_gfx->SetAndClearFramebuffer(m_nameplate_framebuffer.get());
+    SetImGuiViewport(m_nameplate_texture->GetWidth(), m_nameplate_texture->GetHeight());
+    DrawImGuiList(*m_nameplate_list, m_nameplate_pipeline.get());
+    g_gfx->SetFramebuffer(backbuffer);
+    m_nameplate_texture->FinishedRendering();
   }
+
+  SetImGuiViewport(m_backbuffer_width, m_backbuffer_height);
+  for (const ImDrawList* list : draw_data->CmdLists)
+    DrawImGuiList(*list, m_imgui_pipeline.get());
 
   // Some capture software (such as OBS) hooks SwapBuffers and uses glBlitFramebuffer to copy our
   // back buffer just before swap. Because glBlitFramebuffer honors the scissor test, the capture
@@ -276,6 +278,117 @@ void OnScreenUI::DrawImGui()
   g_gfx->SetScissorRect(g_gfx->ConvertFramebufferRectangle(
       MathUtil::Rectangle<int>(0, 0, m_backbuffer_width, m_backbuffer_height),
       g_gfx->GetCurrentFramebuffer()));
+}
+
+void OnScreenUI::SetImGuiViewport(u32 width, u32 height)
+{
+  g_gfx->SetViewport(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f);
+  struct ImGuiUbo
+  {
+    float u_rcp_viewport_size_mul2[2];
+    float padding[2];
+  };
+  const ImGuiUbo ubo = {{2.0f / width, 2.0f / height}};
+  g_vertex_manager->UploadUtilityUniforms(&ubo, sizeof(ubo));
+}
+
+void OnScreenUI::DrawImGuiList(const ImDrawList& list, const AbstractPipeline* pipeline)
+{
+  if (list.VtxBuffer.empty() || list.IdxBuffer.empty())
+    return;
+
+  u32 base_vertex, base_index;
+  g_vertex_manager->UploadUtilityVertices(list.VtxBuffer.Data, sizeof(ImDrawVert),
+                                          list.VtxBuffer.Size, list.IdxBuffer.Data,
+                                          list.IdxBuffer.Size, &base_vertex, &base_index);
+  for (const ImDrawCmd& cmd : list.CmdBuffer)
+  {
+    if (cmd.UserCallback)
+    {
+      cmd.UserCallback(&list, &cmd);
+      continue;
+    }
+    if (cmd.ElemCount == 0)
+      continue;
+
+    const auto* texture = reinterpret_cast<const AbstractTexture*>(cmd.GetTexID());
+    const bool composite = texture && texture == m_nameplate_texture.get();
+    g_gfx->SetPipeline(composite ? m_nameplate_composite_pipeline.get() : pipeline);
+    g_gfx->SetSamplerState(0, composite ? RenderState::GetLinearSamplerState() :
+                                          RenderState::GetPointSamplerState());
+    g_gfx->SetScissorRect(g_gfx->ConvertFramebufferRectangle(
+        MathUtil::Rectangle<int>(static_cast<int>(cmd.ClipRect.x), static_cast<int>(cmd.ClipRect.y),
+                                 static_cast<int>(cmd.ClipRect.z),
+                                 static_cast<int>(cmd.ClipRect.w)),
+        g_gfx->GetCurrentFramebuffer()));
+    g_gfx->SetTexture(0, texture);
+    g_gfx->DrawIndexed(base_index + cmd.IdxOffset, cmd.ElemCount, base_vertex + cmd.VtxOffset);
+  }
+}
+
+bool OnScreenUI::ResizeNameplateTarget(u32 width, u32 height)
+{
+  const auto format = NameplateTargetFormat(g_presenter->GetBackbufferFormat());
+  if (m_nameplate_texture && m_nameplate_texture->GetWidth() == width &&
+      m_nameplate_texture->GetHeight() == height && m_nameplate_texture->GetFormat() == format)
+  {
+    return true;
+  }
+
+  auto texture = g_gfx->CreateTexture(TextureConfig(width, height, 1, 1, 1, format,
+                                                    AbstractTextureFlag_RenderTarget,
+                                                    AbstractTextureType::Texture_2DArray),
+                                      "LSW1 nametags");
+  if (!texture)
+    return false;
+  auto framebuffer = g_gfx->CreateFramebuffer(texture.get(), nullptr);
+  if (!framebuffer)
+    return false;
+
+  m_nameplate_framebuffer = std::move(framebuffer);
+  m_nameplate_texture = std::move(texture);
+  return true;
+}
+
+void OnScreenUI::PrepareNameplates(u32 game_height)
+{
+  ImDrawList& list = *m_nameplate_list;
+  list._ResetForNewFrame();
+  if (game_height == 0 || Orca::UX::Kit::DemoMode() == 1)
+    return;
+
+  const auto& rect = g_presenter->GetTargetRectangle();
+  const int width = rect.GetWidth();
+  const int height = rect.GetHeight();
+  if (width <= 0 || height <= 0)
+    return;
+
+  ImDrawList* const background = ImGui::GetBackgroundDrawList();
+  if (game_height < static_cast<u32>(height) && m_nameplate_pipeline &&
+      m_nameplate_composite_pipeline)
+  {
+    // Use the game's vertical pixel density and keep the HUD's displayed aspect ratio.
+    const u32 game_width =
+        std::max(1L, std::lround(static_cast<double>(width) * game_height / height));
+    const ImVec2 size(static_cast<float>(game_width), static_cast<float>(game_height));
+    list.PushClipRect(ImVec2(0, 0), size);
+    list.PushTexture(ImGui::GetIO().Fonts->TexRef);
+    Orca::UX::Lsw1::DrawNameplates(&list, 0, 0, size.x, size.y);
+    if (list.VtxBuffer.empty())
+      return;
+    if (ResizeNameplateTarget(game_width, game_height))
+    {
+      // Render-target textures have a lower-left origin in OpenGL.
+      const bool flip = g_backend_info.bUsesLowerLeftOrigin;
+      background->AddImage(*m_nameplate_texture, ImVec2(rect.left, rect.top),
+                           ImVec2(rect.right, rect.bottom), ImVec2(0, flip ? 1 : 0),
+                           ImVec2(1, flip ? 0 : 1));
+      return;
+    }
+    list._ResetForNewFrame();
+  }
+
+  Orca::UX::Lsw1::DrawNameplates(background, rect.left, rect.top, width, height);
 }
 
 // Create On-Screen-Messages
@@ -419,7 +532,7 @@ void OnScreenUI::DrawChallengesAndLeaderboards()
 #endif  // USE_RETRO_ACHIEVEMENTS
 }
 
-void OnScreenUI::Finalize()
+void OnScreenUI::Finalize(u32 nameplate_height)
 {
   auto lock = GetImGuiLock();
 
@@ -429,6 +542,7 @@ void OnScreenUI::Finalize()
   OSD::DrawMessages();
   OSD::DrawHostOverlay();
   DrawChallengesAndLeaderboards();
+  PrepareNameplates(nameplate_height);
   ImGui::Render();
 
   // Check for font changes

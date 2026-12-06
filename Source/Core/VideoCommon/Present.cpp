@@ -1160,7 +1160,10 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
 
   if (m_onscreen_ui)
   {
-    m_onscreen_ui->Finalize();
+    const u32 nameplate_height = backbuffer_bound && m_xfb_entry ?
+                                     g_framebuffer_manager->EFBToScaledY(m_last_xfb_height) :
+                                     0;
+    m_onscreen_ui->Finalize(nameplate_height);
     if (backbuffer_bound)
       m_onscreen_ui->DrawImGui();
   }
