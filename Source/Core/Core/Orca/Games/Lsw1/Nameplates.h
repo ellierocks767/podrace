@@ -123,7 +123,8 @@ std::optional<std::string> CurrentRoomTimer();
 
 // `x,y,w,h` is the presented picture in overlay pixels. Names use Podrace Menu from
 // Sys/Orca/Fonts, with white letters and a dark outline on a translucent seat-colour backdrop.
-void Draw(ImDrawList* dl, float x, float y, float w, float h);
+void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h);
+void DrawRoomTimer(ImDrawList* dl, float x, float y, float w, float h);
 // Register with the on-screen ImGui atlas before its first frame and clear on shutdown.
 void LoadFont();
 void ClearFont();
