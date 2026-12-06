@@ -90,6 +90,15 @@ did. The sync test (fuzzed co-op, 7200 frames) passes.
 **To verify:** press to glass on a real screen, a heavy story level on real hardware speeds, and a
 run over a real link.
 
+## First-run shaders
+
+The GL5E4F pipeline UID seeds in `Data/Sys/Orca/ShaderUIDs` were recorded from a solo run
+through startup and Dex's Diner. A session uses them to populate a missing or incompatible
+local UID cache, then compiles through the usual startup shader wait on the player's backend.
+The seeds describe GX pipelines and EFB copies. To refresh them after a cache format change,
+run the route again with a fresh user directory and collect the two GL5E4F UID files from
+`Cache/`.
+
 ## Constraints from the upstream session
 
 These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each may matter for LSW1:
