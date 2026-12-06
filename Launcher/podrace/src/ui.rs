@@ -305,6 +305,15 @@ impl App {
         }
     }
 
+    fn run_options(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.settings.save_replays, "Save replays")
+                .on_hover_text("Save attempts and golds from your next run.");
+            ui.checkbox(&mut self.settings.room_timer, "Room timer")
+                .on_hover_text("Show an in-game timer that freezes during room loads.");
+        });
+    }
+
     fn home_view(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -423,6 +432,9 @@ impl App {
                         }
                     };
                     ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+                    if self.solo.is_none() {
+                        self.run_options(ui);
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.solo.is_some() {
@@ -594,6 +606,9 @@ impl App {
                 ui.add_space(8.0);
 
                 self.banners(ui);
+                if !in_run {
+                    self.run_options(ui);
+                }
                 if let Some(problem) = &peer_problem {
                     banner_fixed(ui, problem, BAD);
                 }
@@ -1320,6 +1335,7 @@ impl App {
         let mut refresh = false;
         let mut open_folder: Option<std::path::PathBuf> = None;
         let mut delete: Option<std::path::PathBuf> = None;
+        let mut remove_gold = None;
         let mut confirm: Option<Option<std::path::PathBuf>> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1328,7 +1344,7 @@ impl App {
                 page_header(
                     ui,
                     "Replays",
-                    "Your runs, split into attempts and chapters, to watch again.",
+                    "Watch your runs, splits, and golds.",
                 );
                 self.banners(ui);
                 if let Some(playback) = &self.playback {
@@ -1360,16 +1376,48 @@ impl App {
                         }
                     });
                 }
-                if !self.settings.save_replays {
-                    banner_fixed(ui, "Saving replays is off: turn it on in Settings to keep your runs.", ACCENT);
-                }
                 ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.settings.save_replays, "Save replays");
                     if ui.button("Open the replays folder").clicked() {
                         open_folder = Some(replays::root(&self.dirs.data));
                     }
                     refresh = ui.button("Refresh").clicked();
                 });
-                let list = self.replays.as_deref().unwrap_or_default();
+                let can_watch = self.lobby.is_none() && self.solo.is_none() && self.playback.is_none();
+                if let Some(library) = &self.replays {
+                    for (mode, golds) in [("Solo", &library.solo_golds), ("Co-op", &library.coop_golds)] {
+                        card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            heading(ui, &format!("{mode} golds"));
+                            if golds.is_empty() {
+                                ui.label("Complete an Any% split to save a gold.");
+                            }
+                            for chapter in golds {
+                                ui.separator();
+                                ui.label(RichText::new(chapter.name).strong());
+                                for gold in &chapter.clips {
+                                    let title = format!("{} · {} ({mode})", chapter.name, gold.name());
+                                    ui.push_id((gold.replay, gold.clip.start, gold.clip.end, gold.name()), |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            if gold.is_room() {
+                                                ui.add_space(16.0);
+                                            }
+                                            ui.label(gold.name());
+                                            ui.label(replays::precise_duration(gold.clip.end - gold.clip.start));
+                                            if ui.add_enabled(can_watch, egui::Button::new("Watch")).clicked() {
+                                                play = Some((gold.replay, gold.clip.start, Some(gold.clip.end), title));
+                                            }
+                                            if ui.button("Remove gold").clicked() {
+                                                remove_gold = Some(gold.clip.clone());
+                                            }
+                                        });
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
+                let list = self.replays.as_ref().map_or(&[][..], |library| library.replays.as_slice());
                 if self.replays.is_none() {
                     ui.spinner();
                 } else if list.is_empty() {
@@ -1379,7 +1427,6 @@ impl App {
                         ui.label(RichText::new("Runs you play from now on are saved here.").color(WEAK));
                     });
                 }
-                let can_watch = self.lobby.is_none() && self.playback.is_none();
                 for (index, replay) in list.iter().enumerate() {
                     let meta = &replay.meta;
                     let partner = if meta.partner.is_empty() { "your partner" } else { &meta.partner };
@@ -1445,7 +1492,8 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).wrap());
                         for (n, attempt) in replay.attempts.iter().enumerate() {
                             let label = match attempt.began {
-                                replays::Began::NewGame => "New game",
+                                replays::Began::NewGame if attempt.finished => "Any% finish",
+                                replays::Began::NewGame => "Any% attempt",
                                 replays::Began::Save => "Saved game",
                             };
                             let title = format!("{label} {}", n + 1);
@@ -1469,7 +1517,7 @@ impl App {
                                 list_row(ui, "", |ui| {
                                     ui.label(RichText::new(chapter.name).color(TEXT));
                                     let time = match chapter.completed {
-                                        Some(done) => replays::duration(done - chapter.start),
+                                        Some(done) => replays::precise_duration(done - chapter.start),
                                         None => replays::duration(chapter.end - chapter.start),
                                     };
                                     ui.label(RichText::new(time).color(WEAK));
@@ -1509,6 +1557,12 @@ impl App {
             }
             self.confirm_delete = None;
             refresh = true;
+        }
+        if let Some(clip) = remove_gold {
+            match replays::remove_gold(&replays::root(&self.dirs.data), clip) {
+                Ok(()) => refresh = true,
+                Err(error) => self.error = Some(format!("Couldn't remove the gold: {error}")),
+            }
         }
         if let Some(path) = open_folder {
             open_path(&path);

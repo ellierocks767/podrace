@@ -2,16 +2,15 @@
 //! a folder in the data dir's Replays: the run's final pads (run.pads, ORCA_LINK_RECORD), the game
 //! RAM it is split by (run.watch, ORCA_LINK_WATCH), what it was (run.json) and the Gecko codes it
 //! ran with (codes.ini). The split follows the LSW1 autosplitter (ellierocks/autosplitters, lsw1):
-//! an attempt starts on New Game, or on loading a save, and ends back on the title screen; inside
-//! one, each chapter runs from loading its first level to leaving it, and is complete once the
-//! game raises its level-complete status outside the podrace lap doors.
+//! New Game attempts use contiguous autosplitter segments and end on the Maul outro or a reset.
+//! Saved games retain clips for each chapter visit.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 pub const PADS: &str = "run.pads";
 pub const WATCH: &str = "run.watch";
@@ -65,6 +64,132 @@ const CHAPTERS: &[(i32, i32, &str)] = &[
 /// one of these, or just cleared from one, isn't the chapter ending.
 const PODRACE_DOORS: &[&[u8]] = &[b"door_A", b"door_B"];
 
+// Room split rules from the GameCube autosplitter, in split priority order.
+#[derive(Clone, Copy)]
+enum RoomRule {
+    Enter(&'static [u8]),
+    Leave(&'static [u8]),
+    Load(i32),
+}
+
+use RoomRule::{Enter, Leave, Load};
+
+const ROOM_RULES: &[(i32, RoomRule)] = &[
+    (0, Enter(b"door_to_hangar")),
+    (7, Enter(b"door_into_ruins1")),
+    (7, Enter(b"door_into_ruins2")),
+    (7, Leave(b"door_into_ruins2")),
+    (7, Enter(b"door_swamp")),
+    (14, Enter(b"RescueA_RescueB")),
+    (14, Enter(b"RescueB_RescueC")),
+    (14, Enter(b"RescueC_RescueE")),
+    (33, Enter(b"retakeA_retakeB")),
+    (33, Enter(b"retakeB_retakeD")),
+    (33, Enter(b"retakeD_retakeE")),
+    (33, Enter(b"retakeE_retakeF")),
+    (33, Enter(b"Palace_Hangar")),
+    (52, Enter(b"door1in")),
+    (52, Enter(b"door10out")),
+    (52, Leave(b"door10out")),
+    (52, Enter(b"door2corr")),
+    (52, Enter(b"door_bossout")),
+    (62, Enter(b"door_4")),
+    (62, Enter(b"door_3in")),
+    (62, Enter(b"door_5in")),
+    (62, Enter(b"door_6in")),
+    (62, Enter(b"door_8out")),
+    (76, Enter(b"GunshipA_mid")),
+    (76, Enter(b"GunshipA_B")),
+    (79, Enter(b"door_main_in")),
+    (88, Enter(b"door_grev")),
+    (88, Load(89)),
+    (88, Load(90)),
+    (88, Load(91)),
+    (88, Load(92)),
+    (88, Load(93)),
+    (100, Enter(b"door_to_beach")),
+    (100, Enter(b"door_to_swamp")),
+    (100, Enter(b"door_to_forest")),
+    (105, Enter(b"door_to_inside")),
+    (105, Load(109)),
+    (105, Enter(b"door_to_control")),
+    (111, Load(113)),
+    (111, Load(114)),
+    (111, Enter(b"door_fight")),
+    (44, Enter(b"door_2")),
+    (44, Enter(b"door_3")),
+    (44, Load(48)),
+    (44, Enter(b"door_8")),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RoomBoundary {
+    Start,
+    DoorOrLoad(usize),
+    Lap(u8),
+    Finish,
+}
+
+impl RoomBoundary {
+    fn label(self) -> String {
+        match self {
+            Self::Start => "Start".into(),
+            Self::Finish => "Finish".into(),
+            Self::Lap(lap) => format!("Lap {lap}"),
+            Self::DoorOrLoad(i) => match ROOM_RULES[i].1 {
+                Enter(door) => String::from_utf8_lossy(door).into_owned(),
+                Leave(door) => format!("Exit {}", String::from_utf8_lossy(door)),
+                Load(level) => format!("Room {level}"),
+            },
+        }
+    }
+}
+
+struct RoomSplits {
+    taken: [bool; ROOM_RULES.len()],
+    laps: u8,
+}
+
+impl RoomSplits {
+    fn new() -> Self {
+        Self {
+            taken: [false; ROOM_RULES.len()],
+            laps: 0,
+        }
+    }
+
+    fn next(&mut self, old: Watched, cur: Watched) -> Option<RoomBoundary> {
+        let chapter = chapter_of(cur.level).map(|i| CHAPTERS[i].0);
+        let requested = chapter_of(cur.gamestate).map(|i| CHAPTERS[i].0);
+        if chapter_of(cur.level) != chapter_of(old.level) {
+            *self = Self::new();
+        }
+        let changed_door = old.door() != cur.door();
+        if chapter == Some(23) && changed_door && cur.door() == b"door_B" {
+            self.laps = self.laps.saturating_add(1);
+            if self.laps <= 2 {
+                return Some(RoomBoundary::Lap(self.laps + 1));
+            }
+        }
+        for (index, &(first, rule)) in ROOM_RULES.iter().enumerate() {
+            if self.taken[index] {
+                continue;
+            }
+            let here = chapter == Some(first) || requested == Some(first);
+            let reached = match rule {
+                Enter(door) => here && changed_door && cur.door() == door,
+                Leave(door) => here && changed_door && old.door() == door,
+                Load(level) => cur.level == level && old.level != level,
+            };
+            if reached {
+                self.taken[index] = true;
+                return Some(RoomBoundary::DoorOrLoad(index));
+            }
+        }
+        None
+    }
+}
+
 fn chapter_of(level: i32) -> Option<usize> {
     CHAPTERS
         .iter()
@@ -102,8 +227,10 @@ impl Watched {
         &self.door[..end]
     }
 
-    fn door_in(&self, set: &[&[u8]]) -> bool {
-        set.contains(&self.door())
+    fn status_split(&self, old: &Self) -> bool {
+        let lap_door = PODRACE_DOORS.contains(&self.door())
+            || (self.door().is_empty() && PODRACE_DOORS.contains(&old.door()));
+        old.status == 0 && self.status == 1 && !lap_door
     }
 }
 
@@ -145,15 +272,26 @@ pub enum Began {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub chapter: &'static str,
+    from: RoomBoundary,
+    to: RoomBoundary,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
     pub began: Began,
     pub start: u32,
     pub end: u32,
     pub chapters: Vec<Chapter>,
+    pub rooms: Vec<Room>,
+    pub finished: bool,
 }
 
 /// Splits a run into attempts and their chapters. `last` is the run's last frame.
-pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
+fn split_attempts(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
     let mut attempts: Vec<Attempt> = Vec::new();
     let mut open: Option<Attempt> = None;
     let mut chapter: Option<(usize, Chapter)> = None;
@@ -193,6 +331,8 @@ pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
                 start: frame,
                 end: frame,
                 chapters: Vec::new(),
+                rooms: Vec::new(),
+                finished: false,
             });
         } else if open.is_none() && cur.level >= 0 && cur.level != TITLE && cur.level != old.level {
             open = Some(Attempt {
@@ -200,9 +340,14 @@ pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
                 start: frame,
                 end: frame,
                 chapters: Vec::new(),
+                rooms: Vec::new(),
+                finished: false,
             });
         }
-        if open.is_some() {
+        if open
+            .as_ref()
+            .is_some_and(|attempt| attempt.began == Began::Save)
+        {
             let now = chapter_of(cur.level);
             if now != chapter.as_ref().map(|(i, _)| *i) {
                 close_chapter(&mut open, &mut chapter, frame);
@@ -218,9 +363,7 @@ pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
                     ));
                 }
             }
-            let lap_door =
-                cur.door_in(PODRACE_DOORS) || (old.door_in(PODRACE_DOORS) && cur.door().is_empty());
-            if old.status == 0 && cur.status == 1 && !lap_door {
+            if cur.status_split(&old) {
                 if let Some((_, c)) = &mut chapter {
                     c.completed.get_or_insert(frame);
                 }
@@ -230,6 +373,89 @@ pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
     }
     close(&mut attempts, &mut open, &mut chapter, last);
     attempts
+}
+
+/// Keep saved-game practice clips and use the autosplitter's contiguous segments for New Game.
+pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
+    let mut attempts = split_attempts(samples, last);
+    for attempt in attempts.iter_mut().filter(|a| a.began == Began::NewGame) {
+        split_any_percent(attempt, samples);
+    }
+    attempts
+}
+
+fn split_any_percent(attempt: &mut Attempt, samples: &[(u32, Watched)]) {
+    let mut segment_start = attempt.start;
+    let mut seen_chapter = Some(0);
+    let mut room_start = None;
+    let mut room_splits = RoomSplits::new();
+    let first = samples.partition_point(|&(frame, _)| frame < attempt.start);
+    let mut old = first
+        .checked_sub(1)
+        .map_or(Watched::default(), |i| samples[i].1);
+    for &(frame, cur) in &samples[first..] {
+        if frame > attempt.end || cur.gamestate == TITLE || cur.level == -1 {
+            break;
+        }
+        let chapter = chapter_of(cur.level);
+        let previous = chapter_of(old.level);
+        if chapter != previous {
+            if let Some(i) = chapter {
+                seen_chapter = Some(i);
+            }
+            room_start = chapter.map(|_| (frame, RoomBoundary::Start));
+        }
+
+        let maul = chapter == Some(5) && cur.door() == b"door_8" && cur.cutscene == 1;
+        let status = cur.status_split(&old) && seen_chapter != Some(5);
+        let room_transition = room_splits.next(old, cur);
+        let room_boundary = if maul || status {
+            Some(RoomBoundary::Finish)
+        } else {
+            room_transition
+        };
+        if let (Some(i), Some(to)) = (chapter.or(previous), room_boundary) {
+            if let Some((start, from)) = room_start.take().filter(|(start, from)| {
+                *start < frame && (*from != RoomBoundary::Start || to != RoomBoundary::Finish)
+            }) {
+                attempt.rooms.push(Room {
+                    chapter: CHAPTERS[i].2,
+                    from,
+                    start,
+                    end: frame,
+                    to,
+                });
+            }
+            if !maul && !status {
+                room_start = Some((frame, to));
+            }
+        }
+
+        if let Some(i) = seen_chapter.filter(|_| (maul || status) && segment_start < frame) {
+            seen_chapter = None;
+            attempt.chapters.push(Chapter {
+                name: CHAPTERS[i].2,
+                start: segment_start,
+                end: frame,
+                completed: Some(frame),
+            });
+            segment_start = frame;
+        }
+        if maul {
+            attempt.finished = true;
+            attempt.end = frame;
+            return;
+        }
+        old = cur;
+    }
+    if let Some(i) = seen_chapter.filter(|_| segment_start < attempt.end) {
+        attempt.chapters.push(Chapter {
+            name: CHAPTERS[i].2,
+            start: segment_start,
+            end: attempt.end,
+            completed: None,
+        });
+    }
 }
 
 /// What run.json keeps about a run.
@@ -372,6 +598,139 @@ pub fn list(root: &Path) -> Vec<Replay> {
     replays
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GoldClip {
+    file: String,
+    name: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+pub struct Gold {
+    pub replay: usize,
+    pub clip: GoldClip,
+    room: bool,
+}
+
+impl Gold {
+    pub fn name(&self) -> &str {
+        &self.clip.name
+    }
+
+    pub fn is_room(&self) -> bool {
+        self.room
+    }
+}
+
+pub struct GoldChapter {
+    pub name: &'static str,
+    pub clips: Vec<Gold>,
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub replays: Vec<Replay>,
+    pub solo_golds: Vec<GoldChapter>,
+    pub coop_golds: Vec<GoldChapter>,
+}
+
+fn excluded_gold_path(root: &Path, clip: &GoldClip) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let content =
+        serde_json::to_vec(clip).expect("gold clips contain a replay filename and frames");
+    let hash = Sha256::digest(content);
+    root.join(".removed-golds").join(format!("{hash:x}"))
+}
+
+pub fn remove_gold(root: &Path, clip: GoldClip) -> io::Result<()> {
+    let path = excluded_gold_path(root, &clip);
+    fs::create_dir_all(path.parent().unwrap())?;
+    File::create(path)?;
+    Ok(())
+}
+
+pub fn library(root: &Path) -> Library {
+    let replays = list(root);
+    let has_exclusions = root.join(".removed-golds").is_dir();
+    // Within a chapter, show the level split first and order rooms by the boundary they end on.
+    let mut best = std::collections::BTreeMap::<_, Gold>::new();
+    for (index, replay) in replays.iter().enumerate() {
+        let Some(file) = replay.path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let solo = replay.meta.solo;
+        let mut candidate =
+            |chapter: &str, room: Option<(RoomBoundary, RoomBoundary)>, start, end| {
+                let name = match room {
+                    Some((to, from)) => format!("{} to {}", from.label(), to.label()),
+                    None => "Level split".into(),
+                };
+                let clip = GoldClip {
+                    file: file.into(),
+                    name,
+                    start,
+                    end,
+                };
+                if has_exclusions && excluded_gold_path(root, &clip).exists() {
+                    return;
+                }
+                let order = CHAPTERS
+                    .iter()
+                    .position(|entry| entry.2 == chapter)
+                    .unwrap();
+                let key = (!solo, order, room);
+                if best
+                    .get(&key)
+                    .is_none_or(|gold| end - start < gold.clip.end - gold.clip.start)
+                {
+                    best.insert(
+                        key,
+                        Gold {
+                            replay: index,
+                            clip,
+                            room: room.is_some(),
+                        },
+                    );
+                }
+            };
+        for attempt in replay.attempts.iter().filter(|a| a.began == Began::NewGame) {
+            for chapter in &attempt.chapters {
+                if let Some(end) = chapter.completed {
+                    candidate(chapter.name, None, chapter.start, end);
+                }
+            }
+            for room in &attempt.rooms {
+                candidate(
+                    room.chapter,
+                    Some((room.to, room.from)),
+                    room.start,
+                    room.end,
+                );
+            }
+        }
+    }
+    let mut library = Library {
+        replays,
+        ..Library::default()
+    };
+    for ((coop, order, _), clip) in best {
+        let golds = if coop {
+            &mut library.coop_golds
+        } else {
+            &mut library.solo_golds
+        };
+        let name = CHAPTERS[order].2;
+        if golds.last().is_none_or(|chapter| chapter.name != name) {
+            golds.push(GoldChapter {
+                name,
+                clips: Vec::new(),
+            });
+        }
+        golds.last_mut().unwrap().clips.push(clip);
+    }
+    library
+}
+
 /// A new replay's folder, named for the time (UTC) it started.
 pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> std::io::Result<PathBuf> {
     let (y, mo, d, h, mi, s) = civil(meta.started);
@@ -482,6 +841,10 @@ pub fn duration(frames: u32) -> String {
     }
 }
 
+pub fn precise_duration(frames: u32) -> String {
+    format!("{}.{:03}", duration(frames), (frames % FPS) * 1000 / FPS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,8 +921,8 @@ mod tests {
             a.chapters[0],
             Chapter {
                 name: "Negotiations",
-                start: 2000,
-                end: 5400,
+                start: 1000,
+                end: 5000,
                 completed: Some(5000),
             }
         );
@@ -572,6 +935,104 @@ mod tests {
             (b.chapters[0].name, b.chapters[0].end),
             ("Darth Maul", 9200)
         );
+    }
+
+    #[test]
+    fn any_percent_clips_follow_the_status_and_maul_edges() {
+        let mut outro = w(0, -1, 49, 0, "door_8");
+        outro.cutscene = 1;
+        let samples = [
+            (0, w(0, -1, TITLE, 0, "")),
+            (100, w(0, 123, TITLE, 1, "")),
+            (150, w(0, -1, 0, 0, "")),
+            (200, w(0, 2, 1, 0, "door_to_hangar")),
+            (210, w(0, -1, 2, 0, "")),
+            (220, w(0, -1, 2, 0, "door_to_hangar")),
+            (300, w(1, -1, 2, 0, "")),
+            (400, w(0, -1, 24, 0, "")),
+            (450, w(0, -1, 24, 0, "door_B")),
+            (451, w(1, -1, 24, 0, "")),
+            (500, w(0, -1, 24, 0, "door_B")),
+            (501, w(0, -1, 24, 0, "")),
+            (600, w(1, -1, 24, 0, "")),
+            (700, w(0, -1, 48, 0, "")),
+            (750, w(0, -1, 49, 0, "door_8")),
+            (800, outro),
+            (900, w(1, -1, 50, 0, "")),
+        ];
+        let attempts = split(&samples, 900);
+        let run = &attempts[0];
+        assert!(run.finished);
+        assert_eq!((run.start, run.end), (100, 800));
+        let clips: Vec<_> = run
+            .chapters
+            .iter()
+            .map(|c| (c.name, c.start, c.end))
+            .collect();
+        assert_eq!(
+            clips,
+            [
+                ("Negotiations", 100, 300),
+                ("Mos Espa Podrace", 300, 600),
+                ("Darth Maul", 600, 800),
+            ]
+        );
+        let rooms: Vec<_> = run.rooms.iter().map(|r| (r.start, r.end)).collect();
+        assert_eq!(
+            rooms,
+            [
+                (150, 200),
+                (200, 300),
+                (400, 450),
+                (450, 500),
+                (500, 600),
+                (700, 750),
+                (750, 800)
+            ]
+        );
+    }
+
+    #[test]
+    fn removing_a_gold_reveals_the_next_best_without_deleting_the_run() {
+        let root = tempfile::tempdir().unwrap();
+        for (started, solo, end) in [(1, true, 90), (2, true, 80), (3, false, 70)] {
+            let dir = create(
+                root.path(),
+                &Meta {
+                    started,
+                    solo,
+                    ..Meta::default()
+                },
+                None,
+            )
+            .unwrap();
+            fs::write(dir.join(PADS), "100 pads\n").unwrap();
+            fs::write(dir.join(WATCH), format!(
+                "# {WATCH_SPEC}\n10 000000007b0000007c000000010000000000000000000000000000000000\n20 00ffffffff00000000000000000000000000000000000000000000000000\n40 00ffffffff000000010000000000646f6f725f746f5f68616e6761720000\n{end} 01ffffffff00000002000000000000000000000000000000000000000000\n"
+            )).unwrap();
+            finish(&dir).unwrap();
+        }
+        let library = library(root.path());
+        for group in [&library.solo_golds, &library.coop_golds] {
+            assert_eq!(group.len(), 1);
+            assert_eq!(group[0].name, "Negotiations");
+            let clips: Vec<_> = group[0].clips.iter().map(Gold::name).collect();
+            assert_eq!(
+                clips,
+                [
+                    "Level split",
+                    "Start to door_to_hangar",
+                    "door_to_hangar to Finish"
+                ]
+            );
+        }
+        let solo = &library.solo_golds[0].clips[0].clip;
+        assert_eq!(solo.end, 80);
+        remove_gold(root.path(), solo.clone()).unwrap();
+        let updated = super::library(root.path());
+        assert_eq!(updated.replays.len(), 3);
+        assert_eq!(updated.solo_golds[0].clips[0].clip.end, 90);
+        assert_eq!(updated.coop_golds[0].clips[0].clip.end, 70);
     }
 
     #[test]
