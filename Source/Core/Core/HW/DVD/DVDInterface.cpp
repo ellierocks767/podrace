@@ -22,6 +22,7 @@
 #include "Core/AchievementManager.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/SessionSettings.h"
+#include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/DolphinAnalytics.h"
@@ -1373,7 +1374,11 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
   const u64 current_time = core_timing.GetTicks();
   const u32 ticks_per_second = m_system.GetSystemTimers().GetTicksPerSecond();
   auto& dvd_thread = m_system.GetDVDThread();
-  const bool wii_disc = dvd_thread.GetDiscType() == DiscIO::Platform::WiiDisc;
+  const auto disc_type = dvd_thread.GetDiscType();
+  // Match the Wii backwards-compatibility load timing used for NTSC-U LSW1 runs.
+  const bool lsw1_wii_timing =
+      disc_type == DiscIO::Platform::GameCubeDisc && SConfig::GetInstance().GetGameID() == "GL5E4F";
+  const bool wii_disc_timing = disc_type == DiscIO::Platform::WiiDisc || lsw1_wii_timing;
 
   // Whether we have performed a seek.
   bool seek = false;
@@ -1494,10 +1499,14 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
         // and then the below emulates the rotational latency. The rotational latency
         // should actually happen before reading data from the disc.
 
+        const u64 ticks_after_seek = current_time + ticks_until_completion;
+        // The Wii timing for LSW1 needs the subsecond time to calculate the spindle angle.
         const double time_after_seek =
-            (core_timing.GetTicks() + ticks_until_completion) / ticks_per_second;
-        ticks_until_completion += ticks_per_second * DVDMath::CalculateRotationalLatency(
-                                                         dvd_offset, time_after_seek, wii_disc);
+            lsw1_wii_timing ? static_cast<double>(ticks_after_seek) / ticks_per_second :
+                              ticks_after_seek / ticks_per_second;
+        ticks_until_completion +=
+            ticks_per_second *
+            DVDMath::CalculateRotationalLatency(dvd_offset, time_after_seek, wii_disc_timing);
 
         DEBUG_LOG_FMT(DVDINTERFACE, "Seek+read {:#x} bytes @ {:#x} ticks={}", chunk_length, offset,
                       ticks_until_completion);
@@ -1505,9 +1514,9 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
       else
       {
         // Unbuffered read
-        ticks_until_completion +=
-            static_cast<u64>(ticks_per_second * DVDMath::CalculateRawDiscReadTime(
-                                                    dvd_offset, DVD_ECC_BLOCK_SIZE, wii_disc));
+        ticks_until_completion += static_cast<u64>(
+            ticks_per_second *
+            DVDMath::CalculateRawDiscReadTime(dvd_offset, DVD_ECC_BLOCK_SIZE, wii_disc_timing));
       }
 
       unbuffered_blocks++;
@@ -1568,10 +1577,11 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
     m_read_buffer_start_time = current_time + ticks_until_completion;
     m_read_buffer_end_time =
         m_read_buffer_start_time +
-        static_cast<u64>(ticks_per_second *
-                         DVDMath::CalculateRawDiscReadTime(
-                             m_read_buffer_start_offset,
-                             m_read_buffer_end_offset - m_read_buffer_start_offset, wii_disc));
+        static_cast<u64>(
+            ticks_per_second *
+            DVDMath::CalculateRawDiscReadTime(m_read_buffer_start_offset,
+                                              m_read_buffer_end_offset - m_read_buffer_start_offset,
+                                              wii_disc_timing));
   }
 
   DEBUG_LOG_FMT(DVDINTERFACE,
