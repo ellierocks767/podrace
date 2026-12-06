@@ -7247,3 +7247,165 @@ TEST(OrcaSession, DirectRttCoversOneWayWithoutDoubling)
   EXPECT_EQ(session.GetStats().rtt_median, 340);
   EXPECT_GT(session.GetStats().delay, 2);
 }
+
+TEST(OrcaSession, NonDropInResendsOldestUnackedPastMaxPadsPerPacket)
+{
+  // High-ping non-drop-in match (like LinkMatch): if a packet is lost and the sender advances more
+  // than max_pads_per_packet frames past the unacked frame before receiving an ack, SendPacket must
+  // still include oldest_unacked instead of stranding the peer forever.
+  struct CaptureTransport final : Transport
+  {
+    void Send(const Packet& p) override { sent.push_back(p); }
+    std::vector<Packet> Receive() override
+    {
+      std::vector<Packet> out;
+      out.swap(inbox);
+      return out;
+    }
+    bool Connected() const override { return true; }
+    std::vector<Packet> sent;
+    std::vector<Packet> inbox;
+  };
+
+  Config cfg_a;
+  cfg_a.seats = 2;
+  cfg_a.local_seat = 0;
+  cfg_a.input_delay = 6;
+  cfg_a.fixed_delay = 6;
+  cfg_a.max_rollback = 12;
+  cfg_a.max_pads_per_packet = 16;
+
+  Config cfg_b = cfg_a;
+  cfg_b.local_seat = 1;
+
+  FakeGame game_a, game_b;
+  CaptureTransport tr_a, tr_b;
+  Session a(cfg_a, game_a, tr_a);
+  Session b(cfg_b, game_b, tr_b);
+  const auto pad_for = [](int seat, int frame) {
+    return Pad{0, static_cast<u8>((seat + 1) * 16 + (frame & 0x0F)), 0, 0, 0, 0, 0, 0};
+  };
+
+  // Run 2 frames cleanly so both sides ack through frame 7.
+  for (int f = 0; f < 2; ++f)
+  {
+    ASSERT_EQ(a.OnBoundary(f - 1, pad_for(0, f)).kind, StepKind::Run);
+    ASSERT_EQ(b.OnBoundary(f - 1, pad_for(1, f)).kind, StepKind::Run);
+    for (const Packet& p : tr_a.sent)
+      tr_b.inbox.push_back(p);
+    for (const Packet& p : tr_b.sent)
+      tr_a.inbox.push_back(p);
+    tr_a.sent.clear();
+    tr_b.sent.clear();
+  }
+
+  // Drop A's next packet (introducing frame 8) while B keeps feeding A so A advances until
+  // newest - oldest_unacked >= max_pads_per_packet (16).
+  ASSERT_EQ(a.OnBoundary(1, pad_for(0, 2)).kind, StepKind::Run);
+  tr_a.sent.clear();  // lost!
+  for (int f = 2; f < 14; ++f)
+  {
+    const Step sb = b.OnBoundary(f - 1, pad_for(1, f));
+    ASSERT_TRUE(sb.kind == StepKind::Run || sb.kind == StepKind::Stall);
+    for (const Packet& p : tr_b.sent)
+      tr_a.inbox.push_back(p);
+    tr_b.sent.clear();
+
+    if (f > 2)
+    {
+      const Step sa = a.OnBoundary(f - 1, pad_for(0, f));
+      ASSERT_EQ(sa.kind, StepKind::Run);
+      // Keep dropping A's packets until newest is > 16 frames past frame 8 (frame 25+).
+      tr_a.sent.clear();
+    }
+  }
+  // Push A until newest - 8 >= 16 (newest >= 24) while B's last ack for A is still 7.
+  for (int f = 14; f < 19; ++f)
+  {
+    (void)b.OnBoundary(b.CurrentFrame() - 1, pad_for(1, f));
+    for (const Packet& p : tr_b.sent)
+      tr_a.inbox.push_back(p);
+    tr_b.sent.clear();
+    const Step sa = a.OnBoundary(a.CurrentFrame() - 1, pad_for(0, f));
+    if (sa.kind == StepKind::Stall)
+      break;
+  }
+
+  ASSERT_FALSE(tr_a.sent.empty());
+  const Packet& recovery = tr_a.sent.back();
+  // Frame 8 was the first unacked frame; it must still be at the front of the recovery packet.
+  EXPECT_LE(recovery.first_frame, 8);
+  EXPECT_GE(recovery.first_frame + static_cast<int>(recovery.pads.size()) - 1, 8);
+  // Delivering that recovery packet lets B fill the gap at frame 8 and un-stall.
+  tr_b.inbox.push_back(recovery);
+  const Step unstall = b.OnBoundary(b.CurrentFrame() - 1, pad_for(1, 20));
+  EXPECT_TRUE(unstall.kind == StepKind::Run || unstall.kind == StepKind::Rollback);
+  EXPECT_TRUE(b.Error().empty()) << b.Error();
+}
+
+TEST(OrcaSessionDelay, TargetRollbackKeepsSteadyDelayWhileAbsorbingSpikes)
+{
+  // Verify target_rollback preserves LatencyDelay's steady-state delay floor while max_rollback
+  // gives extra headroom to absorb high-ping latency spikes without stalling.
+  Config steady_cfg;
+  steady_cfg.seats = 2;
+  steady_cfg.local_seat = 0;
+  steady_cfg.input_delay = 2;
+  steady_cfg.max_delay = 6;
+  steady_cfg.direct_rtt = true;
+  steady_cfg.max_rollback = 12;
+  steady_cfg.target_rollback = 7;
+
+  FakeGame game;
+  struct NullTransport final : Transport
+  {
+    void Send(const Packet&) override {}
+    std::vector<Packet> Receive() override { return {}; }
+    bool Connected() const override { return true; }
+  } transport;
+  Session s(steady_cfg, game, transport);
+  // 200 ms direct RTT (100 ms = 6 frames one-way): 6 + 2 - 7 = 1 -> clamped to 2.
+  for (int i = 0; i < RTT_SAMPLES; ++i)
+    s.OnRoundTrip(200);
+  EXPECT_EQ(s.GetStats().delay, 2);
+  // 300 ms direct RTT (150 ms = 9 frames one-way): 9 + 2 - 7 = 4 (same as max_rollback = 7).
+  for (int i = 0; i < RTT_SAMPLES; ++i)
+    s.OnRoundTrip(300);
+  EXPECT_EQ(s.GetStats().delay, 4);
+
+  // High-ping (260 ms RTT -> 65 ms each leg to relay) with periodic 70 ms spikes every 3 s.
+  // Compare baseline max_rollback = 7 against max_rollback = 12 with target_rollback = 7.
+  RelayMatch::Side a;
+  a.relay_ms = 65;
+  a.spike_every_s = 3;
+  a.spike_ms = 70;
+  RelayMatch::Side b;
+  b.relay_ms = 65;
+
+  Config base_cfg;
+  base_cfg.max_rollback = 7;
+  RelayMatch baseline(base_cfg, a, b);
+  baseline.Play(1800);
+  baseline.ExpectClean();
+
+  Config spike_cfg;
+  spike_cfg.max_rollback = 12;
+  spike_cfg.target_rollback = 7;
+  RelayMatch widened(spike_cfg, a, b);
+  widened.Play(1800);
+  widened.ExpectClean();
+
+  const int base_stalls =
+      baseline.SessionOf(0).GetStats().stalls + baseline.SessionOf(1).GetStats().stalls;
+  const int widened_stalls =
+      widened.SessionOf(0).GetStats().stalls + widened.SessionOf(1).GetStats().stalls;
+  std::printf("[ high-ping spikes ] baseline (rb=7): %d stalls (delay %d/%d), "
+              "widened (rb=12/target=7): %d stalls (delay %d/%d)\n",
+              base_stalls, baseline.SessionOf(0).Delay(), baseline.SessionOf(1).Delay(),
+              widened_stalls, widened.SessionOf(0).Delay(), widened.SessionOf(1).Delay());
+  EXPECT_GT(base_stalls, 10);
+  EXPECT_EQ(widened_stalls, 0);
+  EXPECT_EQ(widened.SessionOf(0).Delay(), baseline.SessionOf(0).Delay());
+  EXPECT_EQ(widened.SessionOf(1).Delay(), baseline.SessionOf(1).Delay());
+  EXPECT_GT(widened.CompareConfirmed(), 1700);
+}
