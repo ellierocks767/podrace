@@ -31,6 +31,8 @@ struct Member {
 struct Room {
     seats: [Option<Member>; 2],
     ready: [bool; 2],
+    swapped: bool,
+    running: bool,
 }
 
 #[derive(Default)]
@@ -205,6 +207,7 @@ fn join(
         room: code.clone(),
         seat: seat as u8,
         id: id.clone(),
+        player_ports: true,
     });
     if let Some(other) = &room.seats[1 - seat] {
         let _ = tx.send(ServerMsg::Peer {
@@ -239,13 +242,36 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
     };
     match msg {
         ClientMsg::Hello { .. } => {}
-        ClientMsg::Ready { ready } => {
+        ClientMsg::SetPlayerPorts { swapped } => {
+            if !room.running
+                && swapped != room.swapped
+                && room.seats.iter().all(|seat| {
+                    seat.as_ref()
+                        .is_some_and(|member| member.player.player_ports)
+                })
+            {
+                room.swapped = swapped;
+                room.ready = [false, false];
+                for member in room.seats.iter().flatten() {
+                    let _ = member.tx.send(ServerMsg::PlayerPorts { swapped });
+                }
+            }
+        }
+        ClientMsg::Ready { ready, swapped } => {
+            if room.running || swapped != room.swapped {
+                return;
+            }
             room.ready[me] = ready;
             to_other(room, ServerMsg::PeerReady { ready });
         }
-        ClientMsg::Start { delay } => {
+        ClientMsg::Start { delay, swapped } => {
             let everyone = room.seats.iter().all(Option::is_some);
-            if me != 0 || !everyone || !room.ready.iter().all(|r| *r) {
+            if me != 0
+                || !everyone
+                || room.running
+                || swapped != room.swapped
+                || !room.ready.iter().all(|r| *r)
+            {
                 if let Some(member) = &room.seats[me] {
                     let _ = member.tx.send(ServerMsg::Error {
                         message: "Both players must be in the room and ready.".into(),
@@ -257,18 +283,23 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 // 0 is adaptive.
                 delay: delay.min(6),
                 run: random_string(b"0123456789abcdef", 16),
+                swapped,
             };
             room.ready = [false, false];
+            room.running = true;
             for member in room.seats.iter().flatten() {
                 let _ = member.tx.send(start.clone());
             }
         }
-        ClientMsg::Ended { reason } => to_other(
-            room,
-            ServerMsg::PeerEnded {
-                reason: reason.chars().take(200).collect(),
-            },
-        ),
+        ClientMsg::Ended { reason } => {
+            room.running = false;
+            to_other(
+                room,
+                ServerMsg::PeerEnded {
+                    reason: reason.chars().take(200).collect(),
+                },
+            );
+        }
         ClientMsg::Signal { data } => to_other(room, ServerMsg::Signal { data }),
         ClientMsg::Chat { text } => {
             let text: String = text.chars().take(MAX_CHAT).collect();
@@ -285,6 +316,8 @@ fn leave(s: &mut State, code: &str, seat: u8) {
     };
     room.seats[seat as usize] = None;
     room.ready = [false, false];
+    room.swapped = false;
+    room.running = false;
     if let Some(other) = &room.seats[1 - seat as usize] {
         let _ = other.tx.send(ServerMsg::PeerLeft);
     } else {

@@ -53,6 +53,8 @@ struct Lobby {
     id: String,
     peer: Option<Peer>,
     ready: bool,
+    player_ports: bool,
+    swapped: bool,
     chat: String,
     /// The room server went away mid-run: the run carries on over its own link.
     offline: bool,
@@ -60,6 +62,7 @@ struct Lobby {
 
 struct Run {
     game: Game,
+    swapped: bool,
     status: String,
     detail: String,
     /// Podrace asked the game to stop.
@@ -273,6 +276,7 @@ impl App {
             revision: self.disc_id.as_ref().map(|d| d.revision),
             codes: self.codes.hash(),
             link: Some(podrace_proto::LINK_COMPAT),
+            player_ports: true,
         }
     }
 
@@ -344,6 +348,8 @@ impl App {
             id: String::new(),
             peer: None,
             ready: false,
+            player_ports: false,
+            swapped: false,
             chat: String::new(),
             offline: false,
         });
@@ -602,7 +608,12 @@ impl App {
     fn on_server(&mut self, msg: ServerMsg) {
         let Some(lobby) = &mut self.lobby else { return };
         match msg {
-            ServerMsg::Joined { room, seat, id } => {
+            ServerMsg::Joined {
+                room,
+                seat,
+                id,
+                player_ports,
+            } => {
                 self.log.push(if seat == 0 {
                     format!("Room {room} is open. Send your partner the code.")
                 } else {
@@ -611,10 +622,10 @@ impl App {
                 lobby.code = Some(room);
                 lobby.seat = seat;
                 lobby.id = id;
+                lobby.player_ports = player_ports;
             }
             ServerMsg::Peer { seat, id, player } => {
-                self.log
-                    .push(format!("{} is here (port {}).", player.name, seat + 1));
+                self.log.push(format!("{} is here.", player.name));
                 lobby.peer = Some(Peer {
                     seat,
                     id,
@@ -627,18 +638,26 @@ impl App {
                     self.log.push(format!("{} left.", peer.player.name));
                 }
                 lobby.ready = false;
+                lobby.swapped = false;
             }
             ServerMsg::PeerReady { ready } => {
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = ready;
                 }
             }
-            ServerMsg::Start { delay, run } => {
+            ServerMsg::PlayerPorts { swapped } => {
+                lobby.swapped = swapped;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
-                self.start_run(delay, run);
+            }
+            ServerMsg::Start { delay, run, swapped } => {
+                lobby.ready = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
+                self.start_run(delay, run, swapped);
             }
             ServerMsg::PeerEnded { reason } => {
                 let name = lobby
@@ -678,13 +697,17 @@ impl App {
         }
     }
 
-    fn start_run(&mut self, delay: u8, run: String) {
+    fn start_run(&mut self, delay: u8, run: String, swapped: bool) {
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
         if self.run.is_some() {
             return;
         }
+        let port = lobby.seat ^ u8::from(swapped);
         let Some(emulator) = game::find_emulator(&self.settings) else {
+            lobby.room.send(ClientMsg::Ended {
+                reason: "couldn't find the emulator".into(),
+            });
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
         };
@@ -703,7 +726,7 @@ impl App {
                 version: VERSION.to_string(),
                 started: replays::now(),
                 room: lobby.code.clone().unwrap_or_default(),
-                seat: lobby.seat,
+                seat: port,
                 me: self.settings.name.trim().to_string(),
                 partner: peer.player.name.clone(),
                 revision: self.disc_id.as_ref().map(|d| d.revision),
@@ -722,7 +745,7 @@ impl App {
             None
         };
         let plan = LinkPlan {
-            seat: lobby.seat,
+            seat: port,
             me: lobby.id.clone(),
             peer: peer.id.clone(),
             run,
@@ -736,7 +759,7 @@ impl App {
             &self.settings,
             &self.dirs.user,
             game::Launch::Link(&plan),
-            &game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
+            &game::seat_names(port, &self.settings.name, &peer.player.name),
             self.events_tx.clone(),
             self.wake.clone(),
         ) {
@@ -750,6 +773,7 @@ impl App {
                 });
                 self.run = Some(Run {
                     game,
+                    swapped,
                     status: "starting".into(),
                     detail: String::new(),
                     stopping: false,

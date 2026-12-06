@@ -32,7 +32,9 @@ frame-for-frame identical.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
+5. Either player can click **Swap player ports** to switch who plays as Player 1 and Player 2.
+   Swapping clears both Ready buttons.
+6. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
 Both players need releases that run the same co-op. A newer release that only changes the launcher
 still plays with the one before it. The lobby says when you and your partner can't run together;
