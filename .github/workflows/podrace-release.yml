@@ -17,7 +17,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Launchers with the same LINK_COMPAT run together across versions: a release that changes co-op
+  # must bump it (Tools/podrace/check-link-compat.sh).
+  link-compat:
+    if: startsWith(github.ref, 'refs/tags/podrace-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: LINK_COMPAT bumped if co-op changed
+        run: Tools/podrace/check-link-compat.sh
+
   linux:
+    needs: [link-compat]
+    if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
     runs-on: ubuntu-22.04 # glibc 2.35: the oldest the zip runs on
     timeout-minutes: 150
     steps:
@@ -83,6 +100,8 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: [link-compat]
+    if: ${{ !cancelled() && needs.link-compat.result != 'failure' }}
     runs-on: windows-2025 # Visual Studio 2026, the CMake preset's generator
     timeout-minutes: 180
     defaults:

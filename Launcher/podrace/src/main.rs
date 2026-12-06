@@ -213,6 +213,7 @@ impl App {
             game: self.disc_id.as_ref().map(|d| d.game.clone()),
             revision: self.disc_id.as_ref().map(|d| d.revision),
             codes: self.codes.hash(),
+            link: Some(podrace_proto::LINK_COMPAT),
         }
     }
 
@@ -318,13 +319,13 @@ impl App {
     }
 
     fn compatible(&self, peer: &PlayerInfo) -> Result<(), String> {
-        if peer.version != VERSION {
+        let mine = self.player();
+        if !peer.same_co_op(&mine) {
             return Err(format!(
-                "{} runs Podrace {}, you run {VERSION}: both need the same release.",
+                "{} runs Podrace {}, you run {VERSION}: the two can't run together. Update to the newest release.",
                 peer.name, peer.version
             ));
         }
-        let mine = self.player();
         if peer.game.as_deref() != Some(disc::LSW1) {
             return Err(format!("{}'s disc isn't LEGO Star Wars (USA).", peer.name));
         }
