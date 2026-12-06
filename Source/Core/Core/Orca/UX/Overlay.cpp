@@ -835,36 +835,24 @@ Scene Gather(double now)
   return s;
 }
 
-// Top left: the connection circle, ping, frame meter and graph. Returns the bottom.
+// Top left: ping, frame meter and graph. The ping line takes the link quality's colour. Returns
+// the bottom.
 float DrawCorner(ImDrawList* dl, const OverlayModel::Frame& f, ImVec2 at, float unit)
 {
   constexpr float SIZE = 2.6f;
-  const float line_h = Kit::LabelLook(unit, SIZE).px;
   float y = at.y;
-  if (f.show_signal)
+  const bool stats = f.show_signal && !f.stats.empty();
+  if (stats || !f.perf.empty())
   {
-    const float r = 3.0f * unit;
-    const ImVec2 c(at.x + r, at.y + r);
-    Kit::Connection(dl, c, r, unit,
-                    f.signal == Signal::Good ? 3 :
-                    f.signal == Signal::Ok   ? 2 :
-                                               1);
-    const int lines = (f.stats.empty() ? 0 : 1) + (f.perf.empty() ? 0 : 1);
-    float ty = c.y - static_cast<float>(lines) * line_h / 2;
-    const float tx = c.x + r + 0.9f * unit;
-    if (!f.stats.empty())
-      ty = Kit::Label(dl, ImVec2(tx, ty), unit, f.stats, SIZE).max.y;
+    if (stats)
+      y = Kit::Label(dl, ImVec2(at.x, y), unit, f.stats, SIZE, Kit::Align::Left,
+                     f.signal == Signal::Good ? IM_COL32_WHITE : LevelColour(f.signal, 1))
+              .max.y;
     if (!f.perf.empty())
-      ty = Kit::Label(dl, ImVec2(tx, ty), unit, f.perf, SIZE, Kit::Align::Left,
-                      LevelColour(f.perf_level, 1))
-               .max.y;
-    y = std::max(c.y + r, ty) + 1.2f * unit;
-  }
-  else if (!f.perf.empty())
-  {
-    y = Kit::Label(dl, at, unit, f.perf, SIZE, Kit::Align::Left, LevelColour(f.perf_level, 1))
-            .max.y +
-        0.8f * unit;
+      y = Kit::Label(dl, ImVec2(at.x, y), unit, f.perf, SIZE, Kit::Align::Left,
+                     LevelColour(f.perf_level, 1))
+              .max.y;
+    y += 0.8f * unit;
   }
   if (!f.graph.empty())
   {
@@ -884,7 +872,7 @@ float CornerWidth(const OverlayModel::Frame& f, float unit)
     text = std::max(text, Kit::Measure(look, f.stats).x);
   if (!f.perf.empty())
     text = std::max(text, Kit::Measure(look, f.perf).x);
-  float w = f.show_signal ? 2 * 3.0f * unit + 0.9f * unit + text : text;
+  float w = text;
   if (!f.graph.empty())
     w = std::max(w, 40 * unit);
   return w;
@@ -1489,6 +1477,9 @@ void InitOverlay()
     if (state == Core::State::Paused || state == Core::State::Stopping)
       LocalPadStopped();
   });
-  OSD::SetHostOverlay(&Draw, &Kit::ReleaseGpu);
+  OSD::SetHostOverlay(&Draw, [] {
+    Kit::ReleaseGpu();
+    Lsw1::ReleaseGpu();
+  });
 }
 }  // namespace Orca::UX

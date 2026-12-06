@@ -33,6 +33,16 @@ pub struct ReplayPlan {
     pub to: Option<u32>,
 }
 
+/// The two seats' names, port 1 first, from this player's seat and name and their partner's.
+pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
+    let (me, partner) = (me.trim().to_string(), partner.trim().to_string());
+    if seat == 1 {
+        [partner, me]
+    } else {
+        [me, partner]
+    }
+}
+
 pub enum Launch<'a> {
     Link(&'a LinkPlan),
     /// One player (or two on one adapter) with no link: these Gecko codes, and the replay folder
@@ -122,6 +132,7 @@ impl Game {
         settings: &Settings,
         user: &Path,
         launch: Launch,
+        names: &[String; 2],
         events: Sender<Event>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Game, String> {
@@ -213,6 +224,10 @@ impl Game {
             .arg("-e")
             .arg(disc)
             .env("ORCA_SESSION", "1")
+            // The names over the players in LEGO Star Wars (Games/Lsw1/Nameplates.h).
+            .env("ORCA_NAME_P1", names[0].trim())
+            .env("ORCA_NAME_P2", names[1].trim())
+            .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -381,5 +396,17 @@ impl Game {
             }
             let _ = child.lock().unwrap().kill();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seat_names;
+
+    #[test]
+    fn seat_names_put_port_one_first() {
+        assert_eq!(seat_names(0, " Ada ", "Bo"), ["Ada", "Bo"]);
+        assert_eq!(seat_names(1, "Ada", "Bo"), ["Bo", "Ada"]);
+        assert_eq!(seat_names(0, "Ada", ""), ["Ada", ""]);
     }
 }

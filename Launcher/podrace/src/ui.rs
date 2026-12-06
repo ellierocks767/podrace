@@ -1179,6 +1179,10 @@ impl App {
                     row(ui, "On-screen messages", |ui| {
                         toggle(ui, &mut s.osd).on_hover_text("The emulator's notes over the game, like the link's status.");
                     });
+                    row(ui, "Player names", |ui| {
+                        toggle(ui, &mut s.nametags)
+                            .on_hover_text("Each player's name over their character, so viewers can tell who is who.");
+                    });
                 });
                 settings_card(ui, "Audio", "audio", |ui| {
                     row(ui, "Volume", |ui| {

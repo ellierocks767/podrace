@@ -38,6 +38,8 @@ pub struct Settings {
     pub volume: u8,
     /// Dolphin's on-screen messages (the link's status, the frame meter's notes).
     pub osd: bool,
+    /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES).
+    pub nametags: bool,
     /// Save each run to watch again (replays.rs).
     pub save_replays: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
@@ -77,6 +79,7 @@ impl Default for Settings {
             anisotropy: -1,
             volume: 100,
             osd: true,
+            nametags: true,
             save_replays: true,
             check_updates: true,
             shader_mode: "async_uber".into(),

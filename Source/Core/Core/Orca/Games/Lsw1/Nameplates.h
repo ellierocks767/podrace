@@ -4,13 +4,11 @@
 #pragma once
 
 #include <array>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "Common/CommonTypes.h"
-#include "Core/Orca/Session/Events.h"
 
 struct ImDrawList;
 
@@ -24,23 +22,36 @@ namespace Orca::UX
 class GuestMemory;
 }
 
-// Co-op nameplates for LEGO Star Wars (GameCube NTSC-U GL5E4F). Each joined port's name is drawn
-// over the presented picture: above that player's head while they are on camera, and at the screen
-// edge in their direction when they are not. The game's own corner portrait (DrawStats, fn_800D756C,
-// calling DrawPlayerIcon, fn_800D6968) stays, hearts and all. The edge name takes the job of saying
-// who walked off camera.
+// Co-op nameplates for LEGO Star Wars (GameCube NTSC-U GL5E4F), so anyone watching a stream can
+// tell the players apart. While the game shows its HUD, each joined (dropped-in)
+// player's name floats over their character in their seat colour (P1 blue, P2 green, as in the
+// launcher). A player the game can't see gets its portrait bubble; the name then sits on top of
+// that. Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in
+// play only happens in camera pans and cuts.
+//
+// The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
+// ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off.
+// Rollback.cpp samples at each frame boundary that will be shown, in link, solo and replay runs.
 //
 // Layout, from the matching decomp (lsw1-decomp, config/GL5E4F):
 //   gPlayer1Pointer  0x801D5338  two pointers, port 0 then port 1 (DrawStats indexes this base)
-//   NUGAMEOBJECT_s (include/game/creature.h, gamecamera.c fn_800ACAF8):
-//     +0x6C position, +0x64 character data, +0x20C flags (0x01000000: in play),
-//     +0x1014/+0x1018 vertical extents; the camera aims at pos.y plus half their scaled sum
+//   NUGAMEOBJECT_s (gamecamera.c fn_800ACAF8):
+//     +0x6C position, +0x64 character data, +0x1014/+0x1018 vertical extents; the camera aims at
+//     pos.y plus half their scaled sum
+//     +0x20C flags: 0x01000000 is a joined player. DrawStats (fn_800D756C) draws a port's hearts
+//     only with it; the AI partner of a lone player has it clear.
 //   character data +0x38  the scale those extents are multiplied by
 //   lbl_801B1778  the clip matrix NuCameraTransformClip multiplies world points by
 //   NuVecMtxTransformH (src/numath/nuvec.c) does that multiply and divides by w
+//   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble is up, FindContext
+//     (fn_80102BE0) draws it at (+0x90, +0x198 + 0.1, +0x98)
+//   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
+//   lbl_8040A6BC  DrawStats' slide-in, 0 while intros and cutscenes keep the hearts off screen
+//   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
+//     (*(*0x80409410 + 0x1A8) + 4) have 0x2 set and 0x4000 clear
 //
-// Nothing here writes guest memory. The frame hook only reads, and the draw is host-side, so a
-// rollback re-run cannot desync on it. Names are the session's synced port names.
+// Nothing here writes guest memory: the sample only reads, and the draw is host-side, so it cannot
+// desync a run.
 namespace Orca::UX::Lsw1
 {
 inline constexpr std::string_view GAME_ID = "GL5E4F";
@@ -55,8 +66,7 @@ struct Vec3
 // Row-major, the decomp's numtx_s order: _00 _01 _02 _03, _10 ...
 using Mtx = std::array<float, 16>;
 
-// Clip-space point, before the divide. w <= 0 is behind the camera (the clip test treats
-// negative w as outside).
+// Clip-space point, before the divide. w <= 0 is behind the camera.
 struct Clip
 {
   float x = 0;
@@ -65,7 +75,9 @@ struct Clip
   float w = 0;
 };
 
-// Picture position, origin top-left, both axes 0..1 of the presented picture.
+// Picture position, origin top-left, both axes 0..1 of the presented picture. On camera, the
+// player's head (or the centre of the game's bubble over them). Off camera, the point on the inset
+// edge toward them.
 struct Spot
 {
   float u = 0;
@@ -77,25 +89,33 @@ struct Plate
 {
   int port = 0;
   std::string name;
-  float u = 0;
-  float v = 0;
-  bool off_screen = false;
+  Spot spot;
+  // The game's bubble is over this player; `spot` is its centre.
+  bool bubble = false;
+  // Follows the game's hearts sliding in, 0..1.
+  float fade = 1.0f;
 };
+
+using Names = std::array<std::string, 2>;
 
 // NuVec4MtxTransform / the multiply inside NuVecMtxTransformH.
 Clip Transform(Vec3 point, const Mtx& clip);
-// Post-divide NDC mapped onto the picture. On camera, the spot sits above the point. Off camera
-// (or behind it), the spot is on the inset edge in that direction.
+// Post-divide NDC mapped onto the picture, or onto its inset edge when off camera or behind it.
 Spot Place(Clip clip);
+// A name as shown: trimmed, at most 20 bytes, never a cut UTF-8 sequence; "P1"/"P2" if empty.
+std::string Shown(std::string_view raw, int port);
 
-// Players in play, projected with the live clip matrix, named from `ports` (port 0 and 1).
-std::vector<Plate> FromGame(GuestMemory& memory, std::span<const Events::PortInfo> ports);
+// The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
+std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
 
-// Host snapshot the video thread draws. Sample publishes; Clear drops it.
-void Sample(const Core::CPUThreadGuard& guard, std::span<const Events::PortInfo> ports);
+// Host snapshot the video thread draws. Sample publishes (CPU thread); Clear drops it.
+void Sample(const Core::CPUThreadGuard& guard);
 void Clear();
 std::vector<Plate> Current();
 
-// `x,y,w,h` is the presented picture in overlay pixels.
+// `x,y,w,h` is the presented picture in overlay pixels. Names use the game's menu font from
+// Sys/Orca/Fonts (white letters, black outline) on a see-through backdrop in the seat colour.
 void Draw(ImDrawList* dl, float x, float y, float w, float h);
+// Frees the font texture as the video backend shuts down (video thread).
+void ReleaseGpu();
 }  // namespace Orca::UX::Lsw1
