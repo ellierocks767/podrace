@@ -1,4 +1,4 @@
-<img src="assets/header-two-games.jpg" alt="Podrace: a Dolphin fork for rollback co-op in LEGO Star Wars: The Video Game. Player 1's and Player 2's games side by side on the same frame in Dexter's Diner">
+<img src="assets/header-nametags.png" alt="Two LEGO Star Wars players in Dexter’s Diner with blue ellie and green P2 nametags above their characters">
 
 Podrace is a Dolphin fork for rollback co-op in **LEGO Star Wars: The Video Game**, made for co-op
 speedruns. It runs the GameCube disc (NTSC-U `GL5E4F`). A launcher finds your partner with a room
