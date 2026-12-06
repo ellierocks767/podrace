@@ -167,8 +167,9 @@ saves it resets to zero on each room load.
 Everything a run needs is in the launcher, so you don't have to open the emulator's settings.
 
 - **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
-  shader mode (Hybrid ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend
-  multithreading, fullscreen, a frame meter, and on-screen messages.
+  shader mode (Hybrid ubershaders or Skip drawing), high-resolution UI (sharper icons, HUD and
+  menu font; internal resolution does not enlarge that art), GPU texture decoding, CPU culling,
+  backend multithreading, fullscreen, a frame meter, and on-screen messages.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
 - **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
