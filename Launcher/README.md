@@ -186,12 +186,20 @@ cargo build --release --manifest-path Launcher/Cargo.toml
 ```
 
 A debug launcher finds the emulator in `build/Binaries`. `Tools/podrace-package-linux.sh` builds the
-release zip. `.github/workflows/podrace-release.yml`
-builds the Linux and Windows releases, and the Windows installer (`Tools/podrace/podrace.wxs`, WiX 5), on a `podrace-v*` tag. The package names and `SHA256SUMS` are what the updater (`podrace/src/update.rs`) looks for. A release that changes what the games run in
-co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`) bumps `LINK_COMPAT` in
-`Launcher/proto/src/lib.rs`; the workflow stops it otherwise (`Tools/podrace/check-link-compat.sh`,
-which you can run before tagging). [LSW1.md](../LSW1.md) covers how
-the rollback works for this game.
+release zip. [LSW1.md](../LSW1.md) covers how the rollback works for this game.
+
+### Releases
+
+Every push to `main` is a release. `.github/workflows/podrace-release.yml` builds the Linux and
+Windows zips and the Windows installer (`Tools/podrace/podrace.wxs`, WiX 5), tags the commit with the
+next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
+one) and publishes it as the Latest release, which launchers update to (`podrace/src/update.rs`).
+To start a new series, raise the version in `Launcher/Cargo.toml` (say to `0.2.0`);
+the next build takes it. The package names and `SHA256SUMS` are what the updater looks for.
+
+A change to what the games run in co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`)
+bumps `LINK_COMPAT` in `Launcher/proto/src/lib.rs` in the same pull request; the release build stops
+otherwise (`Tools/podrace/check-link-compat.sh`, which you can run before merging).
 
 ## License
 
