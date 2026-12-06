@@ -1,13 +1,12 @@
 # Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
 # and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
-# Every push to main builds both and publishes them as a pre-release, the next version up
+# Every push to main builds both and publishes them as the Latest release, the next version up
 # (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. A pushed podrace-vX.Y.Z tag
 # does the same with its own version. Run it by hand to build the packages as workflow artifacts only.
 #
-# Launchers update themselves from the release marked Latest (update.rs), never a pre-release, so
-# players get a build only once it's made stable: the podrace promote workflow
-# (podrace-promote.yml). Package names and the SHA256SUMS format are part of the updater's contract.
+# Launchers update themselves from the Latest release's packages and SHA256SUMS (update.rs), so
+# package names and the SHA256SUMS format are part of the updater's contract.
 name: podrace release
 
 on:
@@ -284,8 +283,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # A pre-release: launchers don't update to it until it's made stable (podrace-promote.yml).
-      - name: Publish the pre-release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -293,4 +291,4 @@ jobs:
           cat dist/SHA256SUMS-* > dist/SHA256SUMS
           rm dist/SHA256SUMS-*
           gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title "Podrace $VERSION" --generate-notes
+            --latest --title "Podrace $VERSION" --generate-notes

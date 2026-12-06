@@ -9,12 +9,11 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
 - **Work and merge:** work on a branch, open a pull request against `main`, and squash-merge it once
   it's done and checked. Ellie runs several agents in parallel threads, so stay on your own branch
   and worktree.
-- **Every merge to `main` is a pre-release.** The release workflow builds it, tags it with the next
-  version and publishes it as a pre-release. Don't bump `Launcher/Cargo.toml`'s version for
-  routine changes. Raise it only to start a new minor or major series.
-- **Never make a release stable unless Ellie asks.** Stable means marked Latest, and launchers
-  update to it. When she asks, run `gh workflow run podrace-promote.yml -R ellierocks767/podrace`,
-  adding `-f version=X.Y.Z` for a specific build.
+- **Every merge to `main` is a release.** The release workflow builds it, tags it with the next
+  version and publishes it as the Latest release, which every launcher updates to, Ellie's own
+  install included. So merge only finished, checked work. Don't bump `Launcher/Cargo.toml`'s
+  version or push tags for routine changes; raise the version only to start a new minor or major
+  series.
 - **Bump `LINK_COMPAT` for co-op changes.** If your change alters what the games run in co-op (the
   emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`), bump `LINK_COMPAT` in
   `Launcher/proto/src/lib.rs` in the same pull request, or the release build fails. Check with

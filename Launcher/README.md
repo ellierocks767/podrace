@@ -193,17 +193,8 @@ release zip. [LSW1.md](../LSW1.md) covers how the rollback works for this game.
 Every push to `main` is a release. `.github/workflows/podrace-release.yml` builds the Linux and
 Windows zips and the Windows installer (`Tools/podrace/podrace.wxs`, WiX 5), tags the commit with the
 next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
-one) and publishes it as a pre-release. Players don't get it yet: the updater
-(`podrace/src/update.rs`) follows only the release marked Latest. When a pre-release has been played
-and is good, make it stable:
-
-```sh
-gh workflow run podrace-promote.yml -R ellierocks767/podrace            # the newest pre-release
-gh workflow run podrace-promote.yml -R ellierocks767/podrace -f version=0.1.9
-```
-
-That marks it Latest, with notes covering everything since the last stable release, and launchers
-update to it. To start a new series, raise the version in `Launcher/Cargo.toml` (say to `0.2.0`);
+one) and publishes it as the Latest release, which launchers update to (`podrace/src/update.rs`).
+To start a new series, raise the version in `Launcher/Cargo.toml` (say to `0.2.0`);
 the next build takes it. The package names and `SHA256SUMS` are what the updater looks for.
 
 A change to what the games run in co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`)
