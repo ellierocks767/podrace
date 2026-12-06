@@ -3,22 +3,30 @@
 # with an original is written only while that word is there. This file is hashed into the lobby key.
 # Addresses come from the matching decompilation (lsw1-decomp, config/GL5E4F/symbols.txt).
 
-# --- V-sync move (ORCA.md "Input latency") ------------------------------------------------------
-#
-# The game's flip (fn_80036D50, called from the per-frame swap at 0x80025A70) sets the next frame
-# buffer, waits for a retrace, and only then copies the frame it just drew (GXCopyDisp), so the
-# copy, which Immediate XFB presents, lands up to a field after the frame's logic. The same move as
-# Brawl's: the two waits before the copy become nops and the flip's blr a tail call to
-# VIWaitForRetrace (0x8016C918), so each frame is copied right after it is drawn and the flip waits
-# once at its end. The game still counts the retraces between flips (lbl_8040A3F0) for its timestep,
-# so the speed of play is unchanged. The intro movie's own 30 Hz wait (0x80036F98) is untouched.
-80036E04 40820010 40820010    # bne   0x80036E14 (guard)
-80036E08 48135B11 60000000    # bl    VIWaitForRetrace -> nop (retrace not yet seen since the last flip)
-80036E0C 48000008 48000008    # b     0x80036E14 (guard)
-80036E10 48135B09 60000000    # bl    VIWaitForRetrace -> nop
+# --- V-sync move (ORCA.md "Input latency", LSW1.md) ---------------------------------------------
+# The flip waits for a retrace at its end, not before its copy, and only when no retrace has passed
+# since its last wait, as the old wait did: a late frame isn't held to 30 fps. `wait` runs after the
+# flip stores the counts, with r9 = the retrace count (lbl_8040A3E8) and r31 = the count after the
+# last wait, kept in lbl_80407F64 (the flip's own once-only flag, read nowhere else).
+80036DEC 800D855C 48000028    # lwz   r0, lbl_80407F9C -> b 0x80036E14 (skip the old wait)
+80036DF0 2C000000 7C09F800    # wait: cmpw  r9, r31 (no retrace since the last wait?)
+80036DF4 4182001C 800D855C    #       lwz   r0, lbl_80407F9C
+80036DF8 812DA9A8 2C800000    #       cmpwi cr1, r0, 0 (not fixed rate: always wait)
+80036DFC 800DA9AC 4C461382    #       cror  eq, cr1.eq, eq
+80036E00 7C090000 912D8524    #       stw   r9, lbl_80407F64
+80036E04 40820010 4C820020    #       bnelr (late: no wait)
+80036E08 48135B11 39290001    #       addi  r9, r9, 1
+80036E0C 48000008 912D8524    #       stw   r9, lbl_80407F64
+80036E10 48135B09 48135B08    #       b     VIWaitForRetrace (a tail call)
 80036E14 38600001 38600001    # li    r3, 1 (guard)
 
-80037018 7C0803A6 7C0803A6    # mtlr  r0 (guard)
-8003701C 83E1000C 83E1000C    # lwz   r31, 0xc(r1) (guard)
-80037020 38210010 38210010    # addi  r1, r1, 0x10 (guard)
-80037024 4E800020 481358F4    # blr -> b 0x8016C918 (VIWaitForRetrace, a tail call)
+80036FE8 816D8524 83ED8524    # lwz   r11, lbl_80407F64 -> lwz r31
+80036FF8 2C0B0000 4BFFFDF9    # cmpwi r11, 0 -> bl wait
+80036FFC 40820018 2C1F0000    # bne   -> cmpwi r31, 0
+80037000 3C608003 40820014    # lis   -> bne 0x80037014
+80037004 386372F0 3C608003    # addi  -> lis   r3, fn_800372F0@ha
+80037008 48148C19 386372F0    # bl    -> addi  r3, r3, fn_800372F0@l
+8003700C 38000001 48148C15    # li    -> bl    GXSetDrawSyncCallback
+80037010 900D8524 60000000    # stw   -> nop
+80037014 80010014 80010014    # lwz   r0, 0x14(r1) (guard)
+80037024 4E800020 4E800020    # blr (guard)

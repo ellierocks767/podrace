@@ -62,16 +62,33 @@ from 32.3 ms to 4.6 ms (median, emulated time, Dex's Diner; the input delay come
 - **The hook on the pad read** (above): the game acts on a press one frame sooner, 32.3 to 15.6 ms.
   A RAM diff of a jump confirms it: game state now changes on the press's own frame.
 - **V-sync move** (`Data/Sys/Orca/GL5E4F.patches`), as Brawl's: the flip (`fn_80036D50`) waited
-  for a retrace before its `GXCopyDisp`. Those waits are nops now, and the flip ends in a tail call
-  to `VIWaitForRetrace`, so each frame is copied as soon as it is drawn: 15.6 to 4.6 ms (4.2-15.6).
-  The game still times its steps by the retraces counted between flips (`0x8040A3F0`), and the intro
-  movie's own 30 Hz wait (`0x80036F98`) is untouched.
+  for a retrace before its `GXCopyDisp`. It now waits at its end instead, so each frame is copied as
+  soon as it is drawn: 15.6 to 4.6 ms (4.2-15.6). The game still times its steps by the retraces
+  counted between flips (`0x8040A3F0`), and the intro movie's own 30 Hz wait (`0x80036F98`) is
+  untouched.
 
-The frame rate is unchanged: 60 fps in the Diner with both, and the same frame lengths through boot
-and the load. The sync test (fuzzed co-op, 7200 frames) passes with both.
+The moved wait keeps the old one's rule: it waits only when no retrace has passed since the last
+wait, so a frame that runs late is shown at once rather than held to the next retrace, and a heavy
+level that runs a little under 60 fps stays there instead of dropping to 30. The flip keeps the
+count after its wait in `0x80407F64`, which only the flip reads (as its once-only flag for
+`GXSetDrawSyncCallback`; the count is never 0 once it has run). Releases before LINK_COMPAT 2
+always waited.
 
-**To verify:** press to glass on a real screen, a heavy story level (the old flip skipped its wait
-when a frame ran late; the tail call always waits), and a run over a real link.
+Frame rates in the Diner with the GameCube's CPU underclocked to make it heavy (fps over 1200
+frames after the load):
+
+| CPU clock | Original game | Always wait (0.1.5) | Moved wait (now) |
+| --------- | ------------- | ------------------- | ---------------- |
+| 100%      | 60.0          | 60.0                | 60.0             |
+| 32%       | 58.2          | 36.1                | 57.6             |
+| 28%       | 51.7          | 33.2                | 50.8             |
+| 20%       | 39.7          | -                   | 39.7             |
+
+At full speed every frame takes one retrace, as before, and boot and the Diner load run as they
+did. The sync test (fuzzed co-op, 7200 frames) passes.
+
+**To verify:** press to glass on a real screen, a heavy story level on real hardware speeds, and a
+run over a real link.
 
 ## Constraints from the upstream session
 
