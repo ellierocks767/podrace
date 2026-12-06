@@ -908,6 +908,8 @@ TEST(OrcaDirectLink, StallSendGateThrottlesDuplicatesAndAllowsFresh)
   EXPECT_TRUE(gate.Allow(p, 1, t0 + 21ms));
   p.park_wake = 1;
   EXPECT_TRUE(gate.Allow(p, 1, t0 + 22ms));
+  p.park_wake_pad = Orca::Net::Pad{Orca::Net::PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+  EXPECT_TRUE(gate.Allow(p, 1, t0 + 23ms));
 }
 
 TEST(OrcaDirectLink, StalledPollThroughGateNeverTripsFloodDropOrRttWrap)

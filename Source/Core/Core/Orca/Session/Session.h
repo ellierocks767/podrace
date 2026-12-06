@@ -117,6 +117,11 @@ struct ParkPlan
   int seat = -1;
   int from = NEVER;
   int until = NEVER;
+  // Deterministic wake pad applied on [until, until + wake_frames) on both machines so a
+  // dropped-out player's Start / Reset press takes effect in a single one-way trip without an
+  // extra round-trip or rollback on the active machine.
+  int wake_frames = 0;
+  Pad wake_pad{};
   bool operator==(const ParkPlan&) const = default;
 };
 
@@ -193,10 +198,12 @@ struct Packet
   // none or unknown).
   int values_ack = -1;
   // Two-player seat parking (Config::allow_park): active seat's current plan, peer's request to
-  // park in epoch `park_want`, and parked seat's request to end epoch `park_wake`.
+  // park in epoch `park_want`, and parked seat's request to end epoch `park_wake` (optionally
+  // carrying the wake button pad to apply immediately at `until`).
   std::optional<ParkPlan> park;
   int park_want = 0;
   int park_wake = 0;
+  std::optional<Pad> park_wake_pad;
 };
 
 class Transport
@@ -459,10 +466,15 @@ public:
   //   local_can_park: local seat is dropped out and idle (ready to park as spectator)
   //   peer_can_park:  peer seat is dropped out and gameplay allows parking it
   //   local_wants_wake: local parked seat wants to wake immediately (e.g. Start/Reset pressed)
-  void SetParkPolicy(bool local_can_park, bool peer_can_park, bool local_wants_wake);
+  void SetParkPolicy(bool local_can_park, bool peer_can_park, bool local_wants_wake,
+                     std::optional<Pad> wake_pad = std::nullopt);
   bool LocalSeatParked() const;
   bool PeerSeatParked() const;
   bool AnySeatParked() const;
+  // True while the local parked seat is actively waking/unparking toward `until + wake_frames`.
+  bool ParkUnparking() const;
+  // Confirmed frames from the active seat already buffered ahead of `m_frame` on a parked peer.
+  int ParkBufferedFrames() const;
   // True when the local parked seat is pacing on the active seat's stream (not a rollback stall).
   bool ParkWaiting() const { return m_park_waiting; }
   // Frames the local parked seat trails behind the active seat's reported frame (0 when not parked).
@@ -524,6 +536,7 @@ private:
   void SampleLocal(const Pad& local_pad, const Pads* co_pads);
   void EnsureUnparkedLocalInputs(const Pad& local_pad);
   bool IsParkedAt(int seat, int frame) const;
+  std::optional<Pad> ParkedPadAt(int seat, int frame) const;
   void ApplyPark(int from_seat, const ParkPlan& incoming);
   void UpdatePark();
   void MaybeReleaseSnapshots();
@@ -595,6 +608,7 @@ private:
   int m_last_checksum_frame = 0;
   std::optional<int> m_pending_checksum;
   int m_last_sent_newest = -1;
+  int m_last_sent_pad = -1;
   bool m_stalling = false;
   // The frame last saved since the last load (-1: none), so a repeated boundary on a stalled or
   // waiting frame doesn't snapshot it again.
@@ -722,13 +736,16 @@ private:
   bool m_local_can_park = false;
   bool m_peer_can_park = false;
   bool m_local_wants_wake = false;
+  std::optional<Pad> m_local_wake_pad;
   int m_peer_park_want = 0;
   int m_peer_park_wake = 0;
+  std::optional<Pad> m_peer_wake_pad;
   int m_wake_wait_frames = 0;
   int m_last_unpark_frame = INT_MIN / 2;
   int m_last_sent_park_ack = -1;
   int m_last_sent_park_want = 0;
   int m_last_sent_park_wake = 0;
+  std::optional<Pad> m_last_sent_park_wake_pad;
   ParkPlan m_last_sent_park;
   bool m_snapshots_released = false;
   bool m_park_waiting = false;

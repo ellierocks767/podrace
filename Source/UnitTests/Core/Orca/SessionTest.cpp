@@ -7450,15 +7450,19 @@ TEST(OrcaSessionPark, PacketJsonRoundTripsParkFields)
   EXPECT_EQ(decoded.park_wake, 3);
 
   orig.park->until = 240;
+  orig.park->wake_frames = 2;
+  orig.park->wake_pad = Pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
   orig.park_want = 0;
-  orig.park_wake = 0;
+  orig.park_wake = 3;
+  orig.park_wake_pad = orig.park->wake_pad;
   const std::string wire2 = EncodeDirectPacket(orig);
   Packet decoded2;
   ASSERT_TRUE(DecodePacket(wire2, &decoded2));
   ASSERT_TRUE(decoded2.park.has_value());
   EXPECT_EQ(*decoded2.park, *orig.park);
   EXPECT_EQ(decoded2.park_want, 0);
-  EXPECT_EQ(decoded2.park_wake, 0);
+  EXPECT_EQ(decoded2.park_wake, 3);
+  EXPECT_EQ(decoded2.park_wake_pad, orig.park_wake_pad);
 }
 
 namespace
@@ -7741,6 +7745,95 @@ TEST(OrcaSessionPark, HandlesInFlightStartRaceAndSeatSwapUnderPacketLoss)
   const int both_final =
       std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
   EXPECT_GT(both_final, 160);
+  h.ExpectIdenticalHistory(both_final);
+}
+
+TEST(OrcaSessionPark, OneWayWakePadDropsInWithoutExtraRoundTripOrRollback)
+{
+  constexpr int kOneWay = 2;
+  ParkLinkHarness h(/*latency=*/kOneWay, /*drop_pct=*/0);
+  auto pad_active = [](int t) { return Pad{0, static_cast<u8>(t & 0xFF), 10, 0, 0, 0, 0, 0}; };
+
+  for (int i = 0; i < 30; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, false, false);
+    h.p[1].session->SetParkPolicy(false, false, false);
+    h.StepOne(0, pad_active(h.tick));
+    h.StepOne(1, Pad{});
+  }
+  for (int i = 0; i < 30; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, true, false);
+    h.p[1].session->SetParkPolicy(true, false, false);
+    h.StepOne(0, pad_active(h.tick));
+    h.StepOne(1, Pad{});
+  }
+  ASSERT_TRUE(h.p[0].session->PeerSeatParked());
+  ASSERT_TRUE(h.p[1].session->LocalSeatParked());
+
+  const int rb0_before_wake = h.p[0].session->GetStats().rollbacks;
+  const int wake_tick = h.tick;
+  const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+  int active_saw_start_tick = -1;
+  int parked_saw_start_tick = -1;
+  int start_frames_on_active = 0;
+
+  // Seat 1 taps Start for a single tick via wake_pad, then releases immediately.
+  for (int i = 0; i < 30; ++i, ++h.tick)
+  {
+    const bool keep_wake = h.p[1].session->LocalSeatParked();
+    h.p[0].session->SetParkPolicy(false, active_saw_start_tick < 0, false);
+    h.p[1].session->SetParkPolicy(false, false, true,
+                                  i == 0 ? std::optional<Pad>(start_pad) : std::nullopt);
+    h.StepOne(0, pad_active(h.tick));
+    const int p1_steps =
+        (h.p[1].session->ParkUnparking() && h.p[1].session->ParkBufferedFrames() > 1) ? 4 : 1;
+    for (int k = 0; k < p1_steps; ++k)
+      h.StepOne(1, keep_wake ? Pad{} : Pad{});
+
+    if (active_saw_start_tick < 0)
+    {
+      for (const auto& [f, pads] : h.p[0].game.m_ran_pads)
+      {
+        if ((pads[1][0] & PAD_WIRE_START_HIGH) != 0)
+        {
+          active_saw_start_tick = h.tick;
+          break;
+        }
+      }
+    }
+    if (parked_saw_start_tick < 0)
+    {
+      for (const auto& [f, pads] : h.p[1].game.m_ran_pads)
+      {
+        if ((pads[1][0] & PAD_WIRE_START_HIGH) != 0)
+        {
+          parked_saw_start_tick = h.tick;
+          break;
+        }
+      }
+    }
+  }
+
+  for (const auto& [f, pads] : h.p[0].game.m_ran_pads)
+  {
+    if ((pads[1][0] & PAD_WIRE_START_HIGH) != 0)
+      ++start_frames_on_active;
+  }
+
+  ASSERT_GE(active_saw_start_tick, wake_tick);
+  ASSERT_GE(parked_saw_start_tick, wake_tick);
+  // Active seat sees Start in a single one-way trip (<= kOneWay + 1 ticks) with ZERO rollback!
+  EXPECT_LE(active_saw_start_tick - wake_tick, kOneWay + 1);
+  EXPECT_EQ(h.p[0].session->GetStats().rollbacks, rb0_before_wake);
+  // Parked seat sees Start in a single RTT (<= 2 * kOneWay + 1 ticks) — no extra delay padding!
+  EXPECT_LE(parked_saw_start_tick - wake_tick, 2 * kOneWay + 1);
+  // Both deterministic wake frames (2 frames) ran with Start.
+  EXPECT_EQ(start_frames_on_active, 2);
+
+  const int both_final =
+      std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
+  EXPECT_GT(both_final, 80);
   h.ExpectIdenticalHistory(both_final);
 }
 
