@@ -1166,6 +1166,7 @@ struct DirectLink::Impl
   // Received packets (under inbox_mutex), and each peer's removal count: a link built before its
   // peer's latest removal delivers nothing.
   std::mutex inbox_mutex;
+  std::condition_variable inbox_cv;
   std::deque<Received> inbox;
   std::deque<HeldIn> held_in;
   std::map<std::string, u64> epochs;
@@ -1205,6 +1206,7 @@ struct DirectLink::Impl
       return;
     }
     wake.notify_all();
+    inbox_cv.notify_all();
     if (thread.joinable())
       thread.join();
     // The thread destroyed its links on the way out (or never started).
@@ -1286,6 +1288,17 @@ struct DirectLink::Impl
       ++link->sends_timed;
       link->slow_sends += us > 1000;
     }
+  }
+
+  bool WaitForPacket(std::chrono::microseconds timeout)
+  {
+    std::unique_lock lock(inbox_mutex);
+    if (!inbox.empty() || stopping.load(std::memory_order_relaxed))
+      return !inbox.empty();
+    inbox_cv.wait_for(lock, timeout, [this] {
+      return !inbox.empty() || stopping.load(std::memory_order_relaxed);
+    });
+    return !inbox.empty();
   }
 
   std::vector<Received> Receive()
@@ -1383,6 +1396,7 @@ struct DirectLink::Impl
     if (inbox.size() >= MAX_INBOX)
       inbox.pop_front();
     inbox.push_back({link.peer, link.slot, std::move(*payload)});
+    inbox_cv.notify_one();
   }
 
   void DeliverHeld()
@@ -1405,6 +1419,7 @@ struct DirectLink::Impl
 
   void Run()
   {
+    Orca::PrioritizeThread(Orca::LatencyThread::Room);
     SetUpJuiceLogging();
     PrimeFirewall();
     while (!stopping)
@@ -2395,6 +2410,11 @@ void DirectLink::Send(const std::string& payload, int seat)
 std::vector<DirectLink::Received> DirectLink::Receive()
 {
   return m_impl->Receive();
+}
+
+bool DirectLink::WaitForPacket(std::chrono::microseconds timeout)
+{
+  return m_impl->WaitForPacket(timeout);
 }
 
 std::optional<DirectStats> DirectLink::Stats(const std::string& id) const

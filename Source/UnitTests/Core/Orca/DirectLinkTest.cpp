@@ -834,3 +834,24 @@ TEST(OrcaDirectLink, FourFriendsExerciseAllSixTurnPairs)
     return true;
   }));
 }
+
+TEST(OrcaDirectLink, WaitForPacketWakesImmediatelyOnArrival)
+{
+  Mesh mesh(2);
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); }, 2s));
+  // Drain any prior packets, then block with a long timeout while the peer sends after 10 ms.
+  (void)mesh.At(1).link->Receive();
+  const auto start = std::chrono::steady_clock::now();
+  std::thread sender([&] {
+    std::this_thread::sleep_for(10ms);
+    mesh.At(0).link->Send("wake-now");
+  });
+  const bool arrived = mesh.At(1).link->WaitForPacket(500ms);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  sender.join();
+  EXPECT_TRUE(arrived);
+  EXPECT_LT(elapsed, 200ms);
+  const auto got = mesh.At(1).link->Receive();
+  ASSERT_EQ(got.size(), 1u);
+  EXPECT_EQ(got[0].payload, "wake-now");
+}

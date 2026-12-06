@@ -12,12 +12,16 @@
 #elif defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
+#elif defined(__linux__)
+#include <cerrno>
+#include <sys/resource.h>
 #endif
 
 #include "Common/Logging/Log.h"
 #include "Core/Orca/Session/Online.h"
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/Harness.h"
+#include "Core/Rollback/LinkMatch.h"
 
 namespace Orca
 {
@@ -48,7 +52,8 @@ bool Wanted(LatencyThread thread)
     return true;
   // An unpaced harness run (no online match, no YG_THROTTLE) runs flat out, so it must not hold a
   // core at interactive priority.
-  return !Rollback::Harness::Active() || Online::Enabled() || Rollback::Diag::KeepThrottle();
+  return !Rollback::Harness::Active() || Online::Enabled() || Rollback::LinkMatch::Enabled() ||
+         Rollback::Diag::KeepThrottle();
 }
 }  // namespace
 
@@ -74,6 +79,13 @@ void PrioritizeThread(LatencyThread thread)
   const bool ok = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0;
   NOTICE_LOG_FMT(CORE, "Orca: {} thread at interactive QoS{}", Name(thread),
                  ok ? "" : " (refused)");
+#elif defined(__linux__)
+  // Opportunistically raise priority when RLIMIT_NICE permits (e.g. under gamemoderun or
+  // configured audio/realtime limits); silently stay at default priority if unprivileged.
+  const int target = thread == LatencyThread::Cpu ? -4 : -8;
+  errno = 0;
+  if (setpriority(PRIO_PROCESS, 0, target) == 0)
+    NOTICE_LOG_FMT(CORE, "Orca: {} thread at nice {}", Name(thread), target);
 #endif
 }
 }  // namespace Orca

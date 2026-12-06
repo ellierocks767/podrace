@@ -104,6 +104,15 @@ Orca::Net::Step StepSession(Orca::Net::Session& session, Orca::Net::Game& game, 
                             OnlineMatch::StallBudget* stall_budget = nullptr,
                             const std::function<bool(std::chrono::steady_clock::time_point)>&
                                 room_recovering = {});
+// Same as StepSession, with a custom `stall_sleep` wait function (e.g. DirectLink::WaitForPacket)
+// so stalls wake immediately on packet arrival instead of sleeping a fixed poll interval.
+Orca::Net::Step StepSessionWithWait(
+    Orca::Net::Session& session, Orca::Net::Game& game, int completed_frame,
+    const std::function<Orca::Net::Pad()>& sample_local, const std::function<bool()>& stopping,
+    std::chrono::microseconds stall_wait,
+    const std::function<void(std::chrono::microseconds)>& stall_sleep,
+    std::chrono::milliseconds give_up_after = {}, bool* gave_up = nullptr,
+    std::chrono::nanoseconds* waited = nullptr);
 // Samples each local seat once; stall retries reuse all samples, waits refresh all of them.
 Orca::Net::Step StepSession(Orca::Net::Session& session, Orca::Net::Game& game, int completed_frame,
                             const std::function<Orca::Net::Pad(int)>& sample_local,
