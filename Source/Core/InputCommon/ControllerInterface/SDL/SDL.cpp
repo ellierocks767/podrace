@@ -239,17 +239,16 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
       m_populate_event_type = custom_events_start + 1;
       populate_now = m_populate_pending;
       m_populate_pending = false;
-    }
-    // Through PlatformPopulateDevices, like a populate event, so listeners hear about the pads.
-    if (populate_now)
-      GetControllerInterface().PlatformPopulateDevices([this] { AddAllJoysticks(); });
-
-    {
-      std::lock_guard lock(m_gate);
+      // UpdateInput can wait for SDL while holding the device lock that population needs.
       m_init_done.store(true, std::memory_order_release);
     }
     m_ready_cv.notify_all();
     init_guard.Dismiss();
+
+    // Through PlatformPopulateDevices, like a populate event, so listeners hear about the pads.
+    if (populate_now)
+      GetControllerInterface().PlatformPopulateDevices([this] { AddAllJoysticks(); });
+
     if (m_stop.load())
       return;
 
