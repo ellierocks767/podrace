@@ -81,6 +81,9 @@ no rollback. It uses your settings, Gecko codes and a fresh memory card, as a co
 Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2, so a second
 player can join on the same adapter. Without an adapter, port 2 stays empty.
 
+**Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on under
+**Play solo** to skip emulated disc delays for NoCuts runs that allow it.
+
 Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
 
 ### Saving

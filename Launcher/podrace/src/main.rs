@@ -159,6 +159,8 @@ struct App {
     replays_generation: u64,
     playback: Option<Playback>,
     solo: Option<Solo>,
+    /// Skip disc timing for solo runs (off by default, not saved).
+    solo_fast_loads: bool,
     /// The replay path waiting on a second click of Delete.
     confirm_delete: Option<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
@@ -221,6 +223,7 @@ impl App {
             replays_generation: 0,
             playback: None,
             solo: None,
+            solo_fast_loads: false,
             confirm_delete: None,
             install,
             exe: std::env::current_exe().ok(),
@@ -298,7 +301,7 @@ impl App {
         };
         let room = self.lobby.as_ref().filter(|_| self.uses_synced_room_settings());
         let dual_core = room.map_or(self.settings.dual_core, |lobby| lobby.room_settings.dual_core);
-        let fast_loads = room.is_some_and(|lobby| lobby.room_settings.fast_loads);
+        let fast_loads = room.map_or(self.solo_fast_loads, |lobby| lobby.room_settings.fast_loads);
         match game::open_dolphin(&dolphin, &self.settings, &self.dirs.user, dual_core, fast_loads) {
             Ok(child) => self.dolphin = Some(child),
             Err(e) => self.error = Some(format!("Couldn't open Podrace Dolphin: {e}")),
@@ -1194,6 +1197,7 @@ impl App {
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
                 dual_core: self.settings.dual_core,
+                fast_loads: self.solo_fast_loads,
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
@@ -1215,6 +1219,7 @@ impl App {
             game::Launch::Solo {
                 codes: codes.as_deref(),
                 record: record.as_deref(),
+                fast_loads: self.solo_fast_loads,
             },
             &game::seat_names(0, &self.settings.name, ""),
             self.events_tx.clone(),

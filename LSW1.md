@@ -150,7 +150,7 @@ These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each ma
   (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
   in every rollback snapshot. Runs start from New Game on it.
 - **Wii disc timing on the GameCube disc** by default, with a pinned RTC on both machines.
-  The host can enable **Fast loads** for a room to skip emulated disc delays.
+  **Fast loads** can be enabled for a room or solo run to skip emulated disc delays.
 - **EFB and XFB copies stay on the GPU.** If LSW1 reads an EFB copy back into RAM for game logic,
   that would desync. Nothing suggests it does; the sync test will show it.
 - **Two GameCube pads** by default; four ports online.
