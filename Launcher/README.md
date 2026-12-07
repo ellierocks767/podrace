@@ -192,7 +192,10 @@ administrator permission, and the launcher installs [hidusbf](https://github.com
 SweetLow's signed USB rate filter, and restarts the adapter. Choosing 125 Hz takes the filter off the
 adapter again. If you already use hidusbf, the card shows its version and your adapter's rate, and
 offers to update an older copy (a patching build you run for a mouse is left as it is). The adapter
-needs WinUSB from Zadig first, as Dolphin's guide says.
+needs WinUSB first. Select **Install WinUSB** in the GameCube adapter card to download and run
+Slippi's driver installer. The Windows MSI also offers this at the end of a fresh install.
+Driver setup requires internet access and can prompt for administrator permission. Use
+**Reinstall WinUSB** to repair the adapter's driver binding. Windows Update services WinUSB itself.
 
 On Linux, overclock with the [gcadapter-oc-kmod](https://github.com/HannesMann/gcadapter-oc-kmod)
 kernel module; the card shows the rate the kernel polls the adapter at and whether the module is

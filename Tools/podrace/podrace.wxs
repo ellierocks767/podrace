@@ -28,6 +28,29 @@
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="DesktopFolder" />
 
+    <!-- Offer driver setup only after a successful interactive first install. -->
+    <CustomAction Id="InstallAdapterDriver" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]podrace.exe&quot; --install-adapter-driver"
+                  Return="asyncNoWait" />
+    <UI>
+      <Dialog Id="PodraceInstalled" Width="370" Height="170" Title="Podrace Setup">
+        <Control Id="Title" Type="Text" X="20" Y="17" Width="330" Height="17"
+                 Text="Podrace is installed." />
+        <Control Id="DriverInfo" Type="Text" X="20" Y="44" Width="330" Height="50"
+                 Text="For a GameCube adapter in Wii U mode, you can install WinUSB using Slippi's driver installer. This requires internet access and administrator permission." />
+        <Control Id="InstallDriver" Type="CheckBox" X="20" Y="100" Width="330" Height="17"
+                 Property="INSTALL_ADAPTER_DRIVER" CheckBoxValue="1" Text="Install WinUSB for the GameCube adapter" />
+        <Control Id="Finish" Type="PushButton" X="294" Y="141" Width="56" Height="17"
+                 Default="yes" Text="Finish">
+          <Publish Event="DoAction" Value="InstallAdapterDriver" Condition="INSTALL_ADAPTER_DRIVER = 1" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="PodraceInstalled" OnExit="success" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      </InstallUISequence>
+    </UI>
+
     <Feature Id="Podrace">
       <Files Directory="INSTALLFOLDER" Include="$(Stage)\**" />
 
