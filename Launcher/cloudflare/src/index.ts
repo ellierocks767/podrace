@@ -38,6 +38,7 @@ interface PlayerInfo {
 interface RoomSettings {
   pause_rollback_on_dropout: boolean;
   dual_core: boolean;
+  fast_loads: boolean;
   room_timer: boolean;
   codes_ini: string | null;
   code_names: string[];
@@ -68,13 +69,13 @@ type ClientMsg =
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string };
 type ServerMsg =
-  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean }
+  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean; fast_loads_supported: boolean }
   | { t: "peer"; seat: number; id: string; player: PlayerInfo }
   | { t: "peer_left" }
   | { t: "player_ports"; swapped: boolean }
   | { t: "room_settings"; settings: RoomSettings }
   | { t: "peer_ready"; ready: boolean }
-  | { t: "start"; delay: number; run: string; swapped: boolean }
+  | { t: "start"; delay: number; run: string; swapped: boolean; fast_loads: boolean }
   | { t: "peer_ended"; reason: string }
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string }
@@ -194,7 +195,7 @@ export class Rooms extends DurableObject<Env> {
     if (seat === null) return refuse(ws, `Room ${code} is full.`);
 
     const id = randomString("0123456789abcdef", 16);
-    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true });
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true });
     const otherWs = seats[1 - seat];
     if (otherWs) {
       const other = member(otherWs) as Seated;
@@ -254,12 +255,14 @@ export class Rooms extends DurableObject<Env> {
           if (meWs) send(meWs, { t: "error", message: "Both players must be in the room and ready." });
           return;
         }
+        const settings = await this.ctx.storage.get<RoomSettings>(settingsKey(me.code));
         const start: ServerMsg = {
           t: "start",
           // 0 is adaptive.
           delay: Math.min(msg.delay, 6),
           swapped: msg.swapped,
           run: randomString("0123456789abcdef", 16),
+          fast_loads: settings?.fast_loads === true,
         };
         for (const ws of seats) {
           if (!ws) continue;
@@ -323,6 +326,7 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
   return {
     pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
     dual_core: settings.dual_core,
+    fast_loads: settings.fast_loads === true,
     room_timer: settings.room_timer,
     codes_ini,
     code_names,
@@ -440,6 +444,7 @@ function parse(text: string): ClientMsg | null {
       if (!isObj(s)) return null;
       const pause = s.pause_rollback_on_dropout === undefined ? true : s.pause_rollback_on_dropout;
       const dual = s.dual_core === undefined ? false : s.dual_core;
+      const fast_loads = s.fast_loads === undefined ? false : s.fast_loads;
       const room_timer = s.room_timer === undefined ? false : s.room_timer;
       const codes_ini = opt(s.codes_ini, isStr);
       const code_names = s.code_names === undefined ? [] : s.code_names;
@@ -448,6 +453,7 @@ function parse(text: string): ClientMsg | null {
         typeof pause !== "boolean" ||
         typeof spectator !== "boolean" ||
         typeof dual !== "boolean" ||
+        typeof fast_loads !== "boolean" ||
         typeof room_timer !== "boolean" ||
         codes_ini === undefined
       )
@@ -458,6 +464,7 @@ function parse(text: string): ClientMsg | null {
         settings: {
           pause_rollback_on_dropout: pause,
           dual_core: dual,
+          fast_loads,
           room_timer,
           codes_ini,
           code_names,

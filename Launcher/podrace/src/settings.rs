@@ -72,7 +72,7 @@ impl Default for Settings {
             server: String::new(),
             delay: 0,
             backend: default_backend().into(),
-            resolution: 2,
+            resolution: 1,
             fullscreen: false,
             link_stats: "ping".into(),
             perf: "off".into(),

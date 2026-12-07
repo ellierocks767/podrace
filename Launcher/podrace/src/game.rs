@@ -23,6 +23,7 @@ pub struct LinkPlan {
     /// Shared co-op rollback toggles for this run (host-controlled when synced).
     pub pause_rollback_on_dropout: bool,
     pub dual_core: bool,
+    pub fast_loads: bool,
     pub room_timer: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
@@ -37,6 +38,7 @@ pub struct ReplayPlan {
     pub path: PathBuf,
     pub seat_names: [String; 2],
     pub dual_core: bool,
+    pub fast_loads: bool,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -134,12 +136,89 @@ pub fn find_dolphin(emulator: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Opens Podrace Dolphin on the runs' own emulator data, so what it changes applies to them.
-pub fn open_dolphin(dolphin: &Path, user: &Path) -> std::io::Result<Child> {
-    let _ = std::fs::create_dir_all(user);
-    Command::new(dolphin)
+fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscreen: bool) -> Command {
+    let mut command = Command::new(emulator);
+    command
+        .env("PODRACE_LAUNCHER_CONFIG", "1")
         .arg("-u")
         .arg(user)
+        .arg("-v")
+        .arg(&settings.backend)
+        // Dolphin names GFX.ini's settings "Graphics" on its command line; it drops any
+        // other system name without a word.
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.InternalResolution={}",
+            settings.resolution.clamp(1, 8)
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Dolphin.Display.Fullscreen={}",
+            if fullscreen { "True" } else { "False" }
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.AspectRatio={}",
+            settings.aspect.min(3)
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.MSAA={}",
+            settings.msaa.clamp(1, 8)
+        ))
+        .arg("-C")
+        .arg("Graphics.Settings.SSAA=False")
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Enhancements.MaxAnisotropy={}",
+            settings.anisotropy.clamp(-1, 4)
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.ShaderCompilationMode={}",
+            if settings.shader_mode == "async_skip" { 3 } else { 2 }
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.EnableGPUTextureDecoding={}",
+            if settings.gpu_texture_decoding { "True" } else { "False" }
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.CPUCull={}",
+            if settings.cpu_cull { "True" } else { "False" }
+        ))
+        .arg("-C")
+        .arg(format!(
+            "Graphics.Settings.BackendMultithreading={}",
+            if settings.backend_multithreading { "True" } else { "False" }
+        ))
+        .arg("-C")
+        .arg(format!("Dolphin.DSP.Volume={}", settings.volume.min(100)))
+        .arg("-C")
+        .arg(format!(
+            "Dolphin.Interface.OnScreenDisplayMessages={}",
+            if settings.osd { "True" } else { "False" }
+        ));
+    command
+}
+
+/// Opens the settings window with the same launcher-owned options as a run.
+pub fn open_dolphin(
+    dolphin: &Path,
+    settings: &Settings,
+    user: &Path,
+    dual_core: bool,
+    fast_loads: bool,
+) -> std::io::Result<Child> {
+    std::fs::create_dir_all(user)?;
+    emulator_command(dolphin, settings, user, settings.fullscreen)
+        .arg("-C")
+        .arg(format!("Dolphin.Core.CPUThread={dual_core}"))
+        .arg("-C")
+        .arg(format!("Dolphin.Core.FastDiscSpeed={fast_loads}"))
+        .env_remove("ORCA_SESSION")
+        .env_remove("PODRACE_FAST_LOADS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -175,72 +254,13 @@ impl Game {
             Kind::Replay => "podrace-replay.log",
         });
 
-        let mut command = Command::new(emulator);
+        let mut command = emulator_command(
+            emulator,
+            settings,
+            user,
+            settings.fullscreen && kind != Kind::Replay,
+        );
         command
-            .arg("-u")
-            .arg(user)
-            .arg("-v")
-            .arg(&settings.backend)
-            // Dolphin names GFX.ini's settings "Graphics" on its command line; it drops any
-            // other system name without a word.
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.InternalResolution={}",
-                settings.resolution.clamp(1, 8)
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Dolphin.Display.Fullscreen={}",
-                if kind != Kind::Replay && settings.fullscreen {
-                    "True"
-                } else {
-                    "False"
-                }
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.AspectRatio={}",
-                settings.aspect.min(3)
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.MSAA={}",
-                settings.msaa.clamp(1, 8)
-            ))
-            .arg("-C")
-            .arg("Graphics.Settings.SSAA=False")
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Enhancements.MaxAnisotropy={}",
-                settings.anisotropy.clamp(-1, 4)
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.ShaderCompilationMode={}",
-                if settings.shader_mode == "async_skip" { 3 } else { 2 }
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.EnableGPUTextureDecoding={}",
-                if settings.gpu_texture_decoding { "True" } else { "False" }
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.CPUCull={}",
-                if settings.cpu_cull { "True" } else { "False" }
-            ))
-            .arg("-C")
-            .arg(format!(
-                "Graphics.Settings.BackendMultithreading={}",
-                if settings.backend_multithreading { "True" } else { "False" }
-            ))
-            .arg("-C")
-            .arg(format!("Dolphin.DSP.Volume={}", settings.volume.min(100)))
-            .arg("-C")
-            .arg(format!(
-                "Dolphin.Interface.OnScreenDisplayMessages={}",
-                if settings.osd { "True" } else { "False" }
-            ))
             .arg("-C")
             .arg("Logger.Logs.ROLLBACK=True")
             // The link's own lines (Orca direct link: the path picked, rebuilds and why, what each
@@ -258,6 +278,7 @@ impl Game {
             .env_remove("ORCA_LINK_PARK")
             .env_remove("ORCA_LINK_SPECTATE")
             .env_remove("YG_DUAL_CORE")
+            .env_remove("PODRACE_FAST_LOADS")
             .env_remove("ORCA_LINK_WATCH")
             .env_remove("ORCA_LINK_WATCH_OUT")
             .env_remove("ORCA_LINK_RECORD")
@@ -284,6 +305,9 @@ impl Game {
                     command.env("ORCA_LINK_SPECTATE", "1");
                 } else if plan.pause_rollback_on_dropout {
                     command.env("ORCA_LINK_PARK", "1");
+                }
+                if plan.fast_loads {
+                    command.env("PODRACE_FAST_LOADS", "1");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -336,6 +360,9 @@ impl Game {
                     .env("ORCA_LINK_REPLAY", &files.pads);
                 if let Some(codes) = &files.codes {
                     command.env("ORCA_LINK_GECKO", codes);
+                }
+                if plan.fast_loads {
+                    command.env("PODRACE_FAST_LOADS", "1");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -546,7 +573,7 @@ mod tests {
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-        use super::{Game, Launch, LinkPlan, ReplayPlan};
+        use super::{open_dolphin, Game, Launch, LinkPlan, ReplayPlan};
         use crate::replays;
         use crate::settings::Settings;
         use crate::Event;
@@ -564,7 +591,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\nFAST=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -609,6 +636,7 @@ mod tests {
             delay: 0,
             pause_rollback_on_dropout: true,
             dual_core: false,
+            fast_loads: false,
             room_timer: false,
             codes: None,
             record: None,
@@ -622,6 +650,7 @@ mod tests {
         assert!(out.contains("STATS=1\n"), "got:\n{out}");
         assert!(out.contains("PERF=off\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
+        assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
         assert!(out.contains("TIMER=\n"), "got:\n{out}");
 
@@ -633,11 +662,13 @@ mod tests {
         settings.room_timer = false;
         plan.pause_rollback_on_dropout = true;
         plan.dual_core = true;
+        plan.fast_loads = true;
         plan.room_timer = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
+        assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
         assert!(out.contains("TIMER=set\n"), "got:\n{out}");
 
@@ -648,10 +679,12 @@ mod tests {
         settings.room_timer = true;
         plan.pause_rollback_on_dropout = false;
         plan.dual_core = false;
+        plan.fast_loads = false;
         plan.room_timer = false;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
         assert!(out.contains("TIMER=\n"), "got:\n{out}");
         assert!(out.contains("SPECTATE=unset\n"), "got:\n{out}");
@@ -680,6 +713,7 @@ mod tests {
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         // Replay follows ReplayPlan::dual_core, not the user's current Settings::dual_core.
@@ -688,17 +722,42 @@ mod tests {
             path: replay_path.clone(),
             seat_names: ["P1".into(), "P2".into()],
             dual_core: false,
+            fast_loads: false,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
+        assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
         settings.dual_core = false;
         let replay_dc = ReplayPlan {
             dual_core: true,
+            fast_loads: true,
             ..replay_sc
         };
         let out = run(&settings, Launch::Replay(&replay_dc));
+        assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
+
+        settings.resolution = 3;
+        settings.volume = 61;
+        settings.backend = "OGL".into();
+        run(&settings, Launch::Link(&plan));
+        let run_args = std::fs::read_to_string(user.join("args")).unwrap();
+        assert!(open_dolphin(&fake_emu, &settings, &user, true, true)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success());
+        let gui_args = std::fs::read_to_string(user.join("args")).unwrap();
+        for args in [&run_args, &gui_args] {
+            assert!(args.starts_with("1\n"), "got:\n{args}");
+            assert!(args.contains("-v\nOGL\n"), "got:\n{args}");
+            assert!(args.contains("Graphics.Settings.InternalResolution=3\n"), "got:\n{args}");
+            assert!(args.contains("Dolphin.DSP.Volume=61\n"), "got:\n{args}");
+        }
+        assert!(gui_args.contains("Dolphin.Core.CPUThread=true\n"));
+        assert!(gui_args.contains("Dolphin.Core.FastDiscSpeed=true\n"));
+        assert!(!gui_args.contains("\n-e\n"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

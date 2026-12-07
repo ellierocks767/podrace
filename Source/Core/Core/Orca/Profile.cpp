@@ -72,7 +72,7 @@ bool ParseNumber(const std::string& text, u32* out)
 // Every setting an Orca session forces, whatever the game. ForcedConfigLoader applies these and
 // VerifyForcedSettings checks them, so the two lists can't drift apart.
 template <typename F>
-void ForEachUniversalSetting(F&& f)
+void ForEachUniversalSetting(F&& f, bool fast_loads = false)
 {
   // CPU and timing. Each host uses its own JIT (JitArm64 on Mac, Jit64 on PC); both compute the
   // same game (see MAIN_ACCURATE_NANS below and Online.cpp CompatibilityKey).
@@ -118,7 +118,7 @@ void ForEachUniversalSetting(F&& f)
   // UTC.
   f(Config::MAIN_CUSTOM_RTC_VALUE, 1735689600u);
   f(Config::MAIN_DSP_HLE, true);
-  f(Config::MAIN_FAST_DISC_SPEED, false);
+  f(Config::MAIN_FAST_DISC_SPEED, fast_loads);
   f(Config::MAIN_SKIP_IPL, true);
   f(Config::SESSION_LOAD_IPL_DUMP, false);
   // Cheats only for a link run's agreed Gecko codes (LinkCodesFile); PatchEngine never loads the
@@ -281,10 +281,10 @@ void ForEachUniversalSetting(F&& f)
 template <typename T>
 std::optional<T> BelowForced(const Config::Info<T>& info)
 {
-  for (const Config::LayerType type :
-       {Config::LayerType::Movie, Config::LayerType::LocalGame, Config::LayerType::GlobalGame,
-        Config::LayerType::CommandLine, Config::LayerType::Base})
+  for (const Config::LayerType type : Config::SEARCH_ORDER)
   {
+    if (type >= Config::LayerType::Netplay)
+      continue;
     const std::shared_ptr<Config::Layer> layer = Config::GetLayer(type);
     if (!layer)
       continue;
@@ -319,7 +319,9 @@ public:
 
   void Load(Config::Layer* layer) override
   {
-    ForEachUniversalSetting([layer](const auto& info, auto value) { layer->Set(info, value); });
+    const bool fast_loads = m_profile.boot_game_id == "GL5E4F" && EnvIs("PODRACE_FAST_LOADS", "1");
+    ForEachUniversalSetting([layer](const auto& info, auto value) { layer->Set(info, value); },
+                            fast_loads);
     layer->Set(Config::GFX_SHADER_COMPILATION_MODE, m_shader_mode);
     layer->Set(Config::GFX_SHADER_COMPILER_THREADS, m_shader_threads);
     for (const auto& [location, value] : m_profile.forced)
@@ -1241,7 +1243,7 @@ std::optional<std::string> VerifyForcedSettings(const Profile& profile)
 std::string DescribeForcedSettings(const Profile& profile)
 {
   return fmt::format("Orca: profile {} rev {}{}: CPUThread={} CPUCore={} FMA={} RTC={}:{} "
-                     "SI={},{},{},{} SlotA={} EFBToTexture={} XFBToTexture={} EFBAccess={} BBox={} "
+                     "FastDiscSpeed={} SI={},{},{},{} SlotA={} EFBToTexture={} XFBToTexture={} EFBAccess={} BBox={} "
                      "ImmediateXFB={} VSync={} SmoothEarlyPresentation={} AudioBufferSize={} "
                      "ShaderCompilationMode={} WaitForShaders={} ShaderCompilerThreads={} "
                      "GFXBackend={}",
@@ -1251,6 +1253,7 @@ std::string DescribeForcedSettings(const Profile& profile)
                      static_cast<int>(Config::Get(Config::MAIN_CPU_CORE)),
                      Config::Get(Config::SESSION_USE_FMA), Config::Get(Config::MAIN_CUSTOM_RTC_ENABLE),
                      Config::Get(Config::MAIN_CUSTOM_RTC_VALUE),
+                     Config::Get(Config::MAIN_FAST_DISC_SPEED),
                      static_cast<int>(Config::Get(Config::GetInfoForSIDevice(0))),
                      static_cast<int>(Config::Get(Config::GetInfoForSIDevice(1))),
                      static_cast<int>(Config::Get(Config::GetInfoForSIDevice(2))),

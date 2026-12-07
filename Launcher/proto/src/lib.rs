@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
 /// before it. Bump it with any change to those; the release workflow checks
 /// (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 38;
+pub const LINK_COMPAT: u32 = 39;
 
 /// Largest message either side accepts, in bytes.
 pub const MAX_MESSAGE: usize = 64 * 1024;
@@ -63,6 +63,8 @@ pub struct RoomSettings {
     pub pause_rollback_on_dropout: bool,
     /// Run next-gen deterministic dual core (YG_DUAL_CORE=1).
     pub dual_core: bool,
+    /// Skip disc timing for this room (off by default).
+    pub fast_loads: bool,
     /// Show the in-game room timer that freezes during room loads (ORCA_ROOM_TIMER).
     pub room_timer: bool,
     /// Host's active Gecko codes in Dolphin INI format (`[Gecko]...[Gecko_Enabled]...`), or None.
@@ -78,6 +80,7 @@ impl Default for RoomSettings {
         Self {
             pause_rollback_on_dropout: true,
             dual_core: false,
+            fast_loads: false,
             room_timer: false,
             codes_ini: None,
             code_names: Vec::new(),
@@ -152,6 +155,8 @@ pub enum ServerMsg {
         player_ports: bool,
         #[serde(default)]
         room_settings: bool,
+        #[serde(default)]
+        fast_loads_supported: bool,
     },
     /// The other player is here (also sent on joining a room with someone in it).
     Peer {
@@ -179,6 +184,8 @@ pub enum ServerMsg {
         run: String,
         #[serde(default)]
         swapped: bool,
+        #[serde(default)]
+        fast_loads: bool,
     },
     PeerEnded {
         reason: String,

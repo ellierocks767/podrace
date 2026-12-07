@@ -548,7 +548,7 @@ impl App {
     fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
         let mut open_codes = false;
-        let spectator_before = self.lobby.as_ref().map(|lobby| lobby.spectator);
+        let options_before = self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads));
         let mut send = Vec::new();
         let dolphin_open = self.dolphin_open(ui.ctx());
         let peer_problem = {
@@ -781,6 +781,8 @@ impl App {
                                 &mut self.settings.pause_rollback_on_dropout,
                                 &mut self.settings.dual_core,
                                 &mut self.settings.room_timer,
+                                (lobby.seat == 0 && lobby.fast_loads_supported && synced_settings)
+                                    .then_some(&mut lobby.fast_loads),
                                 true,
                                 synced_settings,
                                 if synced_settings {
@@ -796,6 +798,7 @@ impl App {
                             let mut pause = lobby.room_settings.pause_rollback_on_dropout;
                             let mut dual = lobby.room_settings.dual_core;
                             let mut room_timer = lobby.room_settings.room_timer;
+                            let mut fast_loads = lobby.room_settings.fast_loads;
                             let mut spectator = lobby.room_settings.spectator;
                             room_run_options(
                                 ui,
@@ -803,14 +806,17 @@ impl App {
                                 &mut pause,
                                 &mut dual,
                                 &mut room_timer,
+                                lobby.fast_loads_supported.then_some(&mut fast_loads),
                                 false,
                                 true,
                                 Some(lobby.room_settings.code_names.as_slice()),
                             );
                         }
                         ui.add_space(8.0);
-                        let can_ready = lobby.peer.is_some() && peer_problem.is_none();
-                        let both_ready = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
+                        let fast_loads_changed = lobby.seat == 0
+                            && lobby.fast_loads != lobby.room_settings.fast_loads;
+                        let can_ready = !fast_loads_changed && lobby.peer.is_some() && peer_problem.is_none();
+                        let both_ready = !fast_loads_changed && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
                         // Too narrow for Ready, the delay and Start side by side: Start gets a line.
                         let narrow = ui.available_width() < 580.0;
                         let mut start = false;
@@ -945,7 +951,7 @@ impl App {
         if open_codes {
             self.page = Page::Codes;
         }
-        if self.lobby.as_ref().map(|lobby| lobby.spectator) != spectator_before {
+        if self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads)) != options_before {
             self.sync_host_room_settings();
         }
     }
@@ -1255,6 +1261,7 @@ impl App {
         // Not while a run uses the emulator data, or once you're ready for one.
         let busy = self.run.is_some()
             || self.solo.is_some()
+            || self.playback.is_some()
             || self.lobby.as_ref().is_some_and(|l| l.ready);
         let mut open_dolphin = false;
         egui::ScrollArea::vertical()
@@ -1394,8 +1401,8 @@ impl App {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "Dolphin's own window, on Podrace's emulator data: what you change there \
-                                         applies to your runs. The settings on this page win where they overlap.",
+                                        "Opens Dolphin with your launcher settings and Podrace’s emulator data. \
+                                         Use the launcher to change options it controls.",
                                     )
                                     .small()
                                     .color(WEAK),
@@ -2073,6 +2080,9 @@ fn replay_card(
         if meta.dual_core {
             about.push_str("  ·  Dual core");
         }
+        if meta.fast_loads {
+            about.push_str("  ·  Fast loads");
+        }
         if meta.codes {
             about.push_str("  ·  Gecko codes on");
         }
@@ -2286,6 +2296,7 @@ fn room_run_options(
     pause_rollback_on_dropout: &mut bool,
     dual_core: &mut bool,
     room_timer: &mut bool,
+    fast_loads: Option<&mut bool>,
     editable: bool,
     synced: bool,
     host_codes: Option<&[String]>,
@@ -2336,6 +2347,13 @@ fn room_run_options(
         ui.add_enabled(editable, egui::Checkbox::new(room_timer, "Room timer"))
             .on_hover_text("Show an in-game timer that freezes during room loads.");
     });
+    if let Some(fast_loads) = fast_loads {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled(editable, egui::Checkbox::new(fast_loads, "Fast loads"))
+                .on_hover_text("Unlocks load times for NoCuts runs that allow it.");
+            ui.label(RichText::new("Turns off Emulate Disc Speed").color(WEAK));
+        });
+    }
     if let Some(names) = host_codes {
         ui.horizontal_wrapped(|ui| {
             let summary = if names.is_empty() {
@@ -2845,6 +2863,7 @@ mod tests {
             let mut pause = true;
             let mut dual = true;
             let mut room_timer = true;
+            let mut fast_loads = false;
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 360.0))),
                 ..Default::default()
@@ -2862,6 +2881,7 @@ mod tests {
                                     &mut pause,
                                     &mut dual,
                                     &mut room_timer,
+                                    Some(&mut fast_loads),
                                     editable,
                                     true,
                                     Some(&host_codes),
@@ -3309,8 +3329,9 @@ mod tests {
             let mut pause = true;
             let mut dual = true;
             let mut room_timer = true;
+            let mut fast_loads = !editable;
             let mut delay = 0u8;
-            let img = rasterize_egui(760, 560, |ui| {
+            let img = rasterize_egui(760, 610, |ui| {
                 page_body(ui, |ui| {
                     ui.checkbox(&mut save_replays, "Save replays");
                     if editable && !spectating {
@@ -3333,6 +3354,7 @@ mod tests {
                             &mut pause,
                             &mut dual,
                             &mut room_timer,
+                            Some(&mut fast_loads),
                             editable,
                             true,
                             Some(&codes),

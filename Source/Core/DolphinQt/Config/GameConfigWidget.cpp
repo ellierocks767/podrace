@@ -301,6 +301,18 @@ void GameConfigWidget::LoadSettings()
   auto update_bool = [this](auto config, bool reverse = false) {
     const Config::Location& setting = config->GetLocation();
 
+    if (const auto launcher = Config::GetLayer(Config::LayerType::PodraceLauncher))
+    {
+      if (const auto value = launcher->Get<bool>(setting))
+      {
+        const QSignalBlocker blocker(config);
+        config->setChecked(*value ^ reverse);
+        config->setEnabled(false);
+        config->SetDescription(tr("Set by the Podrace launcher."));
+        return;
+      }
+    }
+
     // Don't overwrite local with global
     if (m_layer->Exists(setting) || !m_global_layer->Exists(setting))
       return;

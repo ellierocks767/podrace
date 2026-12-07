@@ -86,7 +86,7 @@ const tests = {
     const typed = ` ${joined.room.slice(0, 2).toLowerCase()}-${joined.room.slice(2)} `;
     const b = await client({ room: typed, player: { name: "x".repeat(40), version: "0.1.0" } });
     const bj = await b.next();
-    assert.deepEqual({ ...bj, id: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true });
+    assert.deepEqual({ ...bj, id: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true, fast_loads_supported: true });
     assert.deepEqual(await b.next(), { t: "peer", seat: 0, id: joined.id, player: player("Ellie") });
     assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
     assert.deepEqual(await a.next(), {
@@ -106,6 +106,7 @@ const tests = {
     const sa = await a.next();
     const sb = await b.next();
     assert.equal(sa.t, "start");
+    assert.equal(sa.fast_loads, false);
     assert.equal(sa.delay, 6);
     assert.match(sa.run, /^[0-9a-f]{16}$/);
     assert.deepEqual(sb, sa);
@@ -227,6 +228,7 @@ const tests = {
     const initial = {
       pause_rollback_on_dropout: true,
       dual_core: true,
+      fast_loads: false,
       room_timer: true,
       codes_ini: "[Gecko]\n$Baby Menu\n04001234 00000001\n[Gecko_Enabled]\n$Baby Menu\n",
       code_names: ["Baby Menu"],
@@ -245,7 +247,7 @@ const tests = {
     // Guest cannot change room settings.
     guest.send({
       t: "set_room_settings",
-      settings: { pause_rollback_on_dropout: false, dual_core: false, room_timer: false, codes_ini: null, code_names: [] },
+      settings: { pause_rollback_on_dropout: false, dual_core: false, fast_loads: true, room_timer: false, codes_ini: null, code_names: [] },
     });
     await Promise.all([host.quiet(), guest.quiet()]);
 
@@ -263,11 +265,31 @@ const tests = {
       code_names: [],
     };
     host.send({ t: "set_room_settings", settings: updated });
-    const echoed = { ...updated, spectator: false };
+    const echoed = { ...updated, spectator: false, fast_loads: false };
     assert.deepEqual(await host.next(), { t: "room_settings", settings: echoed });
     assert.deepEqual(await guest.next(), { t: "room_settings", settings: echoed });
     host.send({ t: "start", delay: 0 });
     assert.equal((await host.next()).t, "error");
+
+    host.send({ t: "ready", ready: true });
+    assert.equal((await guest.next()).t, "peer_ready");
+    guest.send({ t: "ready", ready: true });
+    assert.equal((await host.next()).t, "peer_ready");
+    const fast = { ...echoed, fast_loads: true };
+    host.send({ t: "set_room_settings", settings: fast });
+    assert.deepEqual(await host.next(), { t: "room_settings", settings: fast });
+    assert.deepEqual(await guest.next(), { t: "room_settings", settings: fast });
+    host.send({ t: "start", delay: 0 });
+    assert.equal((await host.next()).t, "error");
+    host.send({ t: "ready", ready: true });
+    assert.equal((await guest.next()).t, "peer_ready");
+    guest.send({ t: "ready", ready: true });
+    assert.equal((await host.next()).t, "peer_ready");
+    host.send({ t: "start", delay: 0 });
+    const start = await host.next();
+    assert.equal(start.t, "start");
+    assert.equal(start.fast_loads, true);
+    assert.deepEqual(await guest.next(), start);
 
     guest.close();
     host.close();
