@@ -515,8 +515,7 @@ if(ENABLE_X11)
 endif()
 
 if(ENABLE_WAYLAND)
-  # 1.22 is the first version with wl_pointer version 9.
-  pkg_check_modules(WAYLAND_CLIENT wayland-client>=1.22 IMPORTED_TARGET)
+  pkg_check_modules(WAYLAND_CLIENT wayland-client>=1.20 IMPORTED_TARGET)
   if(WAYLAND_CLIENT_FOUND)
     add_definitions(-DHAVE_WAYLAND=1)
     message(STATUS "Wayland support enabled")

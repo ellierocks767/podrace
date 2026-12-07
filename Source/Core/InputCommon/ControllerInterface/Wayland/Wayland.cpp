@@ -3,9 +3,8 @@
 
 // Keyboard and mouse input for native Wayland windows.
 //
-// Qt owns the Wayland connection and the window, so we talk to the compositor through a private
-// event queue on the same connection (see Common::Wayland::Connection). We bind our own wl_seat,
-// which gets the same focus-based keyboard and pointer events Qt gets. Our events are only
+// The frontend owns the display and the window. We bind our own wl_seat on a private queue
+// on the same connection (see Common::Wayland::Connection). Our events are only
 // dispatched from UpdateInput(), which is called from Dolphin's input polling.
 //
 // Each wl_seat is exposed as one device with the controls of the XInput2 devices:
@@ -52,6 +51,7 @@
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/ControllerInterface/CoreDevice.h"
 #include "InputCommon/ControllerInterface/InputBackend.h"
+#include "InputCommon/Shortcuts.h"
 
 namespace ciface::Wayland
 {
@@ -120,12 +120,14 @@ private:
   class Key final : public Input
   {
   public:
-    Key(std::string name, u32 keycode, const KeyState* state)
-        : m_name(std::move(name)), m_keycodes{keycode}, m_state(state)
+    Key(std::string name, std::string shortcut_key, u32 keycode, const KeyState* state)
+        : m_name(std::move(name)), m_shortcut_key(std::move(shortcut_key)), m_keycodes{keycode},
+          m_state(state)
     {
     }
 
     std::string GetName() const override { return m_name; }
+    std::string GetShortcutKey() const override { return m_shortcut_key; }
     ControlState GetState() const override
     {
       return ControlState(std::ranges::any_of(m_keycodes, [this](u32 keycode) {
@@ -137,6 +139,7 @@ private:
 
   private:
     const std::string m_name;
+    const std::string m_shortcut_key;
     std::vector<u32> m_keycodes;
     const KeyState* m_state;
   };
@@ -318,7 +321,8 @@ private:
 
   bool Initialize(const Common::Wayland::Connection::Global& global)
   {
-    m_seat = static_cast<wl_seat*>(m_connection->Bind(global, wl_seat_interface, 8));
+    const int version = std::min(wl_seat_interface.version, 8);
+    m_seat = static_cast<wl_seat*>(m_connection->Bind(global, wl_seat_interface, version));
     if (!m_seat)
       return false;
 
@@ -446,12 +450,16 @@ private:
         .axis_source = [](void*, wl_pointer*, u32) {},
         .axis_stop = [](void*, wl_pointer*, u32, u32) {},
         .axis_discrete = [](void*, wl_pointer*, u32, s32) {},
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
         .axis_value120 =
             [](void* data, wl_pointer*, u32 axis, s32 value120) {
               if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
                 static_cast<KeyboardMouse*>(data)->m_scroll_clicks += value120 / 120.0;
             },
+#endif
+#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
         .axis_relative_direction = [](void*, wl_pointer*, u32, u32) {},
+#endif
     };
     wl_pointer_add_listener(m_pointer, &listener, this);
 
@@ -583,7 +591,9 @@ private:
         const auto it = std::ranges::find(keys, name, &decltype(keys)::value_type::first);
         if (it == keys.end())
         {
-          auto* key = new Key(name, keycode, &m_state.keyboard);
+          const char* position = xkb_keymap_key_get_name(m_keymap, keycode);
+          auto shortcut = position ? InputCommon::Shortcuts::XkbPositionKey(position) : "";
+          auto* key = new Key(name, std::move(shortcut), keycode, &m_state.keyboard);
           AddInput(key);
           keys.emplace_back(name, key);
         }

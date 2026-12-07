@@ -174,6 +174,9 @@ int main(int argc, char* argv[])
   const bool replace_qt_platform = current_qt_platform != nullptr &&
                                    Common::CaseInsensitiveContains(current_qt_platform, "wayland");
   setenv("QT_QPA_PLATFORM", "xcb", replace_qt_platform);
+#else
+  if (getenv("WAYLAND_DISPLAY") || getenv("WAYLAND_SOCKET"))
+    setenv("QT_QPA_PLATFORM", "wayland;xcb", false);
 #endif
 #endif
 

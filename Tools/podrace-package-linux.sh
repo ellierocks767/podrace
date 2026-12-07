@@ -67,15 +67,16 @@ DIRTY=""
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || DIRTY=" (with local changes)"
 
 if [ -z "$FROM" ]; then
+  pkg-config --exists 'wayland-client >= 1.20' wayland-egl xkbcommon ||
+    fail "needs Wayland client, Wayland EGL and xkbcommon development libraries"
+  command -v wayland-scanner >/dev/null || fail "needs wayland-scanner"
   # The emulator: the YouGame engine's release switches (no frame dumps or frontend extras, and
   # only libraries every desktop Linux has, with speexdsp and zlib-ng bundled even when the build
   # machine has them), without its bundle keys: Podrace loads no mod bundles.
-  # Wayland stays off in the zips for now: they bundle only Qt's xcb plugin, so both windows run on
-  # X11 or XWayland. A local build turns it on by default.
   cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_QT=ON -DENABLE_NOGUI=ON -DORCA_VERSION="$VERSION" \
-    -DENABLE_WAYLAND=OFF \
+    -DENABLE_WAYLAND=ON \
     -DORCA_BUILD_DISC_TOOLS=OFF \
     -DUSE_SYSTEM_LIBS=OFF -DENCODE_FRAMEDUMPS=OFF -DENABLE_LLVM=OFF \
     -DENABLE_ANALYTICS=OFF -DENABLE_AUTOUPDATE=OFF -DUSE_DISCORD_PRESENCE=OFF \
@@ -140,7 +141,7 @@ else
   # Self-contained: what the emulator loads ships with every desktop Linux, or with Podrace (its Qt
   # Core and D-Bus, for keeping the screensaver off during a run, come in lib/ below).
   NEEDED="$(readelf -d "$BIN" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p')"
-  ALLOWED='^(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libX11|libXi|libXrandr|libXext|libxcb|libEGL|libOpenGL|libGL|libGLX|libQt6Core|libQt6DBus)\.so'
+  ALLOWED='^(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libX11|libXi|libXrandr|libXext|libxcb|libEGL|libOpenGL|libGL|libGLX|libwayland-client|libwayland-egl|libxkbcommon|libQt6Core|libQt6DBus)\.so'
   FOREIGN="$(printf '%s\n' "$NEEDED" | grep -Ev "$ALLOWED" | grep -v '^$' || true)"
   [ -z "$FOREIGN" ] || fail "the emulator needs libraries a player may not have:
 $FOREIGN"
@@ -149,9 +150,8 @@ $FOREIGN"
   install -m 755 "$BIN" "$PKG/podrace-emu"
   strip --strip-unneeded "$PKG/podrace-emu"
 
-  # Podrace Dolphin and its Qt. Dolphin always runs Qt on X11 (xcb), so the window needs the xcb
-  # platform plugin, its GLX integration, and SVG for the icons. Everything they load comes along in
-  # lib/, except the base libraries every desktop Linux has (glibc, the C++ runtime, Mesa/GL, X11
+  # Podrace Dolphin needs Qt Wayland and XCB platform plugins and SVG for the icons. Their
+  # dependencies come along in lib/, except the base libraries every desktop Linux has (glibc, the C++ runtime, Mesa/GL, X11
   # and libxcb with the extensions Mesa itself loads, fonts, GLib, D-Bus, sound): bundling those
   # would fight the system's own copies.
   install -m 755 "$GUI" "$PKG/podrace-dolphin"
@@ -164,8 +164,16 @@ $FOREIGN"
     [ -e "$dir/platforms/libqxcb.so" ] && QT_PLUGINS="$(cd "$dir" && pwd)" && break
   done
   [ -n "$QT_PLUGINS" ] || fail "no Qt xcb plugin beside $QT_LIB"
+  wayland_plugins=()
+  for path in "$QT_PLUGINS"/platforms/libqwayland*.so \
+    "$QT_PLUGINS"/wayland-{decoration,graphics-integration}-client/*.so \
+    "$QT_PLUGINS"/wayland-shell-integration/*.so; do
+    [ -f "$path" ] && wayland_plugins+=("${path#"$QT_PLUGINS/"}")
+  done
+  compgen -G "$QT_PLUGINS/platforms/libqwayland*.so" >/dev/null ||
+    fail "no Qt Wayland platform plugin beside $QT_LIB"
   for plugin in platforms/libqxcb.so xcbglintegrations/libqxcb-glx-integration.so \
-    imageformats/libqsvg.so iconengines/libqsvgicon.so; do
+    imageformats/libqsvg.so iconengines/libqsvgicon.so "${wayland_plugins[@]}"; do
     [ -e "$QT_PLUGINS/$plugin" ] || fail "no Qt plugin $plugin in $QT_PLUGINS"
     mkdir -p "$PKG/plugins/$(dirname "$plugin")"
     install -m 755 "$QT_PLUGINS/$plugin" "$PKG/plugins/$plugin"
@@ -229,7 +237,7 @@ Source: https://github.com/ellierocks767/podrace/tree/podrace-v$VERSION
 
 Built for Linux (x86-64) from commit $COMMIT$DIRTY. Podrace's emulator is based on YG Dolphin (Orca)
 and the Dolphin emulator (https://github.com/dolphin-emu/dolphin). Needs glibc $GLIBC or newer,
-X11 or XWayland, and Vulkan or OpenGL.
+Wayland or X11, and Vulkan or OpenGL.
 
 Podrace Dolphin's window uses Qt $QT_VERSION (https://www.qt.io), unmodified, under the GNU LGPL v3
 (LICENSES/LGPL-3.0-only.txt). Its libraries in lib/ and plugins/ can be replaced with any compatible
