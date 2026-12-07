@@ -3,6 +3,9 @@
 
 #include "InputCommon/ControllerInterface/SDL/SDL.h"
 
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <span>
 #include <thread>
 #include <vector>
@@ -38,12 +41,21 @@ public:
 
 private:
   void OpenAndAddDevice(SDL_JoystickID instance_id);
+  void AddAllJoysticks();
 
   bool HandleEventAndContinue(const SDL_Event& e);
 
-  Common::Event m_init_event;
-  Uint32 m_stop_event_type;
-  Uint32 m_populate_event_type;
+  // Published once the hotplug thread has called SDL_Init. PopulateDevices before that only sets
+  // m_populate_pending; the thread applies it before it waits for events.
+  void WaitUntilReady();
+
+  std::mutex m_gate;
+  std::condition_variable m_ready_cv;
+  bool m_populate_pending = false;
+  std::atomic<bool> m_init_done{false};
+  std::atomic<bool> m_stop{false};
+  Uint32 m_stop_event_type = 0;
+  Uint32 m_populate_event_type = 0;
   std::thread m_hotplug_thread;
 };
 
@@ -182,6 +194,9 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
   SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "0");
   SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB_GAMECUBE, "0");
 
+  // SDL_Init enumerates every joystick and is the slow part of a boot (hundreds of ms). It runs
+  // here, off the thread that is starting the game, and that thread does not wait. Hints above are
+  // set before the thread is started, which is what SDL_Init reads.
   m_hotplug_thread = std::thread([this] {
     Common::SetCurrentThreadName("SDL Hotplug Thread");
 
@@ -189,36 +204,53 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
       // TODO: there seems to be some sort of memory leak with SDL, quit isn't freeing everything up
       SDL_Quit();
     });
+    Common::ScopeGuard init_guard([this] {
+      {
+        std::lock_guard lock(m_gate);
+        m_init_done.store(true, std::memory_order_release);
+      }
+      m_ready_cv.notify_all();
+    });
+
+    if (!SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC | SDL_INIT_GAMEPAD))
     {
-      Common::ScopeGuard init_guard([this] { m_init_event.Set(); });
+      ERROR_LOG_FMT(CONTROLLERINTERFACE, "SDL failed to initialize");
+      return;
+    }
 
-      if (!SDL_Init(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC | SDL_INIT_GAMEPAD))
-      {
-        ERROR_LOG_FMT(CONTROLLERINTERFACE, "SDL failed to initialize");
-        return;
-      }
+    const Uint32 custom_events_start = SDL_RegisterEvents(2);
+    if (custom_events_start == static_cast<Uint32>(-1))
+    {
+      ERROR_LOG_FMT(CONTROLLERINTERFACE, "SDL failed to register custom events");
+      return;
+    }
 
-      const Uint32 custom_events_start = SDL_RegisterEvents(2);
-      if (custom_events_start == static_cast<Uint32>(-1))
-      {
-        ERROR_LOG_FMT(CONTROLLERINTERFACE, "SDL failed to register custom events");
-        return;
-      }
+    // Drop the joystick-added events SDL_Init queued. PopulateDevices lists the joysticks itself;
+    // handling both would add each pad twice. Anything queued after this is a real hotplug.
+    SDL_Event discarded;
+    while (SDL_PollEvent(&discarded))
+    {
+    }
+
+    bool populate_now = false;
+    {
+      std::lock_guard lock(m_gate);
       m_stop_event_type = custom_events_start;
       m_populate_event_type = custom_events_start + 1;
-
-      // Drain all of the events and add the initial joysticks before returning. Otherwise, the
-      // individual joystick events as well as the custom populate event will be handled _after_
-      // ControllerInterface::Init/RefreshDevices has cleared its list of devices, resulting in
-      // duplicate devices. Adding devices will actually "fail" here, as the ControllerInterface
-      // hasn't finished initializing yet.
-      SDL_Event e;
-      while (SDL_PollEvent(&e))
-      {
-        if (!HandleEventAndContinue(e))
-          return;
-      }
+      populate_now = m_populate_pending;
+      m_populate_pending = false;
     }
+    if (populate_now)
+      AddAllJoysticks();
+
+    {
+      std::lock_guard lock(m_gate);
+      m_init_done.store(true, std::memory_order_release);
+    }
+    m_ready_cv.notify_all();
+    init_guard.Dismiss();
+    if (m_stop.load())
+      return;
 
     SDL_Event e;
     while (SDL_WaitEvent(&e))
@@ -227,8 +259,6 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
         return;
     }
   });
-
-  m_init_event.Wait();
 }
 
 InputBackend::~InputBackend()
@@ -236,8 +266,20 @@ InputBackend::~InputBackend()
   if (!m_hotplug_thread.joinable())
     return;
 
-  SDL_Event stop_event{m_stop_event_type};
-  SDL_PushEvent(&stop_event);
+  m_stop.store(true);
+  // SDL_Init may still be running. Wait until the thread has either failed or published its events,
+  // then ask it to leave the wait.
+  WaitUntilReady();
+  Uint32 stop_event_type;
+  {
+    std::lock_guard lock(m_gate);
+    stop_event_type = m_stop_event_type;
+  }
+  if (stop_event_type != 0)
+  {
+    SDL_Event stop_event{stop_event_type};
+    SDL_PushEvent(&stop_event);
+  }
 
   m_hotplug_thread.join();
 }
@@ -247,12 +289,39 @@ void InputBackend::PopulateDevices()
   if (!m_hotplug_thread.joinable())
     return;
 
+  std::lock_guard lock(m_gate);
+  if (m_populate_event_type == 0)
+  {
+    // The hotplug thread has not finished SDL_Init. It applies this once it has.
+    m_populate_pending = true;
+    return;
+  }
   SDL_Event populate_event{m_populate_event_type};
   SDL_PushEvent(&populate_event);
 }
 
+void InputBackend::AddAllJoysticks()
+{
+  int joystick_count = 0;
+  auto* const joystick_ids = SDL_GetJoysticks(&joystick_count);
+  if (!joystick_ids)
+    return;
+  for (auto instance_id : std::span(joystick_ids, static_cast<size_t>(joystick_count)))
+    OpenAndAddDevice(instance_id);
+  SDL_free(joystick_ids);
+}
+
+void InputBackend::WaitUntilReady()
+{
+  std::unique_lock lock(m_gate);
+  m_ready_cv.wait(lock, [this] { return m_init_done.load(std::memory_order_acquire); });
+}
+
 void InputBackend::UpdateInput(std::vector<std::weak_ptr<ciface::Core::Device>>&)
 {
+  // The boot does not wait for SDL_Init. The first pad read does, and only for whatever is left.
+  if (!m_init_done.load(std::memory_order_acquire))
+    WaitUntilReady();
   SDL_UpdateGamepads();
 }
 
@@ -292,14 +361,7 @@ bool InputBackend::HandleEventAndContinue(const SDL_Event& e)
   }
   else if (e.type == m_populate_event_type)
   {
-    GetControllerInterface().PlatformPopulateDevices([this] {
-      int joystick_count = 0;
-      auto* const joystick_ids = SDL_GetJoysticks(&joystick_count);
-      for (auto instance_id : std::span(joystick_ids, joystick_count))
-        OpenAndAddDevice(instance_id);
-
-      SDL_free(joystick_ids);
-    });
+    GetControllerInterface().PlatformPopulateDevices([this] { AddAllJoysticks(); });
   }
   else if (e.type == m_stop_event_type)
   {

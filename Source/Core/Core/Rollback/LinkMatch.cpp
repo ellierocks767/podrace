@@ -288,6 +288,7 @@ struct Match
   std::thread pump;
   std::atomic<bool> stop{false};
   bool started = false;
+  bool brought_up = false;
   bool ended = false;
   bool heard_peer = false;
   int running = -1;
@@ -372,22 +373,19 @@ void Pump(Match& match)
   }
 }
 
-void Start(Core::System& system, Match& match)
+// ICE, STUN and the signalling pump. Safe before the game boots: nothing here touches the
+// emulated machine. Prestart() runs it while the boot is still on the main thread, so the link is
+// up by the first frame instead of the first frame waiting on it.
+void BringUp(Match& match)
 {
+  if (match.brought_up)
+    return;
+  match.brought_up = true;
   const Settings& s = *TheSettings();
-  match.started = true;
   std::thread(ReadStdin).detach();
 
-  // The overlay's frame meter (ORCA_LINK_PERF=off|fps|detailed): the launcher's choice, off unless
-  // asked for.
-  const char* perf = std::getenv("ORCA_LINK_PERF");
-  const std::string perf_mode = perf ? perf : "off";
-  Orca::UX::SetPerf(perf_mode == "fps"      ? Orca::UX::Perf::Fps :
-                    perf_mode == "detailed" ? Orca::UX::Perf::Detailed :
-                                              Orca::UX::Perf::Off);
-  Orca::Perf::Ready();
-
-  Orca::Net::DirectOptions options = Orca::Net::DirectOptionsFromEnv().value_or(Orca::Net::DirectOptions{});
+  Orca::Net::DirectOptions options =
+      Orca::Net::DirectOptionsFromEnv().value_or(Orca::Net::DirectOptions{});
   options.me = s.me;
   options.room = s.room;
   options.ice = s.ice;
@@ -401,6 +399,26 @@ void Start(Core::System& system, Match& match)
   }
   match.link.AddPeer(s.peer, PeerSeat());
   match.pump = std::thread([&match] { Pump(match); });
+  Status("linking");
+}
+
+void Start(Core::System& system, Match& match)
+{
+  const Settings& s = *TheSettings();
+  match.started = true;
+
+  // The overlay's frame meter (ORCA_LINK_PERF=off|fps|detailed): the launcher's choice, off unless
+  // asked for.
+  const char* perf = std::getenv("ORCA_LINK_PERF");
+  const std::string perf_mode = perf ? perf : "off";
+  Orca::UX::SetPerf(perf_mode == "fps"      ? Orca::UX::Perf::Fps :
+                    perf_mode == "detailed" ? Orca::UX::Perf::Detailed :
+                                              Orca::UX::Perf::Off);
+  Orca::Perf::Ready();
+
+  BringUp(match);
+  if (match.ended)
+    return;
 
   Orca::Net::Config config;
   config.seats = 2;
@@ -432,7 +450,6 @@ void Start(Core::System& system, Match& match)
     match.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
   NOTICE_LOG_FMT(ROLLBACK, "Link: match {} as port {} with {}, input delay {}", s.room, s.seat + 1,
                  s.peer, s.delay > 0 ? fmt::to_string(s.delay) : "adaptive");
-  Status("linking");
 }
 
 // ORCA_LINK_RECORD: appends the frames that became final, both seats' pads and this machine's RAM
@@ -529,6 +546,12 @@ void End(Match& match, const std::string& reason, bool error)
 bool Enabled()
 {
   return TheSettings().has_value();
+}
+
+void Prestart()
+{
+  if (Enabled())
+    BringUp(TheMatch());
 }
 
 int LocalSeat()
