@@ -118,7 +118,8 @@ jobs:
         if: needs.prepare.outputs.emulator_from == ''
         run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
 
-      - name: Packages
+      - name: Packages (full build)
+        if: needs.prepare.outputs.emulator_from == ''
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build pkg-config zip binutils ccache \
@@ -127,6 +128,15 @@ jobs:
             patchelf libfontconfig1 libfreetype6 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
             libxcb-xinerama0 libxcb-xinput0 libxcb-xkb1
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Packages (launcher only)
+        if: needs.prepare.outputs.emulator_from != ''
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pkg-config zip binutils \
+            libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev
           rustup toolchain install stable --profile minimal
           rustup default stable
 
@@ -141,11 +151,21 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            ~/.cache/ccache
             ~/.cargo/registry
             Launcher/target
-          key: podrace-linux-${{ github.sha }}
-          restore-keys: podrace-linux-
+          key: podrace-linux-cargo-${{ github.sha }}
+          restore-keys: |
+            podrace-linux-cargo-
+            podrace-linux-
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.prepare.outputs.emulator_from == ''
+        with:
+          path: ~/.cache/ccache
+          key: podrace-linux-ccache-${{ github.sha }}
+          restore-keys: |
+            podrace-linux-ccache-
+            podrace-linux-
 
       # The last release's emulator part, which the package script copies instead of building.
       - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
@@ -161,16 +181,16 @@ jobs:
 
       - name: Build and package
         env:
-          CC: gcc-12
-          CXX: g++-12
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CC: ${{ needs.prepare.outputs.emulator_from == '' && 'gcc-12' || 'gcc' }}
+          CXX: ${{ needs.prepare.outputs.emulator_from == '' && 'g++-12' || 'g++' }}
+          CMAKE_C_COMPILER_LAUNCHER: ${{ needs.prepare.outputs.emulator_from == '' && 'ccache' || '' }}
+          CMAKE_CXX_COMPILER_LAUNCHER: ${{ needs.prepare.outputs.emulator_from == '' && 'ccache' || '' }}
           PODRACE_GLIBC_MAX: "2.35"
         run: |
           export CCACHE_DIR="$HOME/.cache/ccache"
-          ccache --zero-stats
+          if command -v ccache >/dev/null; then ccache --zero-stats; fi
           Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
-          ccache --show-stats
+          if command -v ccache >/dev/null; then ccache --show-stats; fi
           cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -234,12 +254,16 @@ jobs:
         if: needs.prepare.outputs.emulator_from == ''
 
       # The launcher and room server build in the background while the submodules download and the
-      # emulator configures, which leave the CPU mostly idle. It all has to be one step: Windows
+      # emulator configures (or while the previous release's emulator downloads and unpacks on a
+      # launcher-only build), which leave the CPU mostly idle. It all has to be one step: Windows
       # runners end a step's processes when the step does.
       - name: Submodules, emulator configure and the launcher
         env:
+          GH_TOKEN: ${{ github.token }}
           SCCACHE_GHA_ENABLED: "true"
           BUILD_EMULATOR: ${{ needs.prepare.outputs.emulator_from == '' }}
+          FROM: ${{ needs.prepare.outputs.emulator_from }}
+          WINDOWS_VM: ${{ needs.prepare.outputs.windows_vm }}
         run: |
           $log = "$env:RUNNER_TEMP\launcher.log"
           $launcher = Start-Process cargo -NoNewWindow -PassThru -RedirectStandardError $log `
@@ -265,6 +289,33 @@ jobs:
             $cmakeArgs += '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON'
             cmake --preset ninja-release-x64 @cmakeArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            # The last release's emulator part, copied as it shipped (its version resource keeps
+            # that release's number). On star's VM, keep the unpacked directory cached by tag so
+            # back-to-back launcher hotfixes skip the download and unzip.
+            if ($env:WINDOWS_VM -eq '1') {
+              $cacheRoot = "$env:USERPROFILE\podrace-emulator-cache"
+              $dl = "$cacheRoot\$env:FROM"
+              if (-not (Test-Path "$dl\podrace\podrace-emu.exe")) {
+                if (Test-Path $cacheRoot) { Remove-Item -Recurse -Force $cacheRoot }
+                $tmp = "$dl.tmp"
+                New-Item -ItemType Directory -Force $tmp | Out-Null
+                gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $tmp
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                Expand-Archive -Path (Get-ChildItem "$tmp\*.zip").FullName -DestinationPath $tmp
+                Remove-Item -Force "$tmp\*.zip"
+                Move-Item $tmp $dl
+              } else {
+                Write-Host "Reusing cached emulator from $dl"
+              }
+            } else {
+              $dl = "$env:RUNNER_TEMP\previous"
+              if (Test-Path $dl) { Remove-Item -Recurse -Force $dl }
+              gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $dl
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              Expand-Archive -Path (Get-ChildItem "$dl\*.zip").FullName -DestinationPath $dl
+            }
+            "EMULATOR_FROM=$dl\podrace" >> $env:GITHUB_ENV
           }
 
           $launcher.WaitForExit()
@@ -279,22 +330,6 @@ jobs:
           cmake --build --preset ninja-build-release-x64 --target dolphin-nogui dolphin-emu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           sccache --show-stats
-
-      # The last release's emulator part, which Package copies as it shipped (its version resource
-      # keeps that release's number). Not into the build folder: on the VM that would leave older
-      # binaries looking newer than their sources for the next build.
-      - name: Emulator from ${{ needs.prepare.outputs.emulator_from }}
-        if: needs.prepare.outputs.emulator_from != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FROM: ${{ needs.prepare.outputs.emulator_from }}
-        run: |
-          $dl = "$env:RUNNER_TEMP\previous"
-          if (Test-Path $dl) { Remove-Item -Recurse -Force $dl }
-          gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p '*-windows-x64.zip' -D $dl
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Expand-Archive -Path (Get-ChildItem "$dl\*.zip").FullName -DestinationPath $dl
-          "EMULATOR_FROM=$dl\podrace" >> $env:GITHUB_ENV
 
       - name: WiX
         run: |
