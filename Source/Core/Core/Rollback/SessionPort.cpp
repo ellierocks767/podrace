@@ -11,6 +11,7 @@
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
 #include "Core/HW/Memmap.h"
+#include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Replay.h"
 #include "Core/Rollback/Diag.h"
@@ -190,7 +191,13 @@ std::optional<u64> RingPort::SnapshotChecksum(int frame)
       return entry->second;
   }
   if (m_ring)
-    return m_ring->RamChecksum(frame);
+  {
+    // Hashed on a worker so the frame that asks doesn't pay for all of RAM: nullopt until it is
+    // done, and the session asks again at the next boundary. YG_COW_SYNC_CHECKSUM=1 hashes in the
+    // frame instead, as before.
+    static const bool sync = Orca::GetEnv("YG_COW_SYNC_CHECKSUM") == "1";
+    return sync ? m_ring->RamChecksum(frame) : m_ring->RamChecksumAsync(frame);
+  }
   const int interval = *m_replay_checksum_every;
   const auto& entry = m_replay_checksums[(frame / interval) % m_replay_checksums.size()];
   if (entry && entry->first == frame)
