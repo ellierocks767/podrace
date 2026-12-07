@@ -37,6 +37,8 @@ pub enum Event {
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
     ReplaysListed(u64, replays::Library),
+    /// `replays::finish` completed. `Some` is the error text.
+    ReplaySaved(Option<String>),
 }
 
 struct Peer {
@@ -138,6 +140,10 @@ struct App {
     replays: Option<replays::Library>,
     replays_loading: bool,
     replays_generation: u64,
+    /// Replays being compressed off the UI thread.
+    saving_replays: usize,
+    /// Joined on exit so quitting doesn't leave a half-written zip.
+    replay_savers: Vec<std::thread::JoinHandle<()>>,
     playback: Option<Playback>,
     solo: Option<Solo>,
     /// The replay folder waiting on a second click of Delete.
@@ -190,6 +196,8 @@ impl App {
             replays: None,
             replays_loading: false,
             replays_generation: 0,
+            saving_replays: 0,
+            replay_savers: Vec::new(),
             playback: None,
             solo: None,
             confirm_delete: None,
@@ -444,6 +452,43 @@ impl App {
         self.replays_generation += 1;
     }
 
+    /// Compresses a finished run off the UI thread. A long recording takes hundreds of
+    /// milliseconds, which would freeze the window until the zip was written.
+    fn save_replay(&mut self, dir: std::path::PathBuf) {
+        let tx = self.events_tx.clone();
+        let wake = self.wake.clone();
+        let background = dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("replay-save".into())
+            .spawn(move || {
+                let error = replays::finish(&background).err().map(|e| e.to_string());
+                let _ = tx.send(Event::ReplaySaved(error));
+                wake();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.saving_replays += 1;
+                self.replay_savers.push(handle);
+            }
+            Err(error) => {
+                self.log.push(format!(
+                    "Couldn't save the replay in the background ({error}); saving it now."
+                ));
+                if let Err(error) = replays::finish(&dir) {
+                    self.log
+                        .push(format!("Couldn't finalize the replay: {error}"));
+                }
+                self.invalidate_replays();
+            }
+        }
+    }
+
+    fn join_replay_savers(&mut self) {
+        for handle in self.replay_savers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+
     fn handle(&mut self, event: Event) {
         match event {
             Event::Server(msg) => self.on_server(msg),
@@ -470,6 +515,15 @@ impl App {
                     self.replays = Some(list);
                 }
             }
+            Event::ReplaySaved(error) => {
+                self.saving_replays = self.saving_replays.saturating_sub(1);
+                if let Some(error) = error {
+                    self.log
+                        .push(format!("Couldn't finalize the replay: {error}"));
+                }
+                self.invalidate_replays();
+                self.replay_savers.retain(|handle| !handle.is_finished());
+            }
             Event::GameSignal(data) => {
                 if let Some(lobby) = &self.lobby {
                     lobby.room.send(ClientMsg::Signal { data });
@@ -483,11 +537,8 @@ impl App {
             }
             Event::GameExited(game::Kind::Solo, code) => {
                 if let Some(solo) = self.solo.take() {
-                    if let Some(dir) = &solo.replay {
-                        if let Err(error) = replays::finish(dir) {
-                            self.log.push(format!("Couldn't finalize the replay: {error}"));
-                        }
-                        self.invalidate_replays();
+                    if let Some(dir) = solo.replay {
+                        self.save_replay(dir);
                     }
                     match code {
                         _ if solo.stopping => {}
@@ -571,11 +622,8 @@ impl App {
             }
             Event::GameExited(game::Kind::Link, code) => {
                 if let Some(run) = self.run.take() {
-                    if let Some(dir) = &run.replay {
-                        if let Err(error) = replays::finish(dir) {
-                            self.log.push(format!("Couldn't finalize the replay: {error}"));
-                        }
-                        self.invalidate_replays();
+                    if let Some(dir) = run.replay {
+                        self.save_replay(dir);
                     }
                     if run.status != "ended" {
                         let reason = match code {
@@ -652,7 +700,11 @@ impl App {
                     peer.ready = false;
                 }
             }
-            ServerMsg::Start { delay, run, swapped } => {
+            ServerMsg::Start {
+                delay,
+                run,
+                swapped,
+            } => {
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -812,7 +864,11 @@ impl App {
         if self.playback.is_some() {
             return;
         }
-        let Some(replay) = self.replays.as_ref().and_then(|library| library.replays.get(index)) else {
+        let Some(replay) = self
+            .replays
+            .as_ref()
+            .and_then(|library| library.replays.get(index))
+        else {
             return;
         };
         let plan = game::ReplayPlan {
