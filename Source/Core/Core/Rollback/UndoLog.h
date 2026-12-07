@@ -87,6 +87,8 @@ public:
 
   // Pre-images held across all logs.
   std::size_t PagesHeld() const { return m_pages_held; }
+  // Incremented on every log mutation (Open, Record, RewindTo, Drop, Clear).
+  u64 Generation() const { return m_generation; }
   // Keeps at least `pages` free buffers so recording inside a fault handler rarely allocates.
   void Reserve(std::size_t pages);
 
@@ -119,6 +121,7 @@ private:
   mutable std::vector<u32> m_scratch;
   mutable u32 m_mark = 0;
   std::size_t m_pages_held = 0;
+  u64 m_generation = 0;
   // Page buffers come from blocks of BLOCK_PAGES, recycled through the free list.
   std::vector<std::unique_ptr<u8[]>> m_blocks;
   std::vector<u8*> m_free;
