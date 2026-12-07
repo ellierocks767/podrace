@@ -35,6 +35,9 @@ const OLD_LIST: &str = ".podrace-old";
 const MAX_DOWNLOAD: u64 = 1 << 30;
 /// In each package: the emulator part's files and their SHA-256s, in `sha256sum`'s format.
 const EMULATOR_SUMS: &str = "emulator.sha256";
+/// In each package: LINK_COMPAT as decimal text, so compatible launcher hotfixes can apply
+/// silently on close without nagging players to restart.
+const LINK_COMPAT_FILE: &str = "link-compat.txt";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Install {
@@ -77,7 +80,7 @@ pub fn install() -> Install {
 
 /// Deletes what the last update moved aside, and old downloads. Run once at start.
 pub fn clean_up(install: &Install, downloads: &Path) {
-    if let Install::Zip(dir) = install {
+    if let Install::Zip(dir) | Install::Msi(dir) = install {
         let list = dir.join(OLD_LIST);
         if let Ok(text) = fs::read_to_string(&list) {
             let mut kept = String::new();
@@ -125,12 +128,32 @@ fn package_name(install: &Install, version: &str) -> Option<String> {
     Some(format!("podrace-{version}-{}.{ext}", platform()?))
 }
 
-/// The update zip, the package without its emulator part, for a zip install.
+/// The update zip, the package without its emulator part, for a writable install (zip or per-user
+/// Windows MSI).
 fn update_name(install: &Install, version: &str) -> Option<String> {
     match install {
-        Install::Zip(_) => Some(format!("podrace-{version}-{}-update.zip", platform()?)),
-        _ => None,
+        Install::Zip(_) | Install::Msi(_) => {
+            Some(format!("podrace-{version}-{}-update.zip", platform()?))
+        }
+        Install::Manual(_) => None,
     }
+}
+
+fn dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(".podrace-write-test");
+    if fs::write(&probe, b"").is_ok() {
+        let _ = fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
+}
+
+fn same_link_compat(staged: &Path) -> bool {
+    fs::read_to_string(staged.join(LINK_COMPAT_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .is_some_and(|compat| compat == podrace_proto::LINK_COMPAT)
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +183,10 @@ pub struct Ready {
     pub version: String,
     /// The unpacked zip (its `podrace` folder's contents), or the .msi.
     pub staged: PathBuf,
+    /// Swap files directly into the install folder (true for zip updates and fast MSI hotfixes).
+    pub in_place: bool,
+    /// Same LINK_COMPAT and unchanged emulator: apply quietly on close with no restart prompt.
+    pub silent: bool,
 }
 
 fn agent() -> ureq::Agent {
@@ -228,8 +255,14 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
 }
 
 /// Downloads what `install` needs of the release, checks it, and unpacks a zip: the update zip
-/// alone when this install's emulator part matches the release's, otherwise the whole package.
-pub fn download(install: &Install, release: &Release, downloads: &Path) -> Result<Ready, String> {
+/// alone when this install's emulator part matches the release's and the folder is writable,
+/// otherwise calls `on_full_download` and fetches the whole package.
+pub fn download(
+    install: &Install,
+    release: &Release,
+    downloads: &Path,
+    on_full_download: impl FnOnce(),
+) -> Result<Ready, String> {
     let (Some((name, url)), Some(sums_url)) = (&release.package, &release.sums) else {
         return Err(format!(
             "Podrace {} has no package for this system",
@@ -250,7 +283,12 @@ pub fn download(install: &Install, release: &Release, downloads: &Path) -> Resul
         .map_err(|e| format!("couldn't make {}: {e}", downloads.display()))?;
     let staged = downloads.join(format!("podrace-{}", release.version));
 
-    if let (Install::Zip(dir), Some((update, update_url))) = (install, &release.update) {
+    let in_place_dir = match install {
+        Install::Zip(dir) => Some(dir.as_path()),
+        Install::Msi(dir) if dir_writable(dir) => Some(dir.as_path()),
+        _ => None,
+    };
+    if let (Some(dir), Some((update, update_url))) = (in_place_dir, &release.update) {
         // Any trouble with the update zip only costs the whole package.
         let small = fetch(&agent, &sums, update, update_url, downloads).and_then(|file| {
             unpack(&file, &staged, false)?;
@@ -261,9 +299,12 @@ pub fn download(install: &Install, release: &Release, downloads: &Path) -> Resul
         });
         match small {
             Ok(true) => {
+                let silent = same_link_compat(&staged);
                 return Ok(Ready {
                     version: release.version.clone(),
                     staged,
+                    in_place: true,
+                    silent,
                 });
             }
             Ok(false) => eprintln!(
@@ -275,18 +316,21 @@ pub fn download(install: &Install, release: &Release, downloads: &Path) -> Resul
         let _ = fs::remove_dir_all(&staged);
     }
 
+    on_full_download();
     let file = fetch(&agent, &sums, name, url, downloads)?;
-    let staged = match install {
-        Install::Msi(_) => file,
+    let (staged, in_place) = match install {
+        Install::Msi(_) => (file, false),
         _ => {
             unpack(&file, &staged, true)?;
             let _ = fs::remove_file(&file);
-            staged
+            (staged, true)
         }
     };
     Ok(Ready {
         version: release.version.clone(),
         staged,
+        in_place,
+        silent: false,
     })
 }
 
@@ -431,7 +475,7 @@ fn unpack(zip: &Path, dir: &Path, whole: bool) -> Result<(), String> {
 /// this returns; the installer's runs after Podrace closes, so call this just before closing).
 pub fn apply(install: &Install, ready: &Ready, exe: &Path, relaunch: bool) -> Result<(), String> {
     match install {
-        Install::Zip(dir) => {
+        Install::Zip(dir) | Install::Msi(dir) if ready.in_place => {
             swap_in(&ready.staged, dir)?;
             let _ = fs::remove_dir_all(&ready.staged);
             if relaunch {
@@ -445,6 +489,7 @@ pub fn apply(install: &Install, ready: &Ready, exe: &Path, relaunch: bool) -> Re
             Ok(())
         }
         Install::Msi(_) => run_installer(&ready.staged, exe, relaunch),
+        Install::Zip(_) => Err("zip update wasn't staged in place".into()),
         Install::Manual(why) => Err(format!("Podrace can't update itself here: {why}")),
     }
 }
@@ -606,5 +651,34 @@ mod tests {
         // Nothing held the old file open, so it's gone already.
         assert!(!dir.join("podrace.old").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn silent_hotfix_detects_matching_link_compat_and_preserves_msi_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged");
+        let install = dir.path().join("install");
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(&install).unwrap();
+
+        assert!(!same_link_compat(&staged));
+        fs::write(staged.join(LINK_COMPAT_FILE), format!("{}\n", podrace_proto::LINK_COMPAT)).unwrap();
+        assert!(same_link_compat(&staged));
+        fs::write(staged.join(LINK_COMPAT_FILE), format!("{}\n", podrace_proto::LINK_COMPAT + 1)).unwrap();
+        assert!(!same_link_compat(&staged));
+
+        // Fast in-place MSI swap replaces podrace and keeps installer.txt intact.
+        fs::write(install.join(MSI_MARKER), "Installed by Podrace").unwrap();
+        fs::write(install.join("podrace"), "old").unwrap();
+        fs::write(staged.join("podrace"), "new").unwrap();
+        let ready = Ready {
+            version: "0.4.5".into(),
+            staged: staged.clone(),
+            in_place: true,
+            silent: true,
+        };
+        apply(&Install::Msi(install.clone()), &ready, &install.join("podrace"), false).unwrap();
+        assert_eq!(fs::read_to_string(install.join("podrace")).unwrap(), "new");
+        assert!(install.join(MSI_MARKER).is_file());
     }
 }

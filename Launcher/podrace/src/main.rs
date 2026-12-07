@@ -1160,8 +1160,9 @@ fn check_for_update(
             send(update::Status::Manual(release));
             return;
         }
-        send(update::Status::Downloading(release.version.clone()));
-        match update::download(&install, &release, &downloads) {
+        match update::download(&install, &release, &downloads, || {
+            send(update::Status::Downloading(release.version.clone()));
+        }) {
             Ok(ready) => send(update::Status::Ready(ready)),
             Err(e) => {
                 eprintln!("Podrace: {e}");
