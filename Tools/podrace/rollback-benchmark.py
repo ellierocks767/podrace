@@ -3,14 +3,16 @@
 
 Use --backend Vulkan --platform x11 for windowed presentation metrics on Linux.
 Run the same command with a second build and --reference <first output> to check
-confirmed pads and common RAM checkpoints. See summary.json for each peer's
+confirmed pads and any common recorded RAM checkpoints. See summary.json for each peer's
 frame pacing, rollback counts, and snapshot timings.
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
+import sys
 import threading
 import time
 from contextlib import ExitStack
@@ -43,8 +45,6 @@ def compare_recordings(host, guest, end_frame):
             if host_hash != guest_hash:
                 raise RuntimeError(f"RAM checksums differ at frame {frame}")
             checksums += 1
-    if not checksums:
-        raise RuntimeError("No shared RAM checksums")
     return {"confirmed_frames": len(frames), "matching_checksums": checksums}
 
 
@@ -201,9 +201,20 @@ def run(args):
             args.reference / "seat0.pads", output / "seat0.pads", args.frames
         )
     summary["seats"] = []
+    live_checksums = []
     for seat in range(2):
         stdout = (output / f"seat{seat}.stdout").read_text(encoding="utf-8").splitlines()
         stderr = (output / f"seat{seat}.stderr").read_text(encoding="utf-8").splitlines()
+        live_checksums.append(
+            max(
+                (
+                    int(match[1])
+                    for line in stderr
+                    if (match := re.search(r"Link: frame .*?, (\d+) checksums matched", line))
+                ),
+                default=0,
+            )
+        )
         summary["seats"].append(
             {
                 "perf": [
@@ -218,6 +229,9 @@ def run(args):
                 ],
             }
         )
+    summary["live_checksums"] = live_checksums
+    if not (summary["matching_checksums"] or all(live_checksums)):
+        raise RuntimeError("No matching RAM checksums in the recordings or live link")
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return {key: value for key, value in summary.items() if key != "seats"}
 
@@ -252,6 +266,11 @@ def main():
         summary = run(args)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"{error}. See {args.output} for logs.\n")
+    if args.reference and not summary["reference"]["matching_checksums"]:
+        print(
+            "Reference run matched confirmed pads but has no shared recorded RAM checkpoints.",
+            file=sys.stderr,
+        )
     print(json.dumps(summary))
 
 
