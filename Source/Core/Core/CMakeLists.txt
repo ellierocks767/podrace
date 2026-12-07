@@ -634,6 +634,8 @@ add_library(core
   Orca/Games/Lsw1/DropOut.h
   Orca/Games/Lsw1/Nameplates.cpp
   Orca/Games/Lsw1/Nameplates.h
+  Orca/Games/Lsw1/PadClamp.cpp
+  Orca/Games/Lsw1/PadClamp.h
   Orca/Games/Brawl/NativeText.cpp
   Orca/Games/Brawl/NativeText.h
   Orca/Games/Brawl/OnlineMenu.cpp

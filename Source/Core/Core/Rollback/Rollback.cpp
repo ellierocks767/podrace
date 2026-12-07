@@ -37,6 +37,7 @@
 #include "Core/IOS/IOS.h"
 #include "Core/Orca/Activity.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
+#include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/JitWarm.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
@@ -860,6 +861,17 @@ int LastFrameHeldFrames()
   return s_frame_held_frames;
 }
 
+// The pad this player sends: in LSW1, each analog value at the one value the game's PADClamp
+// reads it as (Orca/Games/Lsw1/PadClamp.h), so a partner predicts it right whenever the game
+// would see no change.
+static Orca::Net::Pad SentPad(const Orca::Net::Pad& pad)
+{
+  const Orca::Profile* profile = Orca::ActiveProfile();
+  if (profile && profile->game_id == Orca::UX::Lsw1::GAME_ID)
+    return Orca::Lsw1::CanonicalPad(pad);
+  return pad;
+}
+
 void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 {
   HostFloatScope host_float(guard.GetSystem().GetPPCState());
@@ -942,7 +954,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     };
     // The lead seat's pad also carries this player's reset press (RequestSyncedReset).
     const auto local_pad = [&local_pad_read](int local_seat) {
-      Orca::Net::Pad pad = local_pad_read(local_seat);
+      Orca::Net::Pad pad = SentPad(local_pad_read(local_seat));
       if (local_seat == OnlineMatch::LocalSeat() && LocalResetHeld() && !Orca::Net::IsUnplugged(pad))
         pad[0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
       return pad;
@@ -988,6 +1000,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
       {
         pad = Orca::Net::EncodePad(ReadLocalPad());
       }
+      pad = SentPad(pad);
       if (LocalResetHeld() && !Orca::Net::IsUnplugged(pad))
         pad[0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
       return pad;

@@ -246,7 +246,10 @@ CSIDevice_GCController::HandleButtonCombos(const GCPadStatus& pad_status)
 {
   // Keep track of the special button combos (embedded in controller hardware... :( )
   EButtonCombo temp_combo;
-  if ((pad_status.button & 0xff00) == (PAD_BUTTON_Y | PAD_BUTTON_X | PAD_BUTTON_START))
+  // Orca: not in a session. A recalibrated stick would make the pads a partner receives clamp
+  // differently from the ones sent (Orca/Games/Lsw1/PadClamp.h), and X+Y+Start is just buttons.
+  if ((pad_status.button & 0xff00) == (PAD_BUTTON_Y | PAD_BUTTON_X | PAD_BUTTON_START) &&
+      !Orca::SessionActive())
     temp_combo = COMBO_ORIGIN;
   else if ((pad_status.button & 0xff00) == (PAD_BUTTON_B | PAD_BUTTON_X | PAD_BUTTON_START))
     temp_combo = COMBO_RESET;
