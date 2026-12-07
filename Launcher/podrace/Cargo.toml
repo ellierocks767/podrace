@@ -21,3 +21,14 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 sha2 = "0.10"
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+# The adapter's hidusbf setup (src/adapter.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }

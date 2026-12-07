@@ -8,3 +8,5 @@ Tools/orca/mods/*.json text eol=lf
 Source/Core/Core/Orca/Games/**/Rulesets/*.json text eol=lf
 # Windows checkouts must hash Data/Sys and test fixtures byte-for-byte like macOS: no EOL conversion for .ini
 *.ini -text
+# hidusbf (Launcher/podrace/assets/hidusbf): SweetLow's files, kept byte for byte as released
+Launcher/podrace/assets/hidusbf/** -text

@@ -10,7 +10,8 @@ use crate::art;
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
-    controls, describe_path, disc, game, open_path, open_url, replays, update, App, Page, VERSION,
+    adapter, controls, describe_path, disc, game, open_path, open_url, replays, update, App, Page,
+    VERSION,
 };
 
 /// The gold of the game's studs and menus.
@@ -1744,9 +1745,348 @@ impl App {
                             .color(FAINT),
                     );
                 });
+                self.adapter_section(ui);
             });
         });
     }
+
+    /// The GameCube adapter's card, once its state has been read (not on macOS).
+    fn adapter_section(&mut self, ui: &mut egui::Ui) {
+        self.read_adapter();
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(3));
+        let Some(status) = self.adapter.clone() else {
+            return;
+        };
+        let busy = AdapterBusy {
+            applying: self.adapter_applying,
+            game: self.busy_for_update(),
+        };
+        let beside = self
+            .exe
+            .as_deref()
+            .and_then(|exe| exe.parent())
+            .map(|dir| dir.join("hidusbf"))
+            .filter(|dir| dir.exists());
+        match adapter_card(ui, &status, &mut self.adapter_choice, busy) {
+            Some(AdapterAction::Apply(change)) => self.apply_adapter(change),
+            Some(AdapterAction::Open(url)) => open_url(url),
+            Some(AdapterAction::Credits) => match beside {
+                Some(dir) => open_path(&dir),
+                None => open_url(adapter::HIDUSBF_URL),
+            },
+            None => {}
+        }
+    }
+}
+
+/// What's keeping the adapter's rate from changing right now.
+#[derive(Clone, Copy, Default)]
+struct AdapterBusy {
+    /// A change is waiting on Windows.
+    applying: bool,
+    /// A game is open: restarting the adapter would drop its controllers.
+    game: bool,
+}
+
+enum AdapterAction {
+    Apply(adapter::Change),
+    Open(&'static str),
+    /// hidusbf's readme and Podrace's notice, beside the program.
+    Credits,
+}
+
+/// The rate the adapter runs at, as a pill: gold when overclocked.
+fn rate_pill(ui: &mut egui::Ui, hz: Option<u32>) {
+    match hz {
+        Some(hz) if hz > adapter::STOCK_HZ => pill(ui, &format!("{hz} Hz"), ACCENT),
+        Some(hz) => pill(ui, &format!("{hz} Hz"), WEAK),
+        None => pill(ui, "Not plugged in", WEAK),
+    }
+}
+
+/// The card's heading, with the adapter's rate on the right.
+fn adapter_heading(ui: &mut egui::Ui, hz: Option<u32>) {
+    ui.horizontal(|ui| {
+        heading(ui, "GameCube adapter");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| rate_pill(ui, hz));
+    });
+}
+
+/// Rates as a row of joined buttons; true when one was clicked.
+fn rate_picker(ui: &mut egui::Ui, value: &mut u32, enabled: bool) -> bool {
+    let cell = Vec2::new(92.0, 36.0);
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(cell.x * adapter::RATES.len() as f32, cell.y),
+        Sense::hover(),
+    );
+    let p = ui.painter();
+    p.rect_filled(rect, 8, WELL);
+    p.rect_stroke(rect, 8, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+    let mut clicked = false;
+    for (i, hz) in adapter::RATES.into_iter().enumerate() {
+        let r = Rect::from_min_size(rect.min + Vec2::new(cell.x * i as f32, 0.0), cell);
+        let id = ui.scope_id().with(("adapter-rate", hz));
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let response = ui.interact(r, id, sense);
+        let selected = *value == hz;
+        let inner = r.shrink(3.0);
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(
+                inner,
+                6,
+                if enabled {
+                    ACCENT
+                } else {
+                    ACCENT.gamma_multiply(0.5)
+                },
+            );
+        } else if response.hovered() && enabled {
+            p.rect_filled(inner, 6, HOVER);
+        }
+        let color = match (selected, enabled) {
+            (true, _) => INK,
+            (false, true) => TEXT,
+            (false, false) => FAINT,
+        };
+        p.text(
+            inner.center(),
+            Align2::CENTER_CENTER,
+            format!("{hz} Hz"),
+            FontId::proportional(15.0),
+            color,
+        );
+        if response.clicked() {
+            *value = hz;
+            clicked = true;
+        }
+        if enabled {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+    }
+    clicked
+}
+
+/// The Controls page's GameCube adapter card: the rate the adapter is polled at, and on Windows,
+/// hidusbf to change it.
+fn adapter_card(
+    ui: &mut egui::Ui,
+    status: &adapter::Status,
+    choice: &mut Option<u32>,
+    busy: AdapterBusy,
+) -> Option<AdapterAction> {
+    match status {
+        adapter::Status::Unsupported => None,
+        adapter::Status::Linux(linux) => card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            adapter_linux(ui, linux)
+        }),
+        adapter::Status::Windows(win) => card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            adapter_windows(ui, win, choice, busy)
+        }),
+    }
+}
+
+fn adapter_linux(ui: &mut egui::Ui, linux: &adapter::Linux) -> Option<AdapterAction> {
+    let mut action = None;
+    let first = linux.adapters.first();
+    adapter_heading(ui, first.map(|a| a.hz.unwrap_or(adapter::STOCK_HZ)));
+    ui.label(
+        RichText::new(
+            "On Linux, the gcadapter-oc kernel module overclocks the adapter. Podrace shows the rate \
+             the kernel polls it at.",
+        )
+        .color(WEAK),
+    );
+    list_row(ui, "Adapter", |ui| match &linux.adapters[..] {
+        [] => {
+            ui.label(RichText::new("Not plugged in").color(WEAK));
+        }
+        adapters => {
+            for (i, a) in adapters.iter().enumerate() {
+                if i > 0 {
+                    ui.label(RichText::new("·").color(FAINT));
+                }
+                let rate =
+                    a.hz.map_or("rate unknown".to_string(), |hz| format!("{hz} Hz"));
+                ui.label(format!("USB {}, {rate}", a.port));
+            }
+        }
+    });
+    list_row(ui, "Kernel module", |ui| {
+        if linux.module {
+            dot(ui, GOOD);
+            let rate = linux
+                .module_interval
+                .map(|ms| format!(", set to {} Hz", adapter::hz(ms)))
+                .unwrap_or_default();
+            ui.label(format!("gcadapter_oc is loaded{rate}"));
+        } else {
+            ui.label(RichText::new("gcadapter_oc isn't loaded").color(WEAK));
+            if ui.link("Get gcadapter-oc-kmod").clicked() {
+                action = Some(AdapterAction::Open(adapter::KMOD_URL));
+            }
+        }
+    });
+    action
+}
+
+fn adapter_windows(
+    ui: &mut egui::Ui,
+    win: &adapter::Windows,
+    choice: &mut Option<u32>,
+    busy: AdapterBusy,
+) -> Option<AdapterAction> {
+    let mut action = None;
+    let plugged = !win.adapters.is_empty();
+    let configured = win.configured_hz();
+    // What the adapter runs at now: the set rate once hidusbf is running under it.
+    let live = win
+        .adapters
+        .first()
+        .map(|a| match (a.filtered, a.started, win.service) {
+            (true, true, adapter::Service::Running) => configured,
+            _ => adapter::STOCK_HZ,
+        });
+    adapter_heading(ui, live);
+    if win.broken() {
+        banner_fixed(
+            ui,
+            "hidusbf is set on the adapter but isn't installed, so the adapter can't start. Apply \
+             a rate to install it, or choose 125 Hz to take it off.",
+            BAD,
+        );
+    }
+    let mut picked = choice.unwrap_or(configured);
+    ui.add_space(2.0);
+    ui.label(RichText::new("Polling rate").small().color(WEAK));
+    let can_change = plugged && !busy.applying && !busy.game;
+    ui.horizontal(|ui| {
+        if rate_picker(ui, &mut picked, can_change) {
+            *choice = (picked != configured || win.broken()).then_some(picked);
+        }
+        ui.add_space(6.0);
+        // A broken setup reinstalls at the rate it's already set to.
+        let changed = choice.is_some_and(|c| c != configured) || win.broken();
+        let label = if busy.applying {
+            "Applying…"
+        } else {
+            "Apply"
+        };
+        let apply = ui.add_enabled(
+            can_change && changed,
+            egui::Button::new(RichText::new(label).color(if changed { INK } else { WEAK }))
+                .fill(if changed { ACCENT } else { RAISED })
+                .min_size(Vec2::new(96.0, 36.0)),
+        );
+        if apply.clicked() {
+            action = Some(AdapterAction::Apply(adapter::Change::Rate(picked)));
+        }
+    });
+    let note = if !plugged {
+        "Plug in the adapter (Wii U or Mayflash, in Wii U mode) to change its rate.".to_string()
+    } else if busy.game {
+        "Close the game first: the adapter restarts to change its rate.".to_string()
+    } else if busy.applying {
+        "Waiting on Windows' permission prompt…".to_string()
+    } else {
+        "125 Hz is the adapter's own rate. Applying asks Windows for permission, then restarts \
+         the adapter, which takes a second."
+            .to_string()
+    };
+    ui.label(RichText::new(note).small().color(WEAK));
+
+    list_row(ui, "Adapter", |ui| match win.adapters.first() {
+        None => {
+            ui.label(RichText::new("Not plugged in").color(WEAK));
+        }
+        Some(a) => {
+            dot(ui, if a.started { GOOD } else { BAD });
+            let driver = a.driver.as_deref().unwrap_or("no driver");
+            let state = if a.started {
+                "Connected"
+            } else {
+                "Not started"
+            };
+            ui.label(format!("{state}, {driver}"));
+            if a.filtered {
+                ui.label(RichText::new("· hidusbf on").color(WEAK));
+            }
+            if win.adapters.len() > 1 {
+                ui.label(RichText::new(format!("· {} adapters", win.adapters.len())).color(WEAK));
+            }
+        }
+    });
+    list_row(ui, "hidusbf", |ui| match (&win.driver, win.service) {
+        (None, _) | (_, adapter::Service::Missing) => {
+            ui.label(
+                RichText::new("Not installed. Podrace installs it when you apply a faster rate.")
+                    .color(WEAK),
+            );
+        }
+        (Some(file), service) => {
+            dot(
+                ui,
+                if service == adapter::Service::Running {
+                    GOOD
+                } else {
+                    WEAK
+                },
+            );
+            let state = if service == adapter::Service::Running {
+                "running"
+            } else {
+                "installed"
+            };
+            ui.label(format!("{} {state}", file.version));
+            if file.patching() {
+                ui.label(RichText::new("· patching build, kept as is").color(WEAK));
+            } else if file.older() {
+                let update = ui.add_enabled(
+                    !busy.applying && !busy.game,
+                    egui::Button::new(format!("Update to {}", adapter::BUNDLED_VERSION)),
+                );
+                if update
+                    .on_hover_text(
+                        "Replaces hidusbf.sys with the signed build Podrace ships, which works with \
+                         Memory Integrity on. If you overclock a low-speed mouse with hidusbf, get \
+                         SweetLow's newest patching build instead.",
+                    )
+                    .clicked()
+                {
+                    action = Some(AdapterAction::Apply(adapter::Change::UpdateDriver));
+                }
+            }
+        }
+    });
+    ui.add(egui::Separator::default().spacing(10.0));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(
+            RichText::new(
+                "Overclocking uses hidusbf by SweetLow, signed with Battle Beaver Customs' help.",
+            )
+            .small()
+            .color(FAINT),
+        );
+        if ui.link(RichText::new("hidusbf").small()).clicked() {
+            action = Some(AdapterAction::Open(adapter::HIDUSBF_URL));
+        }
+        ui.label(RichText::new("·").small().color(FAINT));
+        if ui
+            .link(RichText::new("Credits and readme").small())
+            .clicked()
+        {
+            action = Some(AdapterAction::Credits);
+        }
+    });
+    action
 }
 
 // --- Pieces --------------------------------------------------------------------------------------
@@ -2690,6 +3030,107 @@ mod tests {
             });
         });
         img.save(dir.join("network_settings.png")).unwrap();
+
+        // The Controls page's GameCube adapter card, in each state.
+        let wa = |filtered: bool, interval: Option<u32>| adapter::WindowsAdapter {
+            filtered,
+            interval,
+            driver: Some("WinUSB".into()),
+            started: true,
+        };
+        let file = |version: &str, description: &str| adapter::DriverFile {
+            version: version.into(),
+            description: description.into(),
+        };
+        let cases: Vec<(&str, adapter::Status, Option<u32>, AdapterBusy)> = vec![
+            (
+                "adapter_win_fresh.png",
+                adapter::Status::Windows(adapter::Windows {
+                    driver: None,
+                    service: adapter::Service::Missing,
+                    adapters: vec![wa(false, None)],
+                }),
+                Some(1000),
+                AdapterBusy::default(),
+            ),
+            (
+                "adapter_win_1000.png",
+                adapter::Status::Windows(adapter::Windows {
+                    driver: Some(file(adapter::BUNDLED_VERSION, "Base Version")),
+                    service: adapter::Service::Running,
+                    adapters: vec![wa(true, Some(1))],
+                }),
+                None,
+                AdapterBusy::default(),
+            ),
+            (
+                "adapter_win_old.png",
+                adapter::Status::Windows(adapter::Windows {
+                    driver: Some(file("1.2.0.0", "USB Mouse Rate Adjuster Lower Filter")),
+                    service: adapter::Service::Running,
+                    adapters: vec![wa(true, Some(2))],
+                }),
+                None,
+                AdapterBusy {
+                    applying: false,
+                    game: true,
+                },
+            ),
+            (
+                "adapter_win_broken.png",
+                adapter::Status::Windows(adapter::Windows {
+                    driver: None,
+                    service: adapter::Service::Missing,
+                    adapters: vec![adapter::WindowsAdapter {
+                        started: false,
+                        ..wa(true, Some(1))
+                    }],
+                }),
+                None,
+                AdapterBusy::default(),
+            ),
+            (
+                "adapter_win_unplugged.png",
+                adapter::Status::Windows(adapter::Windows::default()),
+                None,
+                AdapterBusy::default(),
+            ),
+            (
+                "adapter_linux.png",
+                adapter::Status::Linux(adapter::Linux {
+                    adapters: vec![adapter::LinuxAdapter {
+                        port: "3-2".into(),
+                        hz: Some(1000),
+                    }],
+                    module: true,
+                    module_interval: Some(1),
+                }),
+                None,
+                AdapterBusy::default(),
+            ),
+            (
+                "adapter_linux_stock.png",
+                adapter::Status::Linux(adapter::Linux {
+                    adapters: vec![adapter::LinuxAdapter {
+                        port: "1-4".into(),
+                        hz: Some(125),
+                    }],
+                    module: false,
+                    module_interval: None,
+                }),
+                None,
+                AdapterBusy::default(),
+            ),
+        ];
+        for (name, status, choice, busy) in cases {
+            let mut choice = choice;
+            let img = rasterize_egui(900, 420, |ui| {
+                page_body(ui, |ui| {
+                    adapter_card(ui, &status, &mut choice, busy);
+                });
+            });
+            img.save(dir.join(name)).unwrap();
+        }
 
         let codes = vec!["Nocuts Noships 2.2".to_string(), "Baby Menu".to_string()];
         for (name, editable) in [("room_host.png", true), ("room_guest.png", false)] {
