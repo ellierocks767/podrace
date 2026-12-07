@@ -1246,7 +1246,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
       return Fail(fmt::format("Frame alignment lost: frame {} ended, expected {}", completed_frame,
                               m_frame - 1));
     }
-    if (!SaveForBoundary(m_frame))
+    if ((!m_config.skip_save_before_rollback || m_wait_pending) && !SaveForBoundary(m_frame))
       return Fail(fmt::format("Saving frame {} failed", m_frame));
 
     // Running ahead of the others: give a frame back now, before it causes a stall here and deep
@@ -1264,6 +1264,9 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   ReceivePackets();
   if (!m_error.empty())
     return {StepKind::Ended, m_frame};
+  // When an older frame needs re-running, this boundary will be saved on the way back.
+  if (m_config.skip_save_before_rollback && m_dirty >= m_frame && !SaveForBoundary(m_frame))
+    return Fail(fmt::format("Saving frame {} failed", m_frame));
   // A stall ends when the input it waited on arrives, even if a rollback comes first; its length is
   // measured up to here (Packet::spared).
   if (m_stalling && m_stall_ended_ms < 0 && m_frame - ConfirmedFrame() <= StallLimit())
