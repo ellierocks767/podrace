@@ -34,10 +34,10 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 
 **Replays and solo**
 
-- Every run saves as a compressed `.podrace` replay: controller inputs, not video, so a run is a
-  small file you can play back in-game. You can turn off recording for practice.
-- Replays split into attempts and chapters the way the Any% autosplitter does, with chapter and
-  room golds and seeking inside the game window.
+- Every run saves as a single compressed `.podrace` file (like `.slp`): controller inputs and
+  metadata in one small, crash-durable file you can play back in-game with seeking. Starting a new
+  run from the title screen separates into a fresh replay file so any category stays intact across
+  mid-run resets. You can turn off recording for practice.
 - **Play solo** runs on one machine with no added input delay, saved to Replays like a co-op run.
   A second player can join on the adapter's port 2.
 - An optional in-game room timer.

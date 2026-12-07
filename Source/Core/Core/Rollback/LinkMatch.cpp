@@ -26,7 +26,6 @@
 #include <fmt/format.h>
 #include <picojson.h>
 
-#include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
 #include "Core/HW/Memmap.h"
@@ -39,7 +38,7 @@
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
-#include "Core/Rollback/Loopback.h"
+#include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/SessionPort.h"
@@ -322,9 +321,14 @@ struct Match
   bool ended = false;
   bool heard_peer = false;
   int running = -1;
-  // ORCA_LINK_RECORD=<file>: the run's final pads, for re-rendering it offline (Record).
-  File::IOFile record;
+  // ORCA_LINK_RECORD=<file>: the run's final pads, for replaying it offline (Record).
+  PodraceReplay::Writer record;
   int recorded = 0;
+  int replay_base = 0;
+  bool seen_new_game = false;
+  std::map<int, u32> new_game_samples;
+  std::map<int, Rollback::MachineImage> pending_splits;
+  std::optional<u32> spectate_prev_new_game;
   // ORCA_LINK_WATCH=<ranges> with ORCA_LINK_WATCH_OUT=<file>: RAM the launcher splits replays by.
   RamWatch watch;
   Clock::time_point linked_logged{};
@@ -457,7 +461,7 @@ void OpenRecordAndWatch(Match& match)
 {
   if (const std::string record = Orca::GetEnv("ORCA_LINK_RECORD"); !record.empty())
   {
-    if (match.record.Open(record, "wb"))
+    if (match.record.Open(record))
       NOTICE_LOG_FMT(ROLLBACK, "Link: recording the run to {}", record);
     else
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't open {} to record the run", record);
@@ -518,27 +522,61 @@ void Start(Core::System& system, Match& match)
                  s.peer, s.delay > 0 ? fmt::to_string(s.delay) : "adaptive");
 }
 
+void ReportReplay(const std::string& path)
+{
+  picojson::object message;
+  message["replay"] = picojson::value(path);
+  const std::string line = fmt::format("{}{}\n", PREFIX, picojson::value(message).serialize());
+  std::fwrite(line.data(), 1, line.size(), stdout);
+  std::fflush(stdout);
+}
+
 // ORCA_LINK_RECORD: appends the frames that became final, both seats' pads and this machine's RAM
-// checksums, as a YG_PADREC recording. YG_LOOPBACK plays it back through a session against a
-// virtual remote, checking the checksums, so a run can be rendered again at any quality
-// (ORCA.md, "Recording a run").
-void Record(Match& match)
+// checksums, into a single compressed .podrace replay file (PodraceReplay.h). Separates runs into
+// fresh files when LSW1's New Game flag transitions 0 -> != 0 (matching the autosplitter).
+void Record(Match& match, bool flush_all = false)
 {
   if (!match.record.IsOpen() || !match.session)
     return;
   const Orca::Net::Session& session = *match.session;
   const auto& checksums = session.LocalChecksums();
-  constexpr int FLUSH_EVERY_FRAMES = 60;
-  const int seconds_recorded = match.recorded / FLUSH_EVERY_FRAMES;
   while (match.recorded < session.FinalFrame())
   {
+    // Wait briefly for the async snapshot checksum on 60-frame boundaries so co-op replays
+    // record real RAM checksums instead of 0.
+    if (!flush_all && match.recorded > 0 && match.recorded % 60 == 0 &&
+        checksums.find(match.recorded) == checksums.end() &&
+        session.FinalFrame() - match.recorded < 30)
+    {
+      break;
+    }
+    if (auto split_it = match.pending_splits.find(match.recorded);
+        split_it != match.pending_splits.end())
+    {
+      Rollback::MachineImage image = std::move(split_it->second);
+      match.pending_splits.erase(split_it);
+      if (!match.seen_new_game && match.recorded < PodraceReplay::kFirstRunGraceFrames)
+      {
+        match.seen_new_game = true;
+      }
+      else
+      {
+        match.seen_new_game = true;
+        const std::string next =
+            match.record.Split(PodraceReplay::NowUnix(), std::move(image));
+        if (!next.empty())
+        {
+          match.replay_base = match.recorded;
+          ReportReplay(next);
+        }
+      }
+    }
     const Orca::Net::Pads* pads = session.LoggedPads(match.recorded);
     if (!pads)
       break;
     const auto checksum = checksums.find(match.recorded);
-    const std::string line = Loopback::FormatRecordedFrame(
-        match.recorded, *pads, checksum != checksums.end() ? checksum->second : 0);
-    if (!match.record.WriteString(line))
+    if (!match.record.WriteFrame(match.recorded - match.replay_base, *pads,
+                                 checksum != checksums.end() ? checksum->second : 0))
     {
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't write the run's recording; it stops at frame {}",
                     match.recorded);
@@ -547,12 +585,9 @@ void Record(Match& match)
     }
     ++match.recorded;
   }
-  // A batch can pass a second boundary without ending exactly on it.
-  if (match.recorded / FLUSH_EVERY_FRAMES != seconds_recorded && !match.record.Flush())
-  {
-    ERROR_LOG_FMT(ROLLBACK, "Link: couldn't flush the run's recording at frame {}", match.recorded);
-    match.record.Close();
-  }
+  const int keep_from = session.FinalFrame() - 1;
+  match.new_game_samples.erase(match.new_game_samples.begin(),
+                               match.new_game_samples.lower_bound(keep_from));
 }
 
 void End(Match& match, const std::string& reason, bool error)
@@ -560,7 +595,7 @@ void End(Match& match, const std::string& reason, bool error)
   if (match.ended)
     return;
   match.ended = true;
-  Record(match);
+  Record(match, true);
   if (match.session)
     match.watch.Write(match.session->FinalFrame());
   else if (TheSettings()->spectate)
@@ -796,7 +831,33 @@ void SpectatePlay(Core::System& system, Match& match, int frame, const FramePads
   match.watch.Write(frame + 1);
   if (match.record.IsOpen())
   {
-    if (!match.record.WriteString(Loopback::FormatRecordedFrame(frame, all, checksum)))
+    if (const auto ng = PodraceReplay::ReadLsw1NewGameFlag(system))
+    {
+      if (match.spectate_prev_new_game && *match.spectate_prev_new_game == 0 && *ng != 0)
+      {
+        if (!match.seen_new_game && frame < PodraceReplay::kFirstRunGraceFrames)
+        {
+          match.seen_new_game = true;
+        }
+        else
+        {
+          match.seen_new_game = true;
+          Rollback::MachineImage image;
+          if (PodraceReplay::CaptureState(system, &image))
+          {
+            const std::string next =
+                match.record.Split(PodraceReplay::NowUnix(), std::move(image));
+            if (!next.empty())
+            {
+              match.replay_base = frame;
+              ReportReplay(next);
+            }
+          }
+        }
+      }
+      match.spectate_prev_new_game = *ng;
+    }
+    if (!match.record.WriteFrame(frame - match.replay_base, all, checksum))
     {
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't write the run's recording; it stops at frame {}",
                     frame);
@@ -805,9 +866,6 @@ void SpectatePlay(Core::System& system, Match& match, int frame, const FramePads
     else
     {
       match.recorded = frame + 1;
-      // Once a second: a run the launcher stops loses at most that much.
-      if (frame % SPECTATE_CHECKSUM_EVERY == 0)
-        match.record.Flush();
     }
   }
   match.running = frame;
@@ -1305,10 +1363,37 @@ std::optional<int> OnBoundary(Core::System& system,
         match.port->SetCatchingUp(false);
       }
     }
+    if (step.kind == Orca::Net::StepKind::Rollback)
+    {
+      match.new_game_samples.erase(match.new_game_samples.lower_bound(step.frame),
+                                   match.new_game_samples.end());
+      match.pending_splits.erase(match.pending_splits.lower_bound(step.frame),
+                                 match.pending_splits.end());
+    }
     if (step.kind == Orca::Net::StepKind::Run && !match.session->Resimulating())
       PublishLinkStats(match, 0);
     if (step.kind == Orca::Net::StepKind::Run)
+    {
       match.watch.Sample(system, step.frame);
+      if (match.record.IsOpen())
+      {
+        if (const auto ng = PodraceReplay::ReadLsw1NewGameFlag(system))
+        {
+          const auto prev = match.new_game_samples.find(step.frame - 1);
+          match.new_game_samples[step.frame] = *ng;
+          if (prev != match.new_game_samples.end() && prev->second == 0 && *ng != 0)
+          {
+            Rollback::MachineImage image;
+            if (PodraceReplay::CaptureState(system, &image))
+              match.pending_splits[step.frame] = std::move(image);
+          }
+          else
+          {
+            match.pending_splits.erase(step.frame);
+          }
+        }
+      }
+    }
     Record(match);
     match.watch.Write(match.session->FinalFrame());
     if (step.kind == Orca::Net::StepKind::Run && step.frame > 0 && step.frame % 3600 == 0 &&

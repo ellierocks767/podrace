@@ -11,6 +11,7 @@ mod disc;
 mod game;
 mod net;
 mod replays;
+mod room_timer;
 mod settings;
 mod ui;
 mod update;
@@ -35,11 +36,11 @@ pub enum Event {
     GameSignal(serde_json::Value),
     /// From a run's, a solo run's or a replay's game: its status and detail.
     GameStatus(game::Kind, String, String),
+    /// The emulator rolled over to a fresh `.podrace` file on a new run mid-session.
+    GameReplay(game::Kind, std::path::PathBuf),
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
-    ReplaysListed(u64, replays::Library),
-    /// `replays::finish` completed. `Some` is the error text.
-    ReplaySaved(Option<String>),
+    ReplaysListed(u64, Vec<replays::Replay>),
     /// The GameCube adapter's state, read off the UI thread.
     Adapter(adapter::Status),
     /// A change to the adapter's rate finished.
@@ -88,7 +89,7 @@ struct Run {
     watcher_left: bool,
     /// How the link reaches the other player ("direct host/host 23 ms").
     path: String,
-    /// The replay folder the run is saved in.
+    /// The replay file the run is saved in.
     replay: Option<std::path::PathBuf>,
 }
 
@@ -99,7 +100,7 @@ struct Solo {
     detail: String,
     /// Podrace closed the game (the Stop button).
     stopping: bool,
-    /// The folder this run's replay is recorded in.
+    /// The replay file this run is recorded in.
     replay: Option<std::path::PathBuf>,
 }
 
@@ -151,16 +152,12 @@ struct App {
     /// Podrace Dolphin, while its window is open.
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
-    replays: Option<replays::Library>,
+    replays: Option<Vec<replays::Replay>>,
     replays_loading: bool,
     replays_generation: u64,
-    /// Replays being compressed off the UI thread.
-    saving_replays: usize,
-    /// Joined on exit so quitting doesn't leave a half-written zip.
-    replay_savers: Vec<std::thread::JoinHandle<()>>,
     playback: Option<Playback>,
     solo: Option<Solo>,
-    /// The replay folder waiting on a second click of Delete.
+    /// The replay path waiting on a second click of Delete.
     confirm_delete: Option<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
     install: update::Install,
@@ -185,6 +182,7 @@ impl App {
         let settings = Settings::load(&dirs);
         let codes = Codes::load(&dirs);
         let _ = controls::ensure_defaults(&dirs.user);
+        replays::migrate(&replays::root(&dirs.data));
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let disc_id = settings.disc.as_deref().and_then(disc::read_id);
@@ -219,8 +217,6 @@ impl App {
             replays: None,
             replays_loading: false,
             replays_generation: 0,
-            saving_replays: 0,
-            replay_savers: Vec::new(),
             playback: None,
             solo: None,
             confirm_delete: None,
@@ -517,7 +513,7 @@ impl App {
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
-            let list = replays::library(&root);
+            let list = replays::list(&root);
             if events.send(Event::ReplaysListed(generation, list)).is_ok() {
                 wake();
             }
@@ -529,35 +525,12 @@ impl App {
         self.replays_generation += 1;
     }
 
-    /// Compresses a finished run off the UI thread. A long recording takes hundreds of
-    /// milliseconds, which would freeze the window until the zip was written.
-    fn save_replay(&mut self, dir: std::path::PathBuf) {
-        let tx = self.events_tx.clone();
-        let wake = self.wake.clone();
-        let background = dir.clone();
-        let spawned = std::thread::Builder::new()
-            .name("replay-save".into())
-            .spawn(move || {
-                let error = replays::finish(&background).err().map(|e| e.to_string());
-                let _ = tx.send(Event::ReplaySaved(error));
-                wake();
-            });
-        match spawned {
-            Ok(handle) => {
-                self.saving_replays += 1;
-                self.replay_savers.push(handle);
-            }
-            Err(error) => {
-                self.log.push(format!(
-                    "Couldn't save the replay in the background ({error}); saving it now."
-                ));
-                if let Err(error) = replays::finish(&dir) {
-                    self.log
-                        .push(format!("Couldn't finalize the replay: {error}"));
-                }
-                self.invalidate_replays();
-            }
+    fn finish_replay(&mut self, path: std::path::PathBuf) {
+        if let Err(error) = replays::finish(&path) {
+            self.log
+                .push(format!("Couldn't finalize the replay: {error}"));
         }
+        self.invalidate_replays();
     }
 
     /// Reads the adapter's state in the background when it's a few seconds old.
@@ -592,12 +565,6 @@ impl App {
                 wake();
             }
         });
-    }
-
-    fn join_replay_savers(&mut self) {
-        for handle in self.replay_savers.drain(..) {
-            let _ = handle.join();
-        }
     }
 
     fn handle(&mut self, event: Event) {
@@ -674,19 +641,26 @@ impl App {
                     self.replays = Some(list);
                 }
             }
-            Event::ReplaySaved(error) => {
-                self.saving_replays = self.saving_replays.saturating_sub(1);
-                if let Some(error) = error {
-                    self.log
-                        .push(format!("Couldn't finalize the replay: {error}"));
-                }
-                self.invalidate_replays();
-                self.replay_savers.retain(|handle| !handle.is_finished());
-            }
             Event::GameSignal(data) => {
                 if let Some(lobby) = &self.lobby {
                     lobby.room.send(ClientMsg::Signal { data });
                 }
+            }
+            Event::GameReplay(kind, path) => {
+                match kind {
+                    game::Kind::Link => {
+                        if let Some(run) = &mut self.run {
+                            run.replay = Some(path);
+                        }
+                    }
+                    game::Kind::Solo => {
+                        if let Some(solo) = &mut self.solo {
+                            solo.replay = Some(path);
+                        }
+                    }
+                    game::Kind::Replay => {}
+                }
+                self.invalidate_replays();
             }
             Event::GameStatus(game::Kind::Solo, status, detail) => {
                 if let Some(solo) = &mut self.solo {
@@ -696,8 +670,8 @@ impl App {
             }
             Event::GameExited(game::Kind::Solo, code) => {
                 if let Some(solo) = self.solo.take() {
-                    if let Some(dir) = solo.replay {
-                        self.save_replay(dir);
+                    if let Some(path) = solo.replay {
+                        self.finish_replay(path);
                     }
                     match code {
                         _ if solo.stopping => {}
@@ -781,8 +755,8 @@ impl App {
             }
             Event::GameExited(game::Kind::Link, code) => {
                 if let Some(run) = self.run.take() {
-                    if let Some(dir) = run.replay {
-                        self.save_replay(dir);
+                    if let Some(path) = run.replay {
+                        self.finish_replay(path);
                     }
                     if run.status != "ended" {
                         let reason = match code {
@@ -1001,6 +975,7 @@ impl App {
         let record = if self.settings.save_replays {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
+                link_compat: Some(podrace_proto::LINK_COMPAT),
                 started: replays::now(),
                 room: lobby.code.clone().unwrap_or_default(),
                 seat: port,
@@ -1013,7 +988,7 @@ impl App {
                 spectator: spectate,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
-                Ok(dir) => Some(dir),
+                Ok(path) => Some(path),
                 Err(e) => {
                     self.log
                         .push(format!("Couldn't save a replay of this run: {e}"));
@@ -1077,8 +1052,8 @@ impl App {
                 });
             }
             Err(e) => {
-                if let Some(dir) = &record {
-                    let _ = std::fs::remove_dir_all(dir);
+                if let Some(path) = &record {
+                    let _ = replays::delete(path);
                 }
                 lobby.room.send(ClientMsg::Ended {
                     reason: "couldn't start the emulator".into(),
@@ -1091,8 +1066,8 @@ impl App {
 }
 
 impl App {
-    /// Plays a saved run from frame `from` (fast-forwarding to it) to `to`, or its end.
-    fn play_replay(&mut self, index: usize, from: u32, to: Option<u32>, title: String) {
+    /// Plays a saved full-run replay from the beginning.
+    fn play_replay(&mut self, index: usize, title: String) {
         self.error = None;
         if self.run.is_some() || self.lobby.is_some() {
             self.error = Some("Leave the room to watch a replay.".into());
@@ -1108,7 +1083,7 @@ impl App {
         let Some(replay) = self
             .replays
             .as_ref()
-            .and_then(|library| library.replays.get(index))
+            .and_then(|replays| replays.get(index))
         else {
             return;
         };
@@ -1120,8 +1095,6 @@ impl App {
             } else {
                 game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner)
             },
-            start: from,
-            to,
             dual_core: replay.meta.dual_core,
         };
         self.start_playback(plan, title);
@@ -1194,6 +1167,7 @@ impl App {
         let record = if self.settings.save_replays {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
+                link_compat: Some(podrace_proto::LINK_COMPAT),
                 started: replays::now(),
                 me: self.settings.name.trim().to_string(),
                 solo: true,
@@ -1203,7 +1177,7 @@ impl App {
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
-                Ok(dir) => Some(dir),
+                Ok(path) => Some(path),
                 Err(e) => {
                     self.log
                         .push(format!("Couldn't save a replay of this run: {e}"));
@@ -1236,8 +1210,8 @@ impl App {
                 })
             }
             Err(e) => {
-                if let Some(dir) = &record {
-                    let _ = std::fs::remove_dir_all(dir);
+                if let Some(path) = &record {
+                    let _ = replays::delete(path);
                 }
                 self.error = Some(e)
             }

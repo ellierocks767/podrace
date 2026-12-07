@@ -22,10 +22,12 @@
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Session.h"
 #include "Core/Rollback/Loopback.h"
+#include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
 #include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/Fifo.h"
 #include "VideoCommon/Present.h"
 
 namespace Rollback::LinkReplay
@@ -118,6 +120,7 @@ struct Player
   bool started = false;
   bool ended = false;
   bool seeking = false;
+  bool loaded_initial_state = false;
   // The first Seek reports "playing" even when the replay starts at frame 0 and never seeks.
   bool reported = false;
   int running = -1;
@@ -133,7 +136,8 @@ void Start(Core::System& system, Player& player)
 {
   const Settings& s = *TheSettings();
   player.started = true;
-  player.recording = Loopback::LoadRecording(s.path);
+  auto loaded = PodraceReplay::Load(s.path);
+  player.recording = std::move(loaded.frames);
   if (player.recording.empty())
   {
     ERROR_LOG_FMT(ROLLBACK, "Replay: no usable recording in {}", s.path);
@@ -141,6 +145,21 @@ void Start(Core::System& system, Player& player)
     Status("ended", "the replay file is missing or damaged");
     Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
     return;
+  }
+  if (loaded.initial_state.has_value())
+  {
+    if (system.IsDualCoreMode())
+      system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
+    if (!player.checkpoints.LoadMachineImage(system, std::move(*loaded.initial_state), 0))
+    {
+      ERROR_LOG_FMT(ROLLBACK, "Replay: couldn't load starting state from {}", s.path);
+      player.ended = true;
+      Status("ended",
+             "couldn't load this replay's starting state (it may be from another Podrace version)");
+      Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
+      return;
+    }
+    player.loaded_initial_state = true;
   }
   const int last = static_cast<int>(player.recording.size()) - 1;
   player.last = s.to >= 0 ? std::min(s.to, last) : last;
@@ -300,6 +319,11 @@ std::optional<int> OnBoundary(Core::System& system)
 
   int frame = player.running + 1;
   std::optional<int> rewound;
+  if (player.loaded_initial_state)
+  {
+    rewound = 0;
+    player.loaded_initial_state = false;
+  }
   int requested = s_requested_frame.exchange(-1);
   if (s_paused && requested < 0 && !player.seeking && player.running >= player.target)
   {
@@ -351,9 +375,10 @@ std::optional<int> OnBoundary(Core::System& system)
   }
 
   const auto& record = player.recording[frame];
-  // The old session-based player starts comparing at frame 60. The checksum and pads are
-  // both from the start of the recorded frame, before its inputs reach the game.
-  if (frame != 0 && frame % CHECKSUM_EVERY == 0)
+  // Check every frame that carries a recorded RAM checksum (frame 0 is skipped because the old
+  // session-based player starts comparing at frame 60, and runs split mid-session keep their
+  // 60-frame checksum cadence relative to session time).
+  if (frame != 0 && record.checksum != 0)
   {
     auto& memory = system.GetMemory();
     const std::span<const u8> mem2 =
