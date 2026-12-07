@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <mutex>
@@ -26,6 +27,9 @@ namespace
 // gPlayer1Pointer. DrawStats loads it with `lis r18, 0x801D; addi r9, r18, 0x5338`.
 constexpr u32 kPlayers = 0x801D5338;
 constexpr int kPorts = 2;
+constexpr u32 kShoulderButtons = 0x802292C1;
+constexpr u8 kZButton = 0x10;
+constexpr auto kZHoldTime = std::chrono::seconds(1);
 constexpr u32 kPosition = 0x6C;
 constexpr u32 kCharacter = 0x64;
 constexpr u32 kFlags = 0x20C;
@@ -82,8 +86,28 @@ constexpr std::size_t kNameBytes = 20;
 
 std::mutex g_lock;
 std::vector<Plate> g_plates;
+bool g_nameplates_hidden = false;
+std::optional<std::chrono::steady_clock::time_point> g_z_pressed_at;
+bool g_z_hold_handled = false;
 std::optional<std::string> g_room_timer;
 bool g_room_timer_hud_visible = false;
+
+void UpdateNameplateVisibility(bool z_pressed, std::chrono::steady_clock::time_point now)
+{
+  if (!z_pressed)
+  {
+    g_z_pressed_at.reset();
+    g_z_hold_handled = false;
+    return;
+  }
+  if (!g_z_pressed_at)
+    g_z_pressed_at = now;
+  if (!g_z_hold_handled && now - *g_z_pressed_at >= kZHoldTime)
+  {
+    g_nameplates_hidden = !g_nameplates_hidden;
+    g_z_hold_handled = true;
+  }
+}
 
 bool Finite(float v)
 {
@@ -418,9 +442,11 @@ void Sample(const Core::CPUThreadGuard& guard)
   const bool fps_hud = FpsHudVisible(memory);
   // The launcher's "Player names" setting.
   static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
-  std::vector<Plate> plates = off ? std::vector<Plate>{} : FromGame(memory, LauncherNames());
+  const bool z_pressed =
+      memory.Valid(kShoulderButtons) && (memory.Read8(kShoulderButtons) & kZButton) != 0;
   std::lock_guard lock(g_lock);
-  g_plates = std::move(plates);
+  UpdateNameplateVisibility(z_pressed, std::chrono::steady_clock::now());
+  g_plates = off || g_nameplates_hidden ? std::vector<Plate>{} : FromGame(memory, LauncherNames());
   g_room_timer_hud_visible = fps_hud;
 }
 
@@ -428,6 +454,9 @@ void Clear()
 {
   std::lock_guard lock(g_lock);
   g_plates.clear();
+  g_nameplates_hidden = false;
+  g_z_pressed_at.reset();
+  g_z_hold_handled = false;
   g_room_timer.reset();
   g_room_timer_hud_visible = false;
 }
