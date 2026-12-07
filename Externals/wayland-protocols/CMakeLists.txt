@@ -10,6 +10,8 @@ if(NOT WAYLAND_SCANNER)
 endif()
 
 set(protocols
+  stable/xdg-shell/xdg-shell
+  unstable/xdg-decoration/xdg-decoration-unstable-v1
   staging/content-type/content-type-v1
   staging/pointer-warp/pointer-warp-v1
   unstable/pointer-constraints/pointer-constraints-unstable-v1

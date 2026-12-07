@@ -23,6 +23,12 @@ if(X11_FOUND)
   endif()
 endif()
 
+if(TARGET wayland_protocols AND XKBCOMMON_FOUND)
+  target_sources(dolphin-nogui PRIVATE PlatformWayland.cpp)
+  target_compile_definitions(dolphin-nogui PRIVATE HAVE_NOGUI_WAYLAND=1)
+  target_link_libraries(dolphin-nogui PRIVATE wayland_protocols)
+endif()
+
 if(WIN32)
   target_sources(dolphin-nogui PRIVATE PlatformWin32.cpp)
 endif()

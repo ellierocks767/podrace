@@ -449,6 +449,10 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
                 ,
                 "x11"
 #endif
+#ifdef HAVE_NOGUI_WAYLAND
+                ,
+                "wayland"
+#endif
 #ifdef _WIN32
                 ,
                 "win32"
@@ -632,10 +636,30 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
     }
   }
 
-  s_platform = GetPlatform(options);
-  if (s_platform && embed.enabled)
-    s_platform->SetEmbed(embed);
-  if (!s_platform || !s_platform->Init())
+#ifdef HAVE_NOGUI_WAYLAND
+  const std::string_view platform_name = static_cast<const char*>(options.get("platform"));
+  const bool explicit_wayland = platform_name == "wayland";
+  // An embedded Linux view uses an X11 window ID. Keep its default on X11.
+  if (explicit_wayland ||
+      (platform_name.empty() && !embed.enabled &&
+       (std::getenv("WAYLAND_DISPLAY") || std::getenv("WAYLAND_SOCKET"))))
+  {
+    auto wayland = Platform::CreateWaylandPlatform();
+    if (!embed.enabled && wayland->Init())
+      s_platform = std::move(wayland);
+    else if (explicit_wayland)
+      fputs("Could not open a standalone Wayland window.\n", stderr);
+  }
+  if (!s_platform && !explicit_wayland)
+#endif
+  {
+    auto platform = GetPlatform(options);
+    if (platform && embed.enabled)
+      platform->SetEmbed(embed);
+    if (platform && platform->Init())
+      s_platform = std::move(platform);
+  }
+  if (!s_platform)
   {
     fprintf(stderr, "No platform found, or failed to initialize.\n");
     // Unless the platform already said why (sandbox_embed: nothing adopted the window).
@@ -644,6 +668,8 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
     return 1;
   }
 
+  // Input devices use the window's display connection until UICommon shuts them down.
+  Common::ScopeGuard platform_guard([] { s_platform.reset(); });
   const WindowSystemInfo wsi = s_platform->GetWindowSystemInfo();
 
   UICommon::SetUserDirectory(user_directory);
@@ -856,7 +882,6 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
 
   Core::Shutdown(Core::System::GetInstance());
   first_frame_hook.reset();
-  s_platform.reset();
 
   // In a session, the reported error explains a non-zero exit.
   return Orca::Status::Finish();
