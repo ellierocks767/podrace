@@ -716,13 +716,7 @@ impl App {
                             });
                         });
                     } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(
-                                &mut self.settings.pause_rollback_on_dropout,
-                                "Pause rollback on drop-out",
-                            );
-                            ui.label(RichText::new("Both players must enable it.").color(WEAK));
-                        });
+                        room_run_options(ui, &mut self.settings);
                         ui.add_space(8.0);
                         let can_ready = lobby.peer.is_some() && peer_problem.is_none();
                         let both_ready = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
@@ -1851,6 +1845,38 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
                 );
             });
         });
+        row(ui, "Dual core", |ui| {
+            ui.vertical(|ui| {
+                toggle(ui, &mut s.dual_core);
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Experimental. Both players must match. Runs the GPU thread separately \
+                             during rollback to cut deep-rollback latency. Windows frame pacing is \
+                             still being tested.",
+                        )
+                        .small()
+                        .color(WEAK),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+    });
+}
+
+fn room_run_options(ui: &mut egui::Ui, s: &mut settings::Settings) {
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(
+            &mut s.pause_rollback_on_dropout,
+            "Pause rollback on drop-out",
+        );
+        ui.label(RichText::new("Both players must enable it.").color(WEAK));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut s.dual_core, "Dual core (experimental)");
+        ui.label(RichText::new("Both players must match.").color(WEAK));
     });
 }
 
@@ -2192,11 +2218,15 @@ mod tests {
         let mut label_rect = None;
         let mut caveat_rect = None;
         let mut caveat_rows = 0usize;
+        let mut dual_label_rect = None;
+        let mut dual_note_rect = None;
         fn visit(
             shape: &egui::epaint::Shape,
             label_rect: &mut Option<Rect>,
             caveat_rect: &mut Option<Rect>,
             caveat_rows: &mut usize,
+            dual_label_rect: &mut Option<Rect>,
+            dual_note_rect: &mut Option<Rect>,
         ) {
             match shape {
                 egui::epaint::Shape::Text(t) => {
@@ -2207,11 +2237,15 @@ mod tests {
                     } else if text.contains("Caveats:") {
                         *caveat_rect = Some(rect);
                         *caveat_rows = t.galley.rows.len();
+                    } else if text == "Dual core" {
+                        *dual_label_rect = Some(rect);
+                    } else if text.contains("Runs the GPU thread separately") {
+                        *dual_note_rect = Some(rect);
                     }
                 }
                 egui::epaint::Shape::Vec(v) => {
                     for s in v {
-                        visit(s, label_rect, caveat_rect, caveat_rows);
+                        visit(s, label_rect, caveat_rect, caveat_rows, dual_label_rect, dual_note_rect);
                     }
                 }
                 _ => {}
@@ -2223,10 +2257,14 @@ mod tests {
                 &mut label_rect,
                 &mut caveat_rect,
                 &mut caveat_rows,
+                &mut dual_label_rect,
+                &mut dual_note_rect,
             );
         }
         let label = label_rect.expect("dropout label rendered");
         let caveat = caveat_rect.expect("dropout caveats rendered");
+        let dual_label = dual_label_rect.expect("dual core label rendered");
+        let dual_note = dual_note_rect.expect("dual core note rendered");
         assert!(
             label.width() <= 180.0,
             "label should fit in column 1: {label:?}"
@@ -2240,5 +2278,76 @@ mod tests {
             "caveat overflowed card right edge: {caveat:?}"
         );
         assert!(caveat_rows >= 2, "caveat should wrap onto multiple lines");
+        assert!(dual_note.left() > dual_label.right(), "dual core note should sit in column 2");
+        assert!(
+            dual_note.right() <= 820.0 - 40.0 - 20.0 + 1.0,
+            "dual core note overflowed card right edge: {dual_note:?}"
+        );
+    }
+
+    #[test]
+    fn room_run_options_renders_dropout_and_dual_core_controls() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut settings = settings::Settings::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 300.0))),
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    page_body(ui, |ui| {
+                        card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            room_run_options(ui, &mut settings);
+                        });
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    texts.push((
+                        t.galley.text().to_string(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                    ));
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        let dropout = texts
+            .iter()
+            .find(|(t, _)| t == "Pause rollback on drop-out")
+            .expect("dropout checkbox rendered")
+            .1;
+        let dual = texts
+            .iter()
+            .find(|(t, _)| t == "Dual core (experimental)")
+            .expect("dual core checkbox rendered")
+            .1;
+        let hint = texts
+            .iter()
+            .find(|(t, _)| t == "Both players must match.")
+            .expect("dual core hint rendered")
+            .1;
+        assert!(dual.top() >= dropout.bottom(), "dual core row sits below dropout row");
+        assert!(
+            hint.right() <= 720.0 - 40.0 - 20.0 + 1.0,
+            "dual core hint overflowed room card: {hint:?}"
+        );
     }
 }

@@ -784,6 +784,7 @@ impl App {
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
                 solo: false,
+                dual_core: self.settings.dual_core,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(dir) => Some(dir),
@@ -876,6 +877,7 @@ impl App {
             seat_names: game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
             start: from,
             to,
+            dual_core: replay.meta.dual_core,
         };
         self.start_playback(plan, title);
     }
@@ -952,6 +954,7 @@ impl App {
                 solo: true,
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
+                dual_core: self.settings.dual_core,
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
