@@ -716,6 +716,14 @@ impl App {
                             });
                         });
                     } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut self.settings.pause_rollback_on_dropout,
+                                "Pause rollback on drop-out",
+                            );
+                            ui.label(RichText::new("Both players must enable it.").color(WEAK));
+                        });
+                        ui.add_space(8.0);
                         let can_ready = lobby.peer.is_some() && peer_problem.is_none();
                         let both_ready = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
                         // Too narrow for Ready, the delay and Start side by side: Start gets a line.
