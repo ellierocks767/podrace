@@ -56,7 +56,7 @@ pub struct Meta {
     pub solo: bool,
     /// Recorded with next-gen deterministic dual core (YG_DUAL_CORE=1).
     pub dual_core: bool,
-    /// Recorded with disc timing disabled for a Fast loads room.
+    /// Recorded with disc timing disabled (Fast loads).
     pub fast_loads: bool,
     /// Spectator mode: the host played ports 1 and 2 and the guest watched.
     pub spectator: bool,

@@ -67,11 +67,12 @@ pub fn spectate_names(host: &str) -> [String; 2] {
 
 pub enum Launch<'a> {
     Link(&'a LinkPlan),
-    /// One player (or two on one adapter) with no link: these Gecko codes, and the replay file
-    /// to record the run in.
+    /// One player (or two on one adapter) with no link: these Gecko codes, the replay file
+    /// to record the run in, and whether to skip emulated disc timing.
     Solo {
         codes: Option<&'a Path>,
         record: Option<&'a Path>,
+        fast_loads: bool,
     },
     Replay(&'a ReplayPlan),
 }
@@ -333,10 +334,17 @@ impl Game {
                         .env("ORCA_LINK_TURN_PASS", &settings.turn_pass);
                 }
             }
-            Launch::Solo { codes, record } => {
+            Launch::Solo {
+                codes,
+                record,
+                fast_loads,
+            } => {
                 command
                     .env("ORCA_SOLO", "1")
                     .env("ORCA_LINK_PERF", &settings.perf);
+                if fast_loads {
+                    command.env("PODRACE_FAST_LOADS", "1");
+                }
                 if settings.dual_core {
                     command.env("YG_DUAL_CORE", "1");
                 }
@@ -549,7 +557,11 @@ mod tests {
             &fake_emu,
             &settings,
             &root,
-            Launch::Solo { codes: None, record: None },
+            Launch::Solo {
+                codes: None,
+                record: None,
+                fast_loads: false,
+            },
             &["P1".into(), String::new()],
             tx,
             Arc::new(|| {}),
@@ -699,7 +711,7 @@ mod tests {
         plan.pause_rollback_on_dropout = false;
 
         // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled,
-        // and follows settings.dual_core.
+        // and follows settings.dual_core and the solo fast_loads toggle.
         settings.link_stats = "ping".into();
         settings.pause_rollback_on_dropout = true;
         settings.dual_core = true;
@@ -708,12 +720,27 @@ mod tests {
             Launch::Solo {
                 codes: None,
                 record: None,
+                fast_loads: false,
             },
         );
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
+        assert!(out.contains("DUAL=1\n"), "got:\n{out}");
+
+        let out = run(
+            &settings,
+            Launch::Solo {
+                codes: None,
+                record: None,
+                fast_loads: true,
+            },
+        );
+        assert!(out.contains("STATS=unset\n"), "got:\n{out}");
+        assert!(out.contains("PERF=fps\n"), "got:\n{out}");
+        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         // Replay follows ReplayPlan::dual_core, not the user's current Settings::dual_core.

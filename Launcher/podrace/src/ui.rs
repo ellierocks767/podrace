@@ -311,15 +311,6 @@ impl App {
         }
     }
 
-    fn run_options(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.settings.save_replays, "Save replays")
-                .on_hover_text("Save each run as a single replay file.");
-            ui.checkbox(&mut self.settings.room_timer, "Room timer")
-                .on_hover_text("Show an in-game timer that freezes during room loads.");
-        });
-    }
-
     fn home_view(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -414,52 +405,17 @@ impl App {
     }
 
     fn solo_card(&mut self, ui: &mut egui::Ui) {
-        let mut start = false;
-        let mut stop = false;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                // Leave the button its column, so the text wraps beside it.
-                let text_width = (ui.available_width() - 120.0 - 24.0).max(160.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(text_width);
-                    game_text(ui, "Play solo", 36.0, 0.0, TEXT);
-                    let text = match &self.solo {
-                        Some(solo) => solo_status(solo),
-                        None if self.settings.save_replays => {
-                            "Run the game with no added input delay, saved to Replays. A second \
-                             player can join on the adapter's port 2."
-                                .to_string()
-                        }
-                        None => {
-                            "Run the game with no added input delay. A second player can join on \
-                                 the adapter's port 2."
-                                .to_string()
-                        }
-                    };
-                    ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
-                    if self.solo.is_none() {
-                        self.run_options(ui);
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.solo.is_some() {
-                        stop = ui
-                            .add_sized([120.0, 44.0], big_button("Stop", false))
-                            .clicked();
-                    } else {
-                        start = ui
-                            .add_sized([120.0, 44.0], big_button("Start", false))
-                            .clicked();
-                    }
-                });
-            });
-        });
-        if start {
-            self.start_solo();
-        }
-        if stop {
-            self.stop_solo();
+        let running = self.solo.as_ref().map(solo_status);
+        match solo_card_view(
+            ui,
+            running.as_deref(),
+            &mut self.settings.save_replays,
+            &mut self.settings.room_timer,
+            &mut self.solo_fast_loads,
+        ) {
+            SoloAction::None => {}
+            SoloAction::Start => self.start_solo(),
+            SoloAction::Stop => self.stop_solo(),
         }
     }
 
@@ -2028,6 +1984,83 @@ fn adapter_windows(
 // --- Pieces --------------------------------------------------------------------------------------
 
 /// What a replay's game is doing, in words.
+enum SoloAction {
+    None,
+    Start,
+    Stop,
+}
+
+fn solo_run_options(
+    ui: &mut egui::Ui,
+    save_replays: &mut bool,
+    room_timer: &mut bool,
+    fast_loads: &mut bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(save_replays, "Save replays")
+            .on_hover_text("Save each run as a single replay file.");
+        ui.checkbox(room_timer, "Room timer")
+            .on_hover_text("Show an in-game timer that freezes during room loads.");
+        ui.checkbox(fast_loads, "Fast loads").on_hover_text(
+            "Turns off Emulate Disc Speed. Unlocks load times for NoCuts runs that allow it.",
+        );
+    });
+}
+
+fn solo_card_view(
+    ui: &mut egui::Ui,
+    running_status: Option<&str>,
+    save_replays: &mut bool,
+    room_timer: &mut bool,
+    fast_loads: &mut bool,
+) -> SoloAction {
+    let mut action = SoloAction::None;
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            // Leave the button its column, so the text wraps beside it.
+            let text_width = (ui.available_width() - 120.0 - 24.0).max(160.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(text_width);
+                game_text(ui, "Play solo", 36.0, 0.0, TEXT);
+                let text = match running_status {
+                    Some(status) => status.to_string(),
+                    None if *save_replays => {
+                        "Run the game with no added input delay, saved to Replays. A second \
+                         player can join on the adapter's port 2."
+                            .to_string()
+                    }
+                    None => {
+                        "Run the game with no added input delay. A second player can join on \
+                         the adapter's port 2."
+                            .to_string()
+                    }
+                };
+                ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
+                if running_status.is_none() {
+                    solo_run_options(ui, save_replays, room_timer, fast_loads);
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if running_status.is_some() {
+                    if ui
+                        .add_sized([120.0, 44.0], big_button("Stop", false))
+                        .clicked()
+                    {
+                        action = SoloAction::Stop;
+                    }
+                } else if ui
+                    .add_sized([120.0, 44.0], big_button("Start", false))
+                    .clicked()
+                {
+                    action = SoloAction::Start;
+                }
+            });
+        });
+    });
+    action
+}
+
 fn solo_status(solo: &crate::Solo) -> String {
     match solo.status.as_str() {
         "preparing" => format!("Preparing shaders {}", solo.detail),
@@ -2949,6 +2982,79 @@ mod tests {
     }
 
     #[test]
+    fn solo_card_renders_fast_loads_without_overflow() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        for width in [600.0_f32, 780.0_f32] {
+            let mut save_replays = true;
+            let mut room_timer = false;
+            let mut fast_loads = true;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 260.0))),
+                ..Default::default()
+            };
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(raw.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        page_body(ui, |ui| {
+                            let _ = solo_card_view(
+                                ui,
+                                None,
+                                &mut save_replays,
+                                &mut room_timer,
+                                &mut fast_loads,
+                            );
+                        });
+                    });
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let mut texts = Vec::new();
+            fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => texts.push((
+                        t.galley.text().to_string(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                    )),
+                    egui::epaint::Shape::Vec(v) => {
+                        for s in v {
+                            collect(s, texts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+            let start = texts
+                .iter()
+                .find(|(t, _)| t == "Start")
+                .expect("Start button")
+                .1;
+            let fast = texts
+                .iter()
+                .find(|(t, _)| t == "Fast loads")
+                .expect("Fast loads checkbox")
+                .1;
+            assert!(texts.iter().any(|(t, _)| t == "Save replays"));
+            assert!(texts.iter().any(|(t, _)| t == "Room timer"));
+            assert!(
+                fast.right() < start.left(),
+                "Fast loads overlapped Start button at width {width}: fast={fast:?} start={start:?}"
+            );
+            for (_, rect) in &texts {
+                assert!(
+                    rect.right() <= width - 40.0 - 20.0 + 1.0,
+                    "solo card text overflowed at width {width}: {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn replay_card_renders_full_run_metadata_without_overflow() {
         let ctx = egui::Context::default();
         style(&ctx);
@@ -3419,6 +3525,22 @@ mod tests {
             });
         });
         img.save(dir.join("replays.png")).unwrap();
+
+        let img = rasterize_egui(760, 260, |ui| {
+            let mut save_replays = true;
+            let mut room_timer = false;
+            let mut fast_loads = true;
+            page_body(ui, |ui| {
+                let _ = solo_card_view(
+                    ui,
+                    None,
+                    &mut save_replays,
+                    &mut room_timer,
+                    &mut fast_loads,
+                );
+            });
+        });
+        img.save(dir.join("solo_card.png")).unwrap();
 
         eprintln!("Wrote previews to {}", dir.display());
     }
