@@ -63,6 +63,7 @@ pub fn connect(
     urls: Vec<String>,
     room: Option<String>,
     player: PlayerInfo,
+    generation: u64,
     events: Sender<Event>,
     wake: impl Fn() + Send + 'static,
 ) -> Room {
@@ -70,13 +71,16 @@ pub fn connect(
     std::thread::spawn(move || {
         // A panic here must still end the session, or the lobby waits on the server forever.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&urls, room, player, rx, &events, &wake)
+            run(&urls, room, player, rx, |msg| {
+                let _ = events.send(Event::Server(generation, msg));
+                wake();
+            })
         }));
         let reason = match result {
             Ok(result) => result.err(),
             Err(_) => Some("The connection to the room server crashed. See the log.".into()),
         };
-        let _ = events.send(Event::Disconnected(reason));
+        let _ = events.send(Event::Disconnected(generation, reason));
         wake();
     });
     Room { tx }
@@ -114,8 +118,7 @@ fn run(
     room: Option<String>,
     player: PlayerInfo,
     rx: Receiver<ClientMsg>,
-    events: &Sender<Event>,
-    wake: &dyn Fn(),
+    on_message: impl Fn(ServerMsg),
 ) -> Result<(), String> {
     let mut ws = open(urls)?;
     set_timeout(&ws, Some(Duration::from_millis(20)));
@@ -156,8 +159,7 @@ fn run(
                         ServerMsg::Error { message } => Some(message.clone()),
                         _ => None,
                     };
-                    let _ = events.send(Event::Server(msg));
-                    wake();
+                    on_message(msg);
                     if let Some(error) = error {
                         // A refusal (room full, no such room) ends the connection.
                         if ws.can_read() {
