@@ -384,7 +384,8 @@ jobs:
           Copy-Item 'COPYING' "$pkg\COPYING.txt"
           Copy-Item -Recurse 'LICENSES' "$pkg\LICENSES"
           Copy-Item 'Externals\licenses.md' "$pkg\THIRD_PARTY.md"
-          Copy-Item -Recurse 'Launcher\podrace\assets\hidusbf' "$pkg\hidusbf"
+          New-Item -ItemType Directory -Force "$pkg\hidusbf" | Out-Null
+          Copy-Item 'Launcher\podrace\assets\hidusbf\*' "$pkg\hidusbf" -Exclude '.gitattributes'
           @(
             "Podrace $env:VERSION is free software under the GNU GPL v2 or later."
             "Source: https://github.com/ellierocks767/podrace/tree/podrace-v$env:VERSION"
