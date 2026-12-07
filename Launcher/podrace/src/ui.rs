@@ -1896,44 +1896,40 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
                     .desired_width(ui.available_width().min(360.0)),
             );
         });
-        row(ui, "Pause rollback on drop-out", |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                toggle(ui, &mut s.pause_rollback_on_dropout);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Host-controlled in rooms (applied to both players). After 3 s dropped \
-                             out in LEGO Star Wars, pauses rollback while the dropped-out player \
-                             watches live. Caveats: adds ~1 round-trip ping of latency when \
-                             pressing Start to drop back in, and can hitch briefly on strats where \
-                             the game auto-drops a player out for >3 s and back in.",
-                        )
-                        .small()
-                        .color(WEAK),
+        row_top(ui, "Pause rollback on drop-out", |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            toggle(ui, &mut s.pause_rollback_on_dropout);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Host-controlled in rooms (applied to both players). After 3 s dropped \
+                         out in LEGO Star Wars, pauses rollback while the dropped-out player \
+                         watches live. Caveats: adds ~1 round-trip ping of latency when \
+                         pressing Start to drop back in, and can hitch briefly on strats where \
+                         the game auto-drops a player out for >3 s and back in.",
                     )
-                    .wrap(),
-                );
-                ui.add_space(10.0);
-            });
+                    .small()
+                    .color(WEAK),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
         });
-        row(ui, "Dual core", |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                toggle(ui, &mut s.dual_core);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Experimental. Host-controlled in rooms (applied to both players). \
-                             Runs the GPU thread separately during rollback to cut deep-rollback \
-                             latency. Windows frame pacing is still being tested.",
-                        )
-                        .small()
-                        .color(WEAK),
+        row_top(ui, "Dual core", |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            toggle(ui, &mut s.dual_core);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Experimental. Host-controlled in rooms (applied to both players). \
+                         Runs the GPU thread separately during rollback to cut deep-rollback \
+                         latency. Windows frame pacing is still being tested.",
                     )
-                    .wrap(),
-                );
-            });
+                    .small()
+                    .color(WEAK),
+                )
+                .wrap(),
+            );
         });
     });
 }
@@ -2001,6 +1997,17 @@ fn room_run_options(
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(RichText::new(label).color(WEAK));
     ui.horizontal(add);
+    ui.end_row();
+}
+
+/// A multi-line settings grid row: top-aligned so a wrapped note below a toggle stays inside its
+/// row instead of shifting downward from egui::Grid's default vertical centering.
+fn row_top(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.add_space(2.0);
+        ui.label(RichText::new(label).color(WEAK));
+    });
+    ui.with_layout(Layout::top_down(Align::Min), add);
     ui.end_row();
 }
 
@@ -2403,7 +2410,7 @@ mod tests {
         );
         let between_rows = dual_label.top() - caveat.bottom();
         assert!(
-            between_rows >= 18.0,
+            between_rows >= 14.0,
             "dual core row sits too close to dropout description: {between_rows}px"
         );
     }
@@ -2497,5 +2504,252 @@ mod tests {
                 "guest room option overflowed card: {rect:?}"
             );
         }
+    }
+
+    fn rasterize_egui(
+        width: u32,
+        height: u32,
+        mut draw: impl FnMut(&mut egui::Ui),
+    ) -> image::RgbaImage {
+        use std::collections::HashMap;
+        use egui::epaint::{ImageData, Primitive, TextureId};
+
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(width as f32, height as f32),
+            )),
+            ..Default::default()
+        };
+        let mut textures: HashMap<TextureId, (usize, usize, Vec<Color32>)> = HashMap::new();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BG))
+                    .show(ui, |ui| draw(ui));
+            });
+            for (&id, deltas) in &out.textures_delta.set {
+                for delta in deltas {
+                    let ImageData::Color(ref img) = delta.image;
+                    let [tw, th] = img.resolution();
+                    let src_pixels = img.pixels();
+                    if let Some([ox, oy]) = delta.pos {
+                        if let Some((ew, _eh, pixels)) = textures.get_mut(&id) {
+                            for y in 0..th {
+                                let dst = (oy + y) * *ew + ox;
+                                let src = y * tw;
+                                pixels[dst..dst + tw].copy_from_slice(&src_pixels[src..src + tw]);
+                            }
+                        }
+                    } else {
+                        textures.insert(id, (tw, th, src_pixels.to_vec()));
+                    }
+                }
+            }
+            for id in &out.textures_delta.free {
+                textures.remove(id);
+            }
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let clipped = ctx.tessellate(shapes, 1.0);
+        let mut fb = image::RgbaImage::from_pixel(
+            width,
+            height,
+            image::Rgba([BG.r(), BG.g(), BG.b(), 255]),
+        );
+        let mul = |a: u8, b: u8| ((a as u32 * b as u32 + 127) / 255) as u8;
+        let sample = |tex: &(usize, usize, Vec<Color32>), u: f32, v: f32| -> Color32 {
+            let (tw, th, ref px) = *tex;
+            if tw == 0 || th == 0 {
+                return Color32::WHITE;
+            }
+            let x = (u * tw as f32 - 0.5).clamp(0.0, (tw - 1) as f32);
+            let y = (v * th as f32 - 0.5).clamp(0.0, (th - 1) as f32);
+            let x0 = x.floor() as usize;
+            let y0 = y.floor() as usize;
+            let x1 = (x0 + 1).min(tw - 1);
+            let y1 = (y0 + 1).min(th - 1);
+            let fx = x - x0 as f32;
+            let fy = y - y0 as f32;
+            let c00 = px[y0 * tw + x0];
+            let c10 = px[y0 * tw + x1];
+            let c01 = px[y1 * tw + x0];
+            let c11 = px[y1 * tw + x1];
+            let lerp = |a: u8, b: u8, c: u8, d: u8| {
+                let top = a as f32 + (b as f32 - a as f32) * fx;
+                let bot = c as f32 + (d as f32 - c as f32) * fx;
+                (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8
+            };
+            Color32::from_rgba_premultiplied(
+                lerp(c00.r(), c10.r(), c01.r(), c11.r()),
+                lerp(c00.g(), c10.g(), c01.g(), c11.g()),
+                lerp(c00.b(), c10.b(), c01.b(), c11.b()),
+                lerp(c00.a(), c10.a(), c01.a(), c11.a()),
+            )
+        };
+        for prim in clipped {
+            let Primitive::Mesh(mesh) = prim.primitive else {
+                continue;
+            };
+            let tex = textures.get(&mesh.texture_id);
+            let clip = prim.clip_rect;
+            let min_cx = (clip.min.x.floor() as i32).clamp(0, width as i32);
+            let min_cy = (clip.min.y.floor() as i32).clamp(0, height as i32);
+            let max_cx = (clip.max.x.ceil() as i32).clamp(0, width as i32);
+            let max_cy = (clip.max.y.ceil() as i32).clamp(0, height as i32);
+            for tri in mesh.indices.chunks_exact(3) {
+                let v0 = mesh.vertices[tri[0] as usize];
+                let v1 = mesh.vertices[tri[1] as usize];
+                let v2 = mesh.vertices[tri[2] as usize];
+                let min_x = (v0.pos.x.min(v1.pos.x).min(v2.pos.x).floor() as i32).max(min_cx);
+                let max_x = (v0.pos.x.max(v1.pos.x).max(v2.pos.x).ceil() as i32).min(max_cx - 1);
+                let min_y = (v0.pos.y.min(v1.pos.y).min(v2.pos.y).floor() as i32).max(min_cy);
+                let max_y = (v0.pos.y.max(v1.pos.y).max(v2.pos.y).ceil() as i32).min(max_cy - 1);
+                if min_x > max_x || min_y > max_y {
+                    continue;
+                }
+                let area = (v1.pos.x - v0.pos.x) * (v2.pos.y - v0.pos.y)
+                    - (v2.pos.x - v0.pos.x) * (v1.pos.y - v0.pos.y);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let inv_area = 1.0 / area;
+                for y in min_y..=max_y {
+                    let py = y as f32 + 0.5;
+                    for x in min_x..=max_x {
+                        let px = x as f32 + 0.5;
+                        let w0 = ((v1.pos.x - px) * (v2.pos.y - py)
+                            - (v2.pos.x - px) * (v1.pos.y - py))
+                            * inv_area;
+                        let w1 = ((v2.pos.x - px) * (v0.pos.y - py)
+                            - (v0.pos.x - px) * (v2.pos.y - py))
+                            * inv_area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                            continue;
+                        }
+                        let ch = |a: u8, b: u8, c: u8| {
+                            (w0 * a as f32 + w1 * b as f32 + w2 * c as f32)
+                                .round()
+                                .clamp(0.0, 255.0) as u8
+                        };
+                        let vc = Color32::from_rgba_premultiplied(
+                            ch(v0.color.r(), v1.color.r(), v2.color.r()),
+                            ch(v0.color.g(), v1.color.g(), v2.color.g()),
+                            ch(v0.color.b(), v1.color.b(), v2.color.b()),
+                            ch(v0.color.a(), v1.color.a(), v2.color.a()),
+                        );
+                        let tc = match tex {
+                            Some(t) => {
+                                let u = w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x;
+                                let v = w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y;
+                                sample(t, u, v)
+                            }
+                            None => Color32::WHITE,
+                        };
+                        let sr = mul(vc.r(), tc.r());
+                        let sg = mul(vc.g(), tc.g());
+                        let sb = mul(vc.b(), tc.b());
+                        let sa = mul(vc.a(), tc.a());
+                        if sa == 0 {
+                            continue;
+                        }
+                        let dst = fb.get_pixel_mut(x as u32, y as u32);
+                        let inv_a = 255 - sa;
+                        dst[0] = sr.saturating_add(mul(dst[0], inv_a));
+                        dst[1] = sg.saturating_add(mul(dst[1], inv_a));
+                        dst[2] = sb.saturating_add(mul(dst[2], inv_a));
+                        dst[3] = 255;
+                    }
+                }
+            }
+        }
+        fb
+    }
+
+    /// Renders headless PNG previews of key launcher views (Network settings, Room host, Room
+    /// guest) for quick local and agent visual checks via `Tools/podrace/preview-launcher-ui.sh`.
+    #[test]
+    #[ignore]
+    fn render_ui_previews() {
+        let dir = std::env::var("PODRACE_UI_SNAPSHOT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir().join("podrace-ui-preview"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut settings = settings::Settings::default();
+        settings.dual_core = true;
+        settings.room_timer = true;
+        let img = rasterize_egui(900, 620, |ui| {
+            page_body(ui, |ui| {
+                network_settings_card(ui, &mut settings);
+            });
+        });
+        img.save(dir.join("network_settings.png")).unwrap();
+
+        let codes = vec!["Nocuts Noships 2.2".to_string(), "Baby Menu".to_string()];
+        for (name, editable) in [("room_host.png", true), ("room_guest.png", false)] {
+            let mut save_replays = true;
+            let mut pause = true;
+            let mut dual = true;
+            let mut room_timer = true;
+            let mut delay = 0u8;
+            let img = rasterize_egui(760, 560, |ui| {
+                page_body(ui, |ui| {
+                    ui.checkbox(&mut save_replays, "Save replays");
+                    if editable {
+                        let _ = ui.button("Swap player ports");
+                    }
+                    ui.columns(2, |cols| {
+                        player_card(&mut cols[0], 0, 0, "ellie", editable, ("Not ready", false), Some("2:synced"));
+                        player_card(&mut cols[1], 1, 1, "partner", !editable, ("Not ready", false), Some("2:synced"));
+                    });
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        room_run_options(
+                            ui,
+                            &mut pause,
+                            &mut dual,
+                            &mut room_timer,
+                            editable,
+                            true,
+                            Some(&codes),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let _ = ui.add_sized([160.0, 44.0], big_button("I'm ready", false));
+                            if editable {
+                                ui.add_space(12.0);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(RichText::new("Input delay").small().color(WEAK));
+                                    ui.add(
+                                        egui::Slider::new(&mut delay, 0..=6)
+                                            .custom_formatter(|_, _| "Auto".into()),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let _ = ui.add_enabled_ui(false, |ui| {
+                                        ui.add_sized([180.0, 44.0], big_button("Start the run", true))
+                                    });
+                                });
+                            } else {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new("The host starts the run when you're both ready.")
+                                        .color(WEAK),
+                                );
+                            }
+                        });
+                    });
+                });
+            });
+            img.save(dir.join(name)).unwrap();
+        }
+        eprintln!("Wrote previews to {}", dir.display());
     }
 }
