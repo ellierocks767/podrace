@@ -401,6 +401,9 @@ jobs:
             "$((Get-FileHash -Algorithm SHA256 "$pkg\$rel").Hash.ToLower())  $($rel -replace '\\', '/')"
           }
           [IO.File]::WriteAllText("$pkg\emulator.sha256", (($lines -join "`n") + "`n"))
+          $linkCompat = (Select-String -Path 'Launcher\proto\src\lib.rs' -Pattern '^pub const LINK_COMPAT: u32 = ([0-9]+);$').Matches[0].Groups[1].Value
+          if (-not $linkCompat) { throw 'no LINK_COMPAT in Launcher\proto\src\lib.rs' }
+          [IO.File]::WriteAllText("$pkg\link-compat.txt", "$linkCompat`n")
           $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\stage\podrace" -DestinationPath $zip
           $upd = "$env:RUNNER_TEMP\stage-update\podrace"

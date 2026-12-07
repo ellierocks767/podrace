@@ -236,8 +236,12 @@ Podrace Dolphin's window uses Qt $QT_VERSION (https://www.qt.io), unmodified, un
 Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/.
 EOF
 
-# What the small update zip leaves out, for the launcher to check its own copy against.
+# What the small update zip leaves out, for the launcher to check its own copy against, and
+# LINK_COMPAT so compatible launcher-only hotfixes can apply silently on close without nagging.
 (cd "$PKG" && find "${EMULATOR_PART[@]}" -type f | sort | xargs -d '\n' sha256sum) >"$PKG/emulator.sha256"
+LINK_COMPAT="$(sed -n 's/^pub const LINK_COMPAT: u32 = \([0-9][0-9]*\);$/\1/p' "$ROOT/Launcher/proto/src/lib.rs" | head -n 1)"
+[ -n "$LINK_COMPAT" ] || fail "no LINK_COMPAT in Launcher/proto/src/lib.rs"
+printf '%s\n' "$LINK_COMPAT" >"$PKG/link-compat.txt"
 
 ZIP="$OUT_DIR/podrace-$VERSION-linux-x64.zip"
 UPDATE="$OUT_DIR/podrace-$VERSION-linux-x64-update.zip"
