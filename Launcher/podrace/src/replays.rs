@@ -1,492 +1,48 @@
-//! Saved runs, played back like Slippi replays. Each run Podrace starts with "Save replays" on gets
-//! a folder in the data dir's Replays: the run's final pads (run.pads, ORCA_LINK_RECORD), the game
-//! RAM it is split by (run.watch, ORCA_LINK_WATCH), what it was (run.json) and the Gecko codes it
-//! ran with (codes.ini). The split follows the LSW1 autosplitter (ellierocks/autosplitters, lsw1):
-//! New Game attempts use contiguous autosplitter segments and end on the Maul outro or a reset.
-//! Saved games retain clips for each chapter visit.
+//! Saved full-run replays, stored as a single self-contained `.podrace` file per run (like `.slp`).
+//!
+//! Format v2 (`PODR`):
+//! - 8-byte header: `"PODR"` + `u16` version (2) + `u16` flags (0)
+//! - Sequential chunks: `u8` tag + `u32` LE len + `payload[len]`
+//!   - `0x01` META:   UTF-8 JSON of `Meta` (written by the launcher before starting the emulator)
+//!   - `0x02` CODES:  optional UTF-8 Gecko `codes.ini` (written by the launcher)
+//!   - `0x03` FRAMES: `u32` first_frame + `u16` frame_count + `u8` ports + `u8` checksum_count +
+//!                    zstd-compressed pad/checksum block (appended by the emulator once per second)
+//!   - `0x04` FOOTER: `u32` total_frames + `"ENDR"` (appended on clean close; optional on crash)
+//!   - `0x05` STATE:  optional compressed starting state for runs split mid-session
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-pub const PADS: &str = "run.pads";
-pub const WATCH: &str = "run.watch";
-pub const META: &str = "run.json";
 pub const CODES: &str = "codes.ini";
-const MANIFEST: &str = "manifest.json";
-const EXTENSION: &str = "podrace";
-const FORMAT_VERSION: u32 = 1;
+pub const EXTENSION: &str = "podrace";
 
-#[derive(Serialize, Deserialize)]
-struct Manifest {
-    format: u32,
-    last_frame: u32,
-}
+const MAGIC: &[u8; 4] = b"PODR";
+const V2_VERSION: u16 = 2;
+const HEADER_SIZE: u64 = 8;
+const CHUNK_HEADER_SIZE: u64 = 5;
+const FOOTER_MAGIC: &[u8; 4] = b"ENDR";
+const FOOTER_CHUNK_SIZE: u64 = CHUNK_HEADER_SIZE + 8;
+const MIGRATION_MARKER: &str = ".format-v2";
 
-/// The RAM a run's watch log keeps, in the order the bytes are written: status (u8), gamestate
-/// (i32), level (i32), new game (u32), cutscene (u8) and the last door's name (16 bytes). The
-/// addresses are the autosplitter's.
-pub const WATCH_SPEC: &str = "802E1CB8:1,804093B0:4,804093AC:4,80409118:4,801BB45D:1,801DC964:16";
-const WATCH_BYTES: usize = 1 + 4 + 4 + 4 + 1 + 16;
+const TAG_META: u8 = 0x01;
+const TAG_CODES: u8 = 0x02;
+const TAG_FRAMES: u8 = 0x03;
+const TAG_FOOTER: u8 = 0x04;
+const TAG_STATE: u8 = 0x05;
 
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
 
-/// `gamestate` and `level` on the title screen.
-const TITLE: i32 = 124;
-
-/// Story chapters as level-table index ranges, each from its intro to its status level.
-const CHAPTERS: &[(i32, i32, &str)] = &[
-    (0, 6, "Negotiations"),
-    (7, 13, "Invasion of Naboo"),
-    (14, 22, "Escape from Naboo"),
-    (23, 32, "Mos Espa Podrace"),
-    (33, 43, "Retake Theed Palace"),
-    (44, 50, "Darth Maul"),
-    (52, 61, "Discovery on Kamino"),
-    (62, 71, "Droid Factory"),
-    (72, 75, "Jedi Battle"),
-    (76, 78, "Gunship Cavalry"),
-    (79, 83, "Count Dooku"),
-    (86, 87, "Battle over Coruscant"),
-    (88, 97, "Chancellor in Peril"),
-    (98, 99, "General Grievous"),
-    (100, 104, "Defense of Kashyyyk"),
-    (105, 110, "Ruin of the Jedi"),
-    (111, 115, "Darth Vader"),
-    (119, 122, "Bonus"),
-];
-
-/// Podrace lap doors: crossing one briefly raises `status` too, so a rise while the door reads
-/// one of these, or just cleared from one, isn't the chapter ending.
-const PODRACE_DOORS: &[&[u8]] = &[b"door_A", b"door_B"];
-
-// Room split rules from the GameCube autosplitter, in split priority order.
-#[derive(Clone, Copy)]
-enum RoomRule {
-    Enter(&'static [u8]),
-    Leave(&'static [u8]),
-    Load(i32),
-}
-
-use RoomRule::{Enter, Leave, Load};
-
-const ROOM_RULES: &[(i32, RoomRule)] = &[
-    (0, Enter(b"door_to_hangar")),
-    (7, Enter(b"door_into_ruins1")),
-    (7, Enter(b"door_into_ruins2")),
-    (7, Leave(b"door_into_ruins2")),
-    (7, Enter(b"door_swamp")),
-    (14, Enter(b"RescueA_RescueB")),
-    (14, Enter(b"RescueB_RescueC")),
-    (14, Enter(b"RescueC_RescueE")),
-    (33, Enter(b"retakeA_retakeB")),
-    (33, Enter(b"retakeB_retakeD")),
-    (33, Enter(b"retakeD_retakeE")),
-    (33, Enter(b"retakeE_retakeF")),
-    (33, Enter(b"Palace_Hangar")),
-    (52, Enter(b"door1in")),
-    (52, Enter(b"door10out")),
-    (52, Leave(b"door10out")),
-    (52, Enter(b"door2corr")),
-    (52, Enter(b"door_bossout")),
-    (62, Enter(b"door_4")),
-    (62, Enter(b"door_3in")),
-    (62, Enter(b"door_5in")),
-    (62, Enter(b"door_6in")),
-    (62, Enter(b"door_8out")),
-    (76, Enter(b"GunshipA_mid")),
-    (76, Enter(b"GunshipA_B")),
-    (79, Enter(b"door_main_in")),
-    (88, Enter(b"door_grev")),
-    (88, Load(89)),
-    (88, Load(90)),
-    (88, Load(91)),
-    (88, Load(92)),
-    (88, Load(93)),
-    (100, Enter(b"door_to_beach")),
-    (100, Enter(b"door_to_swamp")),
-    (100, Enter(b"door_to_forest")),
-    (105, Enter(b"door_to_inside")),
-    (105, Load(109)),
-    (105, Enter(b"door_to_control")),
-    (111, Load(113)),
-    (111, Load(114)),
-    (111, Enter(b"door_fight")),
-    (44, Enter(b"door_2")),
-    (44, Enter(b"door_3")),
-    (44, Load(48)),
-    (44, Enter(b"door_8")),
-];
-
-/// Pass the same ordered rules to the live emulator timer.
-pub fn room_timer_rules() -> String {
-    let rooms: Vec<_> = ROOM_RULES
-        .iter()
-        .map(|(first, rule)| {
-            let last = CHAPTERS
-                .iter()
-                .find(|chapter| chapter.0 == *first)
-                .unwrap()
-                .1;
-            match rule {
-                Enter(door) => {
-                    serde_json::json!([first, last, "in", std::str::from_utf8(door).unwrap()])
-                }
-                Leave(door) => {
-                    serde_json::json!([first, last, "out", std::str::from_utf8(door).unwrap()])
-                }
-                Load(level) => serde_json::json!([first, last, "level", level]),
-            }
-        })
-        .collect();
-    serde_json::Value::Array(rooms).to_string()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum RoomBoundary {
-    Start,
-    DoorOrLoad(usize),
-    Lap(u8),
-    Finish,
-}
-
-impl RoomBoundary {
-    fn label(self) -> String {
-        match self {
-            Self::Start => "Start".into(),
-            Self::Finish => "Finish".into(),
-            Self::Lap(lap) => format!("Lap {lap}"),
-            Self::DoorOrLoad(i) => match ROOM_RULES[i].1 {
-                Enter(door) => String::from_utf8_lossy(door).into_owned(),
-                Leave(door) => format!("Exit {}", String::from_utf8_lossy(door)),
-                Load(level) => format!("Room {level}"),
-            },
-        }
-    }
-}
-
-struct RoomSplits {
-    taken: [bool; ROOM_RULES.len()],
-    laps: u8,
-}
-
-impl RoomSplits {
-    fn new() -> Self {
-        Self {
-            taken: [false; ROOM_RULES.len()],
-            laps: 0,
-        }
-    }
-
-    fn next(&mut self, old: Watched, cur: Watched) -> Option<RoomBoundary> {
-        let chapter = chapter_of(cur.level).map(|i| CHAPTERS[i].0);
-        let requested = chapter_of(cur.gamestate).map(|i| CHAPTERS[i].0);
-        if chapter_of(cur.level) != chapter_of(old.level) {
-            *self = Self::new();
-        }
-        let changed_door = old.door() != cur.door();
-        if chapter == Some(23) && changed_door && cur.door() == b"door_B" {
-            self.laps = self.laps.saturating_add(1);
-            if self.laps <= 2 {
-                return Some(RoomBoundary::Lap(self.laps + 1));
-            }
-        }
-        for (index, &(first, rule)) in ROOM_RULES.iter().enumerate() {
-            if self.taken[index] {
-                continue;
-            }
-            let here = chapter == Some(first) || requested == Some(first);
-            let reached = match rule {
-                Enter(door) => here && changed_door && cur.door() == door,
-                Leave(door) => here && changed_door && old.door() == door,
-                Load(level) => cur.level == level && old.level != level,
-            };
-            if reached {
-                self.taken[index] = true;
-                return Some(RoomBoundary::DoorOrLoad(index));
-            }
-        }
-        None
-    }
-}
-
-fn chapter_of(level: i32) -> Option<usize> {
-    CHAPTERS
-        .iter()
-        .position(|&(first, last, _)| (first..=last).contains(&level))
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Watched {
-    pub status: u8,
-    pub gamestate: i32,
-    pub level: i32,
-    pub new_game: u32,
-    pub cutscene: u8,
-    pub door: [u8; 16],
-}
-
-impl Watched {
-    fn from_bytes(b: &[u8]) -> Option<Watched> {
-        if b.len() != WATCH_BYTES {
-            return None;
-        }
-        let word = |at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
-        Some(Watched {
-            status: b[0],
-            gamestate: word(1) as i32,
-            level: word(5) as i32,
-            new_game: word(9),
-            cutscene: b[13],
-            door: b[14..30].try_into().unwrap(),
-        })
-    }
-
-    fn door(&self) -> &[u8] {
-        let end = self.door.iter().position(|&b| b == 0).unwrap_or(16);
-        &self.door[..end]
-    }
-
-    fn status_split(&self, old: &Self) -> bool {
-        let lap_door = PODRACE_DOORS.contains(&self.door())
-            || (self.door().is_empty() && PODRACE_DOORS.contains(&old.door()));
-        old.status == 0 && self.status == 1 && !lap_door
-    }
-}
-
-/// The watch log: the watched RAM on each frame it changed, in frame order.
-pub fn parse_watch(text: &str) -> Vec<(u32, Watched)> {
-    let mut lines = text.lines();
-    if lines.next().and_then(|l| l.strip_prefix("# ")) != Some(WATCH_SPEC) {
-        return Vec::new();
-    }
-    lines
-        .filter_map(|line| {
-            let (frame, hex) = line.split_once(' ')?;
-            let frame = frame.parse().ok()?;
-            if hex.len() != WATCH_BYTES * 2 || !hex.is_ascii() {
-                return None;
-            }
-            let bytes = (0..WATCH_BYTES)
-                .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
-                .collect::<Option<Vec<u8>>>()?;
-            Some((frame, Watched::from_bytes(&bytes)?))
-        })
-        .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chapter {
-    pub name: &'static str,
-    pub start: u32,
-    pub end: u32,
-    /// The frame the game raised its level-complete status, if it did.
-    pub completed: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Began {
-    NewGame,
-    /// A saved game loaded (or the run started mid-game).
-    Save,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Room {
-    pub chapter: &'static str,
-    from: RoomBoundary,
-    to: RoomBoundary,
-    pub start: u32,
-    pub end: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Attempt {
-    pub began: Began,
-    pub start: u32,
-    pub end: u32,
-    pub chapters: Vec<Chapter>,
-    pub rooms: Vec<Room>,
-    pub finished: bool,
-}
-
-/// Splits a run into attempts and their chapters. `last` is the run's last frame.
-fn split_attempts(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
-    let mut attempts: Vec<Attempt> = Vec::new();
-    let mut open: Option<Attempt> = None;
-    let mut chapter: Option<(usize, Chapter)> = None;
-    let close_chapter = |open: &mut Option<Attempt>, chapter: &mut Option<(usize, Chapter)>, at| {
-        if let (Some(attempt), Some((_, mut c))) = (open.as_mut(), chapter.take()) {
-            c.end = at;
-            attempt.chapters.push(c);
-        }
-    };
-    let close = |attempts: &mut Vec<Attempt>,
-                 open: &mut Option<Attempt>,
-                 chapter: &mut Option<(usize, Chapter)>,
-                 at| {
-        close_chapter(open, chapter, at);
-        if let Some(mut attempt) = open.take() {
-            attempt.end = at;
-            attempts.push(attempt);
-        }
-    };
-    let mut old = Watched {
-        gamestate: -1,
-        level: -1,
-        ..Watched::default()
-    };
-    for &(frame, cur) in samples {
-        // Back to the title ends the attempt, as it resets the timer; so does the reset hotkey,
-        // which reboots the game (every value reads -1) without the title being requested.
-        let title = cur.gamestate == TITLE && old.gamestate != TITLE;
-        let reset = cur.level == -1 && old.level != -1;
-        if open.is_some() && (title || reset) {
-            close(&mut attempts, &mut open, &mut chapter, frame);
-        }
-        if old.new_game == 0 && cur.new_game != 0 {
-            close(&mut attempts, &mut open, &mut chapter, frame);
-            open = Some(Attempt {
-                began: Began::NewGame,
-                start: frame,
-                end: frame,
-                chapters: Vec::new(),
-                rooms: Vec::new(),
-                finished: false,
-            });
-        } else if open.is_none() && cur.level >= 0 && cur.level != TITLE && cur.level != old.level {
-            open = Some(Attempt {
-                began: Began::Save,
-                start: frame,
-                end: frame,
-                chapters: Vec::new(),
-                rooms: Vec::new(),
-                finished: false,
-            });
-        }
-        if open
-            .as_ref()
-            .is_some_and(|attempt| attempt.began == Began::Save)
-        {
-            let now = chapter_of(cur.level);
-            if now != chapter.as_ref().map(|(i, _)| *i) {
-                close_chapter(&mut open, &mut chapter, frame);
-                if let Some(i) = now {
-                    chapter = Some((
-                        i,
-                        Chapter {
-                            name: CHAPTERS[i].2,
-                            start: frame,
-                            end: frame,
-                            completed: None,
-                        },
-                    ));
-                }
-            }
-            if cur.status_split(&old) {
-                if let Some((_, c)) = &mut chapter {
-                    c.completed.get_or_insert(frame);
-                }
-            }
-        }
-        old = cur;
-    }
-    close(&mut attempts, &mut open, &mut chapter, last);
-    attempts
-}
-
-/// Keep saved-game practice clips and use the autosplitter's contiguous segments for New Game.
-pub fn split(samples: &[(u32, Watched)], last: u32) -> Vec<Attempt> {
-    let mut attempts = split_attempts(samples, last);
-    for attempt in attempts.iter_mut().filter(|a| a.began == Began::NewGame) {
-        split_any_percent(attempt, samples);
-    }
-    attempts
-}
-
-fn split_any_percent(attempt: &mut Attempt, samples: &[(u32, Watched)]) {
-    let mut segment_start = attempt.start;
-    let mut seen_chapter = Some(0);
-    let mut room_start = None;
-    let mut room_splits = RoomSplits::new();
-    let first = samples.partition_point(|&(frame, _)| frame < attempt.start);
-    let mut old = first
-        .checked_sub(1)
-        .map_or(Watched::default(), |i| samples[i].1);
-    for &(frame, cur) in &samples[first..] {
-        if frame > attempt.end || cur.gamestate == TITLE || cur.level == -1 {
-            break;
-        }
-        let chapter = chapter_of(cur.level);
-        let previous = chapter_of(old.level);
-        if chapter != previous {
-            if let Some(i) = chapter {
-                seen_chapter = Some(i);
-            }
-            room_start = chapter.map(|_| (segment_start, RoomBoundary::Start));
-        }
-
-        let maul = chapter == Some(5) && cur.door() == b"door_8" && cur.cutscene == 1;
-        let status = cur.status_split(&old) && seen_chapter != Some(5);
-        let room_transition = room_splits.next(old, cur);
-        let room_boundary = if maul || status {
-            Some(RoomBoundary::Finish)
-        } else {
-            room_transition
-        };
-        if let (Some(i), Some(to)) = (chapter.or(previous), room_boundary) {
-            if let Some((start, from)) = room_start.take().filter(|(start, from)| {
-                *start < frame && (*from != RoomBoundary::Start || to != RoomBoundary::Finish)
-            }) {
-                attempt.rooms.push(Room {
-                    chapter: CHAPTERS[i].2,
-                    from,
-                    start,
-                    end: frame,
-                    to,
-                });
-            }
-            if !maul && !status {
-                room_start = Some((frame, to));
-            }
-        }
-
-        if let Some(i) = seen_chapter.filter(|_| (maul || status) && segment_start < frame) {
-            seen_chapter = None;
-            attempt.chapters.push(Chapter {
-                name: CHAPTERS[i].2,
-                start: segment_start,
-                end: frame,
-                completed: Some(frame),
-            });
-            segment_start = frame;
-        }
-        if maul {
-            attempt.finished = true;
-            attempt.end = frame;
-            return;
-        }
-        old = cur;
-    }
-    if let Some(i) = seen_chapter.filter(|_| segment_start < attempt.end) {
-        attempt.chapters.push(Chapter {
-            name: CHAPTERS[i].2,
-            start: segment_start,
-            end: attempt.end,
-            completed: None,
-        });
-    }
-}
-
-/// What run.json keeps about a run.
+/// Metadata stored inside a replay file.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meta {
     pub version: String,
+    /// `podrace_proto::LINK_COMPAT` when the run was recorded.
+    pub link_compat: Option<u32>,
     /// When the run started, in seconds since 1970 (UTC).
     pub started: u64,
     pub room: String,
@@ -507,9 +63,10 @@ pub struct Meta {
 pub struct Replay {
     pub path: PathBuf,
     pub meta: Meta,
-    /// The run's last frame.
-    pub last: u32,
-    pub attempts: Vec<Attempt>,
+    /// Total recorded frames (0 means empty; duration is `frames / FPS`).
+    pub frames: u32,
+    /// File size on disk in bytes (0 for legacy folders).
+    pub size: u64,
 }
 
 impl Replay {
@@ -525,95 +82,232 @@ impl Replay {
 pub struct PlaybackFiles {
     pub pads: PathBuf,
     pub codes: Option<PathBuf>,
-    // Keep extracted inputs alive until the emulator process has exited.
+    // Keep any extracted files alive until the emulator process has exited.
     _temp: Option<tempfile::TempDir>,
 }
 
 impl PlaybackFiles {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let temp = if path.is_dir() {
-            None
-        } else {
-            let temp = tempfile::tempdir()?;
-            let mut archive = ZipArchive::new(File::open(path)?)?;
-            io::copy(
-                &mut archive.by_name(PADS)?,
-                &mut File::create(temp.path().join(PADS))?,
-            )?;
-            if archive.index_for_name(CODES).is_some() {
-                io::copy(
-                    &mut archive.by_name(CODES)?,
-                    &mut File::create(temp.path().join(CODES))?,
-                )?;
+        if !is_v2(path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not a supported .podrace replay file",
+            ));
+        }
+        // The emulator reads PODR v2 directly; only extract Gecko codes if present.
+        let codes_text = read_v2_codes(path)?;
+        let (codes, temp) = match codes_text {
+            Some(text) => {
+                let temp = tempfile::tempdir()?;
+                let codes_path = temp.path().join(CODES);
+                fs::write(&codes_path, text)?;
+                (Some(codes_path), Some(temp))
             }
-            Some(temp)
+            None => (None, None),
         };
-        let dir = temp.as_ref().map_or(path, |temp| temp.path());
-        let codes = dir.join(CODES);
         Ok(Self {
-            pads: dir.join(PADS),
-            codes: codes.is_file().then_some(codes),
+            pads: path.to_path_buf(),
+            codes,
             _temp: temp,
         })
     }
+}
+
+/// One-time cleanup on upgrading to the v2 single-file `.podrace` format: wipes legacy v1
+/// archives, old replay folders, and `.removed-golds`, leaving any v2 `.podrace` files intact.
+pub fn migrate(root: &Path) {
+    if !root.is_dir() {
+        return;
+    }
+    let marker = root.join(MIGRATION_MARKER);
+    if marker.exists() {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path == marker {
+                continue;
+            }
+            let keep = path.is_file()
+                && path.extension().and_then(|e| e.to_str()) == Some(EXTENSION)
+                && is_v2(&path).unwrap_or(false);
+            if !keep {
+                let _ = delete(&path);
+            }
+        }
+    }
+    let _ = File::create(marker);
 }
 
 pub fn root(data: &Path) -> PathBuf {
     data.join("Replays")
 }
 
-/// The run's last recorded frame: the first field of the pads file's last line.
-fn last_frame(pads: &Path) -> Option<u32> {
-    let mut file = std::fs::File::open(pads).ok()?;
-    let len = file.metadata().ok()?.len();
-    let tail = len.min(512);
-    file.seek(SeekFrom::Start(len - tail)).ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
-    line.split_whitespace().next()?.parse().ok()
+fn is_v2(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 4];
+    match file.read_exact(&mut magic) {
+        Ok(()) => Ok(&magic == MAGIC),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(payload.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
+    let mut header = [0u8; 5];
+    header[0] = tag;
+    header[1..5].copy_from_slice(&len.to_le_bytes());
+    file.write_all(&header)?;
+    file.write_all(payload)
+}
+
+fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < HEADER_SIZE {
+        return Ok(None);
+    }
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)?;
+    if &header[0..4] != MAGIC || u16::from_le_bytes([header[4], header[5]]) != V2_VERSION {
+        return Ok(None);
+    }
+    let mut pos = HEADER_SIZE;
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        file.read_exact(&mut ch)?;
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        if tag == TAG_CODES {
+            let mut buf = vec![0u8; len as usize];
+            file.read_exact(&mut buf)?;
+            return Ok(String::from_utf8(buf).ok());
+        }
+        if matches!(tag, TAG_FRAMES | TAG_STATE) {
+            // CODES is always written before STATE and FRAMES.
+            break;
+        }
+        pos += len;
+        file.seek(SeekFrom::Start(pos))?;
+    }
+    Ok(None)
+}
+
+fn load_v2(path: &Path) -> Option<(Meta, u32, u64)> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < HEADER_SIZE {
+        return None;
+    }
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).ok()?;
+    if &header[0..4] != MAGIC || u16::from_le_bytes([header[4], header[5]]) != V2_VERSION {
+        return None;
+    }
+
+    // Fast path: check for the 13-byte FOOTER chunk at EOF so listing never walks frame chunks
+    // for cleanly finished replays.
+    let mut footer_frames: Option<u32> = None;
+    if file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
+        file.seek(SeekFrom::End(-(FOOTER_CHUNK_SIZE as i64))).ok()?;
+        let mut tail = [0u8; 13];
+        if file.read_exact(&mut tail).is_ok()
+            && tail[0] == TAG_FOOTER
+            && u32::from_le_bytes([tail[1], tail[2], tail[3], tail[4]]) == 8
+            && &tail[9..13] == FOOTER_MAGIC
+        {
+            footer_frames = Some(u32::from_le_bytes([tail[5], tail[6], tail[7], tail[8]]));
+        }
+    }
+
+    file.seek(SeekFrom::Start(HEADER_SIZE)).ok()?;
+    let mut pos = HEADER_SIZE;
+    let mut meta: Option<Meta> = None;
+    let mut scanned_frames: u32 = 0;
+
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        match tag {
+            TAG_META => {
+                let mut buf = vec![0u8; len as usize];
+                if file.read_exact(&mut buf).is_ok() {
+                    meta = serde_json::from_slice(&buf).ok();
+                }
+                pos += len;
+                if footer_frames.is_some() {
+                    break;
+                }
+            }
+            TAG_FRAMES if len >= 6 => {
+                let mut prefix = [0u8; 6];
+                if file.read_exact(&mut prefix).is_err() {
+                    break;
+                }
+                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+                let count = u16::from_le_bytes([prefix[4], prefix[5]]) as u32;
+                if first == scanned_frames {
+                    scanned_frames = scanned_frames.saturating_add(count);
+                }
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+            }
+            TAG_FOOTER if len == 8 => {
+                let mut body = [0u8; 8];
+                if file.read_exact(&mut body).is_ok() && &body[4..8] == FOOTER_MAGIC {
+                    footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
+                }
+                pos += len;
+            }
+            _ => {
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let frames = footer_frames.unwrap_or(scanned_frames);
+    if frames == 0 {
+        return None;
+    }
+    Some((meta.unwrap_or_default(), frames, file_len))
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
-    let (last, meta, watch) = if path.is_dir() {
-        (
-            last_frame(&path.join(PADS))?,
-            fs::read_to_string(path.join(META)).ok(),
-            fs::read_to_string(path.join(WATCH)).ok(),
-        )
-    } else {
-        if path.extension()?.to_str()? != EXTENSION {
-            return None;
-        }
-        let mut archive = ZipArchive::new(File::open(path).ok()?).ok()?;
-        let manifest: Manifest = serde_json::from_reader(archive.by_name(MANIFEST).ok()?).ok()?;
-        if manifest.format != FORMAT_VERSION || archive.index_for_name(PADS).is_none() {
-            return None;
-        }
-        let mut read = |name| {
-            let mut data = String::new();
-            archive.by_name(name).ok()?.read_to_string(&mut data).ok()?;
-            Some(data)
-        };
-        (manifest.last_frame, read(META), read(WATCH))
-    };
-    let meta = meta
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    let mut samples = watch.map(|text| parse_watch(&text)).unwrap_or_default();
-    samples.retain(|(frame, _)| *frame <= last);
-    samples.sort_by_key(|(frame, _)| *frame);
+    if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
+        return None;
+    }
+    let (meta, frames, size) = load_v2(path)?;
     Some(Replay {
         path: path.to_path_buf(),
         meta,
-        last,
-        attempts: split(&samples, last),
+        frames,
+        size,
     })
 }
 
 /// Every replay saved, newest first.
 pub fn list(root: &Path) -> Vec<Replay> {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
     let mut replays: Vec<Replay> = entries
@@ -626,189 +320,44 @@ pub fn list(root: &Path) -> Vec<Replay> {
     replays
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct GoldClip {
-    file: String,
-    name: String,
-    pub start: u32,
-    pub end: u32,
-}
-
-pub struct Gold {
-    pub replay: usize,
-    pub clip: GoldClip,
-    room: bool,
-}
-
-impl Gold {
-    pub fn name(&self) -> &str {
-        &self.clip.name
-    }
-
-    pub fn is_room(&self) -> bool {
-        self.room
-    }
-}
-
-pub struct GoldChapter {
-    pub name: &'static str,
-    pub clips: Vec<Gold>,
-}
-
-#[derive(Default)]
-pub struct Library {
-    pub replays: Vec<Replay>,
-    pub solo_golds: Vec<GoldChapter>,
-    pub coop_golds: Vec<GoldChapter>,
-}
-
-fn excluded_gold_path(root: &Path, clip: &GoldClip) -> PathBuf {
-    use sha2::{Digest, Sha256};
-    let content =
-        serde_json::to_vec(clip).expect("gold clips contain a replay filename and frames");
-    let hash = Sha256::digest(content);
-    root.join(".removed-golds").join(format!("{hash:x}"))
-}
-
-pub fn remove_gold(root: &Path, clip: GoldClip) -> io::Result<()> {
-    let path = excluded_gold_path(root, &clip);
-    fs::create_dir_all(path.parent().unwrap())?;
-    File::create(path)?;
-    Ok(())
-}
-
-pub fn library(root: &Path) -> Library {
-    let replays = list(root);
-    let has_exclusions = root.join(".removed-golds").is_dir();
-    // Within a chapter, show the level split first and order rooms by the boundary they end on.
-    let mut best = std::collections::BTreeMap::<_, Gold>::new();
-    for (index, replay) in replays.iter().enumerate() {
-        let Some(file) = replay.path.file_stem().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let solo = replay.meta.solo;
-        let mut candidate =
-            |chapter: &str, room: Option<(RoomBoundary, RoomBoundary)>, start, end| {
-                let name = match room {
-                    Some((to, from)) => format!("{} to {}", from.label(), to.label()),
-                    None => "Level split".into(),
-                };
-                let clip = GoldClip {
-                    file: file.into(),
-                    name,
-                    start,
-                    end,
-                };
-                if has_exclusions && excluded_gold_path(root, &clip).exists() {
-                    return;
-                }
-                let order = CHAPTERS
-                    .iter()
-                    .position(|entry| entry.2 == chapter)
-                    .unwrap();
-                let key = (!solo, order, room);
-                if best
-                    .get(&key)
-                    .is_none_or(|gold| end - start < gold.clip.end - gold.clip.start)
-                {
-                    best.insert(
-                        key,
-                        Gold {
-                            replay: index,
-                            clip,
-                            room: room.is_some(),
-                        },
-                    );
-                }
-            };
-        for attempt in replay.attempts.iter().filter(|a| a.began == Began::NewGame) {
-            for chapter in &attempt.chapters {
-                if let Some(end) = chapter.completed {
-                    candidate(chapter.name, None, chapter.start, end);
-                }
-            }
-            for room in &attempt.rooms {
-                candidate(
-                    room.chapter,
-                    Some((room.to, room.from)),
-                    room.start,
-                    room.end,
-                );
-            }
-        }
-    }
-    let mut library = Library {
-        replays,
-        ..Library::default()
-    };
-    for ((coop, order, _), clip) in best {
-        let golds = if coop {
-            &mut library.coop_golds
-        } else {
-            &mut library.solo_golds
-        };
-        let name = CHAPTERS[order].2;
-        if golds.last().is_none_or(|chapter| chapter.name != name) {
-            golds.push(GoldChapter {
-                name,
-                clips: Vec::new(),
-            });
-        }
-        golds.last_mut().unwrap().clips.push(clip);
-    }
-    library
-}
-
-/// A new replay's folder, named for the time (UTC) it started.
-pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> std::io::Result<PathBuf> {
+/// Creates a new single-file `.podrace` replay, named for the time (UTC) it started, with its
+/// header, metadata and optional Gecko codes already written so the emulator can append frames.
+pub fn create(root: &Path, meta: &Meta, codes: Option<&Path>) -> io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
     let (y, mo, d, h, mi, s) = civil(meta.started);
-    let name = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
-    let mut dir = root.join(&name);
+    let base = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
+    let mut path = root.join(format!("{base}.{EXTENSION}"));
     let mut n = 2;
-    while dir.exists() || dir.with_extension(EXTENSION).exists() {
-        dir = root.join(format!("{name}-{n}"));
+    while path.exists() || path.with_extension("").exists() {
+        path = root.join(format!("{base}-{n}.{EXTENSION}"));
         n += 1;
     }
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-        dir.join(META),
-        serde_json::to_string_pretty(meta).unwrap_or_default(),
-    )?;
-    if let Some(codes) = codes {
-        std::fs::copy(codes, dir.join(CODES))?;
+    let mut file = File::create(&path)?;
+    let mut header = [0u8; 8];
+    header[0..4].copy_from_slice(MAGIC);
+    header[4..6].copy_from_slice(&V2_VERSION.to_le_bytes());
+    file.write_all(&header)?;
+    let meta_bytes = serde_json::to_vec(meta)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_chunk(&mut file, TAG_META, &meta_bytes)?;
+    if let Some(codes_path) = codes {
+        let codes_bytes = fs::read(codes_path)?;
+        if !codes_bytes.is_empty() {
+            write_chunk(&mut file, TAG_CODES, &codes_bytes)?;
+        }
     }
-    Ok(dir)
+    file.sync_all()?;
+    Ok(path)
 }
 
-/// Finalize after the recorder exits. Keep the original files if writing the archive fails.
-pub fn finish(dir: &Path) -> io::Result<()> {
-    let Some(last_frame) = last_frame(&dir.join(PADS)).filter(|&last| last >= FPS) else {
-        return fs::remove_dir_all(dir);
-    };
-    let mut temp = tempfile::NamedTempFile::new_in(dir.parent().unwrap_or(dir))?;
-    let mut zip = ZipWriter::new(temp.as_file_mut());
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    zip.start_file(MANIFEST, options)?;
-    zip.write_all(&serde_json::to_vec(&Manifest {
-        format: FORMAT_VERSION,
-        last_frame,
-    })?)?;
-    for name in [PADS, META, WATCH, CODES] {
-        let mut file = match File::open(dir.join(name)) {
-            Ok(file) => file,
-            Err(error)
-                if matches!(name, WATCH | CODES) && error.kind() == io::ErrorKind::NotFound =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        zip.start_file(name, options)?;
-        io::copy(&mut file, &mut zip)?;
+/// Cleans up after the recorder exits: drops recordings shorter than one second (e.g. a failed
+/// start or closing during shader compilation). Completed recordings are already valid on disk.
+pub fn finish(path: &Path) -> io::Result<()> {
+    let keep = load(path).is_some_and(|replay| replay.frames >= FPS);
+    if !keep && path.exists() {
+        delete(path)?;
     }
-    zip.finish()?.sync_all()?;
-    temp.persist_noclobber(dir.with_extension(EXTENSION))?;
-    fs::remove_dir_all(dir)
+    Ok(())
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
@@ -869,25 +418,38 @@ pub fn duration(frames: u32) -> String {
     }
 }
 
-pub fn precise_duration(frames: u32) -> String {
-    format!("{}.{:03}", duration(frames), (frames % FPS) * 1000 / FPS)
+/// File size as "184 KB" or "1.4 MB".
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn w(status: u8, gamestate: i32, level: i32, new_game: u32, door: &str) -> Watched {
-        let mut d = [0u8; 16];
-        d[..door.len()].copy_from_slice(door.as_bytes());
-        Watched {
-            status,
-            gamestate,
-            level,
-            new_game,
-            cutscene: 0,
-            door: d,
-        }
+    fn append_fake_frames_chunk(path: &Path, first: u32, count: u16) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&first.to_le_bytes());
+        payload.extend_from_slice(&count.to_le_bytes());
+        payload.push(2); // ports
+        payload.push(0); // checksum_count
+        payload.extend_from_slice(&[0xaa; 16]); // placeholder compressed payload
+        write_chunk(&mut file, TAG_FRAMES, &payload).unwrap();
+    }
+
+    fn append_footer(path: &Path, total_frames: u32) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut payload = Vec::with_capacity(8);
+        payload.extend_from_slice(&total_frames.to_le_bytes());
+        payload.extend_from_slice(FOOTER_MAGIC);
+        write_chunk(&mut file, TAG_FOOTER, &payload).unwrap();
     }
 
     #[test]
@@ -898,253 +460,131 @@ mod tests {
     }
 
     #[test]
-    fn parses_a_watch_log() {
-        let text = "# 802E1CB8:1,804093B0:4,804093AC:4,80409118:4,801BB45D:1,801DC964:16\n\
-                    0 00ffffffffffffffff000000000000000000000000000000000000000000\n\
-                    719 00ffffffff0000007c000000000000000000000000000000000000000000\n\
-                    900 000000007b0000007c00000001000000000000000000000000000000000000\n";
-        let samples = parse_watch(text);
-        assert_eq!(samples.len(), 2);
-        assert_eq!(samples[1].0, 719);
-        assert_eq!(samples[1].1.level, TITLE);
-        assert_eq!(samples[1].1.gamestate, -1);
-        assert!(parse_watch("# other\n0 00\n").is_empty());
-    }
-
-    #[test]
-    fn splits_new_game_and_chapters() {
-        let samples = vec![
-            (0, w(0, -1, -1, 0, "")),
-            (700, w(0, -1, TITLE, 0, "")),
-            // New Game, to the diner (123).
-            (1000, w(0, 123, TITLE, 1, "")),
-            (1100, w(0, -1, 123, 1, "")),
-            (1500, w(0, -1, 123, 0, "")),
-            // Negotiations: two rooms, a level-complete status.
-            (2000, w(0, 0, 0, 0, "")),
-            (2600, w(0, -1, 1, 0, "door_1")),
-            (5000, w(1, -1, 1, 0, "door_1")),
-            (5100, w(0, -1, 6, 0, "")),
-            (5400, w(0, -1, 123, 0, "")),
-            // The podrace: lap doors raise status, then a quit to the diner.
-            (6000, w(0, -1, 23, 0, "")),
-            (6500, w(1, -1, 24, 0, "door_B")),
-            (6510, w(1, -1, 24, 0, "")),
-            (6600, w(0, -1, 24, 0, "")),
-            (7000, w(0, -1, 123, 0, "")),
-            // Back to the title, then a save loaded.
-            (8000, w(0, TITLE, 123, 0, "")),
-            (8100, w(0, -1, TITLE, 0, "")),
-            (9000, w(0, -1, 44, 0, "")),
-            // The reset hotkey: the game reboots to the title.
-            (9200, w(0, -1, -1, 0, "")),
-            (9900, w(0, -1, TITLE, 0, "")),
-        ];
-        let attempts = split(&samples, 10_000);
-        assert_eq!(attempts.len(), 2);
-        let a = &attempts[0];
-        assert_eq!((a.began, a.start, a.end), (Began::NewGame, 1000, 8000));
-        assert_eq!(a.chapters.len(), 2);
-        assert_eq!(
-            a.chapters[0],
-            Chapter {
-                name: "Negotiations",
-                start: 1000,
-                end: 5000,
-                completed: Some(5000),
-            }
-        );
-        assert_eq!(a.chapters[1].name, "Mos Espa Podrace");
-        assert_eq!(a.chapters[1].completed, None);
-        let b = &attempts[1];
-        assert_eq!((b.began, b.start, b.end), (Began::Save, 9000, 9200));
-        assert_eq!(b.chapters.len(), 1);
-        assert_eq!(
-            (b.chapters[0].name, b.chapters[0].end),
-            ("Darth Maul", 9200)
-        );
-    }
-
-    #[test]
-    fn any_percent_clips_follow_the_status_and_maul_edges() {
-        let mut outro = w(0, -1, 49, 0, "door_8");
-        outro.cutscene = 1;
-        let samples = [
-            (0, w(0, -1, TITLE, 0, "")),
-            (100, w(0, 123, TITLE, 1, "")),
-            (150, w(0, -1, 0, 0, "")),
-            (200, w(0, 2, 1, 0, "door_to_hangar")),
-            (210, w(0, -1, 2, 0, "")),
-            (220, w(0, -1, 2, 0, "door_to_hangar")),
-            (300, w(1, -1, 2, 0, "")),
-            (400, w(0, -1, 24, 0, "")),
-            (450, w(0, -1, 24, 0, "door_B")),
-            (451, w(1, -1, 24, 0, "")),
-            (500, w(0, -1, 24, 0, "door_B")),
-            (501, w(0, -1, 24, 0, "")),
-            (600, w(1, -1, 24, 0, "")),
-            (700, w(0, -1, 48, 0, "")),
-            (750, w(0, -1, 49, 0, "door_8")),
-            (800, outro),
-            (900, w(1, -1, 50, 0, "")),
-        ];
-        let attempts = split(&samples, 900);
-        let run = &attempts[0];
-        assert!(run.finished);
-        assert_eq!((run.start, run.end), (100, 800));
-        let clips: Vec<_> = run
-            .chapters
-            .iter()
-            .map(|c| (c.name, c.start, c.end))
-            .collect();
-        assert_eq!(
-            clips,
-            [
-                ("Negotiations", 100, 300),
-                ("Mos Espa Podrace", 300, 600),
-                ("Darth Maul", 600, 800),
-            ]
-        );
-        let rooms: Vec<_> = run.rooms.iter().map(|r| (r.start, r.end)).collect();
-        assert_eq!(
-            rooms,
-            [
-                (100, 200),
-                (200, 300),
-                (300, 450),
-                (450, 500),
-                (500, 600),
-                (600, 700),
-                (700, 750),
-                (750, 800)
-            ]
-        );
-    }
-
-    #[test]
-    fn room_timer_rules_serialize_all_rules() {
-        let parsed: serde_json::Value = serde_json::from_str(&room_timer_rules()).unwrap();
-        let array = parsed.as_array().unwrap();
-        assert_eq!(array.len(), ROOM_RULES.len());
-        assert_eq!(array[0], serde_json::json!([0, 6, "in", "door_to_hangar"]));
-        assert_eq!(
-            array.iter().find(|entry| entry[2] == "out").unwrap(),
-            &serde_json::json!([7, 13, "out", "door_into_ruins2"])
-        );
-        assert_eq!(
-            array.iter().find(|entry| entry[2] == "level").unwrap(),
-            &serde_json::json!([88, 97, "level", 89])
-        );
-    }
-
-    #[test]
-    fn removing_a_gold_reveals_the_next_best_without_deleting_the_run() {
-        let root = tempfile::tempdir().unwrap();
-        for (started, solo, end) in [(1, true, 90), (2, true, 80), (3, false, 70)] {
-            let dir = create(
-                root.path(),
-                &Meta {
-                    started,
-                    solo,
-                    ..Meta::default()
-                },
-                None,
-            )
-            .unwrap();
-            fs::write(dir.join(PADS), "100 pads\n").unwrap();
-            fs::write(dir.join(WATCH), format!(
-                "# {WATCH_SPEC}\n10 000000007b0000007c000000010000000000000000000000000000000000\n20 00ffffffff00000000000000000000000000000000000000000000000000\n40 00ffffffff000000010000000000646f6f725f746f5f68616e6761720000\n{end} 01ffffffff00000002000000000000000000000000000000000000000000\n"
-            )).unwrap();
-            finish(&dir).unwrap();
-        }
-        let library = library(root.path());
-        for group in [&library.solo_golds, &library.coop_golds] {
-            assert_eq!(group.len(), 1);
-            assert_eq!(group[0].name, "Negotiations");
-            let clips: Vec<_> = group[0].clips.iter().map(Gold::name).collect();
-            assert_eq!(
-                clips,
-                [
-                    "Level split",
-                    "Start to door_to_hangar",
-                    "door_to_hangar to Finish"
-                ]
-            );
-        }
-        let solo = &library.solo_golds[0].clips[0].clip;
-        assert_eq!(solo.end, 80);
-        remove_gold(root.path(), solo.clone()).unwrap();
-        let updated = super::library(root.path());
-        assert_eq!(updated.replays.len(), 3);
-        assert_eq!(updated.solo_golds[0].clips[0].clip.end, 90);
-        assert_eq!(updated.coop_golds[0].clips[0].clip.end, 70);
-    }
-
-    #[test]
-    fn reads_the_last_frame() {
-        let dir = std::env::temp_dir().join(format!("podrace-replay-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pads = dir.join(PADS);
-        let line = |f: u32| {
-            format!(
-                "{f} 0000ffffffff0010 0000000000000000 0000000000000000 0000000000000000 0000000000000000\n"
-            )
-        };
-        std::fs::write(&pads, (0..3632).map(line).collect::<String>()).unwrap();
-        assert_eq!(last_frame(&pads), Some(3631));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn finalized_replay_keeps_playback_inputs_and_chapters() {
-        let root = tempfile::tempdir().unwrap();
-        let meta = Meta {
-            solo: true,
-            codes: true,
-            ..Meta::default()
-        };
-        let codes = root.path().join(CODES);
-        fs::write(&codes, "[Gecko]\n").unwrap();
-        let dir = create(root.path(), &meta, Some(&codes)).unwrap();
-        let pads: String = (0..120)
-            .map(|frame| format!("{frame} 0000ffffffff0010 0000000000000000 0000000000000000 0000000000000000 0000000000000000\n"))
-            .collect();
-        fs::write(dir.join(PADS), &pads).unwrap();
-        fs::write(
-            dir.join(WATCH),
-            format!(
-                "# {WATCH_SPEC}\n60 00ffffffff00000000000000000000000000000000000000000000000000\n"
-            ),
-        )
-        .unwrap();
-
-        let legacy = load(&dir).unwrap();
-        assert_eq!(legacy.attempts.len(), 1);
-        finish(&dir).unwrap();
-
-        let path = dir.with_extension(EXTENSION);
-        assert!(!dir.exists());
-        assert!(path.metadata().unwrap().len() < pads.len() as u64);
-        let archive = list(root.path()).pop().unwrap();
-        assert_eq!(archive.path, path);
-        assert_eq!(archive.last, 119);
-        assert_eq!(archive.attempts, legacy.attempts);
-        assert!(archive.meta.solo && archive.meta.codes);
-
-        let files = PlaybackFiles::open(&path).unwrap();
-        assert_eq!(fs::read_to_string(&files.pads).unwrap(), pads);
-        assert_eq!(
-            fs::read_to_string(files.codes.as_ref().unwrap()).unwrap(),
-            "[Gecko]\n"
-        );
-        let extracted = files.pads.clone();
-        drop(files);
-        assert!(!extracted.exists());
-    }
-
-    #[test]
-    fn durations() {
+    fn durations_and_sizes() {
         assert_eq!(duration(60 * 125), "2:05");
         assert_eq!(duration(60 * 3723), "1:02:03");
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(184 * 1024), "184 KB");
+        assert_eq!(format_size(1_572_864), "1.5 MB");
+    }
+
+    #[test]
+    fn creates_loads_and_opens_v2_single_file_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let codes = root.path().join("active.ini");
+        fs::write(&codes, "[Gecko]\n$Test\n").unwrap();
+        let meta = Meta {
+            version: "0.5.0".into(),
+            link_compat: Some(35),
+            started: 1_796_481_845,
+            solo: true,
+            codes: true,
+            dual_core: true,
+            ..Meta::default()
+        };
+        let path = create(root.path(), &meta, Some(&codes)).unwrap();
+        assert!(path.is_file());
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some(EXTENSION));
+
+        // Before enough frames are recorded, finish removes the short file.
+        append_fake_frames_chunk(&path, 0, 30);
+        assert_eq!(load(&path).unwrap().frames, 30);
+
+        // Append enough frames and a clean footer.
+        append_fake_frames_chunk(&path, 30, 90);
+        append_footer(&path, 120);
+        finish(&path).unwrap();
+        assert!(path.is_file());
+
+        let loaded = list(root.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].path, path);
+        assert_eq!(loaded[0].frames, 120);
+        assert!(loaded[0].size > 0);
+        assert_eq!(loaded[0].meta.link_compat, Some(35));
+        assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
+
+        let files = PlaybackFiles::open(&path).unwrap();
+        // v2 passes the single .podrace file directly without copying frames.
+        assert_eq!(files.pads, path);
+        let extracted_codes = files.codes.as_ref().unwrap().clone();
+        assert_eq!(fs::read_to_string(&extracted_codes).unwrap(), "[Gecko]\n$Test\n");
+        drop(files);
+        assert!(!extracted_codes.exists());
+    }
+
+    #[test]
+    fn crashed_v2_replay_without_footer_or_with_truncated_tail_still_loads() {
+        let root = tempfile::tempdir().unwrap();
+        let meta = Meta {
+            started: 100,
+            solo: true,
+            ..Meta::default()
+        };
+        let path = create(root.path(), &meta, None).unwrap();
+        append_fake_frames_chunk(&path, 0, 60);
+        append_fake_frames_chunk(&path, 60, 60);
+        // Simulate a half-written chunk from a crash mid-write.
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&[TAG_FRAMES, 0xff, 0x00, 0x00, 0x00, 0x78, 0x00])
+            .unwrap();
+
+        let replay = load(&path).unwrap();
+        assert_eq!(replay.frames, 120);
+        assert_eq!(replay.meta.started, 100);
+        assert!(PlaybackFiles::open(&path).unwrap().codes.is_none());
+    }
+
+    #[test]
+    fn finish_deletes_short_recordings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        append_fake_frames_chunk(&path, 0, 30);
+        append_footer(&path, 30);
+        finish(&path).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn migrate_wipes_legacy_replays_and_golds_but_keeps_v2_files() {
+        let root = tempfile::tempdir().unwrap();
+
+        // Legacy folder, legacy v1 ZIP, and old .removed-golds cache.
+        let folder = root.path().join("2026-12-05_120000");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("run.pads"), "0 0 0 0 0 0\n").unwrap();
+
+        let legacy_zip = root.path().join("2026-12-05_130000.podrace");
+        fs::write(&legacy_zip, b"PK\x03\x04legacy-zip-bytes").unwrap();
+
+        let removed_golds = root.path().join(".removed-golds");
+        fs::create_dir_all(&removed_golds).unwrap();
+        fs::write(removed_golds.join("deadbeef"), b"").unwrap();
+
+        // A valid v2 replay already present must be preserved.
+        let v2 = create(
+            root.path(),
+            &Meta {
+                started: 1_796_606_400,
+                solo: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        append_fake_frames_chunk(&v2, 0, 120);
+        append_footer(&v2, 120);
+
+        migrate(root.path());
+
+        assert!(!folder.exists());
+        assert!(!legacy_zip.exists());
+        assert!(!removed_golds.exists());
+        assert!(v2.is_file());
+        assert!(root.path().join(MIGRATION_MARKER).is_file());
+
+        let listed = list(root.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].path, v2);
     }
 }

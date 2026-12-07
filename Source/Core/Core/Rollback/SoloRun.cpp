@@ -3,17 +3,21 @@
 #include "Core/Rollback/SoloRun.h"
 
 #include <array>
+#include <cstdio>
+#include <optional>
 #include <span>
 #include <string>
 
-#include "Common/IOFile.h"
+#include <fmt/format.h>
+#include <picojson.h>
+
 #include "Common/Logging/Log.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/Session.h"
 #include "Core/Orca/UX/Overlay.h"
-#include "Core/Rollback/Loopback.h"
+#include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
@@ -35,9 +39,21 @@ struct Run
   int frame = -1;
   std::array<Orca::Net::Pad, 2> pads{};
   bool have_pads = false;
-  File::IOFile record;
+  PodraceReplay::Writer record;
+  int replay_base = 0;
+  bool seen_new_game = false;
+  std::optional<u32> prev_new_game;
   RamWatch watch;
 };
+
+void ReportReplay(const std::string& path)
+{
+  picojson::object message;
+  message["replay"] = picojson::value(path);
+  const std::string line = fmt::format("lk {}\n", picojson::value(message).serialize());
+  std::fwrite(line.data(), 1, line.size(), stdout);
+  std::fflush(stdout);
+}
 
 Run& TheRun()
 {
@@ -54,7 +70,7 @@ void Start(Run& run)
                                               Orca::UX::Perf::Off);
   if (const std::string record = Orca::GetEnv("ORCA_LINK_RECORD"); !record.empty())
   {
-    if (run.record.Open(record, "wb"))
+    if (run.record.Open(record))
       NOTICE_LOG_FMT(ROLLBACK, "Solo: recording the run to {}", record);
     else
       ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't open {} to record the run", record);
@@ -84,16 +100,13 @@ void Write(Run& run, Core::System& system)
   pads[1] = run.pads[1];
   pads[2] = Orca::Net::UNPLUGGED_PAD;
   pads[3] = Orca::Net::UNPLUGGED_PAD;
-  if (!run.record.WriteString(Loopback::FormatRecordedFrame(run.frame, pads, checksum)))
+  if (!run.record.WriteFrame(run.frame - run.replay_base, pads, checksum))
   {
     ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't write the run's recording; it stops at frame {}",
                   run.frame);
     run.record.Close();
     return;
   }
-  // Once a second: a run the launcher stops loses at most that much.
-  if (run.frame % CHECKSUM_EVERY == 0)
-    run.record.Flush();
 }
 }  // namespace
 
@@ -121,6 +134,35 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
 
   run.watch.Sample(system, run.frame);
   run.watch.Write(run.frame + 1);
+  if (run.record.IsOpen())
+  {
+    if (const auto ng = PodraceReplay::ReadLsw1NewGameFlag(system))
+    {
+      if (run.prev_new_game && *run.prev_new_game == 0 && *ng != 0)
+      {
+        if (!run.seen_new_game && run.frame < PodraceReplay::kFirstRunGraceFrames)
+        {
+          run.seen_new_game = true;
+        }
+        else
+        {
+          run.seen_new_game = true;
+          Rollback::MachineImage image;
+          if (PodraceReplay::CaptureState(system, &image))
+          {
+            const std::string next =
+                run.record.Split(PodraceReplay::NowUnix(), std::move(image));
+            if (!next.empty())
+            {
+              run.replay_base = run.frame;
+              ReportReplay(next);
+            }
+          }
+        }
+      }
+      run.prev_new_game = *ng;
+    }
+  }
   Write(run, system);
 }
 

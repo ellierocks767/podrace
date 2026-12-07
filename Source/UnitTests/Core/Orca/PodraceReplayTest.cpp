@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Common/FileUtil.h"
+#include "Common/IOFile.h"
+#include "Core/Rollback/Loopback.h"
+#include "Core/Rollback/PodraceReplay.h"
+
+namespace
+{
+namespace fs = std::filesystem;
+
+struct TempDir
+{
+  fs::path path;
+  TempDir()
+  {
+    path = fs::temp_directory_path() /
+           ("podrace-replay-unit-" + std::to_string(Rollback::PodraceReplay::NowUnix()) + "-" +
+            std::to_string(reinterpret_cast<uintptr_t>(this)));
+    fs::create_directories(path);
+  }
+  ~TempDir()
+  {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+void WriteLauncherHeader(const fs::path& file_path, const std::string& meta_json,
+                         const std::string& codes_ini)
+{
+  File::IOFile file(file_path.string(), "wb");
+  ASSERT_TRUE(file.IsOpen());
+  const u8 header[8] = {'P', 'O', 'D', 'R', 2, 0, 0, 0};
+  ASSERT_TRUE(file.WriteBytes(header, sizeof(header)));
+
+  auto write_chunk = [&](u8 tag, const std::string& body) {
+    const u32 len = static_cast<u32>(body.size());
+    u8 ch[5] = {tag, static_cast<u8>(len & 0xff), static_cast<u8>((len >> 8) & 0xff),
+                static_cast<u8>((len >> 16) & 0xff), static_cast<u8>((len >> 24) & 0xff)};
+    ASSERT_TRUE(file.WriteBytes(ch, sizeof(ch)));
+    if (!body.empty())
+    {
+      ASSERT_TRUE(file.WriteBytes(body.data(), body.size()));
+    }
+  };
+  write_chunk(Rollback::PodraceReplay::kTagMeta, meta_json);
+  if (!codes_ini.empty())
+    write_chunk(Rollback::PodraceReplay::kTagCodes, codes_ini);
+}
+
+Orca::Net::Pads MakePads(int frame, bool four_ports = false)
+{
+  Orca::Net::Pads pads{};
+  pads[0] = {static_cast<u8>(frame & 3), 0, static_cast<u8>(128 + (frame % 25)), 128, 128, 128, 0,
+             0};
+  pads[1] = {0, static_cast<u8>((frame / 10) & 7), 128, static_cast<u8>(128 - (frame % 15)), 128,
+             128, 0, 0};
+  if (four_ports)
+  {
+    pads[2] = {1, 2, 3, 4, 5, 6, 7, 8};
+    pads[3] = {8, 7, 6, 5, 4, 3, 2, 1};
+  }
+  else
+  {
+    pads[2] = Orca::Net::UNPLUGGED_PAD;
+    pads[3] = Orca::Net::UNPLUGGED_PAD;
+  }
+  return pads;
+}
+}  // namespace
+
+TEST(PodraceReplayTest, RoundTripCompressesAndPreservesFramesAndChecksums)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "2026-12-07_010000.podrace";
+  WriteLauncherHeader(path, R"({"started":1796481845,"solo":true})", "[Gecko]\n$Test\n");
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  constexpr int kFrames = 250;
+  for (int f = 0; f < kFrames; ++f)
+  {
+    const u64 cs = (f % 60 == 0) ? (0x1000000000000000ull + static_cast<u64>(f)) : 0;
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), cs));
+  }
+  ASSERT_TRUE(writer.Close());
+  ASSERT_TRUE(fs::exists(path));
+  // 250 frames of binary compressed inputs should be well under raw (250 * 16 = 4000 bytes).
+  EXPECT_LT(fs::file_size(path), 2048u);
+
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  EXPECT_FALSE(loaded.initial_state.has_value());
+  ASSERT_EQ(loaded.frames.size(), static_cast<size_t>(kFrames));
+  for (int f = 0; f < kFrames; ++f)
+  {
+    EXPECT_EQ(loaded.frames[f].pads, MakePads(f)) << "frame " << f;
+    const u64 expected_cs = (f % 60 == 0) ? (0x1000000000000000ull + static_cast<u64>(f)) : 0;
+    EXPECT_EQ(loaded.frames[f].checksum, expected_cs) << "frame " << f;
+  }
+}
+
+TEST(PodraceReplayTest, FourPortFramesRoundTripLosslessly)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "four-port.podrace";
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  for (int f = 0; f < 90; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f, true), 0));
+  ASSERT_TRUE(writer.Close());
+
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  ASSERT_EQ(loaded.frames.size(), 90u);
+  for (int f = 0; f < 90; ++f)
+    EXPECT_EQ(loaded.frames[f].pads, MakePads(f, true));
+}
+
+TEST(PodraceReplayTest, SplitCreatesIndependentFileWithStateAndUpdatedTimestamp)
+{
+  TempDir tmp;
+  const fs::path first = tmp.path / "2026-12-07_010000.podrace";
+  WriteLauncherHeader(first, R"({"version":"0.5.0","started":1796481845,"solo":true})",
+                      "[Gecko]\n$Nocuts\n");
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(first.string()));
+  for (int f = 0; f < 100; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), f == 60 ? 0xabcdu : 0));
+
+  Rollback::MachineImage img;
+  img.state = {1, 2, 3, 4, 5, 6, 7, 8};
+  img.mem1.assign(4096, 0x5a);
+  img.mem2 = {};
+  img.l1_cache = {0xde, 0xad, 0xbe, 0xef};
+
+  const std::string second = writer.Split(1796482000, img);
+  ASSERT_FALSE(second.empty());
+  EXPECT_NE(second, first.string());
+  for (int f = 0; f < 80; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f + 1000), f == 20 ? 0x1234u : 0));
+  ASSERT_TRUE(writer.Close());
+
+  const auto loaded1 = Rollback::PodraceReplay::Load(first.string());
+  EXPECT_FALSE(loaded1.initial_state.has_value());
+  ASSERT_EQ(loaded1.frames.size(), 100u);
+  EXPECT_EQ(loaded1.frames[60].checksum, 0xabcdu);
+
+  const auto loaded2 = Rollback::PodraceReplay::Load(second);
+  ASSERT_TRUE(loaded2.initial_state.has_value());
+  EXPECT_EQ(loaded2.initial_state->state, img.state);
+  EXPECT_EQ(loaded2.initial_state->mem1, img.mem1);
+  EXPECT_EQ(loaded2.initial_state->mem2, img.mem2);
+  EXPECT_EQ(loaded2.initial_state->l1_cache, img.l1_cache);
+  ASSERT_EQ(loaded2.frames.size(), 80u);
+  EXPECT_EQ(loaded2.frames[0].pads, MakePads(1000));
+  EXPECT_EQ(loaded2.frames[20].checksum, 0x1234u);
+
+  // Verify the updated `"started"` timestamp and preserved codes made it into the split file.
+  std::string raw_second;
+  ASSERT_TRUE(File::ReadFileToString(second, raw_second));
+  EXPECT_NE(raw_second.find(R"("started":1796482000)"), std::string::npos);
+  EXPECT_NE(raw_second.find("[Gecko]\n$Nocuts\n"), std::string::npos);
+}
+
+TEST(PodraceReplayTest, CrashTruncatedTailStillLoadsCompleteChunks)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "crashed.podrace";
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  for (int f = 0; f < 180; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  ASSERT_TRUE(writer.Close());
+
+  // Remove the footer and append a half-written FRAMES chunk header.
+  const u64 size = fs::file_size(path);
+  fs::resize_file(path, size - 13);
+  {
+    File::IOFile append(path.string(), "ab");
+    const u8 garbage[7] = {Rollback::PodraceReplay::kTagFrames, 0xff, 0x00, 0x00, 0x00, 0x01, 0x02};
+    ASSERT_TRUE(append.WriteBytes(garbage, sizeof(garbage)));
+  }
+
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  ASSERT_EQ(loaded.frames.size(), 180u);
+  EXPECT_EQ(loaded.frames[179].pads, MakePads(179));
+}
+
+TEST(PodraceReplayTest, ShortRecordingIsDeletedOnCleanClose)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "short.podrace";
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  for (int f = 0; f < 30; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  ASSERT_TRUE(writer.Close());
+  EXPECT_FALSE(fs::exists(path));
+}
+
+TEST(PodraceReplayTest, FallsBackToLegacyTextPadsFormat)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "run.pads";
+  {
+    File::IOFile file(path.string(), "wb");
+    for (int f = 0; f < 5; ++f)
+    {
+      ASSERT_TRUE(file.WriteString(
+          Rollback::Loopback::FormatRecordedFrame(f, MakePads(f), f == 3 ? 0xfeedfaceu : 0)));
+    }
+  }
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  EXPECT_FALSE(loaded.initial_state.has_value());
+  ASSERT_EQ(loaded.frames.size(), 5u);
+  EXPECT_EQ(loaded.frames[3].checksum, 0xfeedfaceu);
+  EXPECT_EQ(loaded.frames[4].pads, MakePads(4));
+}

@@ -585,30 +585,27 @@ the recording is flushed once a second.
 
 ### Replays
 
-The launcher keeps every link and solo run as a replay (Settings > Replays, on by default) in
-`<data>/Replays/<UTC start time>/`: `run.pads` (`ORCA_LINK_RECORD`), `run.watch`, `run.json` (the
-partner, room, seat and Podrace version, or `solo`) and `codes.ini` (the run's Gecko codes, if any). A run that
-ends before its first second is thrown away.
+The launcher saves each link and solo run as a single compressed `.podrace` file (`PODR` v2,
+`PodraceReplay.h`) in `<data>/Replays/<UTC start time>.podrace`: header + `META` JSON + optional
+`CODES` INI + zstd-compressed 1-second `FRAMES` blocks (XOR-delta transposed pads and RAM
+checksums) + `FOOTER` on clean close. Blocks are compressed and flushed on a background thread once
+per second, so even an abrupt close leaves a playable single-file replay. Recordings shorter than
+one second are dropped.
 
-`ORCA_LINK_WATCH=<addr:len,...>` with `ORCA_LINK_WATCH_OUT=<file>` writes those RAM bytes, as final
-frames, whenever they change: a `# <spec>` line, then `<frame> <hex>` lines (`RamWatch.cpp`). The
-launcher watches the values the LSW1 autosplitter reads (status, game state, level, the New Game
-flag, the cutscene flag and the door name) and splits the run as it does (`replays.rs`, `split`):
+When players start another **New Game** mid-session (`0x80409118` transitioning `0 -> != 0`,
+matching `ellierocks767/autosplitters`), the recorder closes the finished run and starts a fresh
+`.podrace` file with a compressed `STATE` (`MachineImage`) chunk at that frame so multi-hour
+sessions stay split into one file per run while mid-run resets and save loads (All Episodes, 100%,
+NG+) stay in the same file.
 
-- An attempt starts on New Game, or, after loading a save, on the first level the run enters. It ends
-  on the title screen or a reset.
-- Within an attempt, each level belongs to a chapter; a chapter is complete when its status screen
-  comes up (the podrace laps' doors don't count).
-
-`ORCA_LINK_REPLAY=<run.pads>` (with `ORCA_SESSION=1`) plays a recording in one window, with
-`ORCA_LINK_REPLAY_FROM`/`_TO` to pick a clip and `ORCA_LINK_GECKO` for the run's codes
-(`LinkReplay.cpp`). It catches up from boot to `FROM` as fast as the machine allows (about six times
-real time), then plays at speed and checks each recorded RAM checksum. It reports on stdout as `lk`
-lines: `seeking` (`detail` is `<begin>/<frame>/<target>`), `playing`, then `ended` with the reason: the end of
-the replay or clip, or that the playback no longer matches the run.
+`ORCA_LINK_REPLAY=<file.podrace>` (with `ORCA_SESSION=1`) plays a `.podrace` file directly (or a
+legacy `run.pads` text file) in one window with Pause, Stop and a seekable timeline
+(`LinkReplay.cpp`), loading `STATE` if present and checking every recorded RAM checksum. It reports
+on stdout as `lk` lines: `seeking` (`detail` is `<begin>/<frame>/<target>`), `playing`, `paused`,
+then `ended` with the reason.
 
 ```bash
-ORCA_SESSION=1 ORCA_LINK_REPLAY=run.pads ORCA_LINK_REPLAY_FROM=4401 ORCA_LINK_REPLAY_TO=6163 \
+ORCA_SESSION=1 ORCA_LINK_REPLAY=2026-12-07_012000.podrace \
   ORCA_LINK_GECKO=codes.ini dolphin-emu-nogui -e <your LSW1 disc>
 ```
 

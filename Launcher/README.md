@@ -11,7 +11,8 @@ frame-for-frame identical.
   skips episode-end cutscenes.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
-- Replays of every run, split into attempts and chapters, to watch again in the game.
+- Replays of every run as a single compact `.podrace` file, separated whenever a new run starts, to
+  watch again in the game.
 - **Play solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
 
 ## What you need
@@ -146,26 +147,24 @@ that rewrites the game's own code while you play can make the two games drift ap
 
 ## Replays
 
-Each completed recording is saved as a compressed `.podrace` file containing controller inputs,
-chapter data and any Gecko codes used. To share one, copy the file to another player's Replays
-folder. Older replay folders also appear on the **Replays** page. The page lists runs newest first
-and splits New Game attempts the way the LSW1 Any% autosplitter does. Negotiations starts when
-you choose New Game, each chapter finishes on its status split, and the attempt ends on the
-Darth Maul outro or a reset. Saved games have chapter clips for practice.
+Each run is saved as a single compressed `.podrace` file containing controller inputs, metadata and
+any Gecko codes used, flushed once a second so even an abrupt close keeps the recording intact. To
+share a run, copy its `.podrace` file to another player's Replays folder. Updating to this replay
+format clears older replay files and folders automatically on first launch.
 
-**Solo golds** and **Co-op golds** show the fastest completed clips from your saved runs, with
-room splits in route order under each chapter. **Remove gold** drops a clip from contention and
-shows the next fastest saved clip. The original run stays in Replays.
+Runs are separated into a new `.podrace` file only when you start a **New Game** (matching the
+LSW1 autosplitter's start/NG+ reset trigger), so mid-run resets and save loads for categories like
+All Episodes or 100% stay together in one full-run replay while multi-hour sessions still produce
+one file per run.
 
-**Watch** opens the replay in a window with **Pause**, **Stop** and a timeline. Clicking the
-timeline restarts playback and fast-forwards to that point. A split clip stops at its end.
-Leave your room before watching, and use the same game disc revision as the recording.
+**Watch** opens the replay in a window with **Pause**, **Stop** and a seekable timeline. Leave your
+room before watching, and use the same game disc revision as the recording.
 
 Turn off **Save replays** on Play or Replays before starting a practice run. On Play, **Room
 timer** shows the current room time in the bottom right of the in-game HUD (hidden during
-cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter and
-room golds, holding the finished time through loads. In loaded saves it resets to zero on each
-room load. In co-op, the host controls the room timer for both players.
+cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter,
+holding the finished time through loads. In loaded saves it resets to zero on each room load. In
+co-op, the host controls the room timer for both players.
 
 ## Settings
 

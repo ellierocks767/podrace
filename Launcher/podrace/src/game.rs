@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::replays;
+use crate::room_timer;
 use crate::settings::Settings;
 use crate::Event;
 
@@ -25,19 +26,16 @@ pub struct LinkPlan {
     pub room_timer: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
-    /// The replay folder to save the run in (replays.rs), with "Save replays" on.
+    /// The replay file to save the run in (replays.rs), with "Save replays" on.
     pub record: Option<PathBuf>,
     /// Spectator mode (ORCA_LINK_SPECTATE): seat 0 plays ports 1 and 2, seat 1 watches.
     pub spectate: bool,
 }
 
-/// A saved run to play back (replays.rs): frames before `start` run unseen and as fast as the
-/// machine can, and it closes after `to`.
+/// A saved full-run replay to play back (replays.rs).
 pub struct ReplayPlan {
     pub path: PathBuf,
     pub seat_names: [String; 2],
-    pub start: u32,
-    pub to: Option<u32>,
     pub dual_core: bool,
 }
 
@@ -67,7 +65,7 @@ pub fn spectate_names(host: &str) -> [String; 2] {
 
 pub enum Launch<'a> {
     Link(&'a LinkPlan),
-    /// One player (or two on one adapter) with no link: these Gecko codes, and the replay folder
+    /// One player (or two on one adapter) with no link: these Gecko codes, and the replay file
     /// to record the run in.
     Solo {
         codes: Option<&'a Path>,
@@ -260,14 +258,15 @@ impl Game {
             .env_remove("ORCA_LINK_PARK")
             .env_remove("ORCA_LINK_SPECTATE")
             .env_remove("YG_DUAL_CORE")
+            .env_remove("ORCA_LINK_WATCH")
+            .env_remove("ORCA_LINK_WATCH_OUT")
+            .env_remove("ORCA_LINK_RECORD")
+            .env_remove("ORCA_LINK_REPLAY")
             .env_remove("ORCA_ROOM_TIMER")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut replay_files = None;
-        if !matches!(launch, Launch::Replay(_)) {
-            command.env("ORCA_LINK_WATCH", replays::WATCH_SPEC);
-        }
         match launch {
             Launch::Link(plan) => {
                 command
@@ -290,15 +289,15 @@ impl Game {
                     command.env("YG_DUAL_CORE", "1");
                 }
                 if plan.room_timer {
-                    command.env("ORCA_ROOM_TIMER", replays::room_timer_rules());
+                    command
+                        .env("ORCA_LINK_WATCH", room_timer::WATCH_SPEC)
+                        .env("ORCA_ROOM_TIMER", room_timer::rules());
                 }
                 if let Some(codes) = &plan.codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
-                if let Some(dir) = &plan.record {
-                    command
-                        .env("ORCA_LINK_RECORD", dir.join(replays::PADS))
-                        .env("ORCA_LINK_WATCH_OUT", dir.join(replays::WATCH));
+                if let Some(path) = &plan.record {
+                    command.env("ORCA_LINK_RECORD", path);
                 }
                 if !settings.stun.trim().is_empty() {
                     command.env("ORCA_LINK_STUN", settings.stun.trim());
@@ -318,15 +317,15 @@ impl Game {
                     command.env("YG_DUAL_CORE", "1");
                 }
                 if settings.room_timer {
-                    command.env("ORCA_ROOM_TIMER", replays::room_timer_rules());
+                    command
+                        .env("ORCA_LINK_WATCH", room_timer::WATCH_SPEC)
+                        .env("ORCA_ROOM_TIMER", room_timer::rules());
                 }
                 if let Some(codes) = codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
-                if let Some(dir) = record {
-                    command
-                        .env("ORCA_LINK_RECORD", dir.join(replays::PADS))
-                        .env("ORCA_LINK_WATCH_OUT", dir.join(replays::WATCH));
+                if let Some(path) = record {
+                    command.env("ORCA_LINK_RECORD", path);
                 }
             }
             Launch::Replay(plan) => {
@@ -334,12 +333,7 @@ impl Game {
                     .map_err(|error| format!("Couldn't open the replay: {error}"))?;
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
-                    .env("ORCA_LINK_REPLAY", &files.pads)
-                    .env("ORCA_LINK_REPLAY_START", plan.start.to_string())
-                    .env("ORCA_LINK_REPLAY_FROM", plan.start.to_string());
-                if let Some(to) = plan.to {
-                    command.env("ORCA_LINK_REPLAY_TO", to.to_string());
-                }
+                    .env("ORCA_LINK_REPLAY", &files.pads);
                 if let Some(codes) = &files.codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
@@ -419,6 +413,9 @@ impl Game {
                             .unwrap_or_default()
                             .to_string();
                         let _ = events.send(Event::GameStatus(kind, status.to_string(), detail));
+                    }
+                    if let Some(replay) = value.get("replay").and_then(|r| r.as_str()) {
+                        let _ = events.send(Event::GameReplay(kind, PathBuf::from(replay)));
                     }
                     wake();
                 }
@@ -686,14 +683,10 @@ mod tests {
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         // Replay follows ReplayPlan::dual_core, not the user's current Settings::dual_core.
-        let replay_dir = root.join("replay");
-        std::fs::create_dir_all(&replay_dir).unwrap();
-        std::fs::write(replay_dir.join(replays::PADS), b"0 0 0\n").unwrap();
+        let replay_path = replays::create(&root, &replays::Meta::default(), None).unwrap();
         let replay_sc = ReplayPlan {
-            path: replay_dir.clone(),
+            path: replay_path.clone(),
             seat_names: ["P1".into(), "P2".into()],
-            start: 0,
-            to: None,
             dual_core: false,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
