@@ -585,18 +585,17 @@ mod tests {
             record: None,
         };
 
-        // Default: ping on ("1"), frame meter off ("off"), dropout parking off (unset).
+        // Default: ping on ("1"), frame meter off ("off"), dropout parking on ("1").
         let mut settings = Settings::default();
         settings.disc = Some(fake_disc.clone());
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=1\n"), "got:\n{out}");
         assert!(out.contains("PERF=off\n"), "got:\n{out}");
-        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        assert!(out.contains("PARK=1\n"), "got:\n{out}");
 
-        // Full stats ("2") + fps frame meter + opt-in dropout parking ("1").
+        // Full stats ("2") + fps frame meter + dropout parking ("1").
         settings.link_stats = "full".into();
         settings.perf = "fps".into();
-        settings.pause_rollback_on_dropout = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
