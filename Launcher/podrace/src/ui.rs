@@ -1898,8 +1898,8 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
         });
         row(ui, "Pause rollback on drop-out", |ui| {
             ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
                 toggle(ui, &mut s.pause_rollback_on_dropout);
-                ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(
@@ -1914,12 +1914,13 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
                     )
                     .wrap(),
                 );
+                ui.add_space(10.0);
             });
         });
         row(ui, "Dual core", |ui| {
             ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
                 toggle(ui, &mut s.dual_core);
-                ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(
@@ -2399,6 +2400,11 @@ mod tests {
         assert!(
             dual_note.right() <= 820.0 - 40.0 - 20.0 + 1.0,
             "dual core note overflowed card right edge: {dual_note:?}"
+        );
+        let between_rows = dual_label.top() - caveat.bottom();
+        assert!(
+            between_rows >= 18.0,
+            "dual core row sits too close to dropout description: {between_rows}px"
         );
     }
 
