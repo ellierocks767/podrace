@@ -38,6 +38,7 @@ interface PlayerInfo {
 interface RoomSettings {
   pause_rollback_on_dropout: boolean;
   dual_core: boolean;
+  room_timer: boolean;
   codes_ini: string | null;
   code_names: string[];
 }
@@ -321,6 +322,7 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
   return {
     pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
     dual_core: settings.dual_core,
+    room_timer: settings.room_timer,
     codes_ini,
     code_names,
   };
@@ -436,13 +438,20 @@ function parse(text: string): ClientMsg | null {
       if (!isObj(s)) return null;
       const pause = s.pause_rollback_on_dropout === undefined ? true : s.pause_rollback_on_dropout;
       const dual = s.dual_core === undefined ? false : s.dual_core;
+      const room_timer = s.room_timer === undefined ? false : s.room_timer;
       const codes_ini = opt(s.codes_ini, isStr);
       const code_names = s.code_names === undefined ? [] : s.code_names;
-      if (typeof pause !== "boolean" || typeof dual !== "boolean" || codes_ini === undefined) return null;
+      if (
+        typeof pause !== "boolean" ||
+        typeof dual !== "boolean" ||
+        typeof room_timer !== "boolean" ||
+        codes_ini === undefined
+      )
+        return null;
       if (!Array.isArray(code_names) || !code_names.every(isStr)) return null;
       return {
         t: "set_room_settings",
-        settings: { pause_rollback_on_dropout: pause, dual_core: dual, codes_ini, code_names },
+        settings: { pause_rollback_on_dropout: pause, dual_core: dual, room_timer, codes_ini, code_names },
       };
     }
     case "ready":

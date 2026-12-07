@@ -227,6 +227,7 @@ const tests = {
     const initial = {
       pause_rollback_on_dropout: true,
       dual_core: true,
+      room_timer: true,
       codes_ini: "[Gecko]\n$Baby Menu\n04001234 00000001\n[Gecko_Enabled]\n$Baby Menu\n",
       code_names: ["Baby Menu"],
     };
@@ -243,7 +244,7 @@ const tests = {
     // Guest cannot change room settings.
     guest.send({
       t: "set_room_settings",
-      settings: { pause_rollback_on_dropout: false, dual_core: false, codes_ini: null, code_names: [] },
+      settings: { pause_rollback_on_dropout: false, dual_core: false, room_timer: false, codes_ini: null, code_names: [] },
     });
     await Promise.all([host.quiet(), guest.quiet()]);
 
@@ -255,6 +256,7 @@ const tests = {
     const updated = {
       pause_rollback_on_dropout: false,
       dual_core: false,
+      room_timer: false,
       codes_ini: null,
       code_names: [],
     };

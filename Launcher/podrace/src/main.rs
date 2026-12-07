@@ -295,6 +295,7 @@ impl App {
         RoomSettings {
             pause_rollback_on_dropout: self.settings.pause_rollback_on_dropout,
             dual_core: self.settings.dual_core,
+            room_timer: self.settings.room_timer,
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
         }
@@ -841,6 +842,11 @@ impl App {
         } else {
             self.settings.dual_core
         };
+        let room_timer = if synced {
+            lobby.room_settings.room_timer
+        } else {
+            self.settings.room_timer
+        };
         let codes_result = if synced && lobby.seat != 0 {
             match lobby.room_settings.codes_ini.as_deref() {
                 Some(ini) => Codes::write_sanitized_ini(ini, &self.dirs.user),
@@ -891,6 +897,7 @@ impl App {
             delay,
             pause_rollback_on_dropout,
             dual_core,
+            room_timer,
             codes,
             record: record.clone(),
         };
