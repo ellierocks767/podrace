@@ -613,7 +613,10 @@ impl App {
 
                 self.banners(ui);
                 if !in_run {
-                    self.run_options(ui);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.settings.save_replays, "Save replays")
+                            .on_hover_text("Save attempts and golds from your next run.");
+                    });
                 }
                 if let Some(problem) = &peer_problem {
                     banner_fixed(ui, problem, BAD);
@@ -742,6 +745,7 @@ impl App {
                                 ui,
                                 &mut self.settings.pause_rollback_on_dropout,
                                 &mut self.settings.dual_core,
+                                &mut self.settings.room_timer,
                                 true,
                                 synced_settings,
                                 if synced_settings {
@@ -756,10 +760,12 @@ impl App {
                         } else {
                             let mut pause = lobby.room_settings.pause_rollback_on_dropout;
                             let mut dual = lobby.room_settings.dual_core;
+                            let mut room_timer = lobby.room_settings.room_timer;
                             room_run_options(
                                 ui,
                                 &mut pause,
                                 &mut dual,
+                                &mut room_timer,
                                 false,
                                 true,
                                 Some(lobby.room_settings.code_names.as_slice()),
@@ -1938,6 +1944,7 @@ fn room_run_options(
     ui: &mut egui::Ui,
     pause_rollback_on_dropout: &mut bool,
     dual_core: &mut bool,
+    room_timer: &mut bool,
     editable: bool,
     synced: bool,
     host_codes: Option<&[String]>,
@@ -1965,6 +1972,10 @@ fn room_run_options(
         if !synced {
             ui.label(RichText::new("Both players must match.").color(WEAK));
         }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled(editable, egui::Checkbox::new(room_timer, "Room timer"))
+            .on_hover_text("Show an in-game timer that freezes during room loads.");
     });
     if let Some(names) = host_codes {
         ui.horizontal_wrapped(|ui| {
@@ -2399,8 +2410,9 @@ mod tests {
         let run_case = |editable: bool| {
             let mut pause = true;
             let mut dual = true;
+            let mut room_timer = true;
             let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 320.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 360.0))),
                 ..Default::default()
             };
             let mut shapes = Vec::new();
@@ -2414,6 +2426,7 @@ mod tests {
                                     ui,
                                     &mut pause,
                                     &mut dual,
+                                    &mut room_timer,
                                     editable,
                                     true,
                                     Some(&host_codes),
@@ -2461,11 +2474,13 @@ mod tests {
             .1;
         assert!(dual.top() >= dropout.bottom());
         assert!(host_texts.iter().any(|(t, _)| t == "Applies to both players."));
+        assert!(host_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 2.2"));
         assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
 
         let guest_texts = run_case(false);
         assert!(guest_texts.iter().any(|(t, _)| t == "Set by the host."));
+        assert!(guest_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(guest_texts
             .iter()
             .any(|(t, _)| t == "Applied automatically from host."));

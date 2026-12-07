@@ -22,6 +22,7 @@ pub struct LinkPlan {
     /// Shared co-op rollback toggles for this run (host-controlled when synced).
     pub pause_rollback_on_dropout: bool,
     pub dual_core: bool,
+    pub room_timer: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
     /// The replay folder to save the run in (replays.rs), with "Save replays" on.
@@ -251,17 +252,13 @@ impl Game {
             .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
             .env_remove("YG_DUAL_CORE")
+            .env_remove("ORCA_ROOM_TIMER")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut replay_files = None;
         if !matches!(launch, Launch::Replay(_)) {
             command.env("ORCA_LINK_WATCH", replays::WATCH_SPEC);
-            if settings.room_timer {
-                command.env("ORCA_ROOM_TIMER", replays::room_timer_rules());
-            } else {
-                command.env_remove("ORCA_ROOM_TIMER");
-            }
         }
         match launch {
             Launch::Link(plan) => {
@@ -281,6 +278,9 @@ impl Game {
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
+                }
+                if plan.room_timer {
+                    command.env("ORCA_ROOM_TIMER", replays::room_timer_rules());
                 }
                 if let Some(codes) = &plan.codes {
                     command.env("ORCA_LINK_GECKO", codes);
@@ -306,6 +306,9 @@ impl Game {
                     .env("ORCA_LINK_PERF", &settings.perf);
                 if settings.dual_core {
                     command.env("YG_DUAL_CORE", "1");
+                }
+                if settings.room_timer {
+                    command.env("ORCA_ROOM_TIMER", replays::room_timer_rules());
                 }
                 if let Some(codes) = codes {
                     command.env("ORCA_LINK_GECKO", codes);
@@ -553,7 +556,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -598,6 +601,7 @@ mod tests {
             delay: 0,
             pause_rollback_on_dropout: true,
             dual_core: false,
+            room_timer: false,
             codes: None,
             record: None,
         };
@@ -610,30 +614,37 @@ mod tests {
         assert!(out.contains("PERF=off\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
+        assert!(out.contains("TIMER=\n"), "got:\n{out}");
 
         // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
         settings.link_stats = "full".into();
         settings.perf = "fps".into();
         settings.pause_rollback_on_dropout = false;
         settings.dual_core = false;
+        settings.room_timer = false;
         plan.pause_rollback_on_dropout = true;
         plan.dual_core = true;
+        plan.room_timer = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
+        assert!(out.contains("TIMER=set\n"), "got:\n{out}");
 
-        // Off removes ORCA_UX_STATS; LinkPlan off removes PARK and DUAL even if local Settings are on.
+        // Off removes ORCA_UX_STATS; LinkPlan off removes PARK, DUAL, TIMER even if local Settings are on.
         settings.link_stats = "off".into();
         settings.pause_rollback_on_dropout = true;
         settings.dual_core = true;
+        settings.room_timer = true;
         plan.pause_rollback_on_dropout = false;
         plan.dual_core = false;
+        plan.room_timer = false;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
+        assert!(out.contains("TIMER=\n"), "got:\n{out}");
 
         // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled,
         // and follows settings.dual_core.
