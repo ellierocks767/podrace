@@ -13,6 +13,7 @@
 
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
+#include "Common/StringUtil.h"
 #include "Common/Swap.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
@@ -274,8 +275,8 @@ bool Writer::Open(const std::string& path)
       return false;
   }
 
-  const std::filesystem::path fs_path(path);
-  m_dir = fs_path.has_parent_path() ? fs_path.parent_path().string() : ".";
+  const std::filesystem::path fs_path = StringToPath(path);
+  m_dir = fs_path.has_parent_path() ? PathToString(fs_path.parent_path()) : ".";
   m_current_path = path;
   m_used_paths.clear();
   m_used_paths.insert(path);
@@ -333,21 +334,21 @@ void Writer::EnqueueBlock()
 
 std::string Writer::NextSplitPath(u64 started_unix) const
 {
-  const std::filesystem::path dir(m_dir);
+  const std::filesystem::path dir = StringToPath(m_dir);
   const std::string base = FormatUtcFilenameBase(started_unix);
-  auto taken = [&](const std::string& stem, const std::filesystem::path& file) {
-    return m_used_paths.contains(file.string()) || std::filesystem::exists(file) ||
-           std::filesystem::exists(dir / stem);
+  auto taken = [&](const std::string& stem, const std::string& file_path) {
+    return m_used_paths.contains(file_path) || File::Exists(file_path) ||
+           File::Exists(PathToString(dir / StringToPath(stem)));
   };
-  std::filesystem::path candidate = dir / (base + ".podrace");
+  std::string candidate = PathToString(dir / StringToPath(base + ".podrace"));
   if (!taken(base, candidate))
-    return candidate.string();
+    return candidate;
   for (int n = 2;; ++n)
   {
     const std::string suffixed = fmt::format("{}-{}", base, n);
-    candidate = dir / (suffixed + ".podrace");
+    candidate = PathToString(dir / StringToPath(suffixed + ".podrace"));
     if (!taken(suffixed, candidate))
-      return candidate.string();
+      return candidate;
   }
 }
 
