@@ -143,6 +143,7 @@ private:
   std::string NextSplitPath(u64 started_unix) const;
 
   bool m_open = false;
+  bool m_text_mode = false;
   int m_recorded = 0;
   int m_block_start = 0;
   std::vector<Orca::Net::Pads> m_block;

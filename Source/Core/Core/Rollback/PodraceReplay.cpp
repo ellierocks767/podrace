@@ -87,6 +87,13 @@ bool HasMagic(const std::string& path)
   return probe.ReadBytes(magic, sizeof(magic)) && std::memcmp(magic, kMagic, 4) == 0;
 }
 
+bool HasPodraceExtension(const std::string& path)
+{
+  constexpr std::string_view ext = ".podrace";
+  return path.size() >= ext.size() &&
+         std::string_view(path).substr(path.size() - ext.size()) == ext;
+}
+
 bool HasActiveUpperPorts(const std::vector<Orca::Net::Pads>& frames)
 {
   for (const auto& pads : frames)
@@ -255,16 +262,25 @@ bool Writer::Open(const std::string& path)
 {
   Close();
   const bool has_header = HasMagic(path);
+  m_text_mode = !has_header && !HasPodraceExtension(path);
   if (has_header)
   {
     ReadHeaderMetadata(path, &m_meta_json, &m_codes);
+  }
+  else if (!m_text_mode)
+  {
+    m_meta_json.clear();
+    m_codes.clear();
+    File::IOFile init(path, "wb");
+    if (!init.IsOpen() || !WriteHeader(init) || !init.Flush())
+      return false;
   }
   else
   {
     m_meta_json.clear();
     m_codes.clear();
     File::IOFile init(path, "wb");
-    if (!init.IsOpen() || !WriteHeader(init) || !init.Flush())
+    if (!init.IsOpen())
       return false;
   }
 
@@ -354,7 +370,7 @@ std::string Writer::NextSplitPath(u64 started_unix) const
 
 std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
 {
-  if (!m_open)
+  if (!m_open || m_text_mode)
     return {};
   EnqueueBlock();
   std::string next_path = NextSplitPath(started_unix);
@@ -407,6 +423,24 @@ bool Writer::WriteFramesChunk(File::IOFile& file, const FrameBlock& block)
 {
   if (!file.IsOpen() || block.pads.empty())
     return true;
+
+  if (m_text_mode)
+  {
+    std::string out;
+    size_t cs_idx = 0;
+    for (size_t f = 0; f < block.pads.size(); ++f)
+    {
+      u64 checksum = 0;
+      if (cs_idx < block.checksums.size() && block.checksums[cs_idx].first == f)
+      {
+        checksum = block.checksums[cs_idx].second;
+        ++cs_idx;
+      }
+      out += Loopback::FormatRecordedFrame(block.first_frame + static_cast<int>(f), block.pads[f],
+                                           checksum);
+    }
+    return file.WriteString(out) && file.Flush();
+  }
 
   const size_t count = block.pads.size();
   const u8 ports = HasActiveUpperPorts(block.pads) ? 4 : 2;
@@ -528,6 +562,8 @@ bool Writer::FinishFile(File::IOFile& file, const std::string& path, int total_f
 {
   if (!file.IsOpen())
     return true;
+  if (m_text_mode)
+    return file.Flush() && file.Close();
   if (total_frames < kMinKeepFrames)
   {
     file.Close();

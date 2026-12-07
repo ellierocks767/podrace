@@ -534,7 +534,7 @@ void ReportReplay(const std::string& path)
 // ORCA_LINK_RECORD: appends the frames that became final, both seats' pads and this machine's RAM
 // checksums, into a single compressed .podrace replay file (PodraceReplay.h). Separates runs into
 // fresh files when LSW1's New Game flag transitions 0 -> != 0 (matching the autosplitter).
-void Record(Match& match)
+void Record(Match& match, bool flush_all = false)
 {
   if (!match.record.IsOpen() || !match.session)
     return;
@@ -542,6 +542,14 @@ void Record(Match& match)
   const auto& checksums = session.LocalChecksums();
   while (match.recorded < session.FinalFrame())
   {
+    // Wait briefly for the async snapshot checksum on 60-frame boundaries so co-op replays
+    // record real RAM checksums instead of 0.
+    if (!flush_all && match.recorded > 0 && match.recorded % 60 == 0 &&
+        checksums.find(match.recorded) == checksums.end() &&
+        session.FinalFrame() - match.recorded < 30)
+    {
+      break;
+    }
     if (auto split_it = match.pending_splits.find(match.recorded);
         split_it != match.pending_splits.end())
     {
@@ -587,7 +595,7 @@ void End(Match& match, const std::string& reason, bool error)
   if (match.ended)
     return;
   match.ended = true;
-  Record(match);
+  Record(match, true);
   if (match.session)
     match.watch.Write(match.session->FinalFrame());
   else if (TheSettings()->spectate)

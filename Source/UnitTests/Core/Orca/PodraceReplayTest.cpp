@@ -209,6 +209,26 @@ TEST(PodraceReplayTest, ShortRecordingIsDeletedOnCleanClose)
   EXPECT_FALSE(fs::exists(path));
 }
 
+TEST(PodraceReplayTest, NonPodraceExtensionWritesTextPadsForBenchmarkTools)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "seat0.pads";
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  for (int f = 0; f < 5; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), f == 2 ? 0x123456789abcdef0ull : 0));
+  ASSERT_TRUE(writer.Close());
+
+  std::string text;
+  ASSERT_TRUE(File::ReadFileToString(path.string(), text));
+  EXPECT_NE(text.find("2 "), std::string::npos);
+  EXPECT_NE(text.find("123456789abcdef0"), std::string::npos);
+
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  ASSERT_EQ(loaded.frames.size(), 5u);
+  EXPECT_EQ(loaded.frames[2].checksum, 0x123456789abcdef0ull);
+}
+
 TEST(PodraceReplayTest, FallsBackToLegacyTextPadsFormat)
 {
   TempDir tmp;
