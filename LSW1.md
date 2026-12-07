@@ -90,6 +90,26 @@ did. The sync test (fuzzed co-op, 7200 frames) passes.
 **To verify:** press to glass on a real screen, a heavy story level on real hardware speeds, and a
 run over a real link.
 
+### Fewer rollbacks: pads sent as the game reads them
+
+The game reads its pads through the SDK's `PADClamp` (`fn_800340E0` calls `PADRead`, then
+`PADClamp` on the same buffer, `gInputState` at `0x802292C0`), which zeroes each stick axis within
+15 of centre and each trigger at 30 or under, and pulls the sticks in to an octagon. A partner's
+prediction repeats this player's last pad, so a resting stick wobbling by one, a brushed trigger or
+a stick pushed along its rim was a rollback the game never saw. Each player now sends every analog
+value at the one value the clamp turns into the same result (`Orca/Games/Lsw1/PadClamp.h`,
+`Rollback.cpp` `SentPad`), and X+Y+Start no longer recalibrates the stick in a session.
+
+- `PadClampTest` checks every stick pair and trigger value: the clamp reads the sent pad exactly as
+  the pad it came from.
+- In two recorded runs played to a simulated partner 6-9 frames away, rollbacks fell from 539 to 343
+  and from 553 to 233, and re-run frames by the same share.
+- Played with rounded pads, a recording's run keeps its game state: at frame 3400 MEM2 matches and
+  MEM1 differs only in the SDK's raw SI buffer, thread stacks and a few timer values a few ticks
+  apart (the clamp's other path takes a few more cycles). So its checksums no longer match the
+  recording made with the raw pads, and replays and the link run the pads as sent.
+- A two-machine link run over fuzzed co-op ends with the same RAM on both.
+
 ## First-run shaders and JIT warm-up
 
 The GL5E4F pipeline UID seeds in `Data/Sys/Orca/ShaderUIDs` were recorded from a solo run
