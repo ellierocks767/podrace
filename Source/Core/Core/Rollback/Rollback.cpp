@@ -33,6 +33,7 @@
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/IOS/FS/HostBackend/FS.h"
+#include "VideoCommon/Fifo.h"
 #include "Core/IOS/IOS.h"
 #include "Core/Orca/Activity.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
@@ -380,6 +381,7 @@ void SnapshotRing::Reset(Core::System& system)
     slot.ring_state = false;
     slot.cow_fake_vmem = false;
     slot.aram_undo = false;
+    slot.stream = false;
   }
   Cow::Disarm(this);
   system.GetDSP().ResetARAMSnapshots();
@@ -415,11 +417,19 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
   };
   const auto buffers_before = buffers();
 
+  // In legacy dual core the video thread must finish the FIFO before the machine is copied.
+  // Next-gen dual core captures the video thread's side in the command stream instead.
+  if (system.IsDualCoreMode() && !system.GetFifo().DualCoreNG())
+    system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
+
   // Non-RAM state first, so anything DoState writes into RAM is in the RAM snapshot.
   const auto t0 = std::chrono::steady_clock::now();
   {
     SnapshotScope scope(true, cow_fake_vmem, aram_undo);
+    VideoCommon_SetStreamSnapshotSlot(slot);
+    slot->stream = VideoCommon_IsStreamSnapshot();
     slot->state_size = State::SaveToBufferForRollback(system, slot->state);
+    VideoCommon_SetStreamSnapshotSlot(nullptr);
   }
   const auto t1 = std::chrono::steady_clock::now();
   const auto ms = [](auto from, auto to) {
@@ -436,11 +446,14 @@ bool SnapshotRing::Save(Core::System& system, s64 frame)
     // Tracking stopped before Cow::Snapshot: re-serialize state with FakeVMEM included.
     cow_fake_vmem = false;
     SnapshotScope scope(true, false, aram_undo);
+    VideoCommon_SetStreamSnapshotSlot(slot);
+    slot->stream = VideoCommon_IsStreamSnapshot();
     slot->state_size = State::SaveToBufferForRollback(system, slot->state);
+    VideoCommon_SetStreamSnapshotSlot(nullptr);
   }
   if (aram_undo)
     slot->aram_id = system.GetDSP().SnapshotARAM();
-  slot->tmem_id = VideoCommon_SnapshotTmem();
+  slot->tmem_id = slot->stream ? 0 : VideoCommon_SnapshotTmem();
   slot->ring_state = true;
   slot->cow_fake_vmem = cow_fake_vmem;
   slot->aram_undo = slot->aram_id != 0;
@@ -493,11 +506,13 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     return false;
   }
 
-  if (slot->ring_state && !VideoCommon_HasTmemSnapshot(slot->tmem_id))
+  if (slot->ring_state && !slot->stream && !VideoCommon_HasTmemSnapshot(slot->tmem_id))
   {
     ERROR_LOG_FMT(CORE, "Rollback: the TMEM snapshot for frame {} is gone", frame);
     return false;
   }
+  if (system.IsDualCoreMode() && !system.GetFifo().DualCoreNG())
+    system.GetFifo().SyncGPU(Fifo::SyncGPUReason::Other, true);
   // Restore RAM before device state: some devices (emulated Bluetooth) re-parse pending IOS
   // requests from RAM while loading, and live RAM may already hold a newer reply. The device-state
   // load writes no RAM in a session, since EFB copies stay on the GPU.
@@ -564,8 +579,11 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
   {
     SnapshotScope scope(slot->ring_state, slot->cow_fake_vmem, slot->aram_undo, slot->tmem_id);
     VideoCommon_SetSnapshotRedisplays(redisplay);
+    // A keyframe or machine image is a full state even in next-gen dual core.
+    VideoCommon_SetStreamSnapshotSlot(slot->stream ? slot : nullptr);
     ok = State::LoadFromBufferForRollback(
         system, std::span<u8>(slot->state.data(), slot->state_size));
+    VideoCommon_SetStreamSnapshotSlot(nullptr);
     VideoCommon_SetSnapshotRedisplays(false);
   }
   if (!ok)
@@ -648,6 +666,8 @@ bool SnapshotRing::LoadMachineImage(Core::System& system, MachineImage image, s6
   slot->l1_cache = std::move(image.l1_cache);
   slot->frame = frame;
   slot->nand_journal_mark = 0;
+  // Capture writes a full state.
+  slot->stream = false;
   // A joining machine has nothing on screen yet, so show the keyframe's frame.
   return LoadSlot(system, frame, true);
 }

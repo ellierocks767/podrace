@@ -17,6 +17,8 @@
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/OnlineMatch.h"
 #include "Core/System.h"
+#include "VideoCommon/Fifo.h"
+#include "VideoCommon/Present.h"
 
 namespace Rollback
 {
@@ -43,10 +45,14 @@ RingPort::RingPort(Core::System& system, int max_rollback, bool unthrottled,
   s_active = this;
   if (m_unthrottled)
     Core::SetIsThrottlerTempDisabled(true);
+  if (g_presenter && m_system.GetFifo().DualCoreNG())
+    g_presenter->SetDefersPresents(true);
 }
 
 RingPort::~RingPort()
 {
+  if (g_presenter)
+    g_presenter->SetDefersPresents(false);
   if (s_active == this)
     s_active = nullptr;
   if (m_ring)

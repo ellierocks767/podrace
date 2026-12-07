@@ -120,6 +120,9 @@ private:
     bool ring_state = false;
     bool cow_fake_vmem = false;
     bool aram_undo = false;
+    // The state holds a next-gen dual core stream snapshot (VideoCommon_IsStreamSnapshot) rather
+    // than a full state; a load must read it the way it was written.
+    bool stream = false;
   };
 
   Slot* Find(s64 frame);
