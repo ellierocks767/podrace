@@ -160,6 +160,8 @@ pub enum Change {
     Rate(u32),
     /// Replace an older hidusbf.sys with Podrace's.
     UpdateDriver,
+    /// Install the adapter’s WinUSB function driver.
+    InstallWinUsb,
 }
 
 impl Change {
@@ -167,6 +169,7 @@ impl Change {
         match self {
             Change::Rate(hz) => vec!["rate".into(), hz.to_string()],
             Change::UpdateDriver => vec!["update".into()],
+            Change::InstallWinUsb => vec![],
         }
     }
 
@@ -183,13 +186,38 @@ impl Change {
 pub fn apply(change: Change) -> Result<Applied, String> {
     #[cfg(windows)]
     {
-        win::apply_elevated(change)
+        match change {
+            Change::InstallWinUsb => win::install_winusb(),
+            _ => win::apply_elevated(change),
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = change.args();
         Err("Only Podrace for Windows sets the adapter's rate.".into())
     }
+}
+
+/// Entry point for the optional driver setup at the end of an MSI install.
+#[cfg(windows)]
+pub fn installer_main() -> Option<i32> {
+    let requested = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--install-adapter-driver");
+    requested.then(|| match win::install_winusb() {
+        Ok(Applied::Done) => 0,
+        Ok(Applied::NeedsRestart) => {
+            win::installer_message("Restart Windows to finish installing WinUSB.", false);
+            0
+        }
+        Err(error) => {
+            win::installer_message(
+                &format!("{error} You can try again from Controls → GameCube adapter."),
+                true,
+            );
+            1
+        }
+    })
 }
 
 /// `podrace --hidusbf <change...> <result file>`: the elevated half of `apply`. Returns the exit
@@ -310,6 +338,8 @@ mod linux {
 #[cfg(windows)]
 mod win {
     use super::{Applied, Change, Service, Windows, WindowsAdapter};
+    use sha2::{Digest, Sha256};
+    use std::os::windows::ffi::OsStrExt;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
     use windows_sys::Win32::Foundation::*;
@@ -319,10 +349,19 @@ mod win {
         GetExitCodeProcess, WaitForSingleObject, INFINITE,
     };
     use windows_sys::Win32::UI::Shell::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION,
+    };
 
     const BUNDLED: &[u8] = include_bytes!("../assets/hidusbf/hidusbf.sys");
     /// hidusbf's service, which is also the filter's name in LowerFilters.
     const SERVICE: &str = "hidusbf";
+
+    // The unmodified installer Slippi ships, built from project-slippi/libwdi (slippi-v3).
+    const WINUSB_INSTALLER_URL: &str =
+        "https://raw.githubusercontent.com/project-slippi/slippi-launcher/06ed66f61080ec212c0a3a4a964f6c9197d6471c/assets/gc-driver-install.exe";
+    const WINUSB_INSTALLER_SHA256: &str =
+        "5c316711449829a386793b17ecf680b359993fbed55e5eb8252ce4858d6f49ad";
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -700,6 +739,7 @@ mod win {
         let devices = Devices::adapters()?;
         let adapters: Vec<_> = devices.each().map(|(info, _)| info).collect();
         match change {
+            Change::InstallWinUsb => unreachable!("WinUSB uses its own installer"),
             Change::UpdateDriver => {
                 write_driver()?;
                 ensure_service()?;
@@ -726,7 +766,7 @@ mod win {
                 for info in &adapters {
                     let key = devices
                         .driver_key(info, KEY_QUERY_VALUE | KEY_SET_VALUE)
-                        .ok_or("The adapter has no driver yet. Install WinUSB for it with Zadig, as Dolphin's guide says, then try again.")?;
+                        .ok_or("The adapter has no driver yet. Install WinUSB from Controls, then try again.")?;
                     let mut filters = devices.lower_filters(info);
                     filters.retain(|f| !f.eq_ignore_ascii_case(SERVICE));
                     if on {
@@ -761,38 +801,106 @@ mod win {
             .map(|a| format!("\"{a}\""))
             .collect::<Vec<_>>()
             .join(" ");
-        let verb = wide("runas");
-        let file = wide(&exe.display().to_string());
-        let params = wide(&params);
+        let code = run_installer(&exe, None, "runas", &params, 0);
+        let text = std::fs::read_to_string(&result).unwrap_or_default();
+        let _ = std::fs::remove_file(&result);
+        match code? {
+            0 => Ok(Applied::Done),
+            1 => Ok(Applied::NeedsRestart),
+            _ if !text.trim().is_empty() => Err(text.trim().to_string()),
+            code => Err(format!("The change didn't go through (code {code}).")),
+        }
+    }
+
+    pub fn install_winusb() -> Result<Applied, String> {
+        let bytes = ureq::get(WINUSB_INSTALLER_URL)
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(60)))
+            .build()
+            .call()
+            .and_then(|mut response| {
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(8 * 1024 * 1024)
+                    .read_to_vec()
+            })
+            .map_err(|e| format!("Couldn't download Slippi's WinUSB installer: {e}"))?;
+        if format!("{:x}", Sha256::digest(&bytes)) != WINUSB_INSTALLER_SHA256 {
+            return Err("Slippi's WinUSB installer failed its SHA-256 check.".into());
+        }
+        let dir = tempfile::tempdir().map_err(|e| format!("Couldn't prepare WinUSB setup: {e}"))?;
+        let exe = dir.path().join("gc-driver-install.exe");
+        std::fs::write(&exe, bytes).map_err(|e| format!("Couldn't save WinUSB setup: {e}"))?;
+        match run_installer(&exe, Some(dir.path()), "open", "", 1)? {
+            0 => Ok(Applied::Done),
+            3010 => Ok(Applied::NeedsRestart),
+            code => Err(format!(
+                "WinUSB setup failed (code {}). Check that the adapter is in Wii U mode and approve Windows' permission prompt.",
+                code as i32
+            )),
+        }
+    }
+
+    pub fn installer_message(message: &str, error: bool) {
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                wide(message).as_ptr(),
+                wide("GameCube adapter driver").as_ptr(),
+                if error {
+                    MB_ICONERROR
+                } else {
+                    MB_ICONINFORMATION
+                },
+            );
+        }
+    }
+
+    fn run_installer(
+        exe: &std::path::Path,
+        dir: Option<&std::path::Path>,
+        verb: &str,
+        params: &str,
+        show: i32,
+    ) -> Result<u32, String> {
+        let path = |p: &std::path::Path| {
+            p.as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+        };
+        let file = path(exe);
+        let directory = dir.map(path);
+        let verb = wide(verb);
+        let params = wide(params);
         unsafe {
             let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
             info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
             info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
             info.lpVerb = verb.as_ptr();
             info.lpFile = file.as_ptr();
+            info.lpDirectory = directory.as_ref().map_or(null(), |d| d.as_ptr());
             info.lpParameters = params.as_ptr();
-            info.nShow = 0;
+            info.nShow = show;
             if ShellExecuteExW(&mut info) == 0 {
                 return Err(if GetLastError() == ERROR_CANCELLED {
-                    "Nothing changed: Windows' permission prompt was declined.".into()
+                    "Windows' permission prompt was declined.".into()
                 } else {
-                    format!("Couldn't run as administrator: {}", last_error())
+                    format!("Couldn't start the setup process: {}", last_error())
                 });
             }
             if info.hProcess.is_null() {
-                return Err("Couldn't run as administrator.".into());
+                return Err("Couldn't get the setup process handle.".into());
             }
-            WaitForSingleObject(info.hProcess, INFINITE);
-            let mut code = 0u32;
-            GetExitCodeProcess(info.hProcess, &mut code);
+            let mut code = 0;
+            let finished = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0
+                && GetExitCodeProcess(info.hProcess, &mut code) != 0;
             CloseHandle(info.hProcess);
-            let text = std::fs::read_to_string(&result).unwrap_or_default();
-            let _ = std::fs::remove_file(&result);
-            match code {
-                0 => Ok(Applied::Done),
-                1 => Ok(Applied::NeedsRestart),
-                _ if !text.trim().is_empty() => Err(text.trim().to_string()),
-                _ => Err(format!("The change didn't go through (code {code}).")),
+            if finished {
+                Ok(code)
+            } else {
+                Err("Couldn't read the result of the setup process.".into())
             }
         }
     }

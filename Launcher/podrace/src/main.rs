@@ -646,6 +646,14 @@ impl App {
                             ),
                         });
                     }
+                    (adapter::Change::InstallWinUsb, Ok(applied)) => {
+                        self.notice = Some(match applied {
+                            adapter::Applied::Done => "WinUSB setup finished.".into(),
+                            adapter::Applied::NeedsRestart => {
+                                "Restart Windows to finish installing WinUSB.".into()
+                            }
+                        });
+                    }
                     (_, Err(e)) => self.error = Some(e),
                 }
             }
@@ -1309,6 +1317,10 @@ fn main() -> eframe::Result<()> {
     // rustls needs one crypto backend for the whole process: the room server's wss:// connection and
     // the update check both take it from here, and rustls panics if none is chosen.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    #[cfg(windows)]
+    if let Some(code) = adapter::installer_main() {
+        std::process::exit(code);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Podrace")

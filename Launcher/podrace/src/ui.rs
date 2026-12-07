@@ -1998,7 +1998,7 @@ fn adapter_windows(
     } else if busy.game {
         "Close the game first: the adapter restarts to change its rate.".to_string()
     } else if busy.applying {
-        "Waiting on Windows' permission prompt…".to_string()
+        "Waiting for Windows setup to finish…".to_string()
     } else {
         "125 Hz is the adapter's own rate. Applying asks Windows for permission, then restarts \
          the adapter, which takes a second."
@@ -2024,6 +2024,23 @@ fn adapter_windows(
             }
             if win.adapters.len() > 1 {
                 ui.label(RichText::new(format!("· {} adapters", win.adapters.len())).color(WEAK));
+            }
+            let label = if win.adapters.iter().all(|a| {
+                a.driver
+                    .as_deref()
+                    .is_some_and(|driver| driver.eq_ignore_ascii_case("WinUSB"))
+            }) {
+                "Reinstall WinUSB"
+            } else {
+                "Install WinUSB"
+            };
+            if ui
+                .add_enabled(can_change, egui::Button::new(label))
+                .on_hover_text("Downloads Slippi’s WinUSB installer for the GameCube adapter. Windows may ask for administrator permission.")
+                .on_disabled_hover_text("Close the game before installing WinUSB.")
+                .clicked()
+            {
+                action = Some(AdapterAction::Apply(adapter::Change::InstallWinUsb));
             }
         }
     });
@@ -3052,9 +3069,13 @@ mod tests {
                 adapter::Status::Windows(adapter::Windows {
                     driver: None,
                     service: adapter::Service::Missing,
-                    adapters: vec![wa(false, None)],
+                    adapters: vec![adapter::WindowsAdapter {
+                        driver: None,
+                        started: false,
+                        ..wa(false, None)
+                    }],
                 }),
-                Some(1000),
+                None,
                 AdapterBusy::default(),
             ),
             (
