@@ -2302,13 +2302,9 @@ fn room_run_options(
     host_codes: Option<&[String]>,
 ) -> bool {
     let mut manage_codes = false;
-    let hint = if !synced {
-        "Both players must match."
-    } else if editable {
-        "Applies to both players."
-    } else {
-        "Set by the host."
-    };
+    if !synced {
+        ui.label(RichText::new("Match these settings with your partner.").color(WEAK));
+    }
     let spectating = spectator.as_deref().copied().unwrap_or(false);
     if let Some(spectator) = spectator {
         ui.horizontal_wrapped(|ui| {
@@ -2317,35 +2313,31 @@ fn room_run_options(
                     "The host plays Player 1 and Player 2 (port 2 from a GameCube adapter) and the \
                      guest watches, a few frames behind, with no rollback.",
                 );
-            ui.label(RichText::new(hint).color(WEAK));
+            ui.label(RichText::new("The host plays both slots while the guest watches.").color(WEAK));
         });
     }
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled(
             editable && !spectating,
             egui::Checkbox::new(pause_rollback_on_dropout, "Pause rollback on drop-out"),
-        )
-        .on_disabled_hover_text(if spectating {
+        );
+        let description = if spectating {
             "Spectator mode has no rollback."
         } else {
-            ""
-        });
-        if !spectating {
-            ui.label(RichText::new(hint).color(WEAK));
-        }
+            "Pauses rollback after a player drops out for 3 seconds."
+        };
+        ui.label(RichText::new(description).color(WEAK));
     });
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled(
             editable,
             egui::Checkbox::new(dual_core, "Dual core (experimental)"),
         );
-        if !synced {
-            ui.label(RichText::new("Both players must match.").color(WEAK));
-        }
+        ui.label(RichText::new("Runs graphics emulation on a separate thread.").color(WEAK));
     });
     ui.horizontal_wrapped(|ui| {
-        ui.add_enabled(editable, egui::Checkbox::new(room_timer, "Room timer"))
-            .on_hover_text("Show an in-game timer that freezes during room loads.");
+        ui.add_enabled(editable, egui::Checkbox::new(room_timer, "Room timer"));
+        ui.label(RichText::new("Shows an in-game timer that pauses during loads.").color(WEAK));
     });
     if let Some(fast_loads) = fast_loads {
         ui.horizontal_wrapped(|ui| {
@@ -2366,8 +2358,6 @@ fn room_run_options(
                 if ui.link("Manage").clicked() {
                     manage_codes = true;
                 }
-            } else {
-                ui.label(RichText::new("Applied automatically from host.").color(WEAK));
             }
         });
     }
@@ -2934,25 +2924,21 @@ mod tests {
             .expect("host spectator checkbox")
             .1;
         assert!(dropout.top() >= spectator.bottom());
-        assert!(host_texts.iter().any(|(t, _)| t == "Applies to both players."));
+        assert!(host_texts.iter().any(|(t, _)| t == "The host plays both slots while the guest watches."));
         assert!(host_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 2.2"));
         assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
 
-        // Spectator mode has no rollback, so the drop-out option says nothing more.
         let spectating = run_case(true, true);
-        assert_eq!(
-            spectating.iter().filter(|(t, _)| t == "Applies to both players.").count(),
-            1
-        );
+        assert!(spectating.iter().any(|(t, _)| t == "Spectator mode has no rollback."));
 
         let guest_texts = run_case(false, false);
         assert!(guest_texts.iter().any(|(t, _)| t == "Spectator mode"));
-        assert!(guest_texts.iter().any(|(t, _)| t == "Set by the host."));
+        assert!(guest_texts.iter().any(|(t, _)| t == "Pauses rollback after a player drops out for 3 seconds."));
         assert!(guest_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(guest_texts
             .iter()
-            .any(|(t, _)| t == "Applied automatically from host."));
+            .any(|(t, _)| t == "Shows an in-game timer that pauses during loads."));
         assert!(!guest_texts.iter().any(|(t, _)| t == "Manage"));
         for (_, rect) in &guest_texts {
             assert!(
