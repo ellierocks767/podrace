@@ -27,6 +27,8 @@ pub struct LinkPlan {
     pub codes: Option<PathBuf>,
     /// The replay folder to save the run in (replays.rs), with "Save replays" on.
     pub record: Option<PathBuf>,
+    /// Spectator mode (ORCA_LINK_SPECTATE): seat 0 plays ports 1 and 2, seat 1 watches.
+    pub spectate: bool,
 }
 
 /// A saved run to play back (replays.rs): frames before `start` run unseen and as fast as the
@@ -56,6 +58,11 @@ pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
     } else {
         [me, partner]
     }
+}
+
+/// Spectator mode: the host plays both ports, so port 2 gets no name of its own.
+pub fn spectate_names(host: &str) -> [String; 2] {
+    [host.trim().to_string(), String::new()]
 }
 
 pub enum Launch<'a> {
@@ -251,6 +258,7 @@ impl Game {
             .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
             .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
+            .env_remove("ORCA_LINK_SPECTATE")
             .env_remove("YG_DUAL_CORE")
             .env_remove("ORCA_ROOM_TIMER")
             .stdin(Stdio::piped())
@@ -273,7 +281,9 @@ impl Game {
                 if let Some(stats) = ux_stats_env(&settings.link_stats) {
                     command.env("ORCA_UX_STATS", stats);
                 }
-                if plan.pause_rollback_on_dropout {
+                if plan.spectate {
+                    command.env("ORCA_LINK_SPECTATE", "1");
+                } else if plan.pause_rollback_on_dropout {
                     command.env("ORCA_LINK_PARK", "1");
                 }
                 if plan.dual_core {
@@ -467,13 +477,14 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use super::{seat_names, ux_stats_env};
+    use super::{seat_names, spectate_names, ux_stats_env};
 
     #[test]
     fn seat_names_put_port_one_first() {
         assert_eq!(seat_names(0, " Ada ", "Bo"), ["Ada", "Bo"]);
         assert_eq!(seat_names(1, "Ada", "Bo"), ["Bo", "Ada"]);
         assert_eq!(seat_names(0, "Ada", ""), ["Ada", ""]);
+        assert_eq!(spectate_names(" Ada "), ["Ada", ""]);
     }
 
     #[test]
@@ -556,7 +567,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -604,6 +615,7 @@ mod tests {
             room_timer: false,
             codes: None,
             record: None,
+            spectate: false,
         };
 
         // Default: ping on ("1"), frame meter off ("off"), dropout parking on ("1").
@@ -645,6 +657,16 @@ mod tests {
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
         assert!(out.contains("TIMER=\n"), "got:\n{out}");
+        assert!(out.contains("SPECTATE=unset\n"), "got:\n{out}");
+
+        // Spectator mode sets ORCA_LINK_SPECTATE and drops dropout parking, which needs a session.
+        plan.spectate = true;
+        plan.pause_rollback_on_dropout = true;
+        let out = run(&settings, Launch::Link(&plan));
+        assert!(out.contains("SPECTATE=1\n"), "got:\n{out}");
+        assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        plan.spectate = false;
+        plan.pause_rollback_on_dropout = false;
 
         // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled,
         // and follows settings.dual_core.

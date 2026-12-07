@@ -61,6 +61,7 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
         room_timer: settings.room_timer,
         codes_ini,
         code_names,
+        spectator: settings.spectator,
     }
 }
 

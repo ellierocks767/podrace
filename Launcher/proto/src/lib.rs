@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
 /// before it. Bump it with any change to those; the release workflow checks
 /// (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 33;
+pub const LINK_COMPAT: u32 = 34;
 
 /// Largest message either side accepts, in bytes.
 pub const MAX_MESSAGE: usize = 64 * 1024;
@@ -69,6 +69,8 @@ pub struct RoomSettings {
     pub codes_ini: Option<String>,
     /// Names of the host's active Gecko codes (shown in the room UI).
     pub code_names: Vec<String>,
+    /// Spectator mode: the host plays ports 1 and 2 and the guest watches (ORCA_LINK_SPECTATE).
+    pub spectator: bool,
 }
 
 impl Default for RoomSettings {
@@ -79,6 +81,7 @@ impl Default for RoomSettings {
             room_timer: false,
             codes_ini: None,
             code_names: Vec::new(),
+            spectator: false,
         }
     }
 }

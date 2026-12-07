@@ -230,6 +230,7 @@ const tests = {
       room_timer: true,
       codes_ini: "[Gecko]\n$Baby Menu\n04001234 00000001\n[Gecko_Enabled]\n$Baby Menu\n",
       code_names: ["Baby Menu"],
+      spectator: true,
     };
     host.send({ t: "set_room_settings", settings: initial });
     assert.deepEqual(await host.next(), { t: "room_settings", settings: initial });
@@ -253,6 +254,7 @@ const tests = {
     assert.equal((await guest.next()).t, "peer_ready");
     guest.send({ t: "ready", ready: true });
     assert.equal((await host.next()).t, "peer_ready");
+    // An older launcher leaves out spectator: it comes back off.
     const updated = {
       pause_rollback_on_dropout: false,
       dual_core: false,
@@ -261,8 +263,9 @@ const tests = {
       code_names: [],
     };
     host.send({ t: "set_room_settings", settings: updated });
-    assert.deepEqual(await host.next(), { t: "room_settings", settings: updated });
-    assert.deepEqual(await guest.next(), { t: "room_settings", settings: updated });
+    const echoed = { ...updated, spectator: false };
+    assert.deepEqual(await host.next(), { t: "room_settings", settings: echoed });
+    assert.deepEqual(await guest.next(), { t: "room_settings", settings: echoed });
     host.send({ t: "start", delay: 0 });
     assert.equal((await host.next()).t, "error");
 

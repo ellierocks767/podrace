@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "Common/CommonTypes.h"
+#include "Core/Orca/Session/Session.h"
 #include "InputCommon/GCPadStatus.h"
 
 namespace Core
@@ -27,6 +28,10 @@ namespace Rollback::SoloRun
 // At each frame boundary, on the CPU thread, before the SI relatch. `local` is the player's own
 // controller; `reset` is set while the reset button is held (RequestSyncedReset).
 void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset);
+
+// The game's port 2 in a solo run or a spectated one (LinkMatch.h, ORCA_LINK_SPECTATE): the
+// GameCube adapter's port 2 when port 1 plays on the adapter, else unplugged.
+Orca::Net::Pad PortTwoPad();
 
 // The pad for the game's `port` this frame, reset bit included; nullopt before the first boundary
 // or for ports 3 and 4.

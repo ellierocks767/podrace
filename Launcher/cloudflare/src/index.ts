@@ -41,6 +41,7 @@ interface RoomSettings {
   room_timer: boolean;
   codes_ini: string | null;
   code_names: string[];
+  spectator: boolean;
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -325,6 +326,7 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
     room_timer: settings.room_timer,
     codes_ini,
     code_names,
+    spectator: settings.spectator === true,
   };
 }
 
@@ -441,8 +443,10 @@ function parse(text: string): ClientMsg | null {
       const room_timer = s.room_timer === undefined ? false : s.room_timer;
       const codes_ini = opt(s.codes_ini, isStr);
       const code_names = s.code_names === undefined ? [] : s.code_names;
+      const spectator = s.spectator === undefined ? false : s.spectator;
       if (
         typeof pause !== "boolean" ||
+        typeof spectator !== "boolean" ||
         typeof dual !== "boolean" ||
         typeof room_timer !== "boolean" ||
         codes_ini === undefined
@@ -451,7 +455,14 @@ function parse(text: string): ClientMsg | null {
       if (!Array.isArray(code_names) || !code_names.every(isStr)) return null;
       return {
         t: "set_room_settings",
-        settings: { pause_rollback_on_dropout: pause, dual_core: dual, room_timer, codes_ini, code_names },
+        settings: {
+          pause_rollback_on_dropout: pause,
+          dual_core: dual,
+          room_timer,
+          codes_ini,
+          code_names,
+          spectator,
+        },
       };
     }
     case "ready":

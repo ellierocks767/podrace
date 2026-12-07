@@ -64,6 +64,8 @@ struct Lobby {
     swapped: bool,
     room_settings_sync: bool,
     room_settings: RoomSettings,
+    /// The host's pick for this room: it plays ports 1 and 2 and the guest watches. Not saved.
+    spectator: bool,
     chat: String,
     /// The room server went away mid-run: the run carries on over its own link.
     offline: bool,
@@ -72,6 +74,8 @@ struct Lobby {
 struct Run {
     game: Game,
     swapped: bool,
+    /// Spectator mode: the host plays both ports and the guest watches.
+    spectate: bool,
     status: String,
     detail: String,
     /// Podrace asked the game to stop.
@@ -80,6 +84,8 @@ struct Run {
     playing: bool,
     /// The other player's game ended first.
     peer_ended: bool,
+    /// Spectator mode: the watcher stopped watching and the host plays on.
+    watcher_left: bool,
     /// How the link reaches the other player ("direct host/host 23 ms").
     path: String,
     /// The replay folder the run is saved in.
@@ -318,6 +324,10 @@ impl App {
             room_timer: self.settings.room_timer,
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
+            spectator: self
+                .lobby
+                .as_ref()
+                .is_some_and(|lobby| lobby.seat == 0 && lobby.spectator),
         }
     }
 
@@ -419,6 +429,7 @@ impl App {
             swapped: false,
             room_settings_sync: false,
             room_settings: initial_settings,
+            spectator: false,
             chat: String::new(),
             offline: false,
         });
@@ -898,6 +909,15 @@ impl App {
                     format!("{name}'s game ended: {reason}")
                 };
                 match &mut self.run {
+                    // The host plays on when its watcher goes.
+                    Some(run) if run.spectate && lobby.seat == 0 => {
+                        run.watcher_left = true;
+                        self.log.push(if reason == "stopped" {
+                            format!("{name} stopped watching.")
+                        } else {
+                            format!("{name} stopped watching: {reason}.")
+                        });
+                    }
                     // Ours ends too, saying why: the games can't go on apart.
                     Some(run) if run.status != "ended" && !run.stopping => {
                         run.stopping = true;
@@ -930,7 +950,14 @@ impl App {
         if self.run.is_some() {
             return;
         }
-        let port = lobby.seat ^ u8::from(swapped);
+        let synced = self.uses_synced_room_settings();
+        // Spectator mode keeps the host on port 1 (and 2): a swap doesn't apply.
+        let spectate = synced && lobby.room_settings.spectator;
+        let port = if spectate {
+            lobby.seat
+        } else {
+            lobby.seat ^ u8::from(swapped)
+        };
         let Some(emulator) = game::find_emulator(&self.settings) else {
             lobby.room.send(ClientMsg::Ended {
                 reason: "couldn't find the emulator".into(),
@@ -938,7 +965,6 @@ impl App {
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
         };
-        let synced = self.uses_synced_room_settings();
         let pause_rollback_on_dropout = if synced {
             lobby.room_settings.pause_rollback_on_dropout
         } else {
@@ -984,6 +1010,7 @@ impl App {
                 codes: codes.is_some(),
                 solo: false,
                 dual_core,
+                spectator: spectate,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(dir) => Some(dir),
@@ -1007,6 +1034,13 @@ impl App {
             room_timer,
             codes,
             record: record.clone(),
+            spectate,
+        };
+        let names = if spectate {
+            let host = if port == 0 { &self.settings.name } else { &peer.player.name };
+            game::spectate_names(host)
+        } else {
+            game::seat_names(port, &self.settings.name, &peer.player.name)
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
         match Game::start(
@@ -1014,7 +1048,7 @@ impl App {
             &self.settings,
             &self.dirs.user,
             game::Launch::Link(&plan),
-            &game::seat_names(port, &self.settings.name, &peer.player.name),
+            &names,
             self.events_tx.clone(),
             self.wake.clone(),
         ) {
@@ -1022,18 +1056,22 @@ impl App {
                 for data in self.pending_signals.drain(..) {
                     game.signal(&data);
                 }
-                self.log.push(match delay {
-                    0 => "Run started with adaptive input delay.".to_string(),
-                    _ => format!("Run started with input delay {delay}."),
+                self.log.push(match (spectate, port, delay) {
+                    (true, 0, _) => format!("Run started. {} is watching.", peer.player.name),
+                    (true, _, _) => format!("Watching {}'s run.", peer.player.name),
+                    (false, _, 0) => "Run started with adaptive input delay.".to_string(),
+                    (false, _, _) => format!("Run started with input delay {delay}."),
                 });
                 self.run = Some(Run {
                     game,
                     swapped,
+                    spectate,
                     status: "starting".into(),
                     detail: String::new(),
                     stopping: false,
                     playing: false,
                     peer_ended: false,
+                    watcher_left: false,
                     path: String::new(),
                     replay: record,
                 });
@@ -1076,7 +1114,12 @@ impl App {
         };
         let plan = game::ReplayPlan {
             path: replay.path.clone(),
-            seat_names: game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
+            seat_names: if replay.meta.spectator {
+                let host = if replay.meta.seat == 0 { &replay.meta.me } else { &replay.meta.partner };
+                game::spectate_names(host)
+            } else {
+                game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner)
+            },
             start: from,
             to,
             dual_core: replay.meta.dual_core,
