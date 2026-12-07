@@ -240,8 +240,9 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
       populate_now = m_populate_pending;
       m_populate_pending = false;
     }
+    // Through PlatformPopulateDevices, like a populate event, so listeners hear about the pads.
     if (populate_now)
-      AddAllJoysticks();
+      GetControllerInterface().PlatformPopulateDevices([this] { AddAllJoysticks(); });
 
     {
       std::lock_guard lock(m_gate);
