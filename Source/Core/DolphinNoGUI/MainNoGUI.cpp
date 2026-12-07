@@ -60,6 +60,7 @@
 #include "Core/Orca/UX/UX.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/Rollback/Diag.h"
+#include "Core/Rollback/LinkMatch.h"
 #include "Core/Rollback/Harness.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
@@ -648,6 +649,9 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
   UICommon::SetUserDirectory(user_directory);
   UICommon::CreateDirectories();
   UICommon::Init();
+  // ICE runs while shaders, the apploader and the rest of boot do. The session still starts at
+  // the first frame.
+  Rollback::LinkMatch::Prestart();
   Orca::BootPhase::LogPending();
   // When embedded, turn on the netplay and rollback logs at INFO so a player's bug report shows
   // what the room and match did. The app saves stderr to the game's log. A more verbose Logger.ini

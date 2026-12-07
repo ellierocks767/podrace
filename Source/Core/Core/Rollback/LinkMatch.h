@@ -47,6 +47,10 @@ namespace Rollback::LinkMatch
 // ORCA_LINK=1 with a session and a valid seat and ids.
 bool Enabled();
 
+// Open the direct link now, before the game boots, so ICE and STUN overlap the boot. The session
+// still starts at the first frame boundary. No effect unless Enabled().
+void Prestart();
+
 // At each frame boundary, on the CPU thread, like OnlineMatch::OnBoundary. Returns the frame a
 // rollback landed on.
 std::optional<int> OnBoundary(Core::System& system,
