@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <random>
@@ -20,6 +21,7 @@
 
 #include "Common/CommonTypes.h"
 #include "Common/MemArena.h"
+#include "Common/ScopeGuard.h"
 #include "Core/MemTools.h"
 #include "Core/Rollback/Cow.h"
 #include "Core/Rollback/Rollback.h"
@@ -356,6 +358,107 @@ TEST(OrcaCow, WriteFaultsRestoreAndChecksum)
     memory.View(0, 0)[0] = 1;
     memory.View(1, 1)[0] = 2;
     EXPECT_FALSE(Rollback::Cow::Has(before));
+  }
+  EMM::UninstallExceptionHandler();
+}
+
+// The worker checksum hashes a snapshot a few pages at a time while RAM keeps moving between its
+// batches: writes on its own thread, a newer snapshot, a restore to a newer snapshot, and a drop of
+// the very snapshot it hashes. It still matches that snapshot's checksum, the drop lands when it
+// ends, and rewinding the snapshot away abandons it.
+TEST(OrcaCow, WorkerChecksumMatchesTheSnapshotWhileRamMoves)
+{
+  if (!EMM::IsExceptionHandlerSupported())
+    GTEST_SKIP() << "no fault handler on this platform";
+  EMM::InstallExceptionHandler();
+  {
+    CowMemory memory;
+    ASSERT_TRUE(memory.Arm());
+    Common::ScopeGuard unhook([] { Rollback::Cow::SetChecksumBatchForTest(0, {}); });
+    std::mt19937 rng(7);
+    const auto wait = [](u64 id, u64* hash) {
+      for (int i = 0; i < 10000; ++i)
+      {
+        const Rollback::Cow::ChecksumProgress progress = Rollback::Cow::TakeChecksum(id, hash);
+        if (progress != Rollback::Cow::ChecksumProgress::Running)
+          return progress;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      return Rollback::Cow::ChecksumProgress::Running;
+    };
+
+    for (int w = 0; w < 60; ++w)
+      memory.Write(rng);
+    const u64 first = Rollback::Cow::Snapshot();
+    const u64 expected = memory.Hash();
+    for (int w = 0; w < 60; ++w)
+      memory.Write(rng);
+    const u64 second = Rollback::Cow::Snapshot();
+
+    int batch = 0;
+    u64 third = 0;
+    Rollback::Cow::SetChecksumBatchForTest(3, [&] {
+      ++batch;
+      for (int w = 0; w < 8; ++w)
+        memory.Write(rng);
+      if (batch == 2)
+        Rollback::Cow::Drop(first);
+      if (batch == 3)
+        third = Rollback::Cow::Snapshot();
+      if (batch == 5)
+      {
+        ASSERT_TRUE(Rollback::Cow::Restore(second, [](u32, u32) {}));
+      }
+    });
+    ASSERT_TRUE(Rollback::Cow::StartChecksum(first));
+    EXPECT_FALSE(Rollback::Cow::StartChecksum(second));  // one at a time
+    u64 hash = 0;
+    ASSERT_EQ(wait(first, &hash), Rollback::Cow::ChecksumProgress::Done);
+    EXPECT_GT(batch, 5);
+    EXPECT_NE(third, 0u);
+    EXPECT_EQ(hash, expected);
+    // Handed out once; the drop that waited for it has landed.
+    EXPECT_EQ(Rollback::Cow::TakeChecksum(first, &hash), Rollback::Cow::ChecksumProgress::None);
+    EXPECT_FALSE(Rollback::Cow::Has(first));
+    EXPECT_TRUE(Rollback::Cow::Has(second));
+
+    // Rewinding the hashed snapshot away abandons the checksum.
+    const u64 older = Rollback::Cow::Snapshot();
+    for (int w = 0; w < 20; ++w)
+      memory.Write(rng);
+    const u64 newer = Rollback::Cow::Snapshot();
+    batch = 0;
+    Rollback::Cow::SetChecksumBatchForTest(3, [&] {
+      if (++batch == 2)
+      {
+        ASSERT_TRUE(Rollback::Cow::Restore(older, [](u32, u32) {}));
+      }
+    });
+    ASSERT_TRUE(Rollback::Cow::StartChecksum(newer));
+    EXPECT_EQ(wait(newer, &hash), Rollback::Cow::ChecksumProgress::Abandoned);
+    EXPECT_FALSE(Rollback::Cow::Has(newer));
+
+    Rollback::Cow::Disarm(&memory);
+
+    // Areas with in_checksum = false (such as GameCube FakeVMEM) are skipped by both Checksum and
+    // StartChecksum.
+    const std::vector<Rollback::Cow::Area> areas{
+        {memory.View(0, 2), 0, static_cast<u32>(memory.Size(0)), true},
+        {memory.View(1, 2), 0x7E000000u, static_cast<u32>(memory.Size(1)), false}};
+    const std::vector<Rollback::Cow::View> views{
+        {memory.View(0, 0), 0, static_cast<u32>(memory.Size(0)), true},
+        {memory.View(1, 0), 0x7E000000u, static_cast<u32>(memory.Size(1)), true}};
+    ASSERT_TRUE(Rollback::Cow::Arm(&memory, areas, views));
+    Rollback::Cow::SetChecksumBatchForTest(4, {});
+    const u64 snap = Rollback::Cow::Snapshot();
+    const u64 sync_hash = Rollback::Cow::Checksum(snap).value();
+    const u64 mem1_only = Rollback::RamChecksum({memory.View(0, 2), memory.Size(0)}, {});
+    EXPECT_EQ(sync_hash, mem1_only);
+    ASSERT_TRUE(Rollback::Cow::StartChecksum(snap));
+    hash = 0;
+    ASSERT_EQ(wait(snap, &hash), Rollback::Cow::ChecksumProgress::Done);
+    EXPECT_EQ(hash, sync_hash);
+    Rollback::Cow::Disarm(&memory);
   }
   EMM::UninstallExceptionHandler();
 }

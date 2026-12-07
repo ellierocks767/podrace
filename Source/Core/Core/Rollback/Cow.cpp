@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include <xxh3.h>
 
@@ -39,6 +40,9 @@ constexpr std::size_t MAX_VIEWS = 64;
 constexpr std::size_t MAX_ACCESS = 64;
 // Spare page buffers kept ready at each snapshot so a fault rarely allocates.
 constexpr std::size_t RESERVE_PAGES = 512;
+// A worker checksum holds the lock for this much RAM at a time: a fault on the CPU thread waits
+// at most one batch's hashing (a few tens of microseconds), not the whole of RAM's.
+constexpr std::size_t CHECKSUM_BATCH_BYTES = 128 * 1024;
 
 // Hot pages. A fault costs far more than a page copy (~12 us vs under 1 us for 16 KB on Apple
 // Silicon), and games write mostly the same pages every frame. So a recently written page stays
@@ -65,9 +69,39 @@ struct ViewInfo
   std::size_t first_page;
 };
 
+// LockBehindOthers yields to callers waiting on lock() so faults, snapshots and restores on the
+// CPU thread don't queue behind the checksum worker's next batch.
+class TrackerLock
+{
+public:
+  void lock()
+  {
+    m_waiting.fetch_add(1, std::memory_order_relaxed);
+    m_mutex.lock();
+    m_waiting.fetch_sub(1, std::memory_order_relaxed);
+  }
+  void unlock() { m_mutex.unlock(); }
+  void LockBehindOthers()
+  {
+    while (true)
+    {
+      while (m_waiting.load(std::memory_order_acquire) > 0)
+        std::this_thread::yield();
+      m_mutex.lock();
+      if (m_waiting.load(std::memory_order_acquire) == 0)
+        return;
+      m_mutex.unlock();
+    }
+  }
+
+private:
+  std::mutex m_mutex;
+  std::atomic<int> m_waiting{0};
+};
+
 struct Tracker
 {
-  std::mutex lock;
+  TrackerLock lock;
   const void* owner = nullptr;
   std::size_t page_size = 0;
   std::vector<Area> areas;
@@ -87,6 +121,15 @@ struct Tracker
   Counters counters;
   // Ids stay unique across arms, so a stale id never names another ring's snapshot.
   u64 next_id = 1;
+  // The worker checksum (StartChecksum): the snapshot it hashes (0: none running), whether that
+  // snapshot was dropped meanwhile, and the last finished one's result until taken.
+  u64 job_id = 0;
+  bool job_drop_pending = false;
+  u64 done_id = 0;
+  bool done_ok = false;
+  u64 done_hash = 0;
+  std::size_t test_batch_pages = 0;
+  std::function<void()> test_between_batches;
 };
 
 // Never destroyed: a fault or a static destructor may still use it at exit.
@@ -491,6 +534,12 @@ void Drop(u64 id)
 {
   Tracker& t = T();
   std::lock_guard lock(t.lock);
+  // The worker still needs it: it drops it when done.
+  if (id != 0 && id == t.job_id)
+  {
+    t.job_drop_pending = true;
+    return;
+  }
   if (t.log)
     t.log->Drop(id);
 }
@@ -534,6 +583,147 @@ std::optional<u64> Checksum(u64 id)
   const u64 hash = XXH3_64bits_digest(state);
   XXH3_freeState(state);
   return hash;
+}
+
+namespace
+{
+// One batch of the worker checksum: pages [*page, end) of area *area, as they were at snapshot
+// `id`, into `state` in Checksum's order. Under the lock: no write, restore or drop lands
+// mid-batch, and a page without a pre-image in a log at or after `id` is read-only everywhere
+// (its live bytes are its bytes at `id`). False if `id` is gone.
+bool HashBatch(Tracker& t, u64 id, std::size_t* area, std::size_t* page, XXH3_state_t* state,
+               std::vector<const u8*>* pre_images, u64* cached_gen, bool* finished)
+{
+  if (!t.log || !t.log->Has(id))
+    return false;
+  while (*area < t.areas.size() && !t.areas[*area].in_checksum)
+  {
+    ++*area;
+    *page = 0;
+  }
+  if (*area >= t.areas.size())
+  {
+    *finished = true;
+    return true;
+  }
+  const u64 gen = t.log->Generation();
+  if (pre_images->size() != t.log->PageCount() || *cached_gen != gen)
+  {
+    pre_images->assign(t.log->PageCount(), nullptr);
+    t.log->ForEachPreImage(id, [&](std::size_t p, const u8* data) { (*pre_images)[p] = data; });
+    *cached_gen = gen;
+  }
+  const std::size_t batch = t.test_batch_pages > 0 ?
+                                t.test_batch_pages :
+                                std::max<std::size_t>(1, CHECKSUM_BATCH_BYTES / t.page_size);
+  const std::size_t first = t.area_first_page[*area];
+  const std::size_t count = t.areas[*area].size / t.page_size;
+  const std::size_t begin = *page;
+  const std::size_t end = std::min(count, begin + batch);
+  std::size_t run = 0;  // live pages not yet hashed
+  for (std::size_t i = begin; i <= end; ++i)
+  {
+    const u8* const pre_image = i < end ? (*pre_images)[first + i] : nullptr;
+    if (i < end && !pre_image)
+    {
+      ++run;
+      continue;
+    }
+    if (run > 0)
+    {
+      XXH3_64bits_update(state, t.areas[*area].alias + (i - run) * t.page_size, run * t.page_size);
+      run = 0;
+    }
+    if (pre_image)
+      XXH3_64bits_update(state, pre_image, t.page_size);
+  }
+  *page = end;
+  if (end == count)
+  {
+    ++*area;
+    *page = 0;
+  }
+  return true;
+}
+
+void ChecksumWorker(u64 id)
+{
+  Tracker& t = T();
+  XXH3_state_t* const state = XXH3_createState();
+  XXH3_64bits_reset(state);
+  std::vector<const u8*> pre_images;
+  u64 cached_gen = 0;
+  std::size_t area = 0;
+  std::size_t page = 0;
+  bool ok = true;
+  bool finished = false;
+  std::function<void()> between;
+  while (ok && !finished)
+  {
+    {
+      t.lock.LockBehindOthers();
+      std::lock_guard lock(t.lock, std::adopt_lock);
+      ok = HashBatch(t, id, &area, &page, state, &pre_images, &cached_gen, &finished);
+      between = t.test_between_batches;
+    }
+    if (between && ok && !finished)
+      between();
+  }
+  const u64 hash = XXH3_64bits_digest(state);
+  XXH3_freeState(state);
+
+  t.lock.LockBehindOthers();
+  std::lock_guard lock(t.lock, std::adopt_lock);
+  if (t.job_drop_pending && t.log && t.log->Has(id))
+    t.log->Drop(id);
+  t.job_id = 0;
+  t.job_drop_pending = false;
+  t.done_id = id;
+  t.done_ok = ok;
+  t.done_hash = ok ? hash : 0;
+}
+}  // namespace
+
+bool StartChecksum(u64 id)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (id == 0 || t.job_id != 0 || !t.log || !t.log->Has(id))
+    return false;
+  t.job_id = id;
+  t.job_drop_pending = false;
+  if (t.done_id == id)
+    t.done_id = 0;
+  // Detached: it touches only the tracker, which is never destroyed, and stops at its next batch
+  // once `id` is gone. Non-MSVC builds have -fno-exceptions, so a failed thread start aborts, as
+  // it does for Dolphin's other threads.
+  std::thread(ChecksumWorker, id).detach();
+  return true;
+}
+
+ChecksumProgress TakeChecksum(u64 id, u64* hash)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (id != 0 && t.job_id == id)
+    return ChecksumProgress::Running;
+  if (id == 0 || t.done_id != id)
+    return ChecksumProgress::None;
+  t.done_id = 0;
+  if (!t.done_ok)
+    return ChecksumProgress::Abandoned;
+  if (hash)
+    *hash = t.done_hash;
+  t.done_hash = 0;
+  return ChecksumProgress::Done;
+}
+
+void SetChecksumBatchForTest(std::size_t pages, std::function<void()> between_batches)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  t.test_batch_pages = pages;
+  t.test_between_batches = std::move(between_batches);
 }
 
 bool HandleFault(uintptr_t address)

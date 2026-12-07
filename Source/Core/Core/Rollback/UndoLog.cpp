@@ -45,6 +45,7 @@ u64 UndoLog::Open()
   m_logs.push_back(Log{m_next_id++, {}});
   // Recording runs in a fault handler and should not allocate.
   m_logs.back().entries.reserve(std::max<std::size_t>(1024, m_page_count / 8));
+  ++m_generation;
   return m_logs.back().id;
 }
 
@@ -69,6 +70,7 @@ bool UndoLog::Record(std::size_t page, const u8* contents)
   m_recorded_in[page] = newest.id;
   m_recorded_data[page] = data;
   ++m_pages_held;
+  ++m_generation;
   return true;
 }
 
@@ -98,6 +100,7 @@ bool UndoLog::RewindTo(u64 id)
   for (const Entry& entry : target->entries)
     m_recorded_in[entry.page] = 0;
   FreeEntries(&*target);
+  ++m_generation;
   return true;
 }
 
@@ -110,6 +113,7 @@ void UndoLog::Drop(u64 id)
   {
     FreeEntries(&*log);
     m_logs.pop_front();
+    ++m_generation;
     return;
   }
   const auto older = std::prev(log);
@@ -142,6 +146,7 @@ void UndoLog::Drop(u64 id)
       m_recorded_data[entry.page] = entry.data;
     }
   }
+  ++m_generation;
 }
 
 void UndoLog::Clear()
@@ -150,6 +155,7 @@ void UndoLog::Clear()
     FreeEntries(&log);
   m_logs.clear();
   std::fill(m_recorded_in.begin(), m_recorded_in.end(), 0);
+  ++m_generation;
 }
 
 void UndoLog::Reserve(std::size_t pages)

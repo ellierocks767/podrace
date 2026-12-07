@@ -87,10 +87,27 @@ bool RestoreWithDiff(
     u64 id,
     const std::function<void(u32 physical_address, const u8* live, const u8* pre_image, u32 length)>&
         on_diff);
-// Forgets snapshot `id`; its saved pages merge into the next older snapshot's log.
+// Forgets snapshot `id`; its saved pages merge into the next older snapshot's log. While a worker
+// checksum hashes `id`, the drop waits until it ends.
 void Drop(u64 id);
 // RamChecksum (Rollback.h) of RAM as it was at snapshot `id`, rebuilt from live RAM and the logs.
 std::optional<u64> Checksum(u64 id);
+
+// The same checksum, hashed on a worker thread so the caller's frame doesn't pay for all of RAM.
+// The worker takes the lock for one batch of pages at a time, so writes, restores and drops can
+// land between batches; each batch reads each page as it was at `id` then. False if `id` is not
+// held or another worker checksum is running.
+bool StartChecksum(u64 id);
+enum class ChecksumProgress
+{
+  None,       // no worker checksum of `id` started (or its result was already taken)
+  Running,    // not done yet
+  Done,       // *hash filled, handed out once
+  Abandoned,  // `id` was rewound away or tracking stopped before the worker finished
+};
+ChecksumProgress TakeChecksum(u64 id, u64* hash);
+// Tests: pages per worker batch (0: the default), and a call on the worker between batches.
+void SetChecksumBatchForTest(std::size_t pages, std::function<void()> between_batches);
 
 // Called first by the fault handlers. True if `address` is a protected page of tracked RAM; the
 // page is then saved and made writable so the faulting write can be retried.
