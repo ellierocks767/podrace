@@ -164,6 +164,7 @@ impl eframe::App for App {
             solo.game.kill();
         }
         self.update_on_exit();
+        self.join_replay_savers();
     }
 }
 
@@ -285,6 +286,9 @@ impl App {
 
     /// The error and notice above a page's content, each dismissible.
     fn banners(&mut self, ui: &mut egui::Ui) {
+        if self.saving_replays > 0 {
+            banner_fixed(ui, "Saving the replay…", ACCENT);
+        }
         if let Some(error) = &self.error {
             if banner(ui, error, BAD) {
                 self.error = None;
@@ -1697,7 +1701,10 @@ fn playback_status(playback: &crate::Playback) -> String {
                 if to == playback.plan.start {
                     format!("Seeking to the clip start ({})", replays::duration(to))
                 } else {
-                    format!("Seeking to {}", replays::duration(to.saturating_sub(playback.plan.start)))
+                    format!(
+                        "Seeking to {}",
+                        replays::duration(to.saturating_sub(playback.plan.start))
+                    )
                 }
             })
             .unwrap_or_else(|| "Seeking in the recording".to_string()),
@@ -1791,16 +1798,30 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
             ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535));
         });
         row(ui, "STUN server", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.stun).desired_width(ui.available_width().min(360.0)));
+            ui.add(
+                egui::TextEdit::singleline(&mut s.stun)
+                    .desired_width(ui.available_width().min(360.0)),
+            );
         });
         row(ui, "TURN relay", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.turn).hint_text("host:port (optional)").desired_width(ui.available_width().min(360.0)));
+            ui.add(
+                egui::TextEdit::singleline(&mut s.turn)
+                    .hint_text("host:port (optional)")
+                    .desired_width(ui.available_width().min(360.0)),
+            );
         });
         row(ui, "TURN user", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.turn_user).desired_width(ui.available_width().min(360.0)));
+            ui.add(
+                egui::TextEdit::singleline(&mut s.turn_user)
+                    .desired_width(ui.available_width().min(360.0)),
+            );
         });
         row(ui, "TURN password", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.turn_pass).password(true).desired_width(ui.available_width().min(360.0)));
+            ui.add(
+                egui::TextEdit::singleline(&mut s.turn_pass)
+                    .password(true)
+                    .desired_width(ui.available_width().min(360.0)),
+            );
         });
         row(ui, "Pause rollback on drop-out", |ui| {
             ui.vertical(|ui| {
@@ -2189,12 +2210,23 @@ mod tests {
             }
         }
         for clipped in &shapes {
-            visit(&clipped.shape, &mut label_rect, &mut caveat_rect, &mut caveat_rows);
+            visit(
+                &clipped.shape,
+                &mut label_rect,
+                &mut caveat_rect,
+                &mut caveat_rows,
+            );
         }
         let label = label_rect.expect("dropout label rendered");
         let caveat = caveat_rect.expect("dropout caveats rendered");
-        assert!(label.width() <= 180.0, "label should fit in column 1: {label:?}");
-        assert!(caveat.left() > label.right(), "caveat should sit in column 2");
+        assert!(
+            label.width() <= 180.0,
+            "label should fit in column 1: {label:?}"
+        );
+        assert!(
+            caveat.left() > label.right(),
+            "caveat should sit in column 2"
+        );
         assert!(
             caveat.right() <= 820.0 - 40.0 - 20.0 + 1.0,
             "caveat overflowed card right edge: {caveat:?}"
