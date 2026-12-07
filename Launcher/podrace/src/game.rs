@@ -19,6 +19,9 @@ pub struct LinkPlan {
     pub peer: String,
     pub run: String,
     pub delay: u8,
+    /// Shared co-op rollback toggles for this run (host-controlled when synced).
+    pub pause_rollback_on_dropout: bool,
+    pub dual_core: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
     /// The replay folder to save the run in (replays.rs), with "Save replays" on.
@@ -273,10 +276,10 @@ impl Game {
                 if let Some(stats) = ux_stats_env(&settings.link_stats) {
                     command.env("ORCA_UX_STATS", stats);
                 }
-                if settings.pause_rollback_on_dropout {
+                if plan.pause_rollback_on_dropout {
                     command.env("ORCA_LINK_PARK", "1");
                 }
-                if settings.dual_core {
+                if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
                 }
                 if let Some(codes) = &plan.codes {
@@ -587,12 +590,14 @@ mod tests {
             log
         };
 
-        let plan = LinkPlan {
+        let mut plan = LinkPlan {
             seat: 0,
             me: "p1".into(),
             peer: "p2".into(),
             run: "ABCD".into(),
             delay: 0,
+            pause_rollback_on_dropout: true,
+            dual_core: false,
             codes: None,
             record: None,
         };
@@ -606,20 +611,25 @@ mod tests {
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
-        // Full stats ("2") + fps frame meter + dropout parking ("1") + dual core ("1").
+        // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
         settings.link_stats = "full".into();
         settings.perf = "fps".into();
-        settings.dual_core = true;
+        settings.pause_rollback_on_dropout = false;
+        settings.dual_core = false;
+        plan.pause_rollback_on_dropout = true;
+        plan.dual_core = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
-        // Off removes ORCA_UX_STATS; Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK.
+        // Off removes ORCA_UX_STATS; LinkPlan off removes PARK and DUAL even if local Settings are on.
         settings.link_stats = "off".into();
-        settings.pause_rollback_on_dropout = false;
-        settings.dual_core = false;
+        settings.pause_rollback_on_dropout = true;
+        settings.dual_core = true;
+        plan.pause_rollback_on_dropout = false;
+        plan.dual_core = false;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");

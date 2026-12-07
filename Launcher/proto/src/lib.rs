@@ -19,7 +19,12 @@ pub const PROTOCOL: u32 = 1;
 pub const LINK_COMPAT: u32 = 30;
 
 /// Largest message either side accepts, in bytes.
-pub const MAX_MESSAGE: usize = 16 * 1024;
+pub const MAX_MESSAGE: usize = 64 * 1024;
+
+/// Maximum serialized Gecko codes INI size accepted in `RoomSettings`.
+pub const MAX_CODES_INI: usize = 48 * 1024;
+pub const MAX_CODE_NAMES: usize = 64;
+pub const MAX_CODE_NAME_CHARS: usize = 80;
 
 /// Room codes: four letters from an alphabet without look-alikes.
 pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -46,6 +51,33 @@ pub struct PlayerInfo {
     pub link: Option<u32>,
     #[serde(default)]
     pub player_ports: bool,
+    #[serde(default)]
+    pub room_settings: bool,
+}
+
+/// Host-controlled settings shared by both players in a room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomSettings {
+    /// Pause rollback snapshots/stalls while one LSW1 player is dropped out (ORCA_LINK_PARK).
+    pub pause_rollback_on_dropout: bool,
+    /// Run next-gen deterministic dual core (YG_DUAL_CORE=1).
+    pub dual_core: bool,
+    /// Host's active Gecko codes in Dolphin INI format (`[Gecko]...[Gecko_Enabled]...`), or None.
+    pub codes_ini: Option<String>,
+    /// Names of the host's active Gecko codes (shown in the room UI).
+    pub code_names: Vec<String>,
+}
+
+impl Default for RoomSettings {
+    fn default() -> Self {
+        Self {
+            pause_rollback_on_dropout: true,
+            dual_core: false,
+            codes_ini: None,
+            code_names: Vec::new(),
+        }
+    }
 }
 
 impl PlayerInfo {
@@ -76,6 +108,10 @@ pub enum ClientMsg {
     },
     SetPlayerPorts {
         swapped: bool,
+    },
+    /// The host updates the room's shared co-op settings (dropout pause, dual core, Gecko codes).
+    SetRoomSettings {
+        settings: RoomSettings,
     },
     /// The host starts the run (both players must be ready). Delay 0 lets each game adapt its delay to
     /// the link; 1-6 holds it there.
@@ -108,6 +144,8 @@ pub enum ServerMsg {
         id: String,
         #[serde(default)]
         player_ports: bool,
+        #[serde(default)]
+        room_settings: bool,
     },
     /// The other player is here (also sent on joining a room with someone in it).
     Peer {
@@ -120,6 +158,10 @@ pub enum ServerMsg {
     /// A new port assignment; both players must ready up again.
     PlayerPorts {
         swapped: bool,
+    },
+    /// The host's shared room settings; both players must ready up again when they change.
+    RoomSettings {
+        settings: RoomSettings,
     },
     PeerReady {
         ready: bool,
@@ -178,6 +220,7 @@ mod tests {
             codes: None,
             link,
             player_ports: false,
+            room_settings: false,
         };
         // Releases with one LINK_COMPAT play together; another number doesn't.
         assert!(player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(1))));

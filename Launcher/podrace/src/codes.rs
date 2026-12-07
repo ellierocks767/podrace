@@ -163,11 +163,12 @@ impl Codes {
         Some(format!("{}:{h:016x}", active.len()))
     }
 
-    /// Writes the active codes for the emulator; None when no code is on.
-    pub fn write_run_file(&self, user: &Path) -> Result<Option<PathBuf>, String> {
+    /// Formats the active codes in Dolphin's INI format (`[Gecko]` + `[Gecko_Enabled]`); None when
+    /// no code is on.
+    pub fn active_ini(&self) -> Option<String> {
         let active = self.active();
         if active.is_empty() {
-            return Ok(None);
+            return None;
         }
         let mut gecko = String::from("[Gecko]\n");
         let mut enabled = String::from("[Gecko_Enabled]\n");
@@ -190,11 +191,34 @@ impl Codes {
             enabled.push_str(name);
             enabled.push('\n');
         }
+        Some(format!("{gecko}{enabled}"))
+    }
+
+    /// Names of the active codes, in order.
+    pub fn active_names(&self) -> Vec<String> {
+        self.active()
+            .into_iter()
+            .map(|(code, _)| code.name.trim().to_string())
+            .collect()
+    }
+
+    /// Writes the active codes for the emulator; None when no code is on.
+    pub fn write_run_file(&self, user: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(ini) = self.active_ini() else {
+            return Ok(None);
+        };
         let dir = user.join("Podrace");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("{LSW1}-run-codes.ini"));
-        std::fs::write(&path, format!("{gecko}{enabled}")).map_err(|e| e.to_string())?;
+        std::fs::write(&path, ini).map_err(|e| e.to_string())?;
         Ok(Some(path))
+    }
+
+    /// Parses and sanitizes a remote host's Gecko INI (keeping only valid `[Gecko]` /
+    /// `[Gecko_Enabled]` codes) and writes it for the emulator without touching local `codes.json`.
+    pub fn write_sanitized_ini(ini: &str, user: &Path) -> Result<Option<PathBuf>, String> {
+        let parsed = Self { list: parse(ini) };
+        parsed.write_run_file(user)
     }
 
     /// Adds codes, renaming any whose name is taken. Returns how many were added.
@@ -440,5 +464,20 @@ mod tests {
         assert_eq!(back[0].name, "Infinite studs");
         assert!(back[0].enabled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_sanitized_ini_strips_non_gecko_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let hostile = "[Core]\nCPUThread = True\n[Gecko]\n$Safe [host]\n04001234 00000001\n\
+                       [Gecko_Enabled]\n$Safe\n";
+        let path = Codes::write_sanitized_ini(hostile, dir.path())
+            .unwrap()
+            .unwrap();
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(!written.contains("[Core]"));
+        assert!(!written.contains("CPUThread"));
+        assert!(written.contains("$Safe [host]\n04001234 00000001\n"));
+        assert!(written.contains("[Gecko_Enabled]\n$Safe\n"));
     }
 }
