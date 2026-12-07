@@ -514,6 +514,7 @@ void Start(Core::System& system, Match& match)
   match.park_enabled = profile && profile->game_id == Orca::UX::Lsw1::GAME_ID &&
                        (park_env == "1" || park_env == "on" || park_env == "true");
   config.allow_park = match.park_enabled;
+  config.skip_save_before_rollback = true;
   match.transport = std::make_unique<LinkTransport>(match.link);
   match.port = std::make_unique<RingPort>(system, config.max_rollback, false);
   match.session = std::make_unique<Orca::Net::Session>(config, *match.port, *match.transport);

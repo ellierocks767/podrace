@@ -226,6 +226,7 @@ struct Config
 {
   int seats = 2;
   bool per_peer_inputs = false;
+  bool skip_save_before_rollback = false;
   int local_seat = 0;
   // Fixed local group, dormant unless explicitly configured.
   std::vector<int> co_seats;

@@ -2038,6 +2038,7 @@ TEST(OrcaSession, DepthOneRollbacksLoadTheCorrectedState)
   Late net(remote);
   Config config;
   config.time_sync = false;
+  config.skip_save_before_rollback = true;
   Session session(config, game, net);
   net.session = &session;
   int completed = -1;
@@ -2051,6 +2052,7 @@ TEST(OrcaSession, DepthOneRollbacksLoadTheCorrectedState)
   const Stats& stats = session.GetStats();
   EXPECT_GT(stats.rollbacks, 300);
   EXPECT_EQ(stats.deepest_rollback, 1);
+  EXPECT_EQ(game.m_saves, game.m_snapshots.size());
 
   FakeGame straight;
   for (int f = 0; f <= stats.confirmed_frame; ++f)
@@ -7513,6 +7515,7 @@ struct ParkLinkHarness
       cfg.target_rollback = 7;
       cfg.checksum_every = 30;
       cfg.allow_park = true;
+      cfg.skip_save_before_rollback = true;
       p[s].game.ring_slots = cfg.max_rollback + 2;
       p[s].latency_ticks = latency;
       p[s].drop_percent = drop_pct;
