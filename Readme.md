@@ -2,8 +2,8 @@
 
 Podrace is a rollback netplay Dolphin fork and launcher for **LEGO Star Wars: The Video Game**
 (GameCube), built for solo and co-op speedruns. Both players run the game on their own computer,
-inputs go peer to peer, and rollback keeps the two games frame-for-frame identical. There is no
-8-frame buffer and no streaming: Auto delay starts at 2 frames.
+inputs go peer to peer, and rollback keeps the two games frame-for-frame identical. Auto input
+delay starts at 2 frames and adjusts as you play.
 
 **[Download the latest release](https://github.com/ellierocks767/podrace/releases/latest)** for
 Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube disc (`GL5E4F`).
@@ -18,24 +18,24 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 
 **Timing you can compare**
 
-- Disc loading matches a Wii playing the GameCube disc, with Emulate Disc Speed left on, so
-  emulator runs are neither faster nor slower to load than official hardware.
+- Disc loading uses the timing of a Wii playing the GameCube disc with Emulate Disc Speed on.
 - Lower input latency than stock Dolphin. An earlier frame hook and a moved v-sync wait take a
   press to the frame that shows it from 32 ms to under 5 ms (emulated time, before input delay).
 
 **Lobbies**
 
 - Four-letter room codes, with no port forwarding for most home connections.
-- The lobby checks that both players have the same disc, Gecko codes and co-op version before
-  **I'm ready** turns on.
+- The lobby checks the disc and co-op compatibility before **I'm ready** turns on. The host
+  controls player port swaps, active Gecko codes, the room timer and rollback settings.
 - Included Gecko codes: Baby Menu, Cutscene Pausing, Nocuts Noships 2.2 and Only Barrel (all off at
   first). You can import your Dolphin controller mappings and codes.
-- The GameCube Controller Adapter is port 1 by default.
+- Port 1 defaults to the GameCube adapter. The launcher can also
+  [set the adapter polling rate on Windows](Launcher/README.md#gamecube-adapter).
 
 **Replays and solo**
 
 - Every run saves as a compressed `.podrace` replay: controller inputs, not video, so a run is a
-  small file that always plays back in sync.
+  small file you can play back in-game. You can turn off recording for practice.
 - Replays split into attempts and chapters the way the Any% autosplitter does, with chapter and
   room golds and seeking inside the game window.
 - **Play solo** runs on one machine with no added input delay, saved to Replays like a co-op run.
@@ -44,8 +44,9 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 
 **Updates**
 
-- The launcher updates itself from GitHub releases. A launcher-only update is about 15 MB, and
-  updating never touches your settings, codes or replays.
+- The launcher updates itself from GitHub releases. Compatible launcher-only hotfixes can apply
+  on close from a small download, including on Windows installer copies. Updates preserve your
+  settings, codes and replays.
 
 ## Requirements
 
@@ -60,8 +61,8 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 
 ## Quick start
 
-1. **Windows:** run the `.msi` (no administrator needed). **Linux:** unzip the release and start
-   `podrace`.
+1. On **Windows**, run the `.msi` installer (no administrator needed), or extract the full ZIP
+   and start `podrace.exe`. On **Linux**, extract the full ZIP and start `podrace`.
 2. Enter your name and choose your disc image.
 3. One player clicks **Open a room** and sends the four-letter code. The other enters it and clicks
    **Join**.
@@ -71,7 +72,46 @@ The first start compiles the game's shaders, which takes about a minute. To run 
 **Start** under **Play solo** instead.
 
 [Launcher/README.md](Launcher/README.md) is the full guide: input delay, saving, room servers,
-Gecko codes, replays and every setting.
+Gecko codes, replays and settings.
+
+## Performance and input latency
+
+Start with a solo run and turn on **Settings → Video → Frame meter → FPS, frame time and graph**.
+Use the same section of a level when comparing settings. If solo runs are smooth but co-op hitches,
+turn on **Connection stats → Ping, delay and rollbacks** to see whether the hitches line up with
+rollbacks or ping spikes.
+
+### Podrace settings
+
+- Start with Direct3D 11 on Windows or Vulkan on Linux and leave **Hybrid ubershaders** enabled.
+  If frame times spike, try **1x (480p)** internal resolution with anti-aliasing **Off**. Try Vulkan
+  on Windows if Direct3D 11 still hitches. Compare after the shader cache warms up.
+- Keep **Emulate Disc Speed** enabled for Wii-comparable load timing.
+- In co-op, use wired Ethernet if available and pause large downloads or uploads. Start with
+  **Auto** input delay. If frequent rollbacks cause hitches, the host can try a higher fixed
+  delay. Each extra frame trades immediate response for fewer rollbacks.
+- If you use a GameCube adapter, **Controls → GameCube adapter** shows the polling rate.
+  See the [adapter setup guide](Launcher/README.md#gamecube-adapter) for higher polling rates.
+
+### Windows and Linux settings
+
+- **Windows graphics preference.** On a PC with integrated and dedicated graphics, add
+  `podrace-emu.exe` under **Settings → System → Display → Graphics** and select **High performance**.
+  On Windows 11, leave **Optimizations for windowed games** on if available for windowed or
+  borderless Direct3D 11. [Microsoft's graphics settings guide](https://devblogs.microsoft.com/directx/updates-in-graphics-and-gaming/)
+- **NVIDIA Low Latency Mode (Windows).** With Direct3D 11, open **NVIDIA Control Panel → Manage 3D
+  settings → Program Settings**, add `podrace-emu.exe`, and try **Low Latency Mode → On**. Try
+  **Ultra** if frame pacing stays steady. This limits queued frames in Direct3D 11. On other backends,
+  start with the driver defaults. [NVIDIA Control Panel reference](https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3d/Manage_3D_Settings_(reference).htm)
+- **Display.** Select the highest stable refresh rate your monitor supports in your OS display
+  settings. Leave driver VSync application-controlled for the low-latency baseline. Forcing VSync
+  can reduce tearing and add input latency.
+- **Power.** Plug in laptops. If clocks drop during play and frame times suffer, try **Best
+  performance** in Windows power settings or **Performance** in your Linux desktop's power
+  settings, where available. Higher power settings can increase heat and fan noise.
+- **Background capture.** If you see periodic frame-time spikes, try turning off background
+  recording and unused overlays. On Windows, background recording is under **Settings → Gaming →
+  Captures → Record what happened**.
 
 ## Troubleshooting
 
@@ -80,10 +120,12 @@ Gecko codes, replays and every setting.
   TURN relay under *Settings → Network*.
 - **The lobby says you can't run together**: one of you is on an older release. Restart Podrace to
   update.
-- **I'm ready stays off**: your discs or Gecko codes differ. The lobby shows which.
-- **The game stutters on a long-distance link**: raise the input delay from Auto to a fixed number.
+- **I'm ready stays off**: check that your partner has joined and read the lobby's compatibility
+  message. Close **Podrace Dolphin** if you opened it from **Settings → Emulator**.
+- **The game stutters on a long-distance link**: check **Ping, delay and rollbacks** and try raising input
+  delay if rollback spikes coincide with the stutter.
 - **The run ends with a desync**: turn off any Gecko code that rewrites the game's code while it
-  runs. Codes that set values, such as studs or unlocks, are safe.
+  runs. Try the run with custom Gecko codes disabled to isolate the cause.
 
 Bugs and questions go in [issues](https://github.com/ellierocks767/podrace/issues).
 

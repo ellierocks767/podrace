@@ -33,8 +33,8 @@ frame-for-frame identical.
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
 5. The host can click **Swap player ports** to switch who plays as Player 1 and Player 2, and can
-   toggle shared room settings (**Pause rollback on drop-out**, **Dual core**, and **Gecko codes**)
-   for both players. Changing them clears both Ready buttons.
+   toggle shared room settings (**Pause rollback on drop-out**, **Dual core**, **Room timer** and
+   **Gecko codes**) for both players. Changing them clears both Ready buttons.
 6. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
 Both players need releases that run the same co-op. A newer release that only changes the launcher
@@ -43,13 +43,15 @@ updating both copies fixes it.
 
 ### Updates
 
-Podrace looks for a newer release when it opens and downloads it in the background,
-checked against the release's `SHA256SUMS`. **Restart for X.Y.Z** in the sidebar installs it now;
-otherwise it installs when you close Podrace. An installed copy updates through the next `.msi`, an
-unzipped one replaces its own files. When a release leaves the emulator as it was, an unzipped copy
-downloads only the small update zip (about 15 MB instead of the whole package). A copy in a folder
-it can't write to only links the new release. Turn it off under *Settings → Updates*. Updating never touches your settings, codes or
-replays.
+Podrace checks for updates at startup and verifies downloads against the release's
+`SHA256SUMS`. Compatible launcher hotfixes install silently when you close Podrace. For other
+updates, **Restart for X.Y.Z** in the sidebar installs the update now, or you can close Podrace
+to install it.
+
+ZIP and writable MSI installs can use the small update ZIP when their emulator files match the
+release. A full update to an MSI install runs the next installer. If Podrace can't write to its
+folder, it links to the new release. Turn off automatic updates under *Settings → Updates*.
+Updates preserve your settings, codes and replays.
 
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
@@ -102,7 +104,7 @@ Pick one:
 - **Podrace's own room server**, `podrace.podrace-room-server.workers.dev`. The launcher uses it
   unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
 - **A community room server.** Everyone enters its address under *Room server*. A group can run one
-  for free on Cloudflare: see [Launcher/cloudflare](https://github.com/ellierocks767/podrace/tree/main/Launcher/cloudflare).
+  for free on Cloudflare: see [Launcher/cloudflare](cloudflare).
 - **The host runs it.** Turn on *Host the room on this computer*. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
@@ -137,8 +139,9 @@ Noships 2.2 and Only Barrel, all off at first. To add your own, paste them in Do
 already has for the game. Turn a code on or off with its switch. The codes that are on run in every
 game Podrace starts. Podrace never touches your own Dolphin's codes.
 
-In a room, the host's enabled codes apply automatically to both players without changing the guest's
-saved codes. Codes that set values, such as studs, characters or unlocks, are the safe kind. A code
+In a room with shared settings support, the host's enabled codes apply automatically to both players
+and the guest keeps their saved codes. Older room servers may require both players to enable the
+same codes. A code
 that rewrites the game's own code while you play can make the two games drift apart and end the run.
 
 ## Replays
@@ -161,12 +164,13 @@ Leave your room before watching, and use the same game disc revision as the reco
 Turn off **Save replays** on Play or Replays before starting a practice run. On Play, **Room
 timer** shows the current room time in the bottom right of the in-game HUD (hidden during
 cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter and
-room golds, holding the finished time through loads; in loaded saves it resets to zero on each room
-load.
+room golds, holding the finished time through loads. In loaded saves it resets to zero on each
+room load. In co-op, the host controls the room timer for both players.
 
 ## Settings
 
-Everything a run needs is in the launcher, so you don't have to open the emulator's settings.
+Everything a run needs is in the launcher. See the [performance guide](../Readme.md#performance-and-input-latency)
+for graphics, system and connection settings.
 
 - **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
   shader mode (Hybrid ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend
