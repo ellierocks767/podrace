@@ -552,6 +552,7 @@ impl App {
     fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
         let mut open_codes = false;
+        let spectator_before = self.lobby.as_ref().map(|lobby| lobby.spectator);
         let mut send = Vec::new();
         let dolphin_open = self.dolphin_open(ui.ctx());
         let peer_problem = {
@@ -628,9 +629,16 @@ impl App {
                 }
                 let synced_settings = self.uses_synced_room_settings();
                 let lobby = self.lobby.as_mut().unwrap();
-                let swapped = self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
+                // Spectator mode: the host plays ports 1 and 2 and the guest watches, so the ports
+                // don't swap.
+                let spectate = self
+                    .run
+                    .as_ref()
+                    .map_or(synced_settings && lobby.room_settings.spectator, |run| run.spectate);
+                let watcher_left = self.run.as_ref().is_some_and(|run| run.watcher_left);
+                let swapped = !spectate && self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
 
-                if !in_run && lobby.player_ports && lobby.seat == 0 {
+                if !in_run && lobby.player_ports && lobby.seat == 0 && !spectate {
                     let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
                     if ui
                         .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
@@ -684,16 +692,28 @@ impl App {
                 }
                 let draw = |ui: &mut egui::Ui, i: usize, seat: Option<(bool, Seat)>| match seat {
                     Some((you, (seat, name, ready, codes))) => {
-                        let status = if in_run {
-                            ("Playing", true)
+                        let watching = spectate && i == 1;
+                        let status = if in_run && watching && watcher_left {
+                            ("Stopped watching", false)
+                        } else if in_run {
+                            (if watching { "Watching" } else { "Playing" }, true)
                         } else if ready {
                             ("Ready", true)
                         } else {
                             ("Not ready", false)
                         };
-                        player_card(ui, i as u8, seat, &name, you, status, codes.as_deref());
+                        let ports = match (spectate, i) {
+                            (true, 0) => Ports::Both,
+                            (true, _) => Ports::Watching,
+                            (false, i) => Ports::One(i as u8),
+                        };
+                        player_card(ui, ports, seat, &name, you, status, codes.as_deref());
                     }
-                    None => empty_seat_card(ui, i as u8, i as u8 ^ u8::from(swapped)),
+                    None => empty_seat_card(
+                        ui,
+                        if spectate { Ports::Watching } else { Ports::One(i as u8) },
+                        i as u8 ^ u8::from(swapped),
+                    ),
                 };
                 // Side by side when both cards fit, else one above the other.
                 if ui.available_width() < 640.0 {
@@ -718,12 +738,25 @@ impl App {
                                 ACCENT,
                                 format!("Preparing shaders ({}), first time only…", run.detail),
                             ),
+                            // The spectate host plays on without its watcher.
+                            "linking" | "playing" if run.spectate && lobby.seat == 0 && run.watcher_left => {
+                                (GOOD, "Playing! Your watcher left.".to_string())
+                            }
+                            "linking" if run.spectate && lobby.seat == 0 && run.playing => {
+                                (ACCENT, "Playing! Lost the link to your watcher.".to_string())
+                            }
                             "linking" if run.playing => (BAD, "Lost the link, reconnecting…".to_string()),
                             "linking" => (ACCENT, "Finding a path to your partner…".to_string()),
                             "linked" => (
                                 GOOD,
                                 format!("{} Waiting for your partner's game…", describe_path(&run.detail)),
                             ),
+                            "playing" if run.spectate && lobby.seat != 0 && run.path.is_empty() => {
+                                (GOOD, "Watching!".to_string())
+                            }
+                            "playing" if run.spectate && lobby.seat != 0 => {
+                                (GOOD, format!("Watching! {}", describe_path(&run.path)))
+                            }
                             "playing" if run.path.is_empty() => (GOOD, "Playing!".to_string()),
                             "playing" => (GOOD, format!("Playing! {}", describe_path(&run.path))),
                             "ended" => (BAD, format!("Run over: {}", run.detail)),
@@ -748,6 +781,7 @@ impl App {
                         if lobby.seat == 0 || !synced_settings {
                             let manage_codes = room_run_options(
                                 ui,
+                                (lobby.seat == 0 && synced_settings).then_some(&mut lobby.spectator),
                                 &mut self.settings.pause_rollback_on_dropout,
                                 &mut self.settings.dual_core,
                                 &mut self.settings.room_timer,
@@ -766,8 +800,10 @@ impl App {
                             let mut pause = lobby.room_settings.pause_rollback_on_dropout;
                             let mut dual = lobby.room_settings.dual_core;
                             let mut room_timer = lobby.room_settings.room_timer;
+                            let mut spectator = lobby.room_settings.spectator;
                             room_run_options(
                                 ui,
+                                Some(&mut spectator),
                                 &mut pause,
                                 &mut dual,
                                 &mut room_timer,
@@ -799,7 +835,7 @@ impl App {
                                 lobby.ready = !lobby.ready;
                                 send.push(ClientMsg::Ready { ready: lobby.ready, swapped: lobby.swapped });
                             }
-                            if lobby.seat == 0 {
+                            if lobby.seat == 0 && !spectate {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -820,6 +856,8 @@ impl App {
                                          hold it there for both of you.",
                                     );
                                 });
+                            }
+                            if lobby.seat == 0 {
                                 if !narrow {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         start |= ui
@@ -910,6 +948,9 @@ impl App {
         }
         if open_codes {
             self.page = Page::Codes;
+        }
+        if self.lobby.as_ref().map(|lobby| lobby.spectator) != spectator_before {
+            self.sync_host_room_settings();
         }
     }
 
@@ -2298,8 +2339,10 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
 /// Shared room settings shown in the room action card. When `synced`, only the host can change
 /// them (guest sees them greyed out with the host's live values) and the host's Gecko codes apply
 /// automatically to both players. Returns true if the host clicked "Manage" on Gecko codes.
+#[allow(clippy::too_many_arguments)]
 fn room_run_options(
     ui: &mut egui::Ui,
+    spectator: Option<&mut bool>,
     pause_rollback_on_dropout: &mut bool,
     dual_core: &mut bool,
     room_timer: &mut bool,
@@ -2315,12 +2358,30 @@ fn room_run_options(
     } else {
         "Set by the host."
     };
+    let spectating = spectator.as_deref().copied().unwrap_or(false);
+    if let Some(spectator) = spectator {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled(editable, egui::Checkbox::new(spectator, "Spectator mode"))
+                .on_hover_text(
+                    "The host plays Player 1 and Player 2 (port 2 from a GameCube adapter) and the \
+                     guest watches, a few frames behind, with no rollback.",
+                );
+            ui.label(RichText::new(hint).color(WEAK));
+        });
+    }
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled(
-            editable,
+            editable && !spectating,
             egui::Checkbox::new(pause_rollback_on_dropout, "Pause rollback on drop-out"),
-        );
-        ui.label(RichText::new(hint).color(WEAK));
+        )
+        .on_disabled_hover_text(if spectating {
+            "Spectator mode has no rollback."
+        } else {
+            ""
+        });
+        if !spectating {
+            ui.label(RichText::new(hint).color(WEAK));
+        }
     });
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled(
@@ -2581,25 +2642,78 @@ fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) {
 
 /// A seat's number in the game's font on a disc of its player color, as the game marks P1 and P2;
 /// dimmed for an empty seat.
-fn seat_badge(ui: &mut egui::Ui, seat: u8, taken: bool) {
-    let color = SEAT[usize::from(seat.min(1))];
+/// The controller ports a room card's player plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ports {
+    /// One port, from 0.
+    One(u8),
+    /// Spectator mode's host: ports 1 and 2.
+    Both,
+    /// Spectator mode's guest: none.
+    Watching,
+}
+
+fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
     let p = ui.painter();
-    let (fill, ring, digit) = if taken {
-        (color.gamma_multiply(0.16), color, color)
-    } else {
-        (Color32::TRANSPARENT, EDGE_HOVER, FAINT)
-    };
-    p.circle_filled(rect.center(), 28.0, fill);
-    p.circle_stroke(rect.center(), 27.0, Stroke::new(2.0, ring));
-    let text = (seat + 1).to_string();
-    let galley = art::menu_layout(p, &text, 40.0, 0.0);
-    art::paint_menu(p, rect.center() - galley.size() / 2.0, galley, digit);
+    let center = rect.center();
+    let fill = |color: Color32| if taken { color.gamma_multiply(0.16) } else { Color32::TRANSPARENT };
+    let ring = |color: Color32| if taken { color } else { EDGE_HOVER };
+    let digit = |color: Color32| if taken { color } else { FAINT };
+    match ports {
+        Ports::One(port) => {
+            let color = SEAT[usize::from(port.min(1))];
+            p.circle_filled(center, 28.0, fill(color));
+            p.circle_stroke(center, 27.0, Stroke::new(2.0, ring(color)));
+            let galley = art::menu_layout(p, &(port + 1).to_string(), 40.0, 0.0);
+            art::paint_menu(p, center - galley.size() / 2.0, galley, digit(color));
+        }
+        Ports::Both => {
+            // Each half of the ring in its port's colour, a digit in each.
+            let (left, right) = (SEAT[0], SEAT[1]);
+            p.circle_filled(center, 28.0, fill(left));
+            let half = |from: f32, color: Color32| {
+                let points: Vec<Pos2> = (0..=24)
+                    .map(|i| {
+                        let a = from + std::f32::consts::PI * i as f32 / 24.0;
+                        center + Vec2::new(a.cos(), a.sin()) * 27.0
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, Stroke::new(2.0, ring(color))));
+            };
+            half(std::f32::consts::FRAC_PI_2, left);
+            half(-std::f32::consts::FRAC_PI_2, right);
+            for (text, color, dx) in [("1", left, -10.0), ("2", right, 10.0)] {
+                let galley = art::menu_layout(p, text, 30.0, 0.0);
+                let at = center + Vec2::new(dx, 0.0) - galley.size() / 2.0;
+                art::paint_menu(p, at, galley, digit(color));
+            }
+        }
+        Ports::Watching => {
+            p.circle_stroke(center, 27.0, Stroke::new(2.0, if taken { WEAK } else { EDGE_HOVER }));
+            // An eye: two arcs and a pupil.
+            let color = if taken { WEAK } else { FAINT };
+            let arc = |sign: f32| {
+                let points: Vec<Pos2> = (0..=20)
+                    .map(|i| {
+                        let t = i as f32 / 20.0;
+                        let x = -14.0 + 28.0 * t;
+                        let y = sign * 9.0 * (std::f32::consts::PI * t).sin();
+                        center + Vec2::new(x, y)
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, Stroke::new(2.0, color)));
+            };
+            arc(1.0);
+            arc(-1.0);
+            p.circle_filled(center, 4.0, color);
+        }
+    }
 }
 
 fn player_card(
     ui: &mut egui::Ui,
-    port: u8,
+    ports: Ports,
     seat: u8,
     name: &str,
     you: bool,
@@ -2609,15 +2723,20 @@ fn player_card(
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            seat_badge(ui, port, true);
+            seat_badge(ui, ports, true);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(
                     RichText::new(format!(
-                        "{}{}",
+                        "{}{}{}",
                         if seat == 0 { "Host" } else { "Guest" },
-                        if you { " · You" } else { "" }
+                        if you { " · You" } else { "" },
+                        match ports {
+                            Ports::Both => " · Player 1 and 2",
+                            Ports::Watching => " · Watching",
+                            Ports::One(_) => "",
+                        }
                     ))
                     .small()
                     .color(WEAK),
@@ -2643,7 +2762,7 @@ fn player_card(
     });
 }
 
-fn empty_seat_card(ui: &mut egui::Ui, port: u8, seat: u8) {
+fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10)
@@ -2651,7 +2770,7 @@ fn empty_seat_card(ui: &mut egui::Ui, port: u8, seat: u8) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                seat_badge(ui, port, false);
+                seat_badge(ui, ports, false);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -2781,7 +2900,8 @@ mod tests {
         let ctx = egui::Context::default();
         style(&ctx);
         let host_codes = vec!["Nocuts Noships 2.2".to_string()];
-        let run_case = |editable: bool| {
+        let run_case = |editable: bool, spectating: bool| {
+            let mut spectator = spectating;
             let mut pause = true;
             let mut dual = true;
             let mut room_timer = true;
@@ -2798,6 +2918,7 @@ mod tests {
                                 ui.set_width(ui.available_width());
                                 room_run_options(
                                     ui,
+                                    Some(&mut spectator),
                                     &mut pause,
                                     &mut dual,
                                     &mut room_timer,
@@ -2835,7 +2956,7 @@ mod tests {
             texts
         };
 
-        let host_texts = run_case(true);
+        let host_texts = run_case(true, false);
         let dropout = host_texts
             .iter()
             .find(|(t, _)| t == "Pause rollback on drop-out")
@@ -2847,12 +2968,26 @@ mod tests {
             .expect("host dual core checkbox")
             .1;
         assert!(dual.top() >= dropout.bottom());
+        let spectator = host_texts
+            .iter()
+            .find(|(t, _)| t == "Spectator mode")
+            .expect("host spectator checkbox")
+            .1;
+        assert!(dropout.top() >= spectator.bottom());
         assert!(host_texts.iter().any(|(t, _)| t == "Applies to both players."));
         assert!(host_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 2.2"));
         assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
 
-        let guest_texts = run_case(false);
+        // Spectator mode has no rollback, so the drop-out option says nothing more.
+        let spectating = run_case(true, true);
+        assert_eq!(
+            spectating.iter().filter(|(t, _)| t == "Applies to both players.").count(),
+            1
+        );
+
+        let guest_texts = run_case(false, false);
+        assert!(guest_texts.iter().any(|(t, _)| t == "Spectator mode"));
         assert!(guest_texts.iter().any(|(t, _)| t == "Set by the host."));
         assert!(guest_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(guest_texts
@@ -3158,7 +3293,13 @@ mod tests {
         }
 
         let codes = vec!["Nocuts Noships 2.2".to_string(), "Baby Menu".to_string()];
-        for (name, editable) in [("room_host.png", true), ("room_guest.png", false)] {
+        for (name, editable, spectating) in [
+            ("room_host.png", true, false),
+            ("room_guest.png", false, false),
+            ("room_spectate_host.png", true, true),
+            ("room_spectate_guest.png", false, true),
+        ] {
+            let mut spectator = spectating;
             let mut save_replays = true;
             let mut pause = true;
             let mut dual = true;
@@ -3167,17 +3308,23 @@ mod tests {
             let img = rasterize_egui(760, 560, |ui| {
                 page_body(ui, |ui| {
                     ui.checkbox(&mut save_replays, "Save replays");
-                    if editable {
+                    if editable && !spectating {
                         let _ = ui.button("Swap player ports");
                     }
+                    let (host, guest) = if spectating {
+                        (Ports::Both, Ports::Watching)
+                    } else {
+                        (Ports::One(0), Ports::One(1))
+                    };
                     ui.columns(2, |cols| {
-                        player_card(&mut cols[0], 0, 0, "ellie", editable, ("Not ready", false), Some("2:synced"));
-                        player_card(&mut cols[1], 1, 1, "partner", !editable, ("Not ready", false), Some("2:synced"));
+                        player_card(&mut cols[0], host, 0, "ellie", editable, ("Not ready", false), Some("2:synced"));
+                        player_card(&mut cols[1], guest, 1, "partner", !editable, ("Ready", true), Some("2:synced"));
                     });
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         room_run_options(
                             ui,
+                            Some(&mut spectator),
                             &mut pause,
                             &mut dual,
                             &mut room_timer,

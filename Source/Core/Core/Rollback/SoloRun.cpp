@@ -37,7 +37,6 @@ struct Run
   bool have_pads = false;
   File::IOFile record;
   RamWatch watch;
-  int last_port_two = -1;
 };
 
 Run& TheRun()
@@ -65,24 +64,6 @@ void Start(Run& run)
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
     run.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
   NOTICE_LOG_FMT(ROLLBACK, "Solo: a run with no link, no input delay");
-}
-
-// The game's port 2: the GameCube adapter's port 2, when port 1 plays on the adapter.
-Orca::Net::Pad PortTwo(Run& run)
-{
-  const bool adapter =
-      UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(1);
-  GCPadStatus pad;
-  if (adapter)
-    pad = GCAdapter::Input(1);
-  const bool plugged = adapter && pad.isConnected;
-  if (run.last_port_two != static_cast<int>(plugged))
-  {
-    run.last_port_two = static_cast<int>(plugged);
-    NOTICE_LOG_FMT(ROLLBACK, "Solo: port 2 is {}",
-                   plugged ? "the GameCube adapter's port 2" : "unplugged");
-  }
-  return plugged ? Orca::Net::EncodePad(pad) : Orca::Net::UNPLUGGED_PAD;
 }
 
 void Write(Run& run, Core::System& system)
@@ -134,13 +115,31 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
     run.pads[0] = Orca::Net::EncodePad(local);
     if (reset)
       run.pads[0][0] |= static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
-    run.pads[1] = PortTwo(run);
+    run.pads[1] = PortTwoPad();
   }
   run.have_pads = true;
 
   run.watch.Sample(system, run.frame);
   run.watch.Write(run.frame + 1);
   Write(run, system);
+}
+
+Orca::Net::Pad PortTwoPad()
+{
+  const bool adapter =
+      UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(1);
+  GCPadStatus pad;
+  if (adapter)
+    pad = GCAdapter::Input(1);
+  const bool plugged = adapter && pad.isConnected;
+  static int s_last_logged = -1;
+  if (s_last_logged != static_cast<int>(plugged))
+  {
+    s_last_logged = static_cast<int>(plugged);
+    NOTICE_LOG_FMT(ROLLBACK, "Port 2 is {}",
+                   plugged ? "the GameCube adapter's port 2" : "unplugged");
+  }
+  return plugged ? Orca::Net::EncodePad(pad) : Orca::Net::UNPLUGGED_PAD;
 }
 
 std::optional<GCPadStatus> Pad(int port)
