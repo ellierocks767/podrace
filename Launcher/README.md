@@ -32,8 +32,9 @@ frame-for-frame identical.
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. Either player can click **Swap player ports** to switch who plays as Player 1 and Player 2.
-   Swapping clears both Ready buttons.
+5. The host can click **Swap player ports** to switch who plays as Player 1 and Player 2, and can
+   toggle shared room settings (**Pause rollback on drop-out**, **Dual core**, and **Gecko codes**)
+   for both players. Changing them clears both Ready buttons.
 6. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
 Both players need releases that run the same co-op. A newer release that only changes the launcher
@@ -136,10 +137,9 @@ Noships 2.2 and Only Barrel, all off at first. To add your own, paste them in Do
 already has for the game. Turn a code on or off with its switch. The codes that are on run in every
 game Podrace starts. Podrace never touches your own Dolphin's codes.
 
-Both players must have exactly the same codes on. The lobby compares them, and **I'm ready** stays
-off until they match. Codes that set values, such as studs, characters or unlocks, are the safe
-kind. A code that rewrites the game's own code while you play can make the two games drift apart
-and end the run.
+In a room, the host's enabled codes apply automatically to both players without changing the guest's
+saved codes. Codes that set values, such as studs, characters or unlocks, are the safe kind. A code
+that rewrites the game's own code while you play can make the two games drift apart and end the run.
 
 ## Replays
 

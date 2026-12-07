@@ -9,7 +9,10 @@
 import { DurableObject } from "cloudflare:workers";
 
 const PROTOCOL = 1;
-const MAX_MESSAGE = 16 * 1024;
+const MAX_MESSAGE = 64 * 1024;
+const MAX_CODES_INI = 48 * 1024;
+const MAX_CODE_NAMES = 64;
+const MAX_CODE_NAME_CHARS = 80;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LEN = 4;
 const HELLO_TIMEOUT_MS = 10_000;
@@ -29,6 +32,14 @@ interface PlayerInfo {
   /** LINK_COMPAT (podrace-proto); null from launchers before 0.1.5. */
   link: number | null;
   player_ports: boolean;
+  room_settings: boolean;
+}
+
+interface RoomSettings {
+  pause_rollback_on_dropout: boolean;
+  dual_core: boolean;
+  codes_ini: string | null;
+  code_names: string[];
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -49,15 +60,17 @@ type ClientMsg =
   | { t: "hello"; protocol: number; room: string | null; player: PlayerInfo }
   | { t: "ready"; ready: boolean; swapped: boolean }
   | { t: "set_player_ports"; swapped: boolean }
+  | { t: "set_room_settings"; settings: RoomSettings }
   | { t: "start"; delay: number; swapped: boolean }
   | { t: "ended"; reason: string }
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string };
 type ServerMsg =
-  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean }
+  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean }
   | { t: "peer"; seat: number; id: string; player: PlayerInfo }
   | { t: "peer_left" }
   | { t: "player_ports"; swapped: boolean }
+  | { t: "room_settings"; settings: RoomSettings }
   | { t: "peer_ready"; ready: boolean }
   | { t: "start"; delay: number; run: string; swapped: boolean }
   | { t: "peer_ended"; reason: string }
@@ -129,20 +142,20 @@ export class Rooms extends DurableObject<Env> {
     if (msg === null) return this.drop(ws, 1003);
     if (m.code === undefined) {
       if (msg.t !== "hello") return this.drop(ws, 1008);
-      return this.hello(ws, msg);
+      return await this.hello(ws, msg);
     }
-    this.onMessage(m as Seated, msg);
+    await this.onMessage(m as Seated, msg);
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
-    this.drop(ws, 1000);
+    await this.drop(ws, 1000);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    this.drop(ws, 1011);
+    await this.drop(ws, 1011);
   }
 
-  private hello(ws: WebSocket, hello: Extract<ClientMsg, { t: "hello" }>): void {
+  private async hello(ws: WebSocket, hello: Extract<ClientMsg, { t: "hello" }>): Promise<void> {
     if (hello.protocol !== PROTOCOL) {
       return refuse(
         ws,
@@ -158,6 +171,7 @@ export class Rooms extends DurableObject<Env> {
       codes: hello.player.codes === null ? null : chars(hello.player.codes, 64),
       link: hello.player.link,
       player_ports: hello.player.player_ports,
+      room_settings: hello.player.room_settings,
     };
 
     let code: string;
@@ -178,11 +192,13 @@ export class Rooms extends DurableObject<Env> {
     if (seat === null) return refuse(ws, `Room ${code} is full.`);
 
     const id = randomString("0123456789abcdef", 16);
-    send(ws, { t: "joined", room: code, seat, id, player_ports: true });
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true });
     const otherWs = seats[1 - seat];
     if (otherWs) {
       const other = member(otherWs) as Seated;
       send(ws, { t: "peer", seat: other.seat, id: other.id, player: other.player });
+      const storedSettings = await this.ctx.storage.get<RoomSettings>(settingsKey(code));
+      if (storedSettings) send(ws, { t: "room_settings", settings: storedSettings });
       if (other.ready) send(ws, { t: "peer_ready", ready: true });
       send(otherWs, { t: "peer", seat, id, player });
     }
@@ -191,7 +207,7 @@ export class Rooms extends DurableObject<Env> {
     console.log(`${id} in room ${code} seat ${seat}`);
   }
 
-  private onMessage(me: Seated, msg: ClientMsg): void {
+  private async onMessage(me: Seated, msg: ClientMsg): Promise<void> {
     const seats = this.rooms.get(me.code);
     if (!seats) return;
     const meWs = seats[me.seat];
@@ -203,11 +219,26 @@ export class Rooms extends DurableObject<Env> {
       case "hello":
         return;
       case "set_player_ports": {
-        if (me.running || msg.swapped === (me.swapped ?? false) || !meWs || !otherWs ||
+        if (me.seat !== 0 || me.running || msg.swapped === (me.swapped ?? false) || !meWs || !otherWs ||
             !me.player.player_ports || !member(otherWs).player?.player_ports) return;
         for (const ws of [meWs, otherWs]) {
           ws.serializeAttachment({ ...member(ws), ready: false, swapped: msg.swapped });
           send(ws, { t: "player_ports", swapped: msg.swapped });
+        }
+        return;
+      }
+      case "set_room_settings": {
+        if (me.seat !== 0 || me.running) return;
+        const settings = sanitizeRoomSettings(msg.settings);
+        const prev = await this.ctx.storage.get<RoomSettings>(settingsKey(me.code));
+        const changed = prev === undefined || JSON.stringify(prev) !== JSON.stringify(settings);
+        await this.ctx.storage.put(settingsKey(me.code), settings);
+        if (changed) {
+          for (const ws of seats) {
+            if (!ws) continue;
+            ws.serializeAttachment({ ...member(ws), ready: false });
+            send(ws, { t: "room_settings", settings });
+          }
         }
         return;
       }
@@ -251,7 +282,7 @@ export class Rooms extends DurableObject<Env> {
   }
 
   /** Closes a socket and gives up its seat (podrace-server's `leave`). */
-  private drop(ws: WebSocket, code: number): void {
+  private async drop(ws: WebSocket, code: number): Promise<void> {
     const m = member(ws);
     close(ws, code, "");
     if (m.code === undefined || m.seat === undefined) return;
@@ -259,15 +290,40 @@ export class Rooms extends DurableObject<Env> {
     const seats = this.rooms.get(m.code);
     if (!seats || seats[m.seat] !== ws) return;
     seats[m.seat] = null;
+    if (m.seat === 0) await this.ctx.storage.delete(settingsKey(m.code));
     const otherWs = seats[1 - m.seat];
     if (otherWs) {
       otherWs.serializeAttachment({ ...member(otherWs), ready: false, swapped: false, running: false });
       send(otherWs, { t: "peer_left" });
     } else {
+      await this.ctx.storage.delete(settingsKey(m.code));
       this.rooms.delete(m.code);
     }
     console.log(`${m.id} left room ${m.code}`);
   }
+}
+
+function settingsKey(code: string): string {
+  return `settings:${code}`;
+}
+
+function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
+  const codes_ini =
+    settings.codes_ini === null || settings.codes_ini.trim() === ""
+      ? null
+      : chars(settings.codes_ini, MAX_CODES_INI);
+  const code_names = codes_ini === null
+    ? []
+    : settings.code_names
+        .slice(0, MAX_CODE_NAMES)
+        .map((n) => chars(n.trim(), MAX_CODE_NAME_CHARS))
+        .filter((n) => n !== "");
+  return {
+    pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
+    dual_core: settings.dual_core,
+    codes_ini,
+    code_names,
+  };
 }
 
 function member(ws: WebSocket): Member {
@@ -354,17 +410,41 @@ function parse(text: string): ClientMsg | null {
       const codes = opt(p.codes, isStr);
       const link = opt(p.link, (l): l is number => isUint(l, 0xffff_ffff));
       if (p.player_ports !== undefined && typeof p.player_ports !== "boolean") return null;
+      if (p.room_settings !== undefined && typeof p.room_settings !== "boolean") return null;
       if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined)
         return null;
       return {
         t: "hello",
         protocol: v.protocol,
         room,
-        player: { name: p.name, version: p.version, game, revision, codes, link, player_ports: p.player_ports ?? false },
+        player: {
+          name: p.name,
+          version: p.version,
+          game,
+          revision,
+          codes,
+          link,
+          player_ports: p.player_ports ?? false,
+          room_settings: p.room_settings ?? false,
+        },
       };
     }
     case "set_player_ports":
       return typeof v.swapped === "boolean" ? { t: "set_player_ports", swapped: v.swapped } : null;
+    case "set_room_settings": {
+      const s = v.settings;
+      if (!isObj(s)) return null;
+      const pause = s.pause_rollback_on_dropout === undefined ? true : s.pause_rollback_on_dropout;
+      const dual = s.dual_core === undefined ? false : s.dual_core;
+      const codes_ini = opt(s.codes_ini, isStr);
+      const code_names = s.code_names === undefined ? [] : s.code_names;
+      if (typeof pause !== "boolean" || typeof dual !== "boolean" || codes_ini === undefined) return null;
+      if (!Array.isArray(code_names) || !code_names.every(isStr)) return null;
+      return {
+        t: "set_room_settings",
+        settings: { pause_rollback_on_dropout: pause, dual_core: dual, codes_ini, code_names },
+      };
+    }
     case "ready":
       return typeof v.ready === "boolean" && (v.swapped === undefined || typeof v.swapped === "boolean")
         ? { t: "ready", ready: v.ready, swapped: v.swapped ?? false } : null;

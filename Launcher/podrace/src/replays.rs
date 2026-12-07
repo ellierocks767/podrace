@@ -498,6 +498,8 @@ pub struct Meta {
     pub codes: bool,
     /// A solo run (Play solo): no partner or room.
     pub solo: bool,
+    /// Recorded with next-gen deterministic dual core (YG_DUAL_CORE=1).
+    pub dual_core: bool,
 }
 
 pub struct Replay {

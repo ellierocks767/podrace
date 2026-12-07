@@ -57,6 +57,8 @@ pub struct Settings {
     pub backend_multithreading: bool,
     /// Pause rollback snapshots/stalls while one LSW1 player is dropped out (ORCA_LINK_PARK).
     pub pause_rollback_on_dropout: bool,
+    /// Run the GPU thread separately during rollback (YG_DUAL_CORE=1). Both players must match.
+    pub dual_core: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -94,6 +96,7 @@ impl Default for Settings {
             cpu_cull: false,
             backend_multithreading: true,
             pause_rollback_on_dropout: true,
+            dual_core: false,
         }
     }
 }
@@ -201,5 +204,14 @@ mod tests {
     fn saved_dropout_pause_opt_out_is_preserved() {
         let s: Settings = serde_json::from_str(r#"{"pause_rollback_on_dropout":false}"#).unwrap();
         assert!(!s.pause_rollback_on_dropout);
+    }
+
+    #[test]
+    fn dual_core_defaults_off_and_preserves_opt_in() {
+        assert!(!Settings::default().dual_core);
+        let old: Settings = serde_json::from_str(r#"{"name":"ellie"}"#).unwrap();
+        assert!(!old.dual_core);
+        let on: Settings = serde_json::from_str(r#"{"dual_core":true}"#).unwrap();
+        assert!(on.dual_core);
     }
 }

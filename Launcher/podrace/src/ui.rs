@@ -148,6 +148,7 @@ impl eframe::App for App {
         if self.settings != self.saved {
             self.settings.save(&self.dirs);
             self.saved = self.settings.clone();
+            self.sync_host_room_settings();
         }
     }
 
@@ -545,6 +546,7 @@ impl App {
 
     fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
+        let mut open_codes = false;
         let mut send = Vec::new();
         let dolphin_open = self.dolphin_open(ui.ctx());
         let peer_problem = {
@@ -616,10 +618,11 @@ impl App {
                 if let Some(problem) = &peer_problem {
                     banner_fixed(ui, problem, BAD);
                 }
+                let synced_settings = self.uses_synced_room_settings();
                 let lobby = self.lobby.as_mut().unwrap();
                 let swapped = self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
 
-                if !in_run && lobby.player_ports {
+                if !in_run && lobby.player_ports && lobby.seat == 0 {
                     let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
                     if ui
                         .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
@@ -636,16 +639,34 @@ impl App {
                 }
 
                 // Draw in controller port order, with each player's room role on their card.
+                let synced_codes_badge = if synced_settings {
+                    let n = lobby.room_settings.code_names.len();
+                    (n > 0).then(|| format!("{n}:synced"))
+                } else {
+                    None
+                };
                 let me = (
                     lobby.seat,
                     self.settings.name.trim().to_string(),
                     lobby.ready,
-                    my_codes.clone(),
+                    if synced_settings {
+                        synced_codes_badge.clone()
+                    } else {
+                        my_codes.clone()
+                    },
                 );
-                let theirs = lobby
-                    .peer
-                    .as_ref()
-                    .map(|p| (p.seat, p.player.name.clone(), p.ready, p.player.codes.clone()));
+                let theirs = lobby.peer.as_ref().map(|p| {
+                    (
+                        p.seat,
+                        p.player.name.clone(),
+                        p.ready,
+                        if synced_settings {
+                            synced_codes_badge.clone()
+                        } else {
+                            p.player.codes.clone()
+                        },
+                    )
+                });
                 let mut seats: [Option<(bool, Seat)>; 2] = [None, None];
                 let mine = usize::from(me.0.min(1) ^ u8::from(swapped));
                 seats[mine] = Some((true, me));
@@ -716,13 +737,34 @@ impl App {
                             });
                         });
                     } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(
+                        if lobby.seat == 0 || !synced_settings {
+                            let manage_codes = room_run_options(
+                                ui,
                                 &mut self.settings.pause_rollback_on_dropout,
-                                "Pause rollback on drop-out",
+                                &mut self.settings.dual_core,
+                                true,
+                                synced_settings,
+                                if synced_settings {
+                                    Some(lobby.room_settings.code_names.as_slice())
+                                } else {
+                                    None
+                                },
                             );
-                            ui.label(RichText::new("Both players must enable it.").color(WEAK));
-                        });
+                            if manage_codes {
+                                open_codes = true;
+                            }
+                        } else {
+                            let mut pause = lobby.room_settings.pause_rollback_on_dropout;
+                            let mut dual = lobby.room_settings.dual_core;
+                            room_run_options(
+                                ui,
+                                &mut pause,
+                                &mut dual,
+                                false,
+                                true,
+                                Some(lobby.room_settings.code_names.as_slice()),
+                            );
+                        }
                         ui.add_space(8.0);
                         let can_ready = lobby.peer.is_some() && peer_problem.is_none();
                         let both_ready = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
@@ -855,6 +897,9 @@ impl App {
         if leave {
             self.leave();
         }
+        if open_codes {
+            self.page = Page::Codes;
+        }
     }
 
     fn codes_page(&mut self, ui: &mut egui::Ui) {
@@ -871,20 +916,34 @@ impl App {
                 self.banners(ui);
                 banner_fixed(
                     ui,
-                    "Both players need exactly the same codes turned on: the room checks before you can \
-                     ready up. Codes that set values (studs, characters, unlocks) are the safe kind; a \
-                     code that rewrites the game's own code while you play can desync a run.",
+                    "In a room, the host's enabled codes apply automatically to both players. Codes \
+                     that set values (studs, characters, unlocks) are the safe kind; a code that \
+                     rewrites the game's own code while you play can desync a run.",
                     WEAK,
                 );
-                let locked = self.lobby.is_some();
-                if locked {
-                    banner_fixed(ui, "You're in a room: leave it to change your codes.", ACCENT);
+                let in_run = self.run.is_some();
+                let (locked, lock_note) = match &self.lobby {
+                    None => (false, None),
+                    Some(_) if in_run => (true, Some("Stop the game first to change your codes.")),
+                    Some(lobby) if lobby.seat == 0 && lobby.room_settings_sync => (false, None),
+                    Some(lobby) if lobby.seat != 0 && lobby.room_settings_sync => (
+                        true,
+                        Some(
+                            "You're a guest in a room: the host's Gecko codes apply automatically \
+                             for this room.",
+                        ),
+                    ),
+                    Some(_) => (true, Some("You're in a room: leave it to change your codes.")),
+                };
+                if let Some(note) = lock_note {
+                    banner_fixed(ui, note, ACCENT);
                 }
                 ui.add_enabled_ui(!locked, |ui| self.codes_editor(ui));
             });
         });
         if self.codes.list != before {
             self.codes.save(&self.dirs);
+            self.sync_host_room_settings();
         }
     }
 
@@ -1838,11 +1897,29 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Both players must enable this. After 3 s dropped out in LEGO Star Wars, \
-                             pauses rollback while the dropped-out player watches live. Caveats: adds \
-                             ~1 round-trip ping of latency when pressing Start to drop back in, and \
-                             can hitch briefly on strats where the game auto-drops a player out for \
-                             >3 s and back in.",
+                            "Host-controlled in rooms (applied to both players). After 3 s dropped \
+                             out in LEGO Star Wars, pauses rollback while the dropped-out player \
+                             watches live. Caveats: adds ~1 round-trip ping of latency when \
+                             pressing Start to drop back in, and can hitch briefly on strats where \
+                             the game auto-drops a player out for >3 s and back in.",
+                        )
+                        .small()
+                        .color(WEAK),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+        row(ui, "Dual core", |ui| {
+            ui.vertical(|ui| {
+                toggle(ui, &mut s.dual_core);
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Experimental. Host-controlled in rooms (applied to both players). \
+                             Runs the GPU thread separately during rollback to cut deep-rollback \
+                             latency. Windows frame pacing is still being tested.",
                         )
                         .small()
                         .color(WEAK),
@@ -1852,6 +1929,61 @@ fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
             });
         });
     });
+}
+
+/// Shared room settings shown in the room action card. When `synced`, only the host can change
+/// them (guest sees them greyed out with the host's live values) and the host's Gecko codes apply
+/// automatically to both players. Returns true if the host clicked "Manage" on Gecko codes.
+fn room_run_options(
+    ui: &mut egui::Ui,
+    pause_rollback_on_dropout: &mut bool,
+    dual_core: &mut bool,
+    editable: bool,
+    synced: bool,
+    host_codes: Option<&[String]>,
+) -> bool {
+    let mut manage_codes = false;
+    let hint = if !synced {
+        "Both players must match."
+    } else if editable {
+        "Applies to both players."
+    } else {
+        "Set by the host."
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled(
+            editable,
+            egui::Checkbox::new(pause_rollback_on_dropout, "Pause rollback on drop-out"),
+        );
+        ui.label(RichText::new(hint).color(WEAK));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled(
+            editable,
+            egui::Checkbox::new(dual_core, "Dual core (experimental)"),
+        );
+        if !synced {
+            ui.label(RichText::new("Both players must match.").color(WEAK));
+        }
+    });
+    if let Some(names) = host_codes {
+        ui.horizontal_wrapped(|ui| {
+            let summary = if names.is_empty() {
+                "Gecko codes: None".to_string()
+            } else {
+                format!("Gecko codes: {}", names.join(", "))
+            };
+            ui.label(RichText::new(summary).color(if editable { TEXT } else { WEAK }));
+            if editable {
+                if ui.link("Manage").clicked() {
+                    manage_codes = true;
+                }
+            } else {
+                ui.label(RichText::new("Applied automatically from host.").color(WEAK));
+            }
+        });
+    }
+    manage_codes
 }
 
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -2192,11 +2324,15 @@ mod tests {
         let mut label_rect = None;
         let mut caveat_rect = None;
         let mut caveat_rows = 0usize;
+        let mut dual_label_rect = None;
+        let mut dual_note_rect = None;
         fn visit(
             shape: &egui::epaint::Shape,
             label_rect: &mut Option<Rect>,
             caveat_rect: &mut Option<Rect>,
             caveat_rows: &mut usize,
+            dual_label_rect: &mut Option<Rect>,
+            dual_note_rect: &mut Option<Rect>,
         ) {
             match shape {
                 egui::epaint::Shape::Text(t) => {
@@ -2207,11 +2343,15 @@ mod tests {
                     } else if text.contains("Caveats:") {
                         *caveat_rect = Some(rect);
                         *caveat_rows = t.galley.rows.len();
+                    } else if text == "Dual core" {
+                        *dual_label_rect = Some(rect);
+                    } else if text.contains("Runs the GPU thread separately") {
+                        *dual_note_rect = Some(rect);
                     }
                 }
                 egui::epaint::Shape::Vec(v) => {
                     for s in v {
-                        visit(s, label_rect, caveat_rect, caveat_rows);
+                        visit(s, label_rect, caveat_rect, caveat_rows, dual_label_rect, dual_note_rect);
                     }
                 }
                 _ => {}
@@ -2223,10 +2363,14 @@ mod tests {
                 &mut label_rect,
                 &mut caveat_rect,
                 &mut caveat_rows,
+                &mut dual_label_rect,
+                &mut dual_note_rect,
             );
         }
         let label = label_rect.expect("dropout label rendered");
         let caveat = caveat_rect.expect("dropout caveats rendered");
+        let dual_label = dual_label_rect.expect("dual core label rendered");
+        let dual_note = dual_note_rect.expect("dual core note rendered");
         assert!(
             label.width() <= 180.0,
             "label should fit in column 1: {label:?}"
@@ -2240,5 +2384,97 @@ mod tests {
             "caveat overflowed card right edge: {caveat:?}"
         );
         assert!(caveat_rows >= 2, "caveat should wrap onto multiple lines");
+        assert!(dual_note.left() > dual_label.right(), "dual core note should sit in column 2");
+        assert!(
+            dual_note.right() <= 820.0 - 40.0 - 20.0 + 1.0,
+            "dual core note overflowed card right edge: {dual_note:?}"
+        );
+    }
+
+    #[test]
+    fn room_run_options_renders_host_and_greyed_out_guest_controls() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let host_codes = vec!["Nocuts Noships 2.2".to_string()];
+        let run_case = |editable: bool| {
+            let mut pause = true;
+            let mut dual = true;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 320.0))),
+                ..Default::default()
+            };
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(raw.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        page_body(ui, |ui| {
+                            card(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                room_run_options(
+                                    ui,
+                                    &mut pause,
+                                    &mut dual,
+                                    editable,
+                                    true,
+                                    Some(&host_codes),
+                                );
+                            });
+                        });
+                    });
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let mut texts = Vec::new();
+            fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => {
+                        texts.push((
+                            t.galley.text().to_string(),
+                            t.galley.rect.translate(t.pos.to_vec2()),
+                        ));
+                    }
+                    egui::epaint::Shape::Vec(v) => {
+                        for s in v {
+                            collect(s, texts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+
+        let host_texts = run_case(true);
+        let dropout = host_texts
+            .iter()
+            .find(|(t, _)| t == "Pause rollback on drop-out")
+            .expect("host dropout checkbox")
+            .1;
+        let dual = host_texts
+            .iter()
+            .find(|(t, _)| t == "Dual core (experimental)")
+            .expect("host dual core checkbox")
+            .1;
+        assert!(dual.top() >= dropout.bottom());
+        assert!(host_texts.iter().any(|(t, _)| t == "Applies to both players."));
+        assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 2.2"));
+        assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
+
+        let guest_texts = run_case(false);
+        assert!(guest_texts.iter().any(|(t, _)| t == "Set by the host."));
+        assert!(guest_texts
+            .iter()
+            .any(|(t, _)| t == "Applied automatically from host."));
+        assert!(!guest_texts.iter().any(|(t, _)| t == "Manage"));
+        for (_, rect) in &guest_texts {
+            assert!(
+                rect.right() <= 720.0 - 40.0 - 20.0 + 1.0,
+                "guest room option overflowed card: {rect:?}"
+            );
+        }
     }
 }

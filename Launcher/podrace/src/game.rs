@@ -19,6 +19,9 @@ pub struct LinkPlan {
     pub peer: String,
     pub run: String,
     pub delay: u8,
+    /// Shared co-op rollback toggles for this run (host-controlled when synced).
+    pub pause_rollback_on_dropout: bool,
+    pub dual_core: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
     /// The replay folder to save the run in (replays.rs), with "Save replays" on.
@@ -32,6 +35,7 @@ pub struct ReplayPlan {
     pub seat_names: [String; 2],
     pub start: u32,
     pub to: Option<u32>,
+    pub dual_core: bool,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -246,6 +250,7 @@ impl Game {
             .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
             .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
+            .env_remove("YG_DUAL_CORE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -271,8 +276,11 @@ impl Game {
                 if let Some(stats) = ux_stats_env(&settings.link_stats) {
                     command.env("ORCA_UX_STATS", stats);
                 }
-                if settings.pause_rollback_on_dropout {
+                if plan.pause_rollback_on_dropout {
                     command.env("ORCA_LINK_PARK", "1");
+                }
+                if plan.dual_core {
+                    command.env("YG_DUAL_CORE", "1");
                 }
                 if let Some(codes) = &plan.codes {
                     command.env("ORCA_LINK_GECKO", codes);
@@ -296,6 +304,9 @@ impl Game {
                 command
                     .env("ORCA_SOLO", "1")
                     .env("ORCA_LINK_PERF", &settings.perf);
+                if settings.dual_core {
+                    command.env("YG_DUAL_CORE", "1");
+                }
                 if let Some(codes) = codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
@@ -318,6 +329,9 @@ impl Game {
                 }
                 if let Some(codes) = &files.codes {
                     command.env("ORCA_LINK_GECKO", codes);
+                }
+                if plan.dual_core {
+                    command.env("YG_DUAL_CORE", "1");
                 }
                 replay_files = Some(files);
             }
@@ -521,7 +535,8 @@ mod tests {
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-        use super::{Game, Launch, LinkPlan};
+        use super::{Game, Launch, LinkPlan, ReplayPlan};
+        use crate::replays;
         use crate::settings::Settings;
         use crate::Event;
 
@@ -538,7 +553,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -575,12 +590,14 @@ mod tests {
             log
         };
 
-        let plan = LinkPlan {
+        let mut plan = LinkPlan {
             seat: 0,
             me: "p1".into(),
             peer: "p2".into(),
             run: "ABCD".into(),
             delay: 0,
+            pause_rollback_on_dropout: true,
+            dual_core: false,
             codes: None,
             record: None,
         };
@@ -592,25 +609,37 @@ mod tests {
         assert!(out.contains("STATS=1\n"), "got:\n{out}");
         assert!(out.contains("PERF=off\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
+        assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
-        // Full stats ("2") + fps frame meter + dropout parking ("1").
+        // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
         settings.link_stats = "full".into();
         settings.perf = "fps".into();
+        settings.pause_rollback_on_dropout = false;
+        settings.dual_core = false;
+        plan.pause_rollback_on_dropout = true;
+        plan.dual_core = true;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
+        assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
-        // Off removes ORCA_UX_STATS; Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK.
+        // Off removes ORCA_UX_STATS; LinkPlan off removes PARK and DUAL even if local Settings are on.
         settings.link_stats = "off".into();
-        settings.pause_rollback_on_dropout = false;
+        settings.pause_rollback_on_dropout = true;
+        settings.dual_core = true;
+        plan.pause_rollback_on_dropout = false;
+        plan.dual_core = false;
         let out = run(&settings, Launch::Link(&plan));
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
-        // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled.
+        // Solo never sets ORCA_UX_STATS or ORCA_LINK_PARK even when both are enabled,
+        // and follows settings.dual_core.
         settings.link_stats = "ping".into();
         settings.pause_rollback_on_dropout = true;
+        settings.dual_core = true;
         let out = run(
             &settings,
             Launch::Solo {
@@ -621,6 +650,29 @@ mod tests {
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
+        assert!(out.contains("DUAL=1\n"), "got:\n{out}");
+
+        // Replay follows ReplayPlan::dual_core, not the user's current Settings::dual_core.
+        let replay_dir = root.join("replay");
+        std::fs::create_dir_all(&replay_dir).unwrap();
+        std::fs::write(replay_dir.join(replays::PADS), b"0 0 0\n").unwrap();
+        let replay_sc = ReplayPlan {
+            path: replay_dir.clone(),
+            seat_names: ["P1".into(), "P2".into()],
+            start: 0,
+            to: None,
+            dual_core: false,
+        };
+        let out = run(&settings, Launch::Replay(&replay_sc));
+        assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
+
+        settings.dual_core = false;
+        let replay_dc = ReplayPlan {
+            dual_core: true,
+            ..replay_sc
+        };
+        let out = run(&settings, Launch::Replay(&replay_dc));
+        assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

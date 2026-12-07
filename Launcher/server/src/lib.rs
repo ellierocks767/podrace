@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use podrace_proto::{
-    normalize_code, ClientMsg, PlayerInfo, ServerMsg, CODE_ALPHABET, CODE_LEN, MAX_MESSAGE,
-    PROTOCOL,
+    normalize_code, ClientMsg, PlayerInfo, RoomSettings, ServerMsg, CODE_ALPHABET, CODE_LEN,
+    MAX_CODES_INI, MAX_CODE_NAMES, MAX_CODE_NAME_CHARS, MAX_MESSAGE, PROTOCOL,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -32,7 +32,35 @@ struct Room {
     seats: [Option<Member>; 2],
     ready: [bool; 2],
     swapped: bool,
+    settings: Option<RoomSettings>,
     running: bool,
+}
+
+fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
+    let codes_ini = settings.codes_ini.and_then(|ini| {
+        if ini.trim().is_empty() {
+            None
+        } else {
+            Some(ini.chars().take(MAX_CODES_INI).collect())
+        }
+    });
+    let code_names = if codes_ini.is_some() {
+        settings
+            .code_names
+            .into_iter()
+            .take(MAX_CODE_NAMES)
+            .map(|n| n.trim().chars().take(MAX_CODE_NAME_CHARS).collect::<String>())
+            .filter(|n| !n.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    RoomSettings {
+        pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
+        dual_core: settings.dual_core,
+        codes_ini,
+        code_names,
+    }
 }
 
 #[derive(Default)]
@@ -208,6 +236,7 @@ fn join(
         seat: seat as u8,
         id: id.clone(),
         player_ports: true,
+        room_settings: true,
     });
     if let Some(other) = &room.seats[1 - seat] {
         let _ = tx.send(ServerMsg::Peer {
@@ -215,6 +244,11 @@ fn join(
             id: other.id.clone(),
             player: other.player.clone(),
         });
+        if let Some(settings) = &room.settings {
+            let _ = tx.send(ServerMsg::RoomSettings {
+                settings: settings.clone(),
+            });
+        }
         if room.ready[1 - seat] {
             let _ = tx.send(ServerMsg::PeerReady { ready: true });
         }
@@ -243,7 +277,8 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
     match msg {
         ClientMsg::Hello { .. } => {}
         ClientMsg::SetPlayerPorts { swapped } => {
-            if !room.running
+            if me == 0
+                && !room.running
                 && swapped != room.swapped
                 && room.seats.iter().all(|seat| {
                     seat.as_ref()
@@ -254,6 +289,22 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 room.ready = [false, false];
                 for member in room.seats.iter().flatten() {
                     let _ = member.tx.send(ServerMsg::PlayerPorts { swapped });
+                }
+            }
+        }
+        ClientMsg::SetRoomSettings { settings } => {
+            if me != 0 || room.running {
+                return;
+            }
+            let settings = sanitize_room_settings(settings);
+            let changed = room.settings.as_ref() != Some(&settings);
+            room.settings = Some(settings.clone());
+            if changed {
+                room.ready = [false, false];
+                for member in room.seats.iter().flatten() {
+                    let _ = member.tx.send(ServerMsg::RoomSettings {
+                        settings: settings.clone(),
+                    });
                 }
             }
         }
@@ -318,6 +369,9 @@ fn leave(s: &mut State, code: &str, seat: u8) {
     room.ready = [false, false];
     room.swapped = false;
     room.running = false;
+    if seat == 0 {
+        room.settings = None;
+    }
     if let Some(other) = &room.seats[1 - seat as usize] {
         let _ = other.tx.send(ServerMsg::PeerLeft);
     } else {

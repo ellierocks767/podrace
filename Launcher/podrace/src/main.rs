@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui;
-use podrace_proto::{ClientMsg, PlayerInfo, ServerMsg};
+use podrace_proto::{ClientMsg, PlayerInfo, RoomSettings, ServerMsg};
 
 use codes::Codes;
 use disc::DiscId;
@@ -57,6 +57,8 @@ struct Lobby {
     ready: bool,
     player_ports: bool,
     swapped: bool,
+    room_settings_sync: bool,
+    room_settings: RoomSettings,
     chat: String,
     /// The room server went away mid-run: the run carries on over its own link.
     offline: bool,
@@ -285,7 +287,40 @@ impl App {
             codes: self.codes.hash(),
             link: Some(podrace_proto::LINK_COMPAT),
             player_ports: true,
+            room_settings: true,
         }
+    }
+
+    fn local_room_settings(&self) -> RoomSettings {
+        RoomSettings {
+            pause_rollback_on_dropout: self.settings.pause_rollback_on_dropout,
+            dual_core: self.settings.dual_core,
+            codes_ini: self.codes.active_ini(),
+            code_names: self.codes.active_names(),
+        }
+    }
+
+    fn sync_host_room_settings(&mut self) {
+        if self.run.is_some() {
+            return;
+        }
+        let next = self.local_room_settings();
+        if let Some(lobby) = &mut self.lobby {
+            if lobby.seat == 0 && lobby.room_settings_sync && lobby.room_settings != next {
+                lobby.room_settings = next.clone();
+                lobby.room.send(ClientMsg::SetRoomSettings { settings: next });
+            }
+        }
+    }
+
+    fn uses_synced_room_settings(&self) -> bool {
+        self.lobby.as_ref().is_some_and(|lobby| {
+            lobby.room_settings_sync
+                && lobby
+                    .peer
+                    .as_ref()
+                    .map_or(true, |peer| peer.player.room_settings)
+        })
     }
 
     fn ready_to_connect(&self) -> Result<(), String> {
@@ -349,6 +384,7 @@ impl App {
             move || wake(),
         );
         self.log.clear();
+        let initial_settings = self.local_room_settings();
         self.lobby = Some(Lobby {
             room: room_conn,
             code: None,
@@ -358,6 +394,8 @@ impl App {
             ready: false,
             player_ports: false,
             swapped: false,
+            room_settings_sync: false,
+            room_settings: initial_settings,
             chat: String::new(),
             offline: false,
         });
@@ -410,7 +448,11 @@ impl App {
                 mine.revision.unwrap_or(0)
             ));
         }
-        if peer.codes != mine.codes {
+        // When the room server and both launchers support host-authoritative room settings, the
+        // host's Gecko codes apply automatically for the guest.
+        if !(self.lobby.as_ref().is_some_and(|l| l.room_settings_sync) && peer.room_settings)
+            && peer.codes != mine.codes
+        {
             let count = |c: &Option<String>| match c {
                 None => "no codes".to_string(),
                 Some(c) => match c.split(':').next() {
@@ -654,6 +696,7 @@ impl App {
     }
 
     fn on_server(&mut self, msg: ServerMsg) {
+        let local_settings = self.local_room_settings();
         let Some(lobby) = &mut self.lobby else { return };
         match msg {
             ServerMsg::Joined {
@@ -661,6 +704,7 @@ impl App {
                 seat,
                 id,
                 player_ports,
+                room_settings,
             } => {
                 self.log.push(if seat == 0 {
                     format!("Room {room} is open. Send your partner the code.")
@@ -671,6 +715,13 @@ impl App {
                 lobby.seat = seat;
                 lobby.id = id;
                 lobby.player_ports = player_ports;
+                lobby.room_settings_sync = room_settings;
+                if seat == 0 && room_settings {
+                    lobby.room_settings = local_settings.clone();
+                    lobby.room.send(ClientMsg::SetRoomSettings {
+                        settings: local_settings,
+                    });
+                }
             }
             ServerMsg::Peer { seat, id, player } => {
                 self.log.push(format!("{} is here.", player.name));
@@ -680,6 +731,12 @@ impl App {
                     player,
                     ready: false,
                 });
+                if lobby.seat == 0 && lobby.room_settings_sync {
+                    lobby.room_settings = local_settings.clone();
+                    lobby.room.send(ClientMsg::SetRoomSettings {
+                        settings: local_settings,
+                    });
+                }
             }
             ServerMsg::PeerLeft => {
                 if let Some(peer) = lobby.peer.take() {
@@ -687,6 +744,9 @@ impl App {
                 }
                 lobby.ready = false;
                 lobby.swapped = false;
+                if lobby.seat != 0 {
+                    lobby.room_settings = RoomSettings::default();
+                }
             }
             ServerMsg::PeerReady { ready } => {
                 if let Some(peer) = &mut lobby.peer {
@@ -695,6 +755,13 @@ impl App {
             }
             ServerMsg::PlayerPorts { swapped } => {
                 lobby.swapped = swapped;
+                lobby.ready = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
+            }
+            ServerMsg::RoomSettings { settings } => {
+                lobby.room_settings = settings;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -763,7 +830,26 @@ impl App {
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
         };
-        let codes = match self.codes.write_run_file(&self.dirs.user) {
+        let synced = self.uses_synced_room_settings();
+        let pause_rollback_on_dropout = if synced {
+            lobby.room_settings.pause_rollback_on_dropout
+        } else {
+            self.settings.pause_rollback_on_dropout
+        };
+        let dual_core = if synced {
+            lobby.room_settings.dual_core
+        } else {
+            self.settings.dual_core
+        };
+        let codes_result = if synced && lobby.seat != 0 {
+            match lobby.room_settings.codes_ini.as_deref() {
+                Some(ini) => Codes::write_sanitized_ini(ini, &self.dirs.user),
+                None => Ok(None),
+            }
+        } else {
+            self.codes.write_run_file(&self.dirs.user)
+        };
+        let codes = match codes_result {
             Ok(codes) => codes,
             Err(e) => {
                 lobby.room.send(ClientMsg::Ended {
@@ -784,6 +870,7 @@ impl App {
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
                 solo: false,
+                dual_core,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(dir) => Some(dir),
@@ -802,6 +889,8 @@ impl App {
             peer: peer.id.clone(),
             run,
             delay,
+            pause_rollback_on_dropout,
+            dual_core,
             codes,
             record: record.clone(),
         };
@@ -876,6 +965,7 @@ impl App {
             seat_names: game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner),
             start: from,
             to,
+            dual_core: replay.meta.dual_core,
         };
         self.start_playback(plan, title);
     }
@@ -952,6 +1042,7 @@ impl App {
                 solo: true,
                 revision: self.disc_id.as_ref().map(|d| d.revision),
                 codes: codes.is_some(),
+                dual_core: self.settings.dual_core,
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {

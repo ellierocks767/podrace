@@ -5,7 +5,16 @@
 import assert from "node:assert/strict";
 
 const URL = process.argv[2] ?? "ws://127.0.0.1:8787";
-const player = (name, player_ports = false) => ({ name, player_ports, version: "0.1.0", game: "GL5E4F", revision: 0, codes: "1:0123456789abcdef", link: 1 });
+const player = (name, player_ports = false, room_settings = false) => ({
+  name,
+  player_ports,
+  room_settings,
+  version: "0.1.0",
+  game: "GL5E4F",
+  revision: 0,
+  codes: "1:0123456789abcdef",
+  link: 1,
+});
 
 class Client {
   constructor() {
@@ -77,14 +86,14 @@ const tests = {
     const typed = ` ${joined.room.slice(0, 2).toLowerCase()}-${joined.room.slice(2)} `;
     const b = await client({ room: typed, player: { name: "x".repeat(40), version: "0.1.0" } });
     const bj = await b.next();
-    assert.deepEqual({ ...bj, id: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true });
+    assert.deepEqual({ ...bj, id: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true });
     assert.deepEqual(await b.next(), { t: "peer", seat: 0, id: joined.id, player: player("Ellie") });
     assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
     assert.deepEqual(await a.next(), {
       t: "peer",
       seat: 1,
       id: bj.id,
-      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, codes: null, link: null, player_ports: false },
+      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, codes: null, link: null, player_ports: false, room_settings: false },
     });
 
     b.send({ t: "start", delay: 2 });
@@ -144,10 +153,10 @@ const tests = {
     await d.closes();
   },
 
-  async "either player can swap ports and only the host can start"() {
-    const host = await client({ room: null, player: player("Host", true) });
+  async "only the host can swap ports and start"() {
+    const host = await client({ room: null, player: player("Host", true, true) });
     const { room } = await host.next();
-    const guest = await client({ room, player: player("Guest", true) });
+    const guest = await client({ room, player: player("Guest", true, true) });
     assert.equal((await guest.next()).seat, 1);
     await guest.next();
     await host.next();
@@ -156,7 +165,11 @@ const tests = {
     assert.equal((await guest.next()).t, "peer_ready");
     guest.send({ t: "ready", ready: true });
     assert.equal((await host.next()).t, "peer_ready");
+    // Guest cannot swap ports.
     guest.send({ t: "set_player_ports", swapped: true });
+    await Promise.all([host.quiet(), guest.quiet()]);
+    // Host can swap ports, which clears ready flags.
+    host.send({ t: "set_player_ports", swapped: true });
     for (const c of [host, guest]) {
       assert.deepEqual(await c.next(), { t: "player_ports", swapped: true });
     }
@@ -208,6 +221,53 @@ const tests = {
     host.close();
   },
 
+  async "host room settings sync to guest and reset ready"() {
+    const host = await client({ room: null, player: player("Host", true, true) });
+    const { room } = await host.next();
+    const initial = {
+      pause_rollback_on_dropout: true,
+      dual_core: true,
+      codes_ini: "[Gecko]\n$Baby Menu\n04001234 00000001\n[Gecko_Enabled]\n$Baby Menu\n",
+      code_names: ["Baby Menu"],
+    };
+    host.send({ t: "set_room_settings", settings: initial });
+    assert.deepEqual(await host.next(), { t: "room_settings", settings: initial });
+
+    // A joining guest receives the host's current settings automatically.
+    const guest = await client({ room, player: player("Guest", true, true) });
+    assert.equal((await guest.next()).seat, 1);
+    assert.equal((await guest.next()).t, "peer");
+    assert.deepEqual(await guest.next(), { t: "room_settings", settings: initial });
+    assert.equal((await host.next()).t, "peer");
+
+    // Guest cannot change room settings.
+    guest.send({
+      t: "set_room_settings",
+      settings: { pause_rollback_on_dropout: false, dual_core: false, codes_ini: null, code_names: [] },
+    });
+    await Promise.all([host.quiet(), guest.quiet()]);
+
+    // Updating settings while both are ready broadcasts to both and clears ready.
+    host.send({ t: "ready", ready: true });
+    assert.equal((await guest.next()).t, "peer_ready");
+    guest.send({ t: "ready", ready: true });
+    assert.equal((await host.next()).t, "peer_ready");
+    const updated = {
+      pause_rollback_on_dropout: false,
+      dual_core: false,
+      codes_ini: null,
+      code_names: [],
+    };
+    host.send({ t: "set_room_settings", settings: updated });
+    assert.deepEqual(await host.next(), { t: "room_settings", settings: updated });
+    assert.deepEqual(await guest.next(), { t: "room_settings", settings: updated });
+    host.send({ t: "start", delay: 0 });
+    assert.equal((await host.next()).t, "error");
+
+    guest.close();
+    host.close();
+  },
+
   async "full room"() {
     const a = await client({ room: null, player: player("A") });
     const { room } = await a.next();
@@ -256,7 +316,7 @@ const tests = {
     await a.closes();
     const big = await client({ room: null, player: player("A") });
     await big.next();
-    big.send({ t: "chat", text: "x".repeat(17 * 1024) });
+    big.send({ t: "chat", text: "x".repeat(65 * 1024) });
     await big.closes();
   },
 
