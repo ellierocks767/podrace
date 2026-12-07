@@ -96,7 +96,7 @@ std::string UniversalKeyParts()
   return fmt::format(
       "thread={}|fma={}|rtc={}:{}|si={},{},{},{}|efb={}|xfb={}|access={}|bbox={}|save={:016x}|test={}"
       "|sdcard={}:{}",
-      Config::Get(Config::MAIN_CPU_THREAD), Config::Get(Config::SESSION_USE_FMA),
+      DualCoreKeyValue(), Config::Get(Config::SESSION_USE_FMA),
       Config::Get(Config::MAIN_CUSTOM_RTC_ENABLE), Config::Get(Config::MAIN_CUSTOM_RTC_VALUE),
       static_cast<int>(Config::Get(Config::GetInfoForSIDevice(0))),
       static_cast<int>(Config::Get(Config::GetInfoForSIDevice(1))),
