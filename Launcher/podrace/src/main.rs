@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adapter;
 mod art;
 mod codes;
 mod controls;
@@ -39,6 +40,10 @@ pub enum Event {
     ReplaysListed(u64, replays::Library),
     /// `replays::finish` completed. `Some` is the error text.
     ReplaySaved(Option<String>),
+    /// The GameCube adapter's state, read off the UI thread.
+    Adapter(adapter::Status),
+    /// A change to the adapter's rate finished.
+    AdapterApplied(adapter::Change, Result<adapter::Applied, String>),
 }
 
 struct Peer {
@@ -156,6 +161,14 @@ struct App {
     exe: Option<std::path::PathBuf>,
     /// A newer release: downloading, ready, or to download by hand.
     update: Option<update::Status>,
+    /// The GameCube adapter, as last read (the Controls page reads it every few seconds).
+    adapter: Option<adapter::Status>,
+    adapter_read_at: Option<std::time::Instant>,
+    adapter_reading: bool,
+    /// A rate change is waiting on Windows.
+    adapter_applying: bool,
+    /// The rate picked on the Controls page, until it's applied.
+    adapter_choice: Option<u32>,
 }
 
 impl App {
@@ -206,6 +219,11 @@ impl App {
             install,
             exe: std::env::current_exe().ok(),
             update: None,
+            adapter: None,
+            adapter_read_at: None,
+            adapter_reading: false,
+            adapter_applying: false,
+            adapter_choice: None,
         }
     }
 
@@ -526,6 +544,40 @@ impl App {
         }
     }
 
+    /// Reads the adapter's state in the background when it's a few seconds old.
+    fn read_adapter(&mut self) {
+        let fresh = self
+            .adapter_read_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
+        if self.adapter_reading || self.adapter_applying || fresh {
+            return;
+        }
+        self.adapter_reading = true;
+        let tx = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            if tx.send(Event::Adapter(adapter::status())).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    /// Changes the adapter's rate or hidusbf, through Windows' permission prompt.
+    fn apply_adapter(&mut self, change: adapter::Change) {
+        if self.adapter_applying {
+            return;
+        }
+        self.adapter_applying = true;
+        let tx = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let result = adapter::apply(change);
+            if tx.send(Event::AdapterApplied(change, result)).is_ok() {
+                wake();
+            }
+        });
+    }
+
     fn join_replay_savers(&mut self) {
         for handle in self.replay_savers.drain(..) {
             let _ = handle.join();
@@ -552,6 +604,43 @@ impl App {
                 }
             }
             Event::Update(status) => self.update = Some(status),
+            Event::Adapter(status) => {
+                self.adapter_reading = false;
+                self.adapter_read_at = Some(std::time::Instant::now());
+                self.adapter = Some(status);
+            }
+            Event::AdapterApplied(change, result) => {
+                self.adapter_applying = false;
+                self.adapter_choice = None;
+                self.adapter_read_at = None;
+                match (change, result) {
+                    (adapter::Change::Rate(hz), Ok(applied)) => {
+                        let done = if hz == adapter::STOCK_HZ {
+                            "The adapter is back to its own 125 Hz.".to_string()
+                        } else {
+                            format!("The adapter now polls at {hz} Hz.")
+                        };
+                        self.notice = Some(match applied {
+                            adapter::Applied::Done => done,
+                            adapter::Applied::NeedsRestart => {
+                                format!("{done} Restart Windows to finish.")
+                            }
+                        });
+                    }
+                    (adapter::Change::UpdateDriver, Ok(applied)) => {
+                        self.notice = Some(match applied {
+                            adapter::Applied::Done => {
+                                format!("hidusbf is updated to {}.", adapter::BUNDLED_VERSION)
+                            }
+                            adapter::Applied::NeedsRestart => format!(
+                                "hidusbf {} is copied in. Restart Windows to finish.",
+                                adapter::BUNDLED_VERSION
+                            ),
+                        });
+                    }
+                    (_, Err(e)) => self.error = Some(e),
+                }
+            }
             Event::ReplaysListed(generation, list) => {
                 self.replays_loading = false;
                 if generation == self.replays_generation {
@@ -1203,6 +1292,10 @@ fn open_path(path: &std::path::Path) {
 }
 
 fn main() -> eframe::Result<()> {
+    // `podrace --hidusbf ...`: Podrace, elevated, changing the adapter's rate.
+    if let Some(code) = adapter::helper_main() {
+        std::process::exit(code);
+    }
     // rustls needs one crypto backend for the whole process: the room server's wss:// connection and
     // the update check both take it from here, and rustls panics if none is chosen.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

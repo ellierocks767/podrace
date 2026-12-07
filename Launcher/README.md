@@ -180,6 +180,20 @@ Everything a run needs is in the launcher, so you don't have to open the emulato
   settings win where they overlap. Close it before you get ready for a run.
 - **Controls:** the key map, importing your Dolphin GameCube controller config, and Podrace's defaults.
 
+### GameCube adapter
+
+The adapter polls at 125 Hz out of the box. *Controls → GameCube adapter* shows its rate and, on
+Windows, overclocks it to 250, 500 or 1000 Hz. Pick a rate and choose **Apply**; Windows asks for
+administrator permission, and the launcher installs [hidusbf](https://github.com/LordOfMice/hidusbf),
+SweetLow's signed USB rate filter, and restarts the adapter. Choosing 125 Hz takes the filter off the
+adapter again. If you already use hidusbf, the card shows its version and your adapter's rate, and
+offers to update an older copy (a patching build you run for a mouse is left as it is). The adapter
+needs WinUSB from Zadig first, as Dolphin's guide says.
+
+On Linux, overclock with the [gcadapter-oc-kmod](https://github.com/HannesMann/gcadapter-oc-kmod)
+kernel module; the card shows the rate the kernel polls the adapter at and whether the module is
+loaded.
+
 Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
 `~/.config/podrace` on Linux. The emulator's folder, with controller mappings, logs and the shader
 cache, is `%APPDATA%\Podrace\data\User` or `~/.local/share/podrace/User`. The buttons under
@@ -231,3 +245,7 @@ scalable version of the game's menu lettering. The original letterforms belong t
 Lucasfilm and are outside the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the
 LGPL v3 (`LICENSES/LGPL-3.0-only.txt`). The zips ship its unmodified libraries. The Barlow fonts are
 under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
+
+The Windows launcher bundles [hidusbf](podrace/assets/hidusbf/README.md) by SweetLow, unmodified
+and signed with Battle Beaver Customs' help, to overclock the GameCube adapter. It isn't covered by
+Podrace's GPL; the `hidusbf` folder beside `podrace.exe` holds its readme and credits.
