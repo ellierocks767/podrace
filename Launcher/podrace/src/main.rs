@@ -30,8 +30,8 @@ use settings::{Dirs, Settings};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub enum Event {
-    Server(ServerMsg),
-    Disconnected(Option<String>),
+    Server(u64, ServerMsg),
+    Disconnected(u64, Option<String>),
     GameSignal(serde_json::Value),
     /// From a run's, a solo run's or a replay's game: its status and detail.
     GameStatus(game::Kind, String, String),
@@ -136,6 +136,7 @@ struct App {
     host_here: bool,
     hosted: Option<tokio::runtime::Runtime>,
     lobby: Option<Lobby>,
+    room_generation: u64,
     run: Option<Run>,
     pending_signals: Vec<serde_json::Value>,
     log: Vec<String>,
@@ -202,6 +203,7 @@ impl App {
             host_here: false,
             hosted: None,
             lobby: None,
+            room_generation: 0,
             run: None,
             pending_signals: Vec::new(),
             log: Vec::new(),
@@ -395,10 +397,12 @@ impl App {
             net::server_urls(self.settings.server())
         };
         let wake = self.wake.clone();
+        self.room_generation += 1;
         let room_conn = net::connect(
             url,
             room,
             self.player(),
+            self.room_generation,
             self.events_tx.clone(),
             move || wake(),
         );
@@ -443,6 +447,7 @@ impl App {
             run.game.stop("the other player left the room");
         }
         self.lobby = None;
+        self.pending_signals.clear();
         if let Some(runtime) = self.hosted.take() {
             runtime.shutdown_background();
         }
@@ -586,8 +591,12 @@ impl App {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Server(msg) => self.on_server(msg),
-            Event::Disconnected(reason) => {
+            Event::Server(generation, msg) if generation == self.room_generation => {
+                self.on_server(msg);
+            }
+            Event::Disconnected(generation, reason)
+                if generation == self.room_generation && self.lobby.is_some() =>
+            {
                 if let (Some(lobby), Some(_)) = (&mut self.lobby, &self.run) {
                     lobby.offline = true;
                     self.log.push(
@@ -599,10 +608,9 @@ impl App {
                 if let Some(reason) = reason {
                     self.error = Some(reason);
                 }
-                if self.lobby.is_some() {
-                    self.leave();
-                }
+                self.leave();
             }
+            Event::Server(..) | Event::Disconnected(..) => {}
             Event::Update(status) => self.update = Some(status),
             Event::Adapter(status) => {
                 self.adapter_reading = false;
@@ -829,14 +837,16 @@ impl App {
                 }
             }
             ServerMsg::PeerLeft => {
+                if lobby.seat != 0 {
+                    self.leave();
+                    self.notice = Some("The host closed the room.".into());
+                    return;
+                }
                 if let Some(peer) = lobby.peer.take() {
                     self.log.push(format!("{} left.", peer.player.name));
                 }
                 lobby.ready = false;
                 lobby.swapped = false;
-                if lobby.seat != 0 {
-                    lobby.room_settings = RoomSettings::default();
-                }
             }
             ServerMsg::PeerReady { ready } => {
                 if let Some(peer) = &mut lobby.peer {
