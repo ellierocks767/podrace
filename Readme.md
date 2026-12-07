@@ -84,8 +84,8 @@ rollbacks or ping spikes.
 ### Podrace settings
 
 - Start with Direct3D 11 on Windows or Vulkan on Linux and leave **Hybrid ubershaders** enabled.
-  If frame times spike, try **1x (480p)** internal resolution with anti-aliasing **Off**. Try Vulkan
-  on Windows if Direct3D 11 still hitches. Compare after the shader cache warms up.
+  Podrace defaults to **1x (480p)** internal resolution with anti-aliasing **Off**. Try Vulkan
+  on Windows if Direct3D 11 hitches. Compare after the shader cache warms up.
 - Keep **Emulate Disc Speed** enabled for Wii-comparable load timing.
 - In co-op, use wired Ethernet if available and pause large downloads or uploads. Start with
   **Auto** input delay. If frequent rollbacks cause hitches, the host can try a higher fixed

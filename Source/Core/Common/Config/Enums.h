@@ -14,6 +14,7 @@ enum class LayerType
   CommandLine,
   GlobalGame,
   LocalGame,
+  PodraceLauncher,
   Movie,
   Netplay,
   CurrentRun,
@@ -36,10 +37,11 @@ enum class System
   Achievements,
 };
 
-constexpr std::array<LayerType, 7> SEARCH_ORDER{{
+constexpr std::array<LayerType, 8> SEARCH_ORDER{{
     LayerType::CurrentRun,
     LayerType::Netplay,
     LayerType::Movie,
+    LayerType::PodraceLauncher,
     LayerType::LocalGame,
     LayerType::GlobalGame,
     LayerType::CommandLine,

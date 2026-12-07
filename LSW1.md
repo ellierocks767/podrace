@@ -149,7 +149,8 @@ These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each ma
   slot A gets a blank 59-block card that is built in memory the same way on both machines
   (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
   in every rollback snapshot. Runs start from New Game on it.
-- **Real disc speed** (`FastDiscSpeed` off) and a pinned RTC, the same on both machines.
+- **Wii disc timing on the GameCube disc** by default, with a pinned RTC on both machines.
+  The host can enable **Fast loads** for a room to skip emulated disc delays.
 - **EFB and XFB copies stay on the GPU.** If LSW1 reads an EFB copy back into RAM for game logic,
   that would desync. Nothing suggests it does; the sync test will show it.
 - **Two GameCube pads** by default; four ports online.

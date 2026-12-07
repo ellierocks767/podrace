@@ -56,6 +56,8 @@ pub struct Meta {
     pub solo: bool,
     /// Recorded with next-gen deterministic dual core (YG_DUAL_CORE=1).
     pub dual_core: bool,
+    /// Recorded with disc timing disabled for a Fast loads room.
+    pub fast_loads: bool,
     /// Spectator mode: the host played ports 1 and 2 and the guest watched.
     pub spectator: bool,
 }
@@ -480,6 +482,7 @@ mod tests {
             solo: true,
             codes: true,
             dual_core: true,
+            fast_loads: true,
             ..Meta::default()
         };
         let path = create(root.path(), &meta, Some(&codes)).unwrap();
@@ -502,6 +505,7 @@ mod tests {
         assert_eq!(loaded[0].frames, 120);
         assert!(loaded[0].size > 0);
         assert_eq!(loaded[0].meta.link_compat, Some(35));
+        assert!(loaded[0].meta.fast_loads);
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 
         let files = PlaybackFiles::open(&path).unwrap();

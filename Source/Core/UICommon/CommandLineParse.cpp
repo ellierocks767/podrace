@@ -3,11 +3,13 @@
 
 #include "UICommon/CommandLineParse.h"
 
+#include <cstdlib>
 #include <iterator>
 #include <list>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 #include <OptionParser.h>
@@ -23,8 +25,9 @@ class CommandLineConfigLayerLoader final : public Config::ConfigLayerLoader
 {
 public:
   CommandLineConfigLayerLoader(const std::list<std::string>& args, const std::string& video_backend,
-                               const std::string& audio_backend, bool batch, bool debugger)
-      : ConfigLayerLoader(Config::LayerType::CommandLine)
+                               const std::string& audio_backend, bool batch, bool debugger,
+                               Config::LayerType layer)
+      : ConfigLayerLoader(layer)
   {
     if (!video_backend.empty())
       m_values.emplace_back(Config::MAIN_GFX_BACKEND.GetLocation(), video_backend);
@@ -135,10 +138,14 @@ static void AddConfigLayer(const optparse::Values& options)
   if (options.is_set_by_user("config"))
     config_args = options.all("config");
 
+  const char* podrace_launcher = std::getenv("PODRACE_LAUNCHER_CONFIG");
+  const auto layer = podrace_launcher && std::string_view(podrace_launcher) == "1" ?
+                         Config::LayerType::PodraceLauncher :
+                         Config::LayerType::CommandLine;
   Config::AddLayer(std::make_unique<CommandLineConfigLayerLoader>(
       std::move(config_args), static_cast<const char*>(options.get("video_backend")),
       static_cast<const char*>(options.get("audio_emulation")),
-      static_cast<bool>(options.get("batch")), static_cast<bool>(options.get("debugger"))));
+      static_cast<bool>(options.get("batch")), static_cast<bool>(options.get("debugger")), layer));
 }
 
 optparse::Values& ParseArguments(optparse::OptionParser* parser, int argc, char** argv)

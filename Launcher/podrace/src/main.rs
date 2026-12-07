@@ -64,9 +64,11 @@ struct Lobby {
     player_ports: bool,
     swapped: bool,
     room_settings_sync: bool,
+    fast_loads_supported: bool,
     room_settings: RoomSettings,
     /// The host's pick for this room: it plays ports 1 and 2 and the guest watches. Not saved.
     spectator: bool,
+    fast_loads: bool,
     chat: String,
     /// The room server went away mid-run: the run carries on over its own link.
     offline: bool,
@@ -294,7 +296,10 @@ impl App {
             self.error = Some("Podrace Dolphin isn't beside the emulator.".into());
             return;
         };
-        match game::open_dolphin(&dolphin, &self.dirs.user) {
+        let room = self.lobby.as_ref().filter(|_| self.uses_synced_room_settings());
+        let dual_core = room.map_or(self.settings.dual_core, |lobby| lobby.room_settings.dual_core);
+        let fast_loads = room.is_some_and(|lobby| lobby.room_settings.fast_loads);
+        match game::open_dolphin(&dolphin, &self.settings, &self.dirs.user, dual_core, fast_loads) {
             Ok(child) => self.dolphin = Some(child),
             Err(e) => self.error = Some(format!("Couldn't open Podrace Dolphin: {e}")),
         }
@@ -317,6 +322,9 @@ impl App {
         RoomSettings {
             pause_rollback_on_dropout: self.settings.pause_rollback_on_dropout,
             dual_core: self.settings.dual_core,
+            fast_loads: self.lobby.as_ref().is_some_and(|lobby| {
+                lobby.seat == 0 && lobby.fast_loads_supported && lobby.fast_loads
+            }),
             room_timer: self.settings.room_timer,
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
@@ -334,6 +342,10 @@ impl App {
         let next = self.local_room_settings();
         if let Some(lobby) = &mut self.lobby {
             if lobby.seat == 0 && lobby.room_settings_sync && lobby.room_settings != next {
+                lobby.ready = false;
+                if let Some(peer) = &mut lobby.peer {
+                    peer.ready = false;
+                }
                 lobby.room_settings = next.clone();
                 lobby.room.send(ClientMsg::SetRoomSettings { settings: next });
             }
@@ -424,8 +436,10 @@ impl App {
             player_ports: false,
             swapped: false,
             room_settings_sync: false,
+            fast_loads_supported: false,
             room_settings: initial_settings,
             spectator: false,
+            fast_loads: false,
             chat: String::new(),
             offline: false,
         });
@@ -796,6 +810,7 @@ impl App {
                 id,
                 player_ports,
                 room_settings,
+                fast_loads_supported,
             } => {
                 self.log.push(if seat == 0 {
                     format!("Room {room} is open. Send your partner the code.")
@@ -807,6 +822,7 @@ impl App {
                 lobby.id = id;
                 lobby.player_ports = player_ports;
                 lobby.room_settings_sync = room_settings;
+                lobby.fast_loads_supported = fast_loads_supported;
                 if seat == 0 && room_settings {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
@@ -864,12 +880,13 @@ impl App {
                 delay,
                 run,
                 swapped,
+                fast_loads,
             } => {
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
-                self.start_run(delay, run, swapped);
+                self.start_run(delay, run, swapped, fast_loads);
             }
             ServerMsg::PeerEnded { reason } => {
                 let name = lobby
@@ -918,7 +935,7 @@ impl App {
         }
     }
 
-    fn start_run(&mut self, delay: u8, run: String, swapped: bool) {
+    fn start_run(&mut self, delay: u8, run: String, swapped: bool, fast_loads: bool) {
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
         if self.run.is_some() {
@@ -985,6 +1002,7 @@ impl App {
                 codes: codes.is_some(),
                 solo: false,
                 dual_core,
+                fast_loads,
                 spectator: spectate,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
@@ -1006,6 +1024,7 @@ impl App {
             delay,
             pause_rollback_on_dropout,
             dual_core,
+            fast_loads,
             room_timer,
             codes,
             record: record.clone(),
@@ -1096,6 +1115,7 @@ impl App {
                 game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner)
             },
             dual_core: replay.meta.dual_core,
+            fast_loads: replay.meta.fast_loads,
         };
         self.start_playback(plan, title);
     }

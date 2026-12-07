@@ -34,8 +34,10 @@ frame-for-frame identical.
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
 5. The host can click **Swap player ports** to switch who plays as Player 1 and Player 2, and can
-   toggle shared room settings (**Pause rollback on drop-out**, **Dual core**, **Room timer** and
-   **Gecko codes**) for both players. Changing them clears both Ready buttons.
+   change shared room settings for both players. Changing them clears both Ready buttons.
+   **Fast loads** defaults to off in every new room, which uses Wii disc timing for the GameCube
+   disc. The host can turn it on to skip emulated disc delays for NoCuts runs that allow it.
+   The room server needs Fast loads support to offer the toggle.
 6. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
 Both players need releases that run the same co-op. A newer release that only changes the launcher
@@ -178,9 +180,9 @@ for graphics, system and connection settings.
 - **Audio:** game volume.
 - **Network:** the room server, the hosting port, and STUN and TURN servers.
 - **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
-  Dolphin**, the emulator's full Dolphin window for any option the launcher doesn't have. It works
-  on Podrace's own emulator data, so what you change there applies to your runs, but the launcher's
-  settings win where they overlap. Close it before you get ready for a run.
+  Dolphin**, the emulator's full settings window. It opens with the launcher’s settings on
+  Podrace's own emulator data. Change launcher-controlled options in Podrace, and use Dolphin
+  for the remaining settings. Close it before you get ready for a run.
 - **Controls:** the key map, importing your Dolphin GameCube controller config, and Podrace's defaults.
 
 ### GameCube adapter

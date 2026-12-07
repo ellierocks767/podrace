@@ -58,6 +58,7 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
     RoomSettings {
         pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
         dual_core: settings.dual_core,
+        fast_loads: settings.fast_loads,
         room_timer: settings.room_timer,
         codes_ini,
         code_names,
@@ -239,6 +240,7 @@ fn join(
         id: id.clone(),
         player_ports: true,
         room_settings: true,
+        fast_loads_supported: true,
     });
     if let Some(other) = &room.seats[1 - seat] {
         let _ = tx.send(ServerMsg::Peer {
@@ -337,6 +339,7 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 delay: delay.min(6),
                 run: random_string(b"0123456789abcdef", 16),
                 swapped,
+                fast_loads: room.settings.as_ref().is_some_and(|settings| settings.fast_loads),
             };
             room.ready = [false, false];
             room.running = true;
