@@ -32,22 +32,92 @@
     <CustomAction Id="InstallAdapterDriver" Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]podrace.exe&quot; --install-adapter-driver"
                   Return="asyncNoWait" />
+    <!-- Game artwork from assets/header-podrace-menu.jpg with the Podrace Menu wordmark. -->
+    <Binary Id="PodraceArtwork" SourceFile="$(sys.SOURCEFILEDIR)podrace-setup.bmp" />
     <UI>
-      <Dialog Id="PodraceInstalled" Width="370" Height="170" Title="Podrace Setup">
-        <Control Id="Title" Type="Text" X="20" Y="17" Width="330" Height="17"
-                 Text="Podrace is installed." />
-        <Control Id="DriverInfo" Type="Text" X="20" Y="44" Width="330" Height="50"
-                 Text="For a GameCube adapter in Wii U mode, you can install WinUSB using Slippi's driver installer. This requires internet access and administrator permission." />
-        <Control Id="InstallDriver" Type="CheckBox" X="20" Y="100" Width="330" Height="17"
-                 Property="INSTALL_ADAPTER_DRIVER" CheckBoxValue="1" Text="Install WinUSB for the GameCube adapter" />
-        <Control Id="Finish" Type="PushButton" X="294" Y="141" Width="56" Height="17"
+      <TextStyle Id="PodraceBody" FaceName="Segoe UI" Size="10" />
+      <TextStyle Id="PodraceTitle" FaceName="Segoe UI" Size="20" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="PodraceBody" />
+
+      <Dialog Id="PodraceWelcome" Width="440" Height="264" Title="Podrace Setup">
+        <Control Id="Artwork" Type="Bitmap" X="0" Y="0" Width="152" Height="264" Text="PodraceArtwork" />
+        <Control Id="Title" Type="Text" X="174" Y="48" Width="244" Height="32"
+                 Text="{\PodraceTitle}Install Podrace" />
+        <Control Id="Description" Type="Text" X="175" Y="96" Width="240" Height="62"
+                 Text="Podrace will be installed for your Windows account, with shortcuts in Start and on your desktop." />
+        <Control Id="Footer" Type="Line" X="152" Y="228" Width="288" Height="0" />
+        <Control Id="Install" Type="PushButton" X="276" Y="237" Width="68" Height="19"
+                 Default="yes" Text="Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="352" Y="237" Width="68" Height="19"
+                 Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="PodraceProgress" Width="440" Height="264" Title="Podrace Setup" Modeless="yes">
+        <Control Id="Artwork" Type="Bitmap" X="0" Y="0" Width="152" Height="264" Text="PodraceArtwork" />
+        <Control Id="Title" Type="Text" X="174" Y="48" Width="244" Height="32"
+                 Text="{\PodraceTitle}Installing Podrace" />
+        <Control Id="Progress" Type="ProgressBar" X="175" Y="105" Width="240" Height="11"
+                 ProgressBlocks="yes" Text="Installation progress">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="Status" Type="Text" X="175" Y="127" Width="240" Height="40">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+        <Control Id="Footer" Type="Line" X="152" Y="228" Width="288" Height="0" />
+        <Control Id="Cancel" Type="PushButton" X="352" Y="237" Width="68" Height="19"
+                 Default="yes" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="PodraceCancel" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="PodraceCancel" Width="255" Height="85" Title="Podrace Setup">
+        <Control Id="Description" Type="Text" X="15" Y="16" Width="225" Height="25"
+                 Text="Cancel the Podrace installation?" />
+        <Control Id="KeepInstalling" Type="PushButton" X="73" Y="58" Width="86" Height="17"
+                 Default="yes" Cancel="yes" Text="Keep installing">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="167" Y="58" Width="73" Height="17" Text="Cancel setup">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="PodraceInstalled" Width="440" Height="264" Title="Podrace Setup">
+        <Control Id="Artwork" Type="Bitmap" X="0" Y="0" Width="152" Height="264" Text="PodraceArtwork" />
+        <Control Id="Title" Type="Text" X="174" Y="48" Width="244" Height="32"
+                 Text="{\PodraceTitle}Podrace is installed" />
+        <Control Id="DriverInfo" Type="Text" X="175" Y="108" Width="240" Height="56"
+                 Text="Use Slippi's WinUSB installer for a GameCube adapter in Wii U mode. Windows may ask for administrator permission." />
+        <Control Id="InstallDriver" Type="CheckBox" X="175" Y="173" Width="240" Height="25"
+                 Property="INSTALL_ADAPTER_DRIVER" CheckBoxValue="1" Text="Install GameCube adapter driver (WinUSB)" />
+        <Control Id="Footer" Type="Line" X="152" Y="228" Width="288" Height="0" />
+        <Control Id="Finish" Type="PushButton" X="352" Y="237" Width="68" Height="19"
                  Default="yes" Text="Finish">
           <Publish Event="DoAction" Value="InstallAdapterDriver" Condition="INSTALL_ADAPTER_DRIVER = 1" Order="1" />
           <Publish Event="EndDialog" Value="Return" Order="2" />
         </Control>
       </Dialog>
+
+      <Dialog Id="PodraceFailed" Width="440" Height="264" Title="Podrace Setup">
+        <Control Id="Artwork" Type="Bitmap" X="0" Y="0" Width="152" Height="264" Text="PodraceArtwork" />
+        <Control Id="Title" Type="Text" X="174" Y="48" Width="244" Height="32"
+                 Text="{\PodraceTitle}Setup couldn't finish" />
+        <Control Id="Footer" Type="Line" X="152" Y="228" Width="288" Height="0" />
+        <Control Id="Close" Type="PushButton" X="352" Y="237" Width="68" Height="19"
+                 Default="yes" Cancel="yes" Text="Close">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
       <InstallUISequence>
-        <Show Dialog="PodraceInstalled" OnExit="success" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+        <Show Dialog="PodraceWelcome" After="CostFinalize" Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+        <Show Dialog="PodraceProgress" Before="ExecuteAction" Condition="UILevel = 5 AND NOT Installed" />
+        <Show Dialog="PodraceInstalled" After="ExecuteAction" Condition="UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+        <Show Dialog="PodraceFailed" OnExit="error" Condition="UILevel = 5" />
       </InstallUISequence>
     </UI>
 
