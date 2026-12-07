@@ -234,11 +234,15 @@ impl App {
         });
     }
 
-    /// A newer release, above the version: its download, or a button to put it in.
+    /// A newer release, above the version: its download, or a button to put it in. Compatible
+    /// launcher-only hotfixes (`ready.silent`) stay quiet here and apply automatically on close.
     fn update_line(&mut self, ui: &mut egui::Ui) {
         let Some(status) = self.update.clone() else {
             return;
         };
+        if matches!(&status, update::Status::Ready(ready) if ready.silent) {
+            return;
+        }
         ui.add_space(2.0);
         match status {
             update::Status::Downloading(version) => {
