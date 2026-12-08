@@ -40,6 +40,7 @@
 #include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/JitWarm.h"
 #include "Core/Orca/Perf.h"
+#include "Core/Orca/RunProfile.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Events.h"
 #include "Core/Orca/Session/Online.h"
@@ -1084,6 +1085,10 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
                                                               std::optional<bool>(true));
     }
   }
+
+  // ORCA_PROFILE_OUT: a run's per-frame cost, for tuning the seeds above.
+  if (!IsResimulating() && Orca::RunProfile::Enabled())
+    Orca::RunProfile::OnBoundary(guard.GetSystem());
 
   // Skip host rendering for re-run frames. The emulated GPU still runs, so RAM and timing match.
   VideoCommon_SetSkipRender((IsResimulating() && !LinkReplay::ShowSeekPreview()) ||

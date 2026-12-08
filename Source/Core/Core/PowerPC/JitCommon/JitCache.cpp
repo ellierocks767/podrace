@@ -19,6 +19,7 @@
 #include "Core/Core.h"
 #include "Core/Host.h"
 #include "Core/Orca/JitWarm.h"
+#include "Core/Orca/RunProfile.h"
 #include "Core/Orca/PanicDiag.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/MMU.h"
@@ -84,6 +85,7 @@ void JitBaseBlockCache::Clear()
 #endif
   if (Rollback::Diag::g_jit_code_log)
     Rollback::Diag::JitCodeCleared("blocks");
+  Orca::RunProfile::NoteFlush();
   m_jit.js.fifoWriteAddresses.clear();
   m_jit.js.pairedQuantizeAddresses.clear();
   m_jit.js.noSpeculativeConstantsAddresses.clear();
@@ -221,6 +223,7 @@ void JitBaseBlockCache::FinalizeBlock(JitBlock& block, bool block_link,
 
   // Orca: a match's first compiles are remembered, to compile them while the next one loads.
   Orca::JitWarm::OnBlockFinalized(block);
+  Orca::RunProfile::NoteBlock(block.effectiveAddress, block.physicalAddress);
 }
 
 JitBlock* JitBaseBlockCache::GetBlockFromStartAddress(u32 addr, CPUEmuFeatureFlags feature_flags)
