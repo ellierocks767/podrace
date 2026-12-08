@@ -1,6 +1,6 @@
-# Nocuts Noships 3.4: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.5: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
-# Three parts, all in the one Gecko code:
+# Four parts, all in the one Gecko code:
 #
 # 1. A C2 hook in the cutscene update (`.Lskip`). Retail LEGO Star Wars carries a working
 #    "skip cutscene" path in fn_8011D78C (cut.c) that is never reachable: its gate
@@ -31,11 +31,19 @@
 #    vehicle levels (auto-complete with their studs), level redirects, Dooku_C's reload,
 #    the Jedi_B seed, and the debug "Loading" text in the streaming rooms.
 #
-# 3. Plain writes (04) to the status screen code, for less time between levels.
+# 3. A second C2 hook in the level switch (`.Lstatus`, built with HOOK2): in Story, a level
+#    end that would load a status screen (every one but Bonus_Status) gets the screen's
+#    progress and rewards there and then, and goes on to the next chapter's first room, or
+#    the Diner after an episode's last chapter (Maul, Dooku, Vader). See the hook for how.
+#    Saving moves to the Diner: its shop asks on the way out when progress is unsaved.
 #
-#    An episode's last status screen (Maul, Dooku, Vader) goes straight to the Diner after
-#    Continue Story and the save menu, instead of loading the ending levels
-#    (Episode1Ending_A, Ep2_Ending1/2, Ep3_Ending_*) only for their scenes to lead there.
+# 4. Plain writes (04) to the status screen code, for less time between levels. Since 3.5
+#    they matter for the screens Story still shows: Bonus_Status and every Free Play one,
+#    and a Story screen the hook passes on (fewer than two players).
+#
+#    An episode's last chapter (Maul, Dooku, Vader) goes straight to the Diner, from its
+#    status screen or from the hook, instead of loading the ending levels (Episode1Ending_A,
+#    Ep2_Ending1/2, Ep3_Ending_*) only for their scenes to lead there.
 #    Those levels have no scripts or level code, and their scenes only end with
 #    goto_level "map", so nothing is lost. This replaces 2.2's Episode1Ending_A redirect
 #    (a33) and Table 2's two ending entries, which loaded an ending level first.
@@ -60,11 +68,13 @@
 #    040DBBD8 60000000: drops the `stfs` that gives the step after the menu (type 0xB)
 #       its 1 s wait, so it ends on the next frame and the save menu opens right away.
 #
-# Build each part (add -Wa,-defsym,HOOK=1 to the clang line for the hook):
+# Build each part (add -Wa,-defsym,HOOK=1 or -Wa,-defsym,HOOK2=1 to the clang line for the
+# hooks):
 #   clang --target=powerpc-none-eabi -c nocuts.s -o nocuts.o
 #   ld.lld -m elf32ppc --oformat=binary --image-base=0 -Ttext=0 nocuts.o -o nocuts.bin
 # The C0 part is `C0000000 <N>` and N big-endian 8-byte records (padded with 0x00000000).
-# The hook is `C211DE34 <N>` and its words, padded to N records with a final 00000000.
+# Each hook is `C2xxxxxx <N>` (C211DE34, then C20A170C) and its words, padded to N records
+# with a final 00000000.
 #
 # Live codehandler.bin registers that MUST be preserved by the C0 part:
 #   r1 (SP), r2 (SDA2), r4 (C0 byte length), r6 (ba), r7 (cheatdata),
@@ -153,6 +163,121 @@ _start:
                              # block the pause menu until the next level (main.c's pause check)
   lwz 3, 4(30)
 1:
+.else
+.ifdef HOOK2
+# ---------------------------------------------------------------------------------------
+# C2 at 0x800A170C in the level switch (Menu_FullReset), which replaces
+# `lwz r10,lbl_804093B0` (the target) right after fn_800CCAFC; volatile registers are free
+# here. In Story, when the target is any status screen but Bonus_Status, run the screen
+# here instead of loading it:
+#   fn_800D9BB8 (the status init, which the switch itself calls at 0x800A17AC for a status
+#   target) writes the chapter's progress: completion, true Jedi, minikits, the next
+#   chapter made available, the episode and superkit checks and the character unlock list.
+#   Then the rewards the status update hands out with its steps: type 3 banks the players'
+#   level studs, type 4 the 50,000-stud minikit bonus (x53), type 5 unlocks each
+#   character in lbl_8040A6CC with fn_800AAE44. The other steps only animate or wait.
+#   Then fn_800DF0D0(0), Continue Story: it keeps the party and sets the target to the next
+#   chapter's first level (Table 1 then skips its intro), or the Diner if there is none.
+#   After an episode's last chapter (Maul, Dooku, Vader) the exit's ending branch is patched
+#   to the Diner (040DF180 below), so those bosses go straight to the Diner with their
+#   rewards. No status screen means no save prompt: the Diner's shop asks to save on the way
+#   out whenever progress differs from the last save (0x800B2A50), as it always has.
+# The switch then loads that level, and since it is no status level the init does not run
+# again. If the init finds fewer than two players it writes nothing and clears x0, and the
+# hook leaves the target alone, so the status screen loads as before.
+.Lstatus:
+  lwz 0, -0x6848(13)         # u32[0x804091F8]: 0 in Story
+  cmpwi 0, 0
+  bne .Ltarget
+  lwz 3, -0x6690(13)         # u32[0x804093B0] target
+  bl 1f
+  .byte 0x06,0x0D,0x16,0x20,0x2B,0x32,0x3D,0x47,0x4B,0x4E,0x53,0x57,0x61,0x63,0x68,0x6E,0x73
+  .balign 4
+1:
+  mflr 12
+  addi 12, 12, -1
+  li 11, 17
+  mtctr 11
+2:
+  lbzu 11, 1(12)
+  cmpw 3, 11
+  beq 3f
+  bdnz 2b
+  b .Ltarget
+3:
+  stwu 1, -0x20(1)
+  stmw 29, 0x14(1)
+  lwz 3, -0x6678(13)         # lbl_804093C8: the status level's chapter (still the old one)
+  li 4, 0
+  lis 12, 0x800D
+  ori 12, 12, 0x9BB8         # fn_800D9BB8: status init
+  mtctr 12
+  bctrl
+  lis 31, 0x801E
+  addi 31, 31, -0x30A4       # r31 = lbl_801DCF5C, the status state
+  lbz 0, 0(31)
+  cmpwi 0, 2
+  bne .Lstatus_end
+  addi 30, 31, 0x2F          # step list at +0x30
+.Lstep:
+  lbzu 0, 1(30)
+  extsb 0, 0
+  cmpwi 0, 0x0A              # the menu and after: stop
+  beq .Lcontinue
+  cmpwi 0, -1
+  beq .Lcontinue
+  lwz 9, 0x28(31)            # &gTotalStudsBalance
+  cmpwi 0, 3
+  bne 4f
+  lwz 3, 0(9)                # type 3: bank the level studs
+  lwz 4, 0x18(31)
+  add 3, 3, 4
+  lwz 4, 0x1C(31)
+  add 3, 3, 4
+  stw 3, 0(9)
+  li 0, 0
+  stw 0, 0x18(31)
+  stw 0, 0x1C(31)
+  b .Lstep
+4:
+  cmpwi 0, 4
+  bne 5f
+  lbz 0, 0x53(31)            # type 4: minikit bonus when all were found
+  cmpwi 0, 0
+  beq .Lstep
+  lwz 3, 0(9)
+  addis 3, 3, 1
+  subi 3, 3, 0x3CB0          # += 50000
+  stw 3, 0(9)
+  b .Lstep
+5:
+  cmpwi 0, 5
+  bne .Lstep
+  li 29, 0                   # type 5: unlock the characters in lbl_8040A6CC
+6:
+  addi 9, 13, -0x5374        # 0x8040A6CC
+  lbzx 3, 9, 29
+  cmpwi 3, 0xFF
+  beq .Lstep
+  cmpwi 29, 8
+  bge .Lstep
+  lis 12, 0x800A
+  ori 12, 12, 0xAE44         # fn_800AAE44
+  mtctr 12
+  bctrl
+  addi 29, 29, 1
+  b 6b
+.Lcontinue:
+  li 3, 0
+  lis 12, 0x800D
+  ori 12, 12, 0xF0D0         # fn_800DF0D0(0): Continue Story
+  mtctr 12
+  bctrl
+.Lstatus_end:
+  lmw 29, 0x14(1)
+  addi 1, 1, 0x20
+.Ltarget:
+  lwz 10, -0x6690(13)        # replaced: the target
 .else
 # ---------------------------------------------------------------------------------------
   mflr 31
@@ -421,4 +546,5 @@ _start:
 .Lexit:
   mtlr 31
   blr
+.endif
 .endif
