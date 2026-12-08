@@ -1,9 +1,14 @@
 # Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
 # and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
-# Every push to main builds both and publishes them as the Latest release, the next version up
-# (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. A pushed podrace-vX.Y.Z tag
-# does the same with its own version. Run it by hand to build the packages as workflow artifacts only.
+# A push to main builds both and publishes them as the Latest release, the next version up
+# (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. A newer push cancels the
+# one already running, so a burst of merges ships one release of the tip. Linux is published
+# first and Windows is added after (the release job below); a push that lands in that gap
+# cancels the Windows upload, and that version can go out without Windows until the next
+# release replaces it. A pushed podrace-vX.Y.Z tag does the same with its own version. Run it
+# by hand to build the packages as workflow artifacts only; a manual run does not cancel a
+# release.
 #
 # Launchers update themselves from the Latest release's packages and SHA256SUMS (update.rs), so
 # package names and the SHA256SUMS format are part of the updater's contract. Each zip comes with a
@@ -22,9 +27,11 @@ on:
 permissions:
   contents: read
 
+# The group name for a push to main is the one already in use, so the first run of this
+# file cancels the build that was queued ahead of it. Manual runs and tags get their own group.
 concurrency:
-  group: podrace-release-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'podrace-release-refs/heads/main' || format('podrace-release-{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   # The build's version, and the LINK_COMPAT check: launchers with the same LINK_COMPAT run together
