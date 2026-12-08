@@ -1,4 +1,4 @@
-# Nocuts Noships 3.0: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.2: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Two parts, both in the one Gecko code:
 #
@@ -14,6 +14,14 @@
 #    the position save/restore), which played each scene briefly and could leave rooms in
 #    a different state from the one the scene ends in.
 #
+#    The end-of-scene path also applies the scene's own end actions and goto_level, and
+#    sets the instance's finished bit (+0x88 & 0x80000) that the level scripts'
+#    CutSceneFinished checks. So a level's end scene leads to its status or next level by
+#    itself, and a mid-level scene such as Kashyyyk_A's Order 66 lets the Story script go
+#    on (PlacePlayers, then PostOrder66) as if it had been watched. 3.2 drops the 2.2
+#    rules that did this by hand: the n0c/n32/a46/a67/n6e/n7a level redirects and the
+#    Kashyyyk_A fake Free Play flag (a64b/a64c with its camera-position guard).
+#
 #    Dooku_C (area 0x51) is left out on purpose: 2.2 skips its entry scene with a room
 #    reload, which leaves Dooku without his fight phases (he dies after ten hits), and runs
 #    want that over the RNG-dependent fight. Rules a51 and f8 below keep that reload.
@@ -21,7 +29,7 @@
 # 2. A C0 routine every frame for everything that is not a cut-system cutscene: the
 #    opening crawl and intro levels (Table 1), outro levels to status (Table 2), the
 #    vehicle levels (auto-complete with their studs), level redirects, Dooku_C's reload,
-#    the Kashyyyk and Jedi_B tweaks, and the debug "Loading" text in the streaming rooms.
+#    the Jedi_B seed, and the debug "Loading" text in the streaming rooms.
 #
 # Build each part (add -Wa,-defsym,HOOK=1 to the clang line for the hook):
 #   clang --target=powerpc-none-eabi -c nocuts.s -o nocuts.o
@@ -41,7 +49,6 @@
 #   r27 = 0x803E0000 (base e: save/level progress)
 #   r26 = 0x80230000 (base pad: 802292C0 at -0x6D40, 802292C6 at -0x6D3A)
 #   r25 = 0, r24 = 1
-#   r23 = u32[0x8040B260]: 1 while a blocking cutscene plays, -1 while loading
 #   r19 = &.Ldata (PIC pointer to inline tables & rule bytecode)
 #   r0, r3, r5, r9, r10, r11, r12, r14, r21 = temporaries
 
@@ -56,10 +63,9 @@
 .set V_91F8,  4   # u32 [0x804091F8] 0 in Story, 1 in Free Play
 .set V_913C,  5   # u32 [0x8040913C] door to enter by (0: restart the room)
 .set V_912F,  6   # u8  [0x8040912F]
-.set V_91FB,  7   # u8  [0x804091FB]
+.set V_91FB,  7   # u8  [0x804091FB] (no rule uses it since 3.2)
 .set V_FLAG,  8   # u8  [0x80408FDF] gDebugStreamingDisplayEnabled ("Loading <level>" text)
 .set V_S0,    9   # u8  [0x807D0F94] Dooku_C reload state (5 idle, 4 armed)
-.set V_S1,   10   # u8  [0x807D0F95] Kashyyyk_A 91FB latch
 .set V_S2,   11   # u8  [0x807D0F96] Jedi_B seed done
 .set V_S7,   16   # u8  [0x807D0F9B] Kamino_F reload state
 
@@ -87,9 +93,6 @@
 .endm
 .macro EXEC id
   .byte (0xC0 | \id)
-.endm
-.macro IF_CUT
-  .byte 0xE0                 # a blocking cutscene is playing (u32[0x8040B260] == 1)
 .endm
 
 .text
@@ -168,13 +171,8 @@ _start:
   RULE a07a; IF_EQ V_AREA, 0x07; IF_EQ_M1 V_NEXT; SET V_NEXT, 0x08; ENDR a07a
   RULE a07b; IF_EQ V_AREA, 0x07; IF_EQ_M1 V_TGT;  SET V_TGT,  0x08; ENDR a07b
 
-  # A level's end cutscene that hands over to the next level: go there as it starts.
-  RULE n0c;  IF_EQ V_NEXT, 0x0C; IF_CUT; SET V_TGT, 0x0C; ENDR n0c
-
   # Rescue_Intro4 -> Rescue_A
   RULE a10;  IF_EQ V_AREA, 0x10; SET V_TGT, 0x11; ENDR a10
-
-  RULE n32;  IF_EQ V_NEXT, 0x32; IF_CUT; SET V_TGT, 0x32; ENDR n32
 
   # Episode1Ending_A -> the Diner, unless Episode II/III are still locked or Z is held.
   RULE a33a; IF_EQ V_AREA, 0x33; IF_EQ_M1 V_TGT; SET V_TGT, 0x7B; ENDR a33a
@@ -183,9 +181,6 @@ _start:
   # Kamino_F, entered from Kamino_E in Story: load it once more.
   RULE t3a;  IF_EQ V_TGT, 0x3A; IF_EQ V_91F8, 0; IF_EQ V_S7, 0; SET V_S7, 1; ENDR t3a
   RULE s7b;  IF_EQ V_S7, 1; IF_EQ_M1 V_TGT; SET V_NEXT, 0x3A; SET V_912F, 1; SET V_TGT, 0x3A; SET V_S7, 2; ENDR s7b
-
-  # Factory_G -> Factory_Status
-  RULE a46;  IF_EQ V_AREA, 0x46; IF_CUT; SET V_TGT, 0x47; ENDR a46
 
   # Jedi_B: fixed RNG seed once per visit to the Diner.
   RULE a49a; IF_EQ V_AREA, 0x49; IF_EQ V_S2, 0; EXEC 2; SET V_S2, 1; ENDR a49a
@@ -204,21 +199,11 @@ _start:
   # Dooku_Outro -> Dooku_Status
   RULE a52;  IF_EQ V_AREA, 0x52; SET V_TGT, 0x53; ENDR a52
 
-  # Kashyyyk_A (Story): set 804091FB while the players stand in the start area.
-  RULE a64b; IF_EQ V_AREA, 0x64; IF_EQ V_S1, 1; SET V_91FB, 0; SET V_S1, 0; ENDR a64b
-  RULE a64c; IF_EQ V_AREA, 0x64; IF_EQ V_91F8, 0; EXEC 3; SET V_91FB, 1; SET V_S1, 1; ENDR a64c
-
-  # Kashyyyk_D's outro -> Kashyyyk_Status
-  RULE a67;  IF_EQ V_AREA, 0x67; IF_EQ V_NEXT, 0x68; IF_CUT; SET V_TGT, 0x68; SET V_PREV, 0x67; ENDR a67
-
-  RULE n6e;  IF_EQ V_NEXT, 0x6E; IF_CUT; SET V_TGT, 0x6E; ENDR n6e
-  RULE n7a;  IF_EQ V_NEXT, 0x7A; IF_CUT; SET V_TGT, 0x7A; ENDR n7a
-
   # Credits after Bonus_Status -> the Diner
   RULE a7d;  IF_EQ V_AREA, 0x7D; IF_EQ V_PREV, 0x7A; SET V_TGT, 0x7B; ENDR a7d
 
   # The Diner: reset the state bytes.
-  RULE a7b;  IF_EQ V_AREA, 0x7B; EXEC 4; ENDR a7b
+  RULE a7b;  IF_EQ V_AREA, 0x7B; EXEC 3; ENDR a7b
 
   .byte 0                    # end of rules
   .balign 4
@@ -331,8 +316,6 @@ _start:
   stb 3, 0x029A(27)
 .Lship_done:
 
-  lwz 23, 0x1260(30)         # u32[0x8040B260]
-
   # --- Rule interpreter ---
   addi 21, 19, 57            # r21 = &.Lrules - 1
 .Lvm_rule:
@@ -348,7 +331,6 @@ _start:
   andi. 12, 12, 0x1F         # slot/id
   cmpwi 11, 6
   beq .Lvm_exec
-  bgt .Lvm_cut               # kind 7: IF_CUT
   cmpwi 11, 3
   blt 1f
   li 10, -1
@@ -393,11 +375,6 @@ _start:
   mr 21, 14
   b .Lvm_rule
 
-.Lvm_cut:
-  cmpwi 23, 1
-  beq .Lvm_op
-  b .Lvm_skip
-
 .Lvm_set:
   cmpwi 5, 0
   beq 1f
@@ -412,9 +389,7 @@ _start:
   beq .Lx_a33
   cmpwi 12, 2
   beq .Lx_a49
-  cmpwi 12, 3
-  beq .Lx_a64_pos
-  # EXEC 4: the Diner: s[0] = 5, s[1..11] = 0
+  # EXEC 3: the Diner: s[0] = 5, s[1..11] = 0
   lis 3, 0x0500
   stw 3, 0(29)
   stw 25, 4(29)
@@ -439,24 +414,6 @@ _start:
   lis 3, 0x0BD2
   ori 3, 3, 0x2DC6
   stw 3, -0x24B8(30)
-  b .Lvm_op
-
-# EXEC 3: Kashyyyk_A position/pad guard (passes -> rule sets 804091FB=1, s[1]=1)
-.Lx_a64_pos:
-  lwz 3, 0x01FC(27)
-  lis 5, 0xC040
-  cmplw 3, 5
-  ble .Lvm_skip
-  lis 5, 0xC060
-  cmplw 3, 5
-  bge .Lvm_skip
-  lwz 3, 0x01F8(27)
-  lis 5, 0x4080
-  cmplw 3, 5
-  bge .Lvm_skip
-  lhz 3, -0x6D3A(26)
-  cmpwi 3, 0
-  bne .Lvm_skip
   b .Lvm_op
 
 .Lexit:
