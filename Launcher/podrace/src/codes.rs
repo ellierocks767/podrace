@@ -75,7 +75,13 @@ const BUNDLED: &str = include_str!("../assets/codes.ini");
 #[serde(default)]
 pub struct Codes {
     pub list: Vec<Code>,
+    /// Bundled codes from `ADDED_LATER` this list has already been given, so one a player deleted
+    /// stays deleted.
+    pub offered: Vec<String>,
 }
+
+/// Bundled codes that came after players already had a saved list. Each is added once, turned off.
+const ADDED_LATER: [&str; 1] = ["No Title Movie"];
 
 impl Codes {
     /// The saved codes, or on first launch (no codes.json yet) the bundled ones, all off.
@@ -84,9 +90,28 @@ impl Codes {
             Ok(text) => {
                 let mut saved: Self = serde_json::from_str(&text).unwrap_or_default();
                 saved.upgrade_nocuts();
+                saved.add_new_bundled();
                 saved
             }
             Err(_) => Self::bundled(),
+        }
+    }
+
+    /// Adds each bundled code in `ADDED_LATER` this list hasn't been given yet, turned off. One the
+    /// player already has (by name) is left as it is.
+    fn add_new_bundled(&mut self) {
+        let bundled = Self::bundled();
+        for name in ADDED_LATER {
+            if self.offered.iter().any(|n| n == name) {
+                continue;
+            }
+            self.offered.push(name.to_string());
+            if self.list.iter().any(|c| c.name.trim() == name) {
+                continue;
+            }
+            if let Some(code) = bundled.list.iter().find(|c| c.name == name) {
+                self.list.push(code.clone());
+            }
         }
     }
 
@@ -166,7 +191,10 @@ impl Codes {
         for code in &mut list {
             code.enabled = false;
         }
-        Self { list }
+        Self {
+            list,
+            offered: ADDED_LATER.iter().map(|n| n.to_string()).collect(),
+        }
     }
 
     pub fn save(&self, dirs: &Dirs) {
@@ -258,7 +286,10 @@ impl Codes {
     /// Parses and sanitizes a remote host's Gecko INI (keeping only valid `[Gecko]` /
     /// `[Gecko_Enabled]` codes) and writes it for the emulator without touching local `codes.json`.
     pub fn write_sanitized_ini(ini: &str, user: &Path) -> Result<Option<PathBuf>, String> {
-        let parsed = Self { list: parse(ini) };
+        let parsed = Self {
+            list: parse(ini),
+            ..Self::default()
+        };
         parsed.write_run_file(user)
     }
 
@@ -395,6 +426,7 @@ mod tests {
             [
                 "Baby Menu",
                 "Cutscene Pausing",
+                "No Title Movie",
                 "Nocuts Noships 3.9",
                 "Only Barrel"
             ]
@@ -422,7 +454,37 @@ mod tests {
                 lines: lines.into(),
                 enabled: true,
             }],
+            ..Codes::default()
         }
+    }
+
+    #[test]
+    fn saved_lists_get_new_bundled_codes_once() {
+        let mut codes = saved_nocuts("0440911B 00000000");
+        codes.add_new_bundled();
+        let added: Vec<&Code> = codes
+            .list
+            .iter()
+            .filter(|c| c.name == "No Title Movie")
+            .collect();
+        assert_eq!(added.len(), 1);
+        assert!(!added[0].enabled);
+        assert_eq!(added[0].lines, "044090EC 7F7FFFFF");
+        // Deleted by the player: it stays deleted.
+        codes.list.retain(|c| c.name != "No Title Movie");
+        codes.add_new_bundled();
+        assert!(codes.list.iter().all(|c| c.name != "No Title Movie"));
+        // A fresh list already has it, and isn't given a second copy.
+        let mut fresh = Codes::bundled();
+        fresh.add_new_bundled();
+        assert_eq!(
+            fresh
+                .list
+                .iter()
+                .filter(|c| c.name == "No Title Movie")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -639,8 +701,14 @@ mod tests {
 
     #[test]
     fn hash_follows_enabled_words_only() {
-        let mut a = Codes { list: parse(INI) };
-        let b = Codes { list: parse(INI) };
+        let mut a = Codes {
+            list: parse(INI),
+            ..Codes::default()
+        };
+        let b = Codes {
+            list: parse(INI),
+            ..Codes::default()
+        };
         assert_eq!(a.hash(), b.hash());
         assert!(a.hash().unwrap().starts_with("1:"));
         a.list[0].name = "Renamed".into();
@@ -662,14 +730,20 @@ mod tests {
             ..Code::default()
         };
         assert!(code.words().is_err());
-        let codes = Codes { list: vec![code] };
+        let codes = Codes {
+            list: vec![code],
+            ..Codes::default()
+        };
         assert_eq!(codes.hash(), None);
     }
 
     #[test]
     fn run_file_round_trips() {
         let dir = std::env::temp_dir().join(format!("podrace-codes-{}", std::process::id()));
-        let codes = Codes { list: parse(INI) };
+        let codes = Codes {
+            list: parse(INI),
+            ..Codes::default()
+        };
         let path = codes.write_run_file(&dir).unwrap().unwrap();
         let back = parse(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(back.len(), 1);
