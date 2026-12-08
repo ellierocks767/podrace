@@ -1,4 +1,4 @@
-# Nocuts Noships 3.8: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.9: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Four parts, all in the one Gecko code:
 #
@@ -21,6 +21,8 @@
 #    on (PlacePlayers, then PostOrder66) as if it had been watched. 3.2 drops the 2.2
 #    rules that did this by hand: the n0c/n32/a46/a67/n6e/n7a level redirects and the
 #    Kashyyyk_A fake Free Play flag (a64b/a64c with its camera-position guard).
+#    3.9 drops 2.2's Kamino_F reload (t3a/s7b), which loaded Kamino_F a second time on
+#    the way in from Kamino_E; the game's skip covers Kamino_F's entry scene.
 #
 #    Dooku_C (area 0x51) is left out on purpose: 2.2 skips its entry scene with a room
 #    reload, which leaves Dooku without his fight phases (he dies after ten hits), and runs
@@ -107,7 +109,6 @@
 .set V_FLAG,  8   # u8  [0x80408FDF] gDebugStreamingDisplayEnabled ("Loading <level>" text)
 .set V_S0,    9   # u8  [0x807D0F94] Dooku_C reload state (5 idle, 4 armed)
 .set V_S2,   11   # u8  [0x807D0F96] Jedi_B seed done
-.set V_S7,   16   # u8  [0x807D0F9B] Kamino_F reload state
 
 .macro RULE name
   .byte (.Lre_\name - .Lrs_\name)
@@ -406,10 +407,6 @@ _start:
   RULE f5;   IF_EQ V_PREV, 0x59; IF_NE V_NEXT, 0x58; SET V_FLAG, 1; ENDR f5
   RULE f6;   IF_EQ V_AREA, 0x5C; SET V_FLAG, 1; ENDR f6
   RULE f7;   IF_EQ V_AREA, 0x6C; SET V_FLAG, 1; ENDR f7
-
-  # Kamino_F, entered from Kamino_E in Story: load it once more.
-  RULE t3a;  IF_EQ V_TGT, 0x3A; IF_EQ V_91F8, 0; IF_EQ V_S7, 0; SET V_S7, 1; ENDR t3a
-  RULE s7b;  IF_EQ V_S7, 1; IF_EQ_M1 V_TGT; SET V_NEXT, 0x3A; SET V_912F, 1; SET V_TGT, 0x3A; SET V_S7, 2; ENDR s7b
 
   # Jedi_B: fixed RNG seed once per visit to the Diner.
   RULE a49a; IF_EQ V_AREA, 0x49; IF_EQ V_S2, 0; EXEC 1; SET V_S2, 1; ENDR a49a
