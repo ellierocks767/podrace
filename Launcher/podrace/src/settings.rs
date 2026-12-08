@@ -18,6 +18,9 @@ pub struct Settings {
     /// Internal resolution multiplier (1 = native 640x480).
     pub resolution: u8,
     pub fullscreen: bool,
+    /// Dolphin's BackgroundInput: the game reads the controller while its window is behind another,
+    /// such as a stream or a chat. On, as runners asked.
+    pub background_input: bool,
     /// The in-game connection overlay (ORCA_UX_STATS): "off", "ping" or "full".
     pub link_stats: String,
     /// The in-game frame meter: "off", "fps" or "detailed".
@@ -74,6 +77,7 @@ impl Default for Settings {
             backend: default_backend().into(),
             resolution: 1,
             fullscreen: false,
+            background_input: true,
             link_stats: "ping".into(),
             perf: "off".into(),
             emulator: None,

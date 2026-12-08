@@ -78,7 +78,12 @@ public:
 
 protected:
   void UpdateRunningFlag();
-  void PollResetHotkey();
+  void PollHotkeys();
+  // Full screen on or off, from the window's own keys or Dolphin's Toggle Fullscreen hotkey. A
+  // second request within 250 ms is the same press arriving both ways, so it is dropped.
+  void RequestFullscreenToggle();
+  // Per-platform: switches the standalone window between windowed and full screen.
+  virtual void ToggleFullscreen() {}
   // On the main loop's thread: runs commands read from stdin and sends "ready" once.
   void ProcessEmbedCommands();
   // Ends a solo pause when drop-in needs the game running (a friend arriving, an invite, a join or
@@ -129,6 +134,7 @@ private:
   std::chrono::steady_clock::time_point m_next_title_check{};
   std::chrono::steady_clock::time_point m_next_room_watch{};
   std::chrono::steady_clock::time_point m_next_hotkey_poll{};
+  std::chrono::steady_clock::time_point m_last_fullscreen_toggle{};
   bool m_room_watch_lost = false;
   // `orca alive` to the app on the stdio bridge (Orca/Bridge.h Heartbeat): UpdateRunningFlag.
   Orca::Bridge::Heartbeat m_heartbeat;

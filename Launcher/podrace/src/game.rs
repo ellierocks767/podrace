@@ -159,6 +159,11 @@ fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscree
         ))
         .arg("-C")
         .arg(format!(
+            "Dolphin.Input.BackgroundInput={}",
+            if settings.background_input { "True" } else { "False" }
+        ))
+        .arg("-C")
+        .arg(format!(
             "Graphics.Settings.AspectRatio={}",
             settings.aspect.min(3)
         ))

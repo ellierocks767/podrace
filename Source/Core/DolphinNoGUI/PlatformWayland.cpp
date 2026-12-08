@@ -35,6 +35,9 @@ public:
   void MainLoop() override;
   WindowSystemInfo GetWindowSystemInfo() const override;
 
+protected:
+  void ToggleFullscreen() override;
+
 private:
   void BindGlobal(wl_registry* registry, uint32_t name, std::string_view interface,
                   uint32_t version);
@@ -318,6 +321,15 @@ void PlatformWayland::UpdateSeat(uint32_t capabilities)
   }
 }
 
+// The compositor confirms the change in its next configure (Configure sets m_window_fullscreen).
+void PlatformWayland::ToggleFullscreen()
+{
+  if (m_window_fullscreen)
+    xdg_toplevel_unset_fullscreen(m_toplevel);
+  else
+    xdg_toplevel_set_fullscreen(m_toplevel, nullptr);
+}
+
 void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
 {
   switch (key)
@@ -344,10 +356,7 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
     RequestShutdown();
   else if (key == KEY_ENTER && (m_left_alt || m_right_alt))
   {
-    if (m_window_fullscreen)
-      xdg_toplevel_unset_fullscreen(m_toplevel);
-    else
-      xdg_toplevel_set_fullscreen(m_toplevel, nullptr);
+    RequestFullscreenToggle();
   }
   else if (key >= KEY_F1 && key <= KEY_F8)
   {
