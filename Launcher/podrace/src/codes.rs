@@ -90,21 +90,23 @@ impl Codes {
         }
     }
 
-    /// Replaces an unmodified copy of Nocuts Noships 2.2 (coolestto's original 354 lines, or
-    /// the compact C0 Podrace shipped before) with the bundled 3.0, keeping the user's enabled
-    /// toggle and notes intact.
+    /// Replaces an unmodified copy of an older Nocuts Noships (coolestto's original 2.2, the
+    /// compact C0 of 2.2 Podrace shipped before, or 3.0) with the bundled one, keeping the
+    /// user's enabled toggle and notes intact.
     fn upgrade_nocuts(&mut self) {
-        const OLD_SHA256: [&str; 2] = [
-            // coolestto's original
+        const OLD_SHA256: [&str; 3] = [
+            // coolestto's original 2.2
             "fbec5fdb357e67afd48e599f757688a428c7eb8317c39a28a2168e2c9f09a220",
             // Podrace's compact C0 of 2.2
             "5ea8ebb2029e6177f63e37f1dddddc73a7d285807e9d9dfedeec814535d8605a",
+            // 3.0, whose skip left the pause menu blocked after scenes with their own music
+            "316b56347f4518f867d8a258dc6a214833d350e49b329965480d3ac8038fad67",
         ];
         self.upgrade_nocuts_matching(&OLD_SHA256);
     }
 
     fn upgrade_nocuts_matching(&mut self, old_sha256: &[&str]) {
-        const OLD_NAME: &str = "Nocuts Noships 2.2";
+        const OLD_NAMES: [&str; 2] = ["Nocuts Noships 2.2", "Nocuts Noships 3.0"];
         const CREATOR: &str = "coolestto";
         let bundled = Self::bundled();
         let Some(replacement) = bundled
@@ -118,7 +120,7 @@ impl Codes {
             return;
         }
         for saved in &mut self.list {
-            if saved.name == OLD_NAME
+            if OLD_NAMES.contains(&saved.name.as_str())
                 && saved.creator == CREATOR
                 && saved.words().is_ok_and(|words| {
                     let hash = format!("{:x}", Sha256::digest(words.join("\n")));
@@ -366,7 +368,7 @@ mod tests {
             [
                 "Baby Menu",
                 "Cutscene Pausing",
-                "Nocuts Noships 3.0",
+                "Nocuts Noships 3.1",
                 "Only Barrel"
             ]
         );
@@ -408,9 +410,9 @@ mod tests {
         let expected = bundled
             .list
             .iter()
-            .find(|c| c.name == "Nocuts Noships 3.0")
+            .find(|c| c.name == "Nocuts Noships 3.1")
             .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 3.0");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.1");
         assert_eq!(codes.list[0].lines, expected.lines);
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
@@ -421,16 +423,33 @@ mod tests {
         // The compact C0 of 2.2 that Podrace shipped before 3.0.
         let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
         codes.upgrade_nocuts();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 3.0");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.1");
         assert!(codes.list[0].lines.contains("C211DE34"));
         assert_eq!(codes.list[0].notes, "keep me");
     }
 
     #[test]
-    fn upgrade_nocuts_waits_if_3_0_is_already_saved() {
+    fn upgrade_nocuts_takes_3_0() {
+        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.0.txt"));
+        codes.list[0].name = "Nocuts Noships 3.0".into();
+        codes.upgrade_nocuts();
+        let bundled = Codes::bundled();
+        let expected = bundled
+            .list
+            .iter()
+            .find(|c| c.name == "Nocuts Noships 3.1")
+            .unwrap();
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.1");
+        assert_eq!(codes.list[0].lines, expected.lines);
+        assert!(codes.list[0].enabled);
+        assert_eq!(codes.list[0].notes, "keep me");
+    }
+
+    #[test]
+    fn upgrade_nocuts_waits_if_3_1_is_already_saved() {
         let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
         codes.list.push(Code {
-            name: "Nocuts Noships 3.0".into(),
+            name: "Nocuts Noships 3.1".into(),
             ..Code::default()
         });
         codes.upgrade_nocuts();
