@@ -1,4 +1,4 @@
-# Nocuts Noships 3.7: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.8: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Four parts, all in the one Gecko code:
 #
@@ -33,9 +33,9 @@
 #
 # 3. A second C2 hook in the level switch (`.Lstatus`, built with HOOK2): in Story, a level
 #    end that would load a status screen (every one but Bonus_Status), or the outro level
-#    before one, gets the screen's
-#    progress and rewards there and then, and goes on to the next chapter's first room, or
-#    the Diner after an episode's last chapter (Maul, Dooku, Vader). See the hook for how.
+#    before one, gets the screen's progress and rewards there and then, and goes on to the
+#    next chapter's first room, or the Diner after an episode's last chapter (Maul, Dooku,
+#    Vader). A vehicle chapter is completed the moment it would load. See the hook for how.
 #    Saving moves to the Diner: its shop asks on the way out when progress is unsaved.
 #
 # 4. Plain writes (04) to the status screen code, for less time between levels. Since 3.5
@@ -196,6 +196,13 @@ _start:
 #   that chapter's level. The game came from an ending level, whose chapter (6, 12 or 19)
 #   has no door there, so it used its default spawn in front of the episode doors; -1, as
 #   after loading a save, does the same. Other chapters keep theirs, as after a status screen.
+# A vehicle chapter (Podrace, Gunship Cavalry, Battle over Coruscant), which the C0
+# completes with its studs when its status screen is the target, is done here too when its
+# first level is the target: the hook writes the same completion and studs, then runs that
+# chapter's status as above. Before, Story loaded a level of it (PodRace_Outro2, Gunship_B,
+# Dogfight_A) only to leave it at once. After Continue Story the hook looks at the new target
+# again, so a chapter that leads to a vehicle chapter (Rescue, Jedi) goes straight past it,
+# and the Diner's Episode III door goes straight to Cruiser_A.
 # The switch then loads that level, and since it is no status level the init does not run
 # again. If the init finds fewer than two players it writes nothing and clears x0, and the
 # hook leaves the target alone, so the outro or status screen loads as before.
@@ -203,26 +210,77 @@ _start:
   lwz 0, -0x6848(13)         # u32[0x804091F8]: 0 in Story
   cmpwi 0, 0
   bne .Ltarget
+  stwu 1, -0x20(1)
+  stmw 28, 0x10(1)
+.Lagain:
   lwz 3, -0x6690(13)         # u32[0x804093B0] target
+  lwz 28, -0x6678(13)        # lbl_804093C8: the chapter (still the old one)
   bl 1f
+  # Vehicle chapters' first levels and their chapters: PodRace_Arrival1, Gunship_A, Dogfight_A
+  .byte 0x17,3, 0x4C,10, 0x56,13
+  # Status screens, then the outros that lead to them
   .byte 0x06,0x0D,0x16,0x20,0x2B,0x32,0x3D,0x47,0x4B,0x4E,0x53,0x57,0x61,0x63,0x68,0x6E,0x73
   .byte 0x05,0x0C,0x15,0x1E,0x1F,0x2A,0x3B,0x3C,0x4A,0x52,0x5F,0x60
   .balign 4
 1:
   mflr 12
-  addi 12, 12, -1
+  addi 9, 12, -2
+  li 11, 3
+  mtctr 11
+2:
+  lbzu 11, 2(9)
+  cmpw 3, 11
+  beq .Lvehicle
+  bdnz 2b
+  addi 9, 12, 5
   li 11, 29
   mtctr 11
 2:
-  lbzu 11, 1(12)
+  lbzu 11, 1(9)
   cmpw 3, 11
-  beq 3f
+  beq .Linit
   bdnz 2b
-  b .Ltarget
+  b .Lstatus_end
+.Lvehicle:
+  # The C0's vehicle completion (see "vehicle levels complete with studs"), done here: the
+  # chapter's record at 0x803E03A8 + 8 * chapter, 70,000 studs (75,000 for Podrace) and
+  # the completed-chapter count.
+  lbz 28, 1(9)
+  lis 9, 0x803E
+  slwi 10, 28, 3
+  add 10, 10, 9
+  lis 11, 0x0101
+  ori 11, 11, 0x0101
+  lwz 0, 0x3A8(10)
+  cmpw 0, 11
+  beq .Linit                 # already complete: no studs again
+  stw 11, 0x3A8(10)
+  li 0, 0x0A
+  stb 0, 0x3AC(10)
+  li 0, 1
+  stb 0, 0x3B0(10)
+  lwz 5, 0x049C(9)           # gTotalStudsBalance (r5: addi/addis read r0 as 0)
+  addis 5, 5, 1
+  addi 5, 5, 0x1170
+  cmpwi 3, 0x17
+  bne 2f
+  addi 5, 5, 0x1388
+2:
+  stw 5, 0x049C(9)
+  li 5, 0
+  addi 10, 9, 0x03A2
+  li 11, 19
+  mtctr 11
+2:
+  lbzu 11, 8(10)
+  cmpwi 11, 1
+  bne 3f
+  addi 5, 5, 1
 3:
-  stwu 1, -0x20(1)
-  stmw 29, 0x14(1)
-  lwz 3, -0x6678(13)         # lbl_804093C8: the status level's chapter (still the old one)
+  bdnz 2b
+  stb 5, 0x029A(9)
+.Linit:
+  mr 3, 28
   li 4, 0
   lis 12, 0x800D
   ori 12, 12, 0x9BB8         # fn_800D9BB8: status init
@@ -292,10 +350,10 @@ _start:
   stw 0, -0x6688(13)         # u32[0x804093B8] NEXT = -1
   lwz 3, -0x6690(13)
   cmpwi 3, 0x7B              # going to the Diner?
-  bne .Lstatus_end
+  bne .Lagain                # no: a vehicle chapter next is completed in turn
   stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1, as after loading a save
 .Lstatus_end:
-  lmw 29, 0x14(1)
+  lmw 28, 0x10(1)
   addi 1, 1, 0x20
 .Ltarget:
   lwz 10, -0x6690(13)        # replaced: the target

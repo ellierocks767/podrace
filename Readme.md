@@ -27,7 +27,7 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 - Four-letter room codes, with no port forwarding for most home connections.
 - The lobby checks the disc and co-op compatibility before **I'm ready** turns on. The host
   controls player port swaps, active Gecko codes, the room timer and rollback settings.
-- Included Gecko codes: Baby Menu, Cutscene Pausing, Nocuts Noships 3.7 and Only Barrel (all off at
+- Included Gecko codes: Baby Menu, Cutscene Pausing, Nocuts Noships 3.8 and Only Barrel (all off at
   first). You can import your Dolphin controller mappings and codes.
 - Port 1 defaults to the GameCube adapter. The launcher can also
   [set the adapter polling rate on Windows](Launcher/README.md#gamecube-adapter).

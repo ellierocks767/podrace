@@ -2984,7 +2984,7 @@ mod tests {
     fn room_run_options_renders_host_and_greyed_out_guest_controls() {
         let ctx = egui::Context::default();
         style(&ctx);
-        let host_codes = vec!["Nocuts Noships 3.7".to_string()];
+        let host_codes = vec!["Nocuts Noships 3.8".to_string()];
         let run_case = |editable: bool, spectating: bool| {
             let mut spectator = spectating;
             let mut pause = true;
@@ -3063,7 +3063,7 @@ mod tests {
         assert!(dropout.top() >= spectator.bottom());
         assert!(host_texts.iter().any(|(t, _)| t == "The host plays both slots while the guest watches."));
         assert!(host_texts.iter().any(|(t, _)| t == "Room timer"));
-        assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 3.7"));
+        assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 3.8"));
         assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
 
         let spectating = run_case(true, true);
@@ -3547,7 +3547,7 @@ mod tests {
             img.save(dir.join(name)).unwrap();
         }
 
-        let codes = vec!["Nocuts Noships 3.7".to_string(), "Baby Menu".to_string()];
+        let codes = vec!["Nocuts Noships 3.8".to_string(), "Baby Menu".to_string()];
         for (name, editable, spectating) in [
             ("room_host.png", true, false),
             ("room_guest.png", false, false),
