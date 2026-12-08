@@ -1,4 +1,4 @@
-# Nocuts Noships 3.3: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.4: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Three parts, all in the one Gecko code:
 #
@@ -170,22 +170,28 @@ _start:
 
   bl .Lcode
 .Ldata:
-  # +0: Table 1 (13 pairs of dst, src): levels whose load is redirected, skipping the
+  # +0: Table 1 (14 pairs of dst, src): levels whose load is redirected, skipping the
   # opening crawl and the intro levels (00 FailedNeg_Intro1 -> 02 Negotiations_A, ...).
-  .byte 0x02,0x00, 0x10,0x0E, 0x24,0x21, 0x2D,0x2C
-  .byte 0x36,0x34, 0x41,0x3E, 0x49,0x48, 0x50,0x4F
-  .byte 0x6B,0x69, 0x70,0x6F, 0x78,0x77, 0x1F,0x17
-  .byte 0x4D,0x4C
-  # +26: Table 2 (11 levels): in Story, a level that leads to one of these loads it at once.
+  # 07 Gungan_Intro2 -> 08 Gungan_A and 0E Rescue_Intro1 -> 11 Rescue_A are the same
+  # levels the game's own Free Play start picks: it sets the target to fn_800CC830 of the
+  # chapter's first level (0x800E03E0), which returns the chapter's first level without
+  # the cutscene flag (0x1000). 3.3 and earlier loaded Gungan_Intro2 and Rescue_Intro4
+  # first and redirected from there (rules a07a/a07b/a10), a left-over from 2.2's
+  # Gungan_A position fix; each cost a level load.
+  .byte 0x02,0x00, 0x08,0x07, 0x11,0x0E, 0x24,0x21
+  .byte 0x2D,0x2C, 0x36,0x34, 0x41,0x3E, 0x49,0x48
+  .byte 0x50,0x4F, 0x6B,0x69, 0x70,0x6F, 0x78,0x77
+  .byte 0x1F,0x17, 0x4D,0x4C
+  # +28: Table 2 (11 levels): in Story, a level that leads to one of these loads it at once.
 .Lt2_data:
   .byte 0x06,0x0D,0x16,0x2B,0x4B,0x61,0x20,0x4E,0x60,0x3C,0x3D
-  # +38: Signed offsets from r30 for slots 0..8 (9 halfwords)
+  # +40: Signed offsets from r30 for slots 0..8 (9 halfwords)
   .balign 2
 .Lslots:
   .short -0x0C54, -0x0C50, -0x0C4C, -0x0C48, -0x0E08, -0x0EC4
   .short -0x0ED1, -0x0E05, -0x1021
 
-  # +56: Rule bytecode
+  # +58: Rule bytecode
 .Lrules:
   # Debug "Loading <level>" text in the rooms that stream the next one.
   RULE f0;   SET V_FLAG, 0; ENDR f0
@@ -196,13 +202,6 @@ _start:
   RULE f5;   IF_EQ V_PREV, 0x59; IF_NE V_NEXT, 0x58; SET V_FLAG, 1; ENDR f5
   RULE f6;   IF_EQ V_AREA, 0x5C; SET V_FLAG, 1; ENDR f6
   RULE f7;   IF_EQ V_AREA, 0x6C; SET V_FLAG, 1; ENDR f7
-
-  # Gungan_Intro2 -> Gungan_A
-  RULE a07a; IF_EQ V_AREA, 0x07; IF_EQ_M1 V_NEXT; SET V_NEXT, 0x08; ENDR a07a
-  RULE a07b; IF_EQ V_AREA, 0x07; IF_EQ_M1 V_TGT;  SET V_TGT,  0x08; ENDR a07b
-
-  # Rescue_Intro4 -> Rescue_A
-  RULE a10;  IF_EQ V_AREA, 0x10; SET V_TGT, 0x11; ENDR a10
 
   # Kamino_F, entered from Kamino_E in Story: load it once more.
   RULE t3a;  IF_EQ V_TGT, 0x3A; IF_EQ V_91F8, 0; IF_EQ V_S7, 0; SET V_S7, 1; ENDR t3a
@@ -237,7 +236,7 @@ _start:
   # --- Table 1 remap on u8[0x804093AF] (low byte of the current level) ---
   lbz 3, -0x0C51(30)
   addi 9, 19, -1
-  li 5, 13
+  li 5, 14
   mtctr 5
 .Lt1:
   lbzu 10, 1(9)
