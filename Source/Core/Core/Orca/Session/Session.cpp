@@ -98,11 +98,16 @@ constexpr int HISTORY_AHEAD = 4096;
 constexpr int HISTORY_RESEND_PACKETS = 120;
 // Two-player drop-out parking: safety cap on how far ahead the active seat runs without acks from
 // the parked spectator (~15 s, matching PEER_SILENCE), the longest the active seat waits for a
-// lagging spectator to catch up on wake before forcing unpark, and how many frames a piggybacked
-// wake button pad is held on both machines so the game sees a clean rising edge.
+// lagging spectator to catch up on wake before forcing unpark, how many frames a piggybacked
+// wake button pad is held on both machines so the game sees a clean rising edge, the small jitter
+// refill buffer kept by the watching peer, and post-unpark clock rebalance pacing.
 constexpr int MAX_PARK_LEAD = 900;
 constexpr int MAX_WAKE_WAIT_FRAMES = 15;
 constexpr int PARK_WAKE_FRAMES = 2;
+constexpr int PARK_WATCH_BUFFER = 3;
+constexpr int PARK_REBALANCE_INTERVAL = 3;
+constexpr int PARK_FAST_SYNC_FRAMES = 8;
+constexpr int PARK_FAST_SYNC_WINDOW = 180;
 
 int ParkEnd(const ParkPlan& p)
 {
@@ -1246,6 +1251,14 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
       return Fail(fmt::format("Frame alignment lost: frame {} ended, expected {}", completed_frame,
                               m_frame - 1));
     }
+    if (!m_wait_pending && !m_stalling && m_park_rebalance_waits > 0 &&
+        m_frame >= m_park_rebalance_next)
+    {
+      if (--m_park_rebalance_waits == 0)
+        ClearTimeSync();
+      m_wait_pending = true;
+      m_park_rebalance_next = m_frame + PARK_REBALANCE_INTERVAL;
+    }
     if ((!m_config.skip_save_before_rollback || m_wait_pending) && !SaveForBoundary(m_frame))
       return Fail(fmt::format("Saving frame {} failed", m_frame));
 
@@ -1318,13 +1331,26 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
 
   // Parked spectator (including deterministic wake frames): wait for the active seat's confirmed
   // pad before running `m_frame`, so we never speculate, roll back, or count pacing waits as stalls.
+  // When running dry during steady watching (not unparking), refill to PARK_WATCH_BUFFER frames so
+  // ordinary high-ping jitter does not stall every frame.
   if (ParkedPadAt(m_config.local_seat, m_frame).has_value())
   {
+    const bool unparking = ParkUnparking();
+    if (unparking)
+      m_park_buffering = false;
     if (m_frame > ConfirmedFrame())
+    {
+      if (!unparking)
+        m_park_buffering = true;
+      m_park_waiting = true;
+      return {StepKind::Stall, m_frame};
+    }
+    if (m_park_buffering && ParkBufferedFrames() < PARK_WATCH_BUFFER)
     {
       m_park_waiting = true;
       return {StepKind::Stall, m_frame};
     }
+    m_park_buffering = false;
     if (m_park_waiting)
     {
       m_park_waiting = false;
@@ -1334,6 +1360,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   else
   {
     m_park_waiting = false;
+    m_park_buffering = false;
   }
 
   // Active seat safety cap while the peer is parked: don't outrun an unacking peer past
@@ -1352,6 +1379,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
       m_stall_began_ms = m_game.NowMs();
       m_stall_after_input = ConfirmedFrame() >= 0 && Plugged(m_config.local_seat, m_frame) &&
                             m_frame >= SettleFrom();
+      m_park_rebalance_waits = 0;
     }
     m_stalling = true;
     m_stall_ended_ms = -1;
@@ -1681,6 +1709,7 @@ void Session::ClearTimeSync()
   m_balance_samples = 0;
   m_sync_start = m_frame;
   m_wait_pending = false;
+  m_park_rebalance_waits = 0;
   m_stats.frame_advantage = 0;
 }
 
@@ -1792,22 +1821,22 @@ void Session::UpdatePark()
     if (forced_unpark || wake_requested)
     {
       const int lag = m_frame - m_remote_frame[peer];
-      if (forced_unpark || lag <= m_config.max_rollback ||
+      const int expected_lag = std::max(0, RoundTripFrames(peer) - m_delay);
+      if (forced_unpark || lag - expected_lag <= m_config.max_rollback ||
           ++m_wake_wait_frames >= MAX_WAKE_WAIT_FRAMES)
       {
         if (wake_requested && m_peer_wake_pad)
         {
-          // One-way wake: apply the peer's wake pad deterministically starting right at `m_frame`
-          // (or `m_last_sent_pad + 1` if a future frame was already sent), so the active seat
-          // runs the drop-in press immediately with zero extra round-trip and zero rollback.
+          // One-way wake: apply the peer's wake pad deterministically starting right after the
+          // newest pad already sent so both machines agree with zero rollback.
           m_park.until = std::max({m_frame, m_last_sent_pad + 1, m_park.from});
           m_park.wake_frames = PARK_WAKE_FRAMES;
           m_park.wake_pad = *m_peer_wake_pad;
         }
         else
         {
-          // Forced unpark (no wake pad): start live speculation on `m_frame + 1` so
-          // SaveForBoundary snapshots the first speculative frame cleanly before it runs.
+          // Forced unpark (no wake pad): start live speculation after both `m_frame` and any
+          // already-sent pad so SaveForBoundary snapshots the first speculative frame cleanly.
           m_park.until = std::max({m_frame + 1, m_last_sent_pad + 1, m_park.from});
           m_park.wake_frames = 0;
           m_park.wake_pad = Pad{};
@@ -1817,6 +1846,29 @@ void Session::UpdatePark()
         m_peer_wake_pad.reset();
         m_snapshots_released = false;
         ClearTimeSync();
+        // While parked, the watching peer could only run confirmed frames from us, so on high-ping
+        // links it trails us by roughly (one_way - delay) frames. Shed that structural lead gently
+        // right away (1 frame every PARK_REBALANCE_INTERVAL frames) so we do not stall waiting for
+        // its first live inputs or sit at double rollback depth for seconds after unparking.
+        if (m_config.time_sync)
+        {
+          int one_way = 0;
+          if (m_typical_rtt && m_config.direct_rtt)
+          {
+            one_way = static_cast<int>(std::ceil(FramesFromMs(*m_typical_rtt / 2.0) - 1e-6));
+          }
+          else if (m_typical_rtt || m_peer_rtt[LeadOf(peer)])
+          {
+            one_way = (RoundTripFrames(peer) + 1) / 2;
+          }
+          else
+          {
+            const int observed = std::max(0, m_frame - m_remote_frame[peer]);
+            one_way = (observed + m_delay + 1) / 2;
+          }
+          m_park_rebalance_waits = std::clamp(one_way - m_delay, 0, m_config.max_rollback);
+          m_park_rebalance_next = m_frame + 1;
+        }
         AdvanceReceived(peer);
       }
     }
@@ -1845,6 +1897,7 @@ void Session::UpdatePark()
   m_park = ParkPlan{next_epoch, peer, from, NEVER, 0, Pad{}};
   m_wake_wait_frames = 0;
   m_peer_wake_pad.reset();
+  m_park_rebalance_waits = 0;
   ++m_stats.park_episodes;
   ClearTimeSync();
 }
@@ -2236,15 +2289,27 @@ void Session::TrackAdvantage()
   {
     m_balance_sum += *balance;
     ++m_balance_samples;
+    if (*balance <= TIME_SYNC_LEAD)
+      m_park_rebalance_waits = 0;
   }
-  if (m_frame - m_sync_start < TIME_SYNC_FRAMES)
+  int sync_frames = TIME_SYNC_FRAMES;
+  if (m_config.allow_park && m_last_unpark_frame >= 0 &&
+      m_frame - m_last_unpark_frame < PARK_FAST_SYNC_WINDOW)
+  {
+    const int peer = m_config.seats == 2 ? 1 - m_config.local_seat : m_config.local_seat;
+    sync_frames = std::clamp(RoundTripFrames(peer) + 4, PARK_FAST_SYNC_FRAMES, TIME_SYNC_FRAMES);
+  }
+  if (m_frame - m_sync_start < sync_frames)
     return;
   m_sync_start = m_frame;
   if (m_balance_samples > 0)
   {
     const double average = m_balance_sum / m_balance_samples;
     m_stats.frame_advantage = average;
-    m_wait_pending = average > TIME_SYNC_LEAD;
+    if (average <= TIME_SYNC_LEAD)
+      m_park_rebalance_waits = 0;
+    else if (m_park_rebalance_waits == 0)
+      m_wait_pending = true;
   }
   m_balance_sum = 0;
   m_balance_samples = 0;
@@ -2981,11 +3046,6 @@ void Session::SendPacket()
     last = std::min(newest, first + MAX_PADS_IN_PACKET - 1);
   }
   last = std::min(last, take_up_to);
-  // While authoring an open park, don't send our own pads past `m_frame` (still keeping local input
-  // delay unchanged). That keeps `m_last_sent_pad == m_frame - 1` at the next boundary, so a wake
-  // request can set `until = m_frame` with zero extra delay frames!
-  if (PeerSeatParked() && m_park.until == NEVER)
-    last = std::min(last, m_frame);
   const int peer_ack_now =
       m_config.seats == 2 ? m_received[1 - m_config.local_seat] : -1;
   const bool park_control_send =

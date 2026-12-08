@@ -335,6 +335,15 @@ bool SnapshotRing::UseCow(Core::System& system, bool* armed_now)
     }
     m_cow.reset();
   }
+  if (m_cow.value_or(false) && Cow::IsPausedFor(this))
+  {
+    if (Cow::ResumeForSystem(system, this))
+    {
+      *armed_now = true;
+      return true;
+    }
+    m_cow.reset();
+  }
   if (!m_cow)
   {
     m_cow = Orca::SessionActive() && !Orca::TestFullSnapshots() && Cow::ArmForSystem(system, this);
@@ -391,6 +400,30 @@ void SnapshotRing::Reset(Core::System& system)
   m_system = nullptr;
   // A worker checksum still running is abandoned with the snapshots; a later session's frame of
   // the same number must not take its result.
+  m_checksum_cow_id = 0;
+  m_checksum_frame = -1;
+  if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))
+    nand->JournalStop();
+}
+
+void SnapshotRing::Pause(Core::System& system)
+{
+  for (Slot& slot : m_slots)
+  {
+    slot.frame = -1;
+    slot.cow_id = 0;
+    if (slot.tmem_id != 0)
+      VideoCommon_DropTmemSnapshot(slot.tmem_id);
+    slot.tmem_id = 0;
+    slot.aram_id = 0;
+    slot.ring_state = false;
+    slot.cow_fake_vmem = false;
+    slot.aram_undo = false;
+    slot.stream = false;
+  }
+  Cow::Pause(this);
+  system.GetDSP().ResetARAMSnapshots();
+  m_next = 0;
   m_checksum_cow_id = 0;
   m_checksum_frame = -1;
   if (IOS::HLE::FS::HostFileSystem* nand = HostNand(system))

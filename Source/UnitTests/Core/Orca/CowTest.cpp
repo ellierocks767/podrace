@@ -462,4 +462,70 @@ TEST(OrcaCow, WorkerChecksumMatchesTheSnapshotWhileRamMoves)
   }
   EMM::UninstallExceptionHandler();
 }
+
+TEST(OrcaCow, PauseAndResumeKeepsHotPagesWarmAndRestoresCleanly)
+{
+  if (!EMM::IsExceptionHandlerSupported())
+    GTEST_SKIP() << "no fault handler on this platform";
+  EMM::InstallExceptionHandler();
+  {
+    CowMemory memory;
+    ASSERT_TRUE(memory.Arm());
+    const std::size_t page = Rollback::Cow::PageSize();
+
+    // Warm up two hot pages (area 0 page 2, area 1 page 3) while leaving other pages cold.
+    const u64 s0 = Rollback::Cow::Snapshot();
+    ASSERT_NE(s0, 0u);
+    memory.View(0, 0)[2 * page] = 0x11;
+    memory.View(1, 1)[3 * page] = 0x22;
+    const u64 s1 = Rollback::Cow::Snapshot();
+    ASSERT_NE(s1, 0u);
+    memory.View(0, 0)[2 * page] = 0x12;
+    memory.View(1, 1)[3 * page] = 0x23;
+
+    // Pause: drops snapshots and unprotects all RAM so writes take zero faults while parked.
+    Rollback::Cow::Pause(&memory);
+    EXPECT_TRUE(Rollback::Cow::IsArmedFor(&memory));
+    EXPECT_TRUE(Rollback::Cow::IsPausedFor(&memory));
+    EXPECT_FALSE(Rollback::Cow::Has(s0));
+    EXPECT_FALSE(Rollback::Cow::Has(s1));
+    EXPECT_EQ(Rollback::Cow::Snapshot(), 0u);
+
+    const u64 faults_at_pause = Rollback::Cow::GetCounters().faults;
+    memory.View(0, 0)[0] = 0xAA;
+    memory.View(0, 1)[5 * page] = 0xBB;
+    memory.View(1, 0)[3 * page] = 0xCC;
+    memory.View(1, 1)[10 * page] = 0xDD;
+    EXPECT_EQ(Rollback::Cow::GetCounters().faults, faults_at_pause);
+
+    // Resume: hot pages stay writable (zero faults when written after the next snapshot!), while
+    // cold pages are re-protected and restore accurately.
+    ASSERT_TRUE(Rollback::Cow::Resume(&memory));
+    EXPECT_FALSE(Rollback::Cow::IsPausedFor(&memory));
+    const u64 resumed = Rollback::Cow::Snapshot();
+    ASSERT_NE(resumed, 0u);
+    const std::vector<u8> at_resumed = memory.Copy();
+    const u64 hash_at_resumed = memory.Hash();
+
+    const u64 faults_after_resume = Rollback::Cow::GetCounters().faults;
+    memory.View(0, 0)[2 * page] = 0x33;
+    memory.View(0, 1)[2 * page + 7] = 0x34;
+    memory.View(1, 0)[3 * page] = 0x44;
+    memory.View(1, 1)[3 * page + 9] = 0x45;
+    EXPECT_EQ(Rollback::Cow::GetCounters().faults, faults_after_resume);
+
+    // Writing a cold page still faults and records its pre-image.
+    memory.View(0, 0)[7 * page] = 0x99;
+    EXPECT_GT(Rollback::Cow::GetCounters().faults, faults_after_resume);
+
+    EXPECT_EQ(Rollback::Cow::Checksum(resumed), hash_at_resumed);
+    ASSERT_TRUE(Rollback::Cow::Restore(resumed, [](u32, u32) {}));
+    EXPECT_EQ(memory.Copy(), at_resumed);
+
+    Rollback::Cow::Disarm(&memory);
+    EXPECT_FALSE(Rollback::Cow::IsArmedFor(&memory));
+    EXPECT_FALSE(Rollback::Cow::IsPausedFor(&memory));
+  }
+  EMM::UninstallExceptionHandler();
+}
 }  // namespace

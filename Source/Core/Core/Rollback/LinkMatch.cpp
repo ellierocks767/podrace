@@ -73,9 +73,11 @@ constexpr int PARK_WAKE_COOLDOWN_FRAMES = 60;
 // Wake buttons on the high wire byte (Pad[0]): Start (0x10) drops back in; synced Reset (0x40).
 constexpr u8 WAKE_BUTTONS_HI =
     Orca::Net::PAD_WIRE_START_HIGH | static_cast<u8>(Orca::Net::PAD_SYNCED_RESET >> 8);
-// Spectator catch-up hysteresis when a parked peer falls behind the active seat.
-constexpr int PARK_CATCHUP_START_LAG = 4;
-constexpr int PARK_CATCHUP_STOP_LAG = 1;
+// Spectator catch-up hysteresis when a parked peer builds a real backlog of buffered frames
+// (e.g. after a local hitch). Ordinary high-ping jitter stays below START so watching never
+// skips frames or cuts audio; STOP matches Session's PARK_WATCH_BUFFER.
+constexpr int PARK_CATCHUP_START_BUFFERED = 12;
+constexpr int PARK_CATCHUP_STOP_BUFFERED = 3;
 // Suppress normal short spectator pacing waits from showing the link stall banner.
 constexpr std::chrono::milliseconds PARK_WAIT_BANNER_DELAY{500};
 
@@ -1353,10 +1355,10 @@ std::optional<int> OnBoundary(Core::System& system,
       }
       else if (local_parked)
       {
-        const int lag = match.session->ParkLag();
-        if (!match.port->CatchingUp() && lag > PARK_CATCHUP_START_LAG)
+        const int buffered = match.session->ParkBufferedFrames();
+        if (!match.port->CatchingUp() && buffered > PARK_CATCHUP_START_BUFFERED)
           match.port->SetCatchingUp(true);
-        else if (match.port->CatchingUp() && lag <= PARK_CATCHUP_STOP_LAG)
+        else if (match.port->CatchingUp() && buffered <= PARK_CATCHUP_STOP_BUFFERED)
           match.port->SetCatchingUp(false);
       }
       else if (match.port->CatchingUp())

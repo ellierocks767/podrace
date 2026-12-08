@@ -114,6 +114,8 @@ struct Tracker
   std::vector<u32> cold_pages;  // scratch for batched write protection
   std::vector<u8*> aliases;
   u32 cooling_phase = 0;
+  bool paused = false;
+  bool just_resumed = false;
   // Per page: remaining heat, and whether a fault (not a snapshot copy) saved it since the newest
   // snapshot.
   std::vector<u8> heat;
@@ -344,9 +346,58 @@ void ResetLocked(Tracker& t)
   t.cold_pages.clear();
   t.aliases.clear();
   t.cooling_phase = 0;
+  t.paused = false;
+  t.just_resumed = false;
   t.heat.clear();
   t.fault_recorded.clear();
   t.log.reset();
+}
+
+bool ProtectColdPagesLocked(Tracker& t)
+{
+  std::fill(t.open_in.begin(), t.open_in.end(), 0);
+  std::fill(t.fault_recorded.begin(), t.fault_recorded.end(), 0);
+  t.open_pages.clear();
+  bool ok = true;
+  for (std::size_t v = 0; v < t.views.size(); ++v)
+  {
+    const u64 bit = u64{1} << v;
+    const ViewInfo& view = t.views[v];
+    const std::size_t count = static_cast<std::size_t>(view.end - view.base) / t.page_size;
+    std::size_t i = 0;
+    while (i < count)
+    {
+      const std::size_t page = view.first_page + i;
+      if (t.heat[page] > 0)
+      {
+        if (t.open_in[page] == 0)
+          t.open_pages.push_back(static_cast<u32>(page));
+        t.open_in[page] |= bit;
+        ++i;
+        continue;
+      }
+      const std::size_t start = i;
+      ++i;
+      while (i < count && t.heat[view.first_page + i] == 0)
+        ++i;
+      ok &= Protect(view.base + start * t.page_size, (i - start) * t.page_size, false);
+    }
+  }
+  return ok;
+}
+
+bool ResumeLocked(Tracker& t)
+{
+  t.paused = false;
+  t.just_resumed = true;
+  s_armed.store(true, std::memory_order_release);
+  if (!ProtectColdPagesLocked(t))
+  {
+    UnprotectAll(t);
+    ResetLocked(t);
+    return false;
+  }
+  return true;
 }
 }  // namespace
 
@@ -447,8 +498,64 @@ void Disarm(const void* owner)
   std::lock_guard lock(t.lock);
   if (!t.owner || t.owner != owner)
     return;
-  UnprotectAll(t);
+  if (!t.paused)
+    UnprotectAll(t);
   ResetLocked(t);
+}
+
+void Pause(const void* owner)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (!t.owner || t.owner != owner || t.paused)
+    return;
+  s_armed.store(false, std::memory_order_release);
+  t.paused = true;
+  t.just_resumed = false;
+  UnprotectAll(t);
+  if (t.log)
+    t.log->Clear();
+  std::fill(t.open_in.begin(), t.open_in.end(), 0);
+  std::fill(t.fault_recorded.begin(), t.fault_recorded.end(), 0);
+  t.open_pages.clear();
+}
+
+bool Resume(const void* owner)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (!t.owner || t.owner != owner || !t.log)
+    return false;
+  if (!t.paused)
+    return true;
+  return ResumeLocked(t);
+}
+
+bool ResumeForSystem(Core::System& system, const void* owner)
+{
+  auto& memory = system.GetMemory();
+  if (memory.HasPageTableMappings())
+  {
+    Disarm(owner);
+    return false;
+  }
+  std::vector<View> views;
+  for (const auto& view : memory.GetGuestRamViews())
+    views.push_back(View{view.base, view.physical_address, view.size, view.writeable});
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (!t.owner || t.owner != owner || !t.log)
+    return false;
+  if (!t.paused)
+    return true;
+  std::vector<ViewInfo> rebuilt;
+  if (!BuildViews(t, views, &rebuilt))
+  {
+    ResetLocked(t);
+    return false;
+  }
+  t.views = std::move(rebuilt);
+  return ResumeLocked(t);
 }
 
 bool IsArmedFor(const void* owner)
@@ -456,6 +563,13 @@ bool IsArmedFor(const void* owner)
   Tracker& t = T();
   std::lock_guard lock(t.lock);
   return t.owner && t.owner == owner;
+}
+
+bool IsPausedFor(const void* owner)
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  return t.owner && t.owner == owner && t.paused;
 }
 
 bool TracksFakeVMem()
@@ -473,10 +587,13 @@ u64 Snapshot()
 {
   Tracker& t = T();
   std::lock_guard lock(t.lock);
-  if (!t.log)
+  if (!t.log || t.paused)
     return 0;
   t.log->Reserve(t.open_pages.size() + RESERVE_PAGES);
-  SettleOpenPages(t, true);
+  if (t.just_resumed)
+    t.just_resumed = false;
+  else
+    SettleOpenPages(t, true);
   const u64 id = t.log->Open();
   CopyHotPages(t);
   return id;
@@ -732,9 +849,9 @@ bool HandleFault(uintptr_t address)
     return false;
   Tracker& t = T();
   std::lock_guard lock(t.lock);
-  // Tracking stopped while we waited for the lock and every page is writable again, so retry the
-  // write. A fault that wasn't ours will come back and find tracking off.
-  if (!t.log)
+  // Tracking stopped or paused while we waited for the lock and every page is writable again, so
+  // retry the write. A fault that wasn't ours will come back and find tracking off.
+  if (!t.log || t.paused)
     return true;
   u8* const at = reinterpret_cast<u8*>(address);
   for (std::size_t v = 0; v < t.views.size(); ++v)
@@ -771,7 +888,7 @@ void PrepareHostWrite(const void* ptr, std::size_t size)
     return;
   Tracker& t = T();
   std::lock_guard lock(t.lock);
-  if (!t.log)
+  if (!t.log || t.paused)
     return;
   const u8* const start = static_cast<const u8*>(ptr);
   for (std::size_t v = 0; v < t.views.size(); ++v)
@@ -797,7 +914,7 @@ void OnMappingsChanged(Core::System& system)
     views.push_back(View{view.base, view.physical_address, view.size, view.writeable});
   Tracker& t = T();
   std::lock_guard lock(t.lock);
-  if (!t.log)
+  if (!t.log || t.paused)
     return;
   std::vector<ViewInfo> rebuilt;
   const bool built = BuildViews(t, views, &rebuilt);

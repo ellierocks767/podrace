@@ -750,6 +750,9 @@ private:
   ParkPlan m_last_sent_park;
   bool m_snapshots_released = false;
   bool m_park_waiting = false;
+  bool m_park_buffering = false;
+  int m_park_rebalance_waits = 0;
+  int m_park_rebalance_next = 0;
   int m_last_checksum_saved = -1;
 
   Stats m_stats;

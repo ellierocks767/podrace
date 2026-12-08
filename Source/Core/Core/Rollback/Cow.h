@@ -70,7 +70,13 @@ bool Arm(const void* owner, const std::vector<Area>& areas, const std::vector<Vi
 bool ArmForSystem(Core::System& system, const void* owner);
 // Stops tracking if `owner` holds it: RAM is writable again and every log is dropped.
 void Disarm(const void* owner);
+// Temporarily suspends tracking while keeping the page heat table and undo-log buffer pool warm:
+// RAM is writable again and every snapshot is dropped, so resuming avoids a cold fault storm.
+void Pause(const void* owner);
+bool Resume(const void* owner);
+bool ResumeForSystem(Core::System& system, const void* owner);
 bool IsArmedFor(const void* owner);
+bool IsPausedFor(const void* owner);
 // Whether the armed tracker covers GameCube FakeVMEM (0x7E000000).
 bool TracksFakeVMem();
 
