@@ -22,6 +22,7 @@
 #include "Core/Core.h"
 #include "Core/Orca/GpuDiagnostics.h"
 #include "Core/Orca/Perf.h"
+#include "Core/Orca/RunProfile.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
 #include "Core/System.h"
@@ -194,10 +195,14 @@ const AbstractPipeline* ShaderCache::GetPipelineForUid(const GXPipelineUid& uid)
 
   const bool exists_in_cache = it != m_gx_pipeline_cache.end();
   const Orca::Perf::CompileScope perf_compile;
+  const auto profile_start = std::chrono::steady_clock::now();
   std::unique_ptr<AbstractPipeline> pipeline;
   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
   if (pipeline_config)
     pipeline = g_gfx->CreatePipeline(*pipeline_config);
+  Orca::RunProfile::NoteSyncCompile(std::chrono::steady_clock::now() - profile_start);
+  if (!exists_in_cache)
+    Orca::RunProfile::NoteNewPipeline();
   if (g_ActiveConfig.bShaderCache && !exists_in_cache)
     AppendGXPipelineUID(uid);
   return InsertGXPipeline(uid, std::move(pipeline));
@@ -215,6 +220,7 @@ std::optional<const AbstractPipeline*> ShaderCache::GetPipelineForUidAsync(const
       return {};
   }
 
+  Orca::RunProfile::NoteNewPipeline();
   AppendGXPipelineUID(uid);
   QueuePipelineCompile(uid, COMPILE_PRIORITY_ONDEMAND_PIPELINE);
   return {};
@@ -1599,6 +1605,7 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
   config.usage = AbstractPipelineUsage::Utility;
   auto iiter = m_efb_copy_to_vram_pipelines.emplace(uid, g_gfx->CreatePipeline(config));
   if (g_ActiveConfig.bShaderCache && iiter.first->second)
+    Orca::RunProfile::NoteNewEFBCopy();
     AppendEFBCopyUID(uid);
   return iiter.first->second.get();
 }

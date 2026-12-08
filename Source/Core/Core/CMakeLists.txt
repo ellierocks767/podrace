@@ -568,6 +568,8 @@ add_library(core
   Orca/PanicDiag.h
   Orca/Perf.cpp
   Orca/Perf.h
+  Orca/RunProfile.cpp
+  Orca/RunProfile.h
   Orca/Policy/CharOrder.cpp
   Orca/Policy/CharOrder.h
   Orca/Policy/CssRules.h
