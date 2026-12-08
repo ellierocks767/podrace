@@ -8,7 +8,8 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
 
 - **Work and merge:** work on a branch, open a pull request against `main`, and squash-merge it once
   it's done and checked. Ellie runs several agents in parallel threads, so stay on your own branch
-  and worktree.
+  and worktree. Set that worktree up as in [Start on the change](#start-on-the-change). A new
+  worktree is not a reason to clone Externals again or to compile Dolphin before the edit.
 - **Every merge to `main` is a release.** The release workflow builds it, tags it with the next
   version and publishes it as the Latest release, which every launcher updates to, Ellie's own
   install included. So merge only finished, checked work. Don't bump `Launcher/Cargo.toml`'s
@@ -19,6 +20,32 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
   `Launcher/proto/src/lib.rs` in the same pull request, or the release build fails. Check with
   `Tools/podrace/check-link-compat.sh`.
 - **Commit messages:** use Conventional Commits.
+
+## Start on the change
+
+The submodules are already checked out on this machine. Link them instead of cloning them
+again. Reading the code comes first. A cold `ninja tests` is the whole core library, and the
+tests on `main` already pass, so it does not tell you what to change.
+
+- **Link the submodules, don't clone them.** From the new worktree,
+  `Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin Externals/mGBA/mgba`.
+  That skips the GUI, the bundled ffmpeg, and mGBA, which unit tests do not link. Don't
+  shallow-clone from GitHub when this script can link a local checkout.
+- **Configure once, and only if `build/` is missing,** with `Tools/podrace/configure-build.sh`.
+  Don't pass a bare `-DCMAKE_CXX_COMPILER_LAUNCHER=ccache`: a new absolute path is a cache
+  miss, which is why this machine's ccache has been recompiling Dolphin. The first build
+  with this script still compiles. The next worktree reuses those objects. Don't run cmake again.
+- **One build, one filter, after the edit.** Unit tests are a single binary, `tests`. The
+  `OrcaSessionTest` names are object libraries and do not produce a program.
+  `ninja -C build tests`, then `./build/Binaries/Tests/tests --gtest_filter='Suite.*'`.
+  Don't build `dolphin-emu` for a core change. Don't start a second ninja while one is
+  running, don't rebuild between edits that are not saved, and don't rerun a filter that
+  just passed.
+- **A benchmark is for a change whose result is a number.** Don't run a loopback, a
+  sync test, or a second full suite to decide where to edit, and don't rebuild the
+  emulator for one until the edit is in.
+- **Launcher-only changes** stay in `Launcher/`: `cargo test -p podrace --lib` once.
+  Don't configure the emulator for those.
 
 ## CI
 
