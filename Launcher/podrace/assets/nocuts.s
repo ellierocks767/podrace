@@ -1,4 +1,4 @@
-# Nocuts Noships 3.5: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.6: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Four parts, all in the one Gecko code:
 #
@@ -182,6 +182,14 @@ _start:
 #   to the Diner (040DF180 below), so those bosses go straight to the Diner with their
 #   rewards. No status screen means no save prompt: the Diner's shop asks to save on the way
 #   out whenever progress differs from the last save (0x800B2A50), as it always has.
+# Last, two values are set the way the status screen would have left them:
+#   NEXT (u32[0x804093B8]) to -1. It still names the skipped status screen, and a first room
+#   that does not set its own (Rescue_A) would have Table 2 load that screen again, so the
+#   hook would complete the new chapter as well (3.5 went Invasion -> Retake Theed Palace).
+#   The chapter (u32[0x804093C8]) to -1, the chapter of every status level. The switch keeps
+#   it as the previous chapter (lbl_8040AF98), and the Diner (0x800C8FF8) starts you at the
+#   door of that chapter's level unless it is -1, so without this an episode's last chapter
+#   left you outside its level door rather than in front of the episode doors.
 # The switch then loads that level, and since it is no status level the init does not run
 # again. If the init finds fewer than two players it writes nothing and clears x0, and the
 # hook leaves the target alone, so the status screen loads as before.
@@ -273,6 +281,9 @@ _start:
   ori 12, 12, 0xF0D0         # fn_800DF0D0(0): Continue Story
   mtctr 12
   bctrl
+  li 0, -1
+  stw 0, -0x6688(13)         # u32[0x804093B8] NEXT = -1
+  stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1, as on a status screen
 .Lstatus_end:
   lmw 29, 0x14(1)
   addi 1, 1, 0x20
