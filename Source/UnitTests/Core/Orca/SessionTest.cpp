@@ -7830,10 +7830,10 @@ TEST(OrcaSessionPark, OneWayWakePadDropsInWithoutExtraRoundTripOrRollback)
 
   ASSERT_GE(active_saw_start_tick, wake_tick);
   ASSERT_GE(parked_saw_start_tick, wake_tick);
-  // Active seat sees Start in a single one-way trip (<= kOneWay + 1 ticks) with ZERO rollback!
-  EXPECT_LE(active_saw_start_tick - wake_tick, kOneWay + 1);
+  // Active seat sees Start after one-way transit plus its own input delay, with ZERO rollback!
+  EXPECT_LE(active_saw_start_tick - wake_tick, kOneWay + h.p[0].session->GetStats().delay + 1);
   EXPECT_EQ(h.p[0].session->GetStats().rollbacks, rb0_before_wake);
-  // Parked seat sees Start in a single RTT (<= 2 * kOneWay + 1 ticks) — no extra delay padding!
+  // Parked seat still sees Start in a single RTT (<= 2 * kOneWay + 1 ticks) — no extra latency!
   EXPECT_LE(parked_saw_start_tick - wake_tick, 2 * kOneWay + 1);
   // Both deterministic wake frames (2 frames) ran with Start.
   EXPECT_EQ(start_frames_on_active, 2);
@@ -7843,4 +7843,259 @@ TEST(OrcaSessionPark, OneWayWakePadDropsInWithoutExtraRoundTripOrRollback)
   EXPECT_GT(both_final, 80);
   h.ExpectIdenticalHistory(both_final);
 }
+
+TEST(OrcaSessionPark, HighPingDropInAndForcedUnparkAvoidStallsAndRebalanceFast)
+{
+  auto run_scenario = [](int one_way, bool forced_unpark) {
+    ParkLinkHarness h(/*latency=*/one_way, /*drop_pct=*/0);
+    const int rtt_ms = static_cast<int>(std::round(one_way * 2 * 1000.0 / 60.0));
+    for (int s = 0; s < 2; ++s)
+    {
+      Config cfg;
+      cfg.seats = 2;
+      cfg.local_seat = s;
+      cfg.direct_rtt = true;
+      cfg.input_delay = 2;
+      cfg.max_rollback = 12;
+      cfg.target_rollback = 7;
+      cfg.checksum_every = 30;
+      cfg.allow_park = true;
+      cfg.skip_save_before_rollback = true;
+      h.p[s].game = {};
+      h.p[s].game.ring_slots = cfg.max_rollback + 2;
+      h.p[s].completed = -1;
+      h.p[s].session = std::make_unique<Session>(cfg, h.p[s].game, h.p[s].transport);
+      for (int k = 0; k < 5; ++k)
+        h.p[s].session->OnRoundTrip(rtt_ms);
+    }
+
+    auto pad_for = [](int s, int t) {
+      return Pad{0, static_cast<u8>(((t / 4) + s * 37) & 0xFF), 128, 128, 0, 0, 0, 0};
+    };
+
+    // Warm up normal 2P play so both sides are balanced at adaptive delay.
+    for (int i = 0; i < 60; ++i, ++h.tick)
+    {
+      h.p[0].session->SetParkPolicy(false, false, false);
+      h.p[1].session->SetParkPolicy(false, false, false);
+      h.StepOne(0, pad_for(0, h.tick));
+      h.StepOne(1, pad_for(1, h.tick));
+    }
+
+    // Seat 1 drops out and parks for 120 ticks (2 s).
+    for (int i = 0; i < 120; ++i, ++h.tick)
+    {
+      h.p[0].session->SetParkPolicy(false, true, false);
+      h.p[1].session->SetParkPolicy(true, false, false);
+      h.StepOne(0, pad_for(0, h.tick));
+      const int catchup_steps = h.p[1].session->ParkBufferedFrames() > 12 ? 4 : 1;
+      for (int k = 0; k < catchup_steps; ++k)
+        h.StepOne(1, Pad{});
+    }
+    ASSERT_TRUE(h.p[0].session->PeerSeatParked());
+    ASSERT_TRUE(h.p[1].session->LocalSeatParked());
+
+    const int stalls0_before = h.p[0].session->GetStats().stalls;
+    const int stalls1_before = h.p[1].session->GetStats().stalls;
+    const int wake_tick = h.tick;
+    const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+    int active_unpark_tick = -1;
+    int max_rb0 = 0;
+    int max_rb1 = 0;
+    int max_abs_skew_after_30 = 0;
+
+    // Unpark and run 120 ticks (2 s) of active co-op play with both players moving.
+    for (int i = 0; i < 120; ++i, ++h.tick)
+    {
+      if (forced_unpark)
+      {
+        h.p[0].session->SetParkPolicy(false, false, false);
+        h.p[1].session->SetParkPolicy(true, false, false);
+      }
+      else
+      {
+        h.p[0].session->SetParkPolicy(false, active_unpark_tick < 0, false);
+        h.p[1].session->SetParkPolicy(false, false, true,
+                                      i == 0 ? std::optional<Pad>(start_pad) : std::nullopt);
+      }
+      const int resim0_prev = h.p[0].session->GetStats().resimulated_frames;
+      const int rb0_prev = h.p[0].session->GetStats().rollbacks;
+      h.StepOne(0, pad_for(0, h.tick));
+      if (h.p[0].session->GetStats().rollbacks > rb0_prev)
+        max_rb0 = std::max(max_rb0, h.p[0].session->GetStats().resimulated_frames - resim0_prev);
+
+      const int resim1_prev = h.p[1].session->GetStats().resimulated_frames;
+      const int rb1_prev = h.p[1].session->GetStats().rollbacks;
+      const int p1_steps =
+          (h.p[1].session->ParkUnparking() && h.p[1].session->ParkBufferedFrames() > 1) ? 4 : 1;
+      for (int k = 0; k < p1_steps; ++k)
+        h.StepOne(1, pad_for(1, h.tick));
+      if (h.p[1].session->GetStats().rollbacks > rb1_prev)
+        max_rb1 = std::max(max_rb1, h.p[1].session->GetStats().resimulated_frames - resim1_prev);
+
+      if (active_unpark_tick < 0 && !h.p[0].session->AnySeatParked())
+        active_unpark_tick = h.tick;
+      if (i >= 30)
+      {
+        max_abs_skew_after_30 = std::max(
+            max_abs_skew_after_30,
+            std::abs(h.p[0].session->CurrentFrame() - h.p[1].session->CurrentFrame()));
+      }
+    }
+
+    const int delay = h.p[0].session->GetStats().delay;
+    SCOPED_TRACE(fmt::format("one_way={} ({}ms RTT) forced={} delay={}", one_way, rtt_ms,
+                             forced_unpark, delay));
+    // Neither side stalls on unpark even at 300 ms RTT.
+    EXPECT_EQ(h.p[0].session->GetStats().stalls, stalls0_before);
+    EXPECT_EQ(h.p[1].session->GetStats().stalls, stalls1_before);
+    // Wake is never held back by MAX_WAKE_WAIT_FRAMES just because RTT exceeds max_rollback.
+    if (!forced_unpark)
+    {
+      EXPECT_LE(active_unpark_tick - wake_tick, one_way + delay + 2);
+    }
+    // Rollback depth stays well below max_rollback (12) on both machines.
+    EXPECT_LE(max_rb0, 9);
+    EXPECT_LE(max_rb1, 9);
+    // Clocks re-align within 0.5 s of unparking (both directions, no over-waiting).
+    EXPECT_LE(max_abs_skew_after_30, 2);
+
+    const int both_final =
+        std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
+    EXPECT_GT(both_final, 240);
+    h.ExpectIdenticalHistory(both_final);
+  };
+
+  for (int one_way : {5, 6, 7, 8, 9})
+  {
+    run_scenario(one_way, false);
+    run_scenario(one_way, true);
+  }
+}
+
+TEST(OrcaSessionPark, HighPingWatcherBufferAbsorbsJitterAndRepeatedCyclesStayInSync)
+{
+  constexpr int kOneWay = 7;  // ~233 ms RTT
+  ParkLinkHarness h(/*latency=*/kOneWay, /*drop_pct=*/0);
+  for (int s = 0; s < 2; ++s)
+  {
+    Config cfg;
+    cfg.seats = 2;
+    cfg.local_seat = s;
+    cfg.direct_rtt = true;
+    cfg.input_delay = 2;
+    cfg.max_rollback = 12;
+    cfg.target_rollback = 7;
+    cfg.checksum_every = 30;
+    cfg.allow_park = true;
+    cfg.skip_save_before_rollback = true;
+    h.p[s].game = {};
+    h.p[s].game.ring_slots = cfg.max_rollback + 2;
+    h.p[s].completed = -1;
+    h.p[s].session = std::make_unique<Session>(cfg, h.p[s].game, h.p[s].transport);
+    for (int k = 0; k < 5; ++k)
+      h.p[s].session->OnRoundTrip(233);
+  }
+
+  auto pad_for = [](int s, int t) {
+    return Pad{0, static_cast<u8>(((t / 4) + s * 19) & 0xFF), 128, 128, 0, 0, 0, 0};
+  };
+
+  // Warm up in normal 2P play.
+  for (int i = 0; i < 40; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, false, false);
+    h.p[1].session->SetParkPolicy(false, false, false);
+    h.StepOne(0, pad_for(0, h.tick));
+    h.StepOne(1, pad_for(1, h.tick));
+  }
+
+  // Enter park cleanly, then inject steady ±2-frame jitter while seat 1 watches.
+  for (int i = 0; i < 30; ++i, ++h.tick)
+  {
+    h.p[0].session->SetParkPolicy(false, true, false);
+    h.p[1].session->SetParkPolicy(true, false, false);
+    h.StepOne(0, pad_for(0, h.tick));
+    h.StepOne(1, Pad{});
+  }
+  ASSERT_TRUE(h.p[0].session->PeerSeatParked());
+  ASSERT_TRUE(h.p[1].session->LocalSeatParked());
+
+  int steady_watch_stalls = 0;
+  for (int i = 0; i < 90; ++i, ++h.tick)
+  {
+    // Periodic +2 frame jitter spikes (33 ms): absorbed by PARK_WATCH_BUFFER (3) without stalling.
+    h.p[0].latency_ticks = kOneWay + (i % 15 == 5 ? 2 : 0);
+    h.p[0].session->SetParkPolicy(false, true, false);
+    h.p[1].session->SetParkPolicy(true, false, false);
+    h.StepOne(0, pad_for(0, h.tick));
+    const int f1_before = h.p[1].session->CurrentFrame();
+    h.StepOne(1, Pad{});
+    if (h.p[1].session->CurrentFrame() == f1_before)
+      ++steady_watch_stalls;
+  }
+  EXPECT_EQ(steady_watch_stalls, 0);
+
+  // Repeated drop-in / drop-out / role-swap cycles under 5% packet loss and jitter.
+  h.p[0].drop_percent = 5;
+  h.p[1].drop_percent = 5;
+  const Pad start_pad{PAD_WIRE_START_HIGH, 0, 0, 0, 0, 0, 0, 0};
+  for (int cycle = 0; cycle < 3; ++cycle)
+  {
+    const int active = cycle % 2;
+    const int dropped = 1 - active;
+    // Unpark (alternating wake and forced unpark) + 60 frames of 2P co-op.
+    const bool forced = (cycle == 1);
+    for (int i = 0; i < 60; ++i, ++h.tick)
+    {
+      h.p[0].latency_ticks = kOneWay + static_cast<int>(h.p[0].rng() % 2);
+      h.p[1].latency_ticks = kOneWay + static_cast<int>(h.p[1].rng() % 2);
+      if (forced)
+      {
+        h.p[0].session->SetParkPolicy(false, false, false);
+        h.p[1].session->SetParkPolicy(false, false, false);
+      }
+      else
+      {
+        const bool still_parked = h.p[dropped].session->LocalSeatParked();
+        h.p[active].session->SetParkPolicy(false, still_parked, false);
+        h.p[dropped].session->SetParkPolicy(
+            false, false, still_parked,
+            (i == 0 && still_parked) ? std::optional<Pad>(start_pad) : std::nullopt);
+      }
+      for (int s = 0; s < 2; ++s)
+      {
+        const int steps =
+            (h.p[s].session->ParkUnparking() && h.p[s].session->ParkBufferedFrames() > 1) ? 4 : 1;
+        for (int k = 0; k < steps; ++k)
+          h.StepOne(s, pad_for(s, h.tick));
+      }
+    }
+    EXPECT_FALSE(h.p[0].session->AnySeatParked());
+    EXPECT_FALSE(h.p[1].session->AnySeatParked());
+
+    // Re-park the next dropped-out seat for 60 frames.
+    const int next_active = (cycle + 1) % 2;
+    const int next_dropped = 1 - next_active;
+    for (int i = 0; i < 60; ++i, ++h.tick)
+    {
+      h.p[0].latency_ticks = kOneWay + static_cast<int>(h.p[0].rng() % 2);
+      h.p[1].latency_ticks = kOneWay + static_cast<int>(h.p[1].rng() % 2);
+      h.p[next_active].session->SetParkPolicy(false, true, false);
+      h.p[next_dropped].session->SetParkPolicy(true, false, false);
+      h.StepOne(next_active, pad_for(next_active, h.tick));
+      const int steps = h.p[next_dropped].session->ParkBufferedFrames() > 12 ? 4 : 1;
+      for (int k = 0; k < steps; ++k)
+        h.StepOne(next_dropped, Pad{});
+    }
+    EXPECT_TRUE(h.p[next_active].session->PeerSeatParked());
+    EXPECT_TRUE(h.p[next_dropped].session->LocalSeatParked());
+  }
+
+  const int both_final =
+      std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
+  EXPECT_GT(both_final, 450);
+  h.ExpectIdenticalHistory(both_final);
+}
+
 

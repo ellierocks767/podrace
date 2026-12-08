@@ -125,7 +125,7 @@ bool RingPort::SaveChecksum(int frame)
 void RingPort::ReleaseSnapshots()
 {
   if (m_ring)
-    m_ring->Reset(m_system);
+    m_ring->Pause(m_system);
   m_saved_since_run = -1;
 }
 

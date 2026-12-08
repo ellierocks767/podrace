@@ -80,6 +80,9 @@ public:
   bool Has(s64 frame) const;
   // Forgets every snapshot and stops the NAND journal. Call while emulation is still running.
   void Reset(Core::System& system);
+  // Like Reset, but keeps copy-on-write page heat and undo-log buffers warm so resuming rollback
+  // after a parked period avoids a cold page-fault storm.
+  void Pause(Core::System& system);
   // RamChecksum of the snapshot taken at `frame`, or nullopt if it is not in the ring.
   std::optional<u64> RamChecksum(s64 frame) const;
   // The same, hashed on a worker thread for a copy-on-write snapshot (Cow::StartChecksum): the
