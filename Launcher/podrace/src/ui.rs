@@ -1489,7 +1489,8 @@ impl App {
                             );
                         });
                     }
-                    for (index, replay) in list.iter().enumerate() {
+                    let mut show = |ui: &mut egui::Ui, index: usize| {
+                        let replay = &list[index];
                         let can_delete = self
                             .playback
                             .as_ref()
@@ -1503,6 +1504,31 @@ impl App {
                             ReplayAction::ConfirmDelete => confirm = Some(Some(replay.path.clone())),
                             ReplayAction::Keep => confirm = Some(None),
                             ReplayAction::Delete => delete = Some(replay.path.clone()),
+                        }
+                    };
+                    for row in replay_rows(list) {
+                        match row {
+                            ReplayRow::Run(index) => show(ui, index),
+                            ReplayRow::Resets(indices) => {
+                                let key = list[indices[0]].path.clone();
+                                let open = self.open_resets.contains(&key);
+                                let group: Vec<&replays::Replay> =
+                                    indices.iter().map(|&i| &list[i]).collect();
+                                if resets_card(ui, &group, open) {
+                                    if open {
+                                        self.open_resets.remove(&key);
+                                    } else {
+                                        self.open_resets.insert(key);
+                                    }
+                                }
+                                if open {
+                                    ui.indent(("resets", indices[0]), |ui| {
+                                        for &index in &indices {
+                                            show(ui, index);
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                 });
@@ -2083,6 +2109,81 @@ enum ReplayAction {
     Delete,
 }
 
+enum ReplayRow {
+    Run(usize),
+    /// Back-to-back resets with the same partner (or solo), newest first.
+    Resets(Vec<usize>),
+}
+
+/// The Replays page's rows: each run on its own, and each stretch of resets folded into one row.
+fn replay_rows(list: &[replays::Replay]) -> Vec<ReplayRow> {
+    let mut rows = Vec::new();
+    for (index, replay) in list.iter().enumerate() {
+        if !replay.is_reset() {
+            rows.push(ReplayRow::Run(index));
+            continue;
+        }
+        if let Some(ReplayRow::Resets(group)) = rows.last_mut() {
+            let last = &list[*group.last().unwrap()].meta;
+            if last.solo == replay.meta.solo && last.partner == replay.meta.partner {
+                group.push(index);
+                continue;
+            }
+        }
+        rows.push(ReplayRow::Resets(vec![index]));
+    }
+    rows
+}
+
+/// A folded stretch of resets. True when Show or Hide was clicked.
+fn resets_card(ui: &mut egui::Ui, group: &[&replays::Replay], open: bool) -> bool {
+    let mut toggle = false;
+    let newest = group[0];
+    let oldest = group[group.len() - 1];
+    let frames: u32 = group.iter().map(|r| r.frames).sum();
+    let size: u64 = group.iter().map(|r| r.size).sum();
+    let count = if group.len() == 1 {
+        "1 reset".to_string()
+    } else {
+        format!("{} resets", group.len())
+    };
+    let who = if newest.meta.solo {
+        "Solo".to_string()
+    } else if newest.meta.partner.is_empty() {
+        "With your partner".to_string()
+    } else {
+        format!("With {}", newest.meta.partner)
+    };
+    let mut about = replays::date(oldest.meta.started);
+    if group.len() > 1 {
+        let (y0, m0, d0, ..) = replays::civil(oldest.meta.started);
+        let (y1, m1, d1, h, mi, _) = replays::civil(newest.meta.started);
+        if (y0, m0, d0) == (y1, m1, d1) {
+            // "7 Dec 2026, 23:47 to 23:58 UTC"
+            about.truncate(about.len() - " UTC".len());
+            about.push_str(&format!(" to {h:02}:{mi:02} UTC"));
+        } else {
+            about.push_str(&format!(" to {}", replays::date(newest.meta.started)));
+        }
+    }
+    about.push_str(&format!(
+        "  ·  {} in all  ·  {}  ·  None got past the first level",
+        replays::duration(frames),
+        replays::format_size(size)
+    ));
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            heading(ui, &format!("{who}: {count}"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                toggle = ui.button(if open { "Hide" } else { "Show" }).clicked();
+            });
+        });
+        ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).wrap());
+    });
+    toggle
+}
+
 fn replay_card(
     ui: &mut egui::Ui,
     replay: &replays::Replay,
@@ -2101,6 +2202,9 @@ fn replay_card(
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         let mut about = format!("{date}  ·  {}", replays::duration(replay.frames));
+        if replay.is_reset() {
+            about.push_str("  ·  Reset");
+        }
         if replay.size > 0 {
             about.push_str(&format!("  ·  {}", replays::format_size(replay.size)));
         }
@@ -3055,6 +3159,39 @@ mod tests {
     }
 
     #[test]
+    fn resets_fold_between_runs() {
+        let replay = |partner: &str, furthest: Option<i32>| replays::Replay {
+            path: std::path::PathBuf::new(),
+            meta: replays::Meta {
+                partner: partner.into(),
+                ..Default::default()
+            },
+            frames: 600,
+            size: 1,
+            progress: furthest.map(|furthest| replays::Progress {
+                new_game: true,
+                furthest,
+            }),
+        };
+        let list = vec![
+            replay("Alex", Some(2)),
+            replay("Alex", Some(-1)),
+            replay("Sam", Some(0)),
+            replay("Sam", Some(40)),
+            replay("Sam", None),
+            replay("Sam", Some(5)),
+        ];
+        let rows: Vec<Vec<usize>> = replay_rows(&list)
+            .into_iter()
+            .map(|row| match row {
+                ReplayRow::Run(index) => vec![index],
+                ReplayRow::Resets(indices) => indices.into_iter().map(|i| i + 100).collect(),
+            })
+            .collect();
+        assert_eq!(rows, vec![vec![100, 101], vec![102], vec![3], vec![4], vec![105]]);
+    }
+
+    #[test]
     fn replay_card_renders_full_run_metadata_without_overflow() {
         let ctx = egui::Context::default();
         style(&ctx);
@@ -3071,6 +3208,7 @@ mod tests {
             },
             frames: 60 * (24 * 60 + 18),
             size: 214 * 1024,
+            progress: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 260.0))),
@@ -3497,6 +3635,44 @@ mod tests {
                 },
                 frames: 60 * (24 * 60 + 18),
                 size: 214 * 1024,
+                progress: Some(replays::Progress {
+                    new_game: true,
+                    furthest: 40,
+                }),
+            },
+            replays::Replay {
+                path: std::path::PathBuf::from("/tmp/2026-12-07_011900.podrace"),
+                meta: replays::Meta {
+                    version: VERSION.into(),
+                    link_compat: Some(podrace_proto::LINK_COMPAT),
+                    started: 1796606340,
+                    partner: "Alex".into(),
+                    dual_core: true,
+                    ..Default::default()
+                },
+                frames: 3120,
+                size: 430080,
+                progress: Some(replays::Progress {
+                    new_game: true,
+                    furthest: 2,
+                }),
+            },
+            replays::Replay {
+                path: std::path::PathBuf::from("/tmp/2026-12-07_011730.podrace"),
+                meta: replays::Meta {
+                    version: VERSION.into(),
+                    link_compat: Some(podrace_proto::LINK_COMPAT),
+                    started: 1796606250,
+                    partner: "Alex".into(),
+                    dual_core: true,
+                    ..Default::default()
+                },
+                frames: 4260,
+                size: 446464,
+                progress: Some(replays::Progress {
+                    new_game: true,
+                    furthest: 2,
+                }),
             },
             replays::Replay {
                 path: std::path::PathBuf::from("/tmp/2026-12-07_004500.podrace"),
@@ -3509,9 +3685,10 @@ mod tests {
                 },
                 frames: 60 * (63 * 60 + 5),
                 size: 482 * 1024,
+                progress: None,
             },
         ];
-        let img = rasterize_egui(860, 520, |ui| {
+        let img = rasterize_egui(860, 900, |ui| {
             page_body(ui, |ui| {
                 page_header(ui, "Replays", "Watch your saved runs.");
                 ui.horizontal(|ui| {
@@ -3519,8 +3696,22 @@ mod tests {
                     let _ = ui.button("Open the replays folder");
                     let _ = ui.button("Refresh");
                 });
-                for replay in &sample_replays {
-                    let _ = replay_card(ui, replay, true, true, false);
+                for row in replay_rows(&sample_replays) {
+                    match row {
+                        ReplayRow::Run(index) => {
+                            let _ = replay_card(ui, &sample_replays[index], true, true, false);
+                        }
+                        ReplayRow::Resets(indices) => {
+                            let group: Vec<&replays::Replay> =
+                                indices.iter().map(|&i| &sample_replays[i]).collect();
+                            let _ = resets_card(ui, &group, true);
+                            ui.indent("resets", |ui| {
+                                for &index in &indices {
+                                    let _ = replay_card(ui, &sample_replays[index], true, true, false);
+                                }
+                            });
+                        }
+                    }
                 }
             });
         });

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <xxh3.h>
 #include <zstd.h>
 
 #include "Common/FileUtil.h"
@@ -38,6 +39,11 @@ constexpr size_t kMaxStateRawBytes = 256ull << 20;
 // Set to 1 only by choosing New Game on the title menu, cleared once the intro finishes
 // (ellierocks767/autosplitters, lsw1).
 constexpr u32 kLsw1NewGameAddress = 0x80409118;
+// The level-table index being played and the one loading (-1 when none), as room_timer.rs reads.
+constexpr u32 kLsw1LevelAddress = 0x804093AC;
+constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
+// Level indices from here up are the Diner and the title screen, not story progress.
+constexpr s32 kLsw1FirstHubLevel = 123;
 
 void AppendU16(std::vector<u8>& out, u16 value)
 {
@@ -118,12 +124,17 @@ bool WriteRawChunk(File::IOFile& file, u8 tag, const void* payload, size_t len)
   return file.WriteBytes(header, sizeof(header)) && (len == 0 || file.WriteBytes(payload, len));
 }
 
-bool WriteHeader(File::IOFile& file)
+bool KnownVersion(u16 version)
+{
+  return version == kVersion || version == kDiscStateVersion;
+}
+
+bool WriteHeader(File::IOFile& file, u16 version = kVersion)
 {
   std::vector<u8> header;
   header.reserve(kHeaderSize);
   header.insert(header.end(), kMagic, kMagic + 4);
-  AppendU16(header, kVersion);
+  AppendU16(header, version);
   AppendU16(header, 0);
   return file.WriteBytes(header.data(), header.size());
 }
@@ -141,7 +152,7 @@ void ReadHeaderMetadata(const std::string& path, std::string* meta_json, std::ve
     return;
   u8 header[kHeaderSize]{};
   if (!file.ReadBytes(header, sizeof(header)) || std::memcmp(header, kMagic, 4) != 0 ||
-      ReadU16(header + 4) != kVersion)
+      !KnownVersion(ReadU16(header + 4)))
   {
     return;
   }
@@ -239,6 +250,26 @@ std::optional<u32> ReadLsw1NewGameFlag(Core::System& system)
   return Common::swap32(be);
 }
 
+std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
+{
+  const Orca::Profile* profile = Orca::ActiveProfile();
+  if (!profile || profile->game_id != Orca::UX::Lsw1::GAME_ID)
+    return std::nullopt;
+  const auto read = [&](u32 address) -> std::optional<s32> {
+    const std::span<u8> span = system.GetMemory().GetSpanForAddress(address);
+    if (span.size() < 4)
+      return std::nullopt;
+    u32 be = 0;
+    std::memcpy(&be, span.data(), sizeof(be));
+    return static_cast<s32>(Common::swap32(be));
+  };
+  const auto level = read(kLsw1LevelAddress);
+  const auto pending = read(kLsw1PendingLevelAddress);
+  if (!level || !pending)
+    return std::nullopt;
+  return Lsw1Progress{*level, *pending};
+}
+
 bool CaptureState(Core::System& system, Rollback::MachineImage* image)
 {
   if (system.IsDualCoreMode())
@@ -300,10 +331,71 @@ bool Writer::Open(const std::string& path)
   m_block_start = 0;
   m_block.clear();
   m_block_checksums.clear();
+  m_progress_started = false;
+  m_progress_moved = false;
+  m_progress_start_level = -1;
+  m_furthest_level = -1;
+  m_starts_at_new_game = false;
   m_worker_ok = true;
   m_open = true;
   m_worker = std::thread([this] { WorkerLoop(); });
+  if (!m_text_mode)
+    StartDiscIndex();
   return true;
+}
+
+void Writer::StartDiscIndex()
+{
+  if (m_disc_index.valid())
+    return;
+  const std::string disc = DiscRefs::BootDisc();
+  if (disc.empty())
+    return;
+  m_disc_index = std::async(std::launch::async, [disc] {
+                   return std::shared_ptr<const DiscRefs::Index>(DiscRefs::Index::Open(disc));
+                 }).share();
+}
+
+void Writer::NoteProgress(const Lsw1Progress& progress)
+{
+  if (!m_open || m_text_mode)
+    return;
+  if (!m_progress_started)
+  {
+    m_progress_started = true;
+    m_progress_start_level = progress.level;
+  }
+  if (progress.level != m_progress_start_level)
+    m_progress_moved = true;
+  if (m_progress_moved && progress.pending < 0 && progress.level >= 0 &&
+      progress.level < kLsw1FirstHubLevel && progress.level > m_furthest_level)
+  {
+    m_furthest_level = progress.level;
+    EnqueueProgress();
+  }
+}
+
+void Writer::NoteNewGame()
+{
+  if (!m_open || m_text_mode || m_starts_at_new_game)
+    return;
+  m_starts_at_new_game = true;
+  EnqueueProgress();
+}
+
+void Writer::EnqueueProgress()
+{
+  // Frames before this point belong in the file first.
+  EnqueueBlock();
+  Op op;
+  op.kind = Op::Kind::Progress;
+  op.progress.push_back(m_starts_at_new_game ? 1 : 0);
+  AppendU32(op.progress, static_cast<u32>(m_furthest_level));
+  {
+    std::lock_guard lock(m_mutex);
+    m_queue.push_back(std::move(op));
+  }
+  m_cv.notify_one();
 }
 
 bool Writer::WriteFrame(int frame, const Orca::Net::Pads& pads, u64 checksum)
@@ -380,6 +472,8 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   op.split.meta_json = WithStartedTimestamp(m_meta_json, started_unix);
   op.split.codes = m_codes;
   op.split.state = std::move(state);
+  StartDiscIndex();
+  op.split.disc_index = m_disc_index;
   {
     std::lock_guard lock(m_mutex);
     if (!m_worker_ok)
@@ -394,6 +488,12 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   m_used_paths.insert(next_path);
   m_recorded = 0;
   m_block_start = 0;
+  m_progress_started = false;
+  m_progress_moved = false;
+  m_progress_start_level = -1;
+  m_furthest_level = -1;
+  m_starts_at_new_game = true;
+  EnqueueProgress();
   return next_path;
 }
 
@@ -558,6 +658,74 @@ bool Writer::WriteStateChunk(File::IOFile& file, const Rollback::MachineImage& s
   return file.WriteBytes(chunk.data(), chunk.size()) && file.Flush();
 }
 
+bool Writer::WriteDiscStateChunk(File::IOFile& file, const Rollback::MachineImage& state,
+                                 const DiscRefs::Index& index)
+{
+  const size_t raw_size =
+      state.state.size() + state.mem1.size() + state.mem2.size() + state.l1_cache.size();
+  if (raw_size == 0 || raw_size > kMaxStateRawBytes)
+    return false;
+
+  // Each part is searched on its own: disc data sits at the same alignment within MEM1 or ARAM
+  // as on the disc, not within the concatenated image.
+  std::vector<DiscRefs::Ref> refs;
+  u64 base = 0;
+  for (const std::vector<u8>* part : {&state.state, &state.mem1, &state.mem2, &state.l1_cache})
+  {
+    std::vector<DiscRefs::Ref> found = index.Find(part->data(), part->size(), base);
+    refs.insert(refs.end(), found.begin(), found.end());
+    base += part->size();
+  }
+
+  std::vector<u8> raw;
+  raw.reserve(refs.size() * 20 + raw_size);
+  for (const DiscRefs::Ref& ref : refs)
+  {
+    AppendU64(raw, ref.image_offset);
+    AppendU64(raw, ref.disc_offset);
+    AppendU32(raw, ref.length);
+  }
+  const size_t image_at = raw.size();
+  raw.insert(raw.end(), state.state.begin(), state.state.end());
+  raw.insert(raw.end(), state.mem1.begin(), state.mem1.end());
+  raw.insert(raw.end(), state.mem2.begin(), state.mem2.end());
+  raw.insert(raw.end(), state.l1_cache.begin(), state.l1_cache.end());
+  const u64 image_hash = XXH3_64bits(raw.data() + image_at, raw_size);
+  u64 referenced = 0;
+  for (const DiscRefs::Ref& ref : refs)
+  {
+    std::memset(raw.data() + image_at + ref.image_offset, 0, ref.length);
+    referenced += ref.length;
+  }
+
+  const std::string& disc_id = index.DiscId();
+  std::vector<u8> prefix;
+  AppendU32(prefix, static_cast<u32>(state.state.size()));
+  AppendU32(prefix, static_cast<u32>(state.mem1.size()));
+  AppendU32(prefix, static_cast<u32>(state.mem2.size()));
+  AppendU32(prefix, static_cast<u32>(state.l1_cache.size()));
+  AppendU64(prefix, image_hash);
+  AppendU32(prefix, static_cast<u32>(refs.size()));
+  AppendU16(prefix, static_cast<u16>(disc_id.size()));
+  prefix.insert(prefix.end(), disc_id.begin(), disc_id.end());
+
+  const size_t bound = ZSTD_compressBound(raw.size());
+  std::vector<u8> payload(prefix.size() + bound);
+  std::memcpy(payload.data(), prefix.data(), prefix.size());
+  const size_t compressed =
+      ZSTD_compress(payload.data() + prefix.size(), bound, raw.data(), raw.size(), kZstdLevel);
+  if (ZSTD_isError(compressed))
+  {
+    ERROR_LOG_FMT(ROLLBACK, "Replay: zstd state compression failed: {}",
+                  ZSTD_getErrorName(compressed));
+    return false;
+  }
+  payload.resize(prefix.size() + compressed);
+  NOTICE_LOG_FMT(ROLLBACK, "Replay: starting state {} bytes, {} read from the disc in {} pieces",
+                 payload.size(), referenced, refs.size());
+  return WriteRawChunk(file, kTagDiscState, payload.data(), payload.size()) && file.Flush();
+}
+
 bool Writer::FinishFile(File::IOFile& file, const std::string& path, int total_frames)
 {
   if (!file.IsOpen())
@@ -604,7 +772,19 @@ void Writer::WorkerLoop()
     }
     if (!ok)
       continue;
-    if (op.kind == Op::Kind::Frames)
+    if (op.kind == Op::Kind::Progress)
+    {
+      if (!m_text_mode && file.IsOpen() &&
+          !(WriteRawChunk(file, kTagProgress, op.progress.data(), op.progress.size()) &&
+            file.Flush()))
+      {
+        ok = false;
+        file.Close();
+        std::lock_guard lock(m_mutex);
+        m_worker_ok = false;
+      }
+    }
+    else if (op.kind == Op::Kind::Frames)
     {
       if (!WriteFramesChunk(file, op.frames))
       {
@@ -628,11 +808,14 @@ void Writer::WorkerLoop()
       {
         path = op.split.next_path;
         file_frames = 0;
-        ok = file.Open(path, "wb") && WriteHeader(file) &&
+        const std::shared_ptr<const DiscRefs::Index> index =
+            op.split.disc_index.valid() ? op.split.disc_index.get() : nullptr;
+        ok = file.Open(path, "wb") && WriteHeader(file, index ? kDiscStateVersion : kVersion) &&
              WriteRawChunk(file, kTagMeta, op.split.meta_json.data(), op.split.meta_json.size()) &&
              (op.split.codes.empty() ||
               WriteRawChunk(file, kTagCodes, op.split.codes.data(), op.split.codes.size())) &&
-             WriteStateChunk(file, op.split.state);
+             (index ? WriteDiscStateChunk(file, op.split.state, *index) :
+                      WriteStateChunk(file, op.split.state));
         if (ok)
           NOTICE_LOG_FMT(ROLLBACK, "Replay: started new run file {}", path);
       }
@@ -667,7 +850,7 @@ Loaded Load(const std::string& path)
   u8 header[kHeaderSize]{};
   if (!file.ReadBytes(header, sizeof(header)))
     return loaded;
-  if (std::memcmp(header, kMagic, 4) != 0 || ReadU16(header + 4) != kVersion)
+  if (std::memcmp(header, kMagic, 4) != 0 || !KnownVersion(ReadU16(header + 4)))
     return loaded;
 
   const u64 file_size = file.GetSize();
@@ -727,6 +910,69 @@ Loaded Load(const std::string& path)
       }
       Rollback::MachineImage image;
       const u8* cursor = raw.data();
+      image.state.assign(cursor, cursor + state_size);
+      cursor += state_size;
+      image.mem1.assign(cursor, cursor + mem1_size);
+      cursor += mem1_size;
+      image.mem2.assign(cursor, cursor + mem2_size);
+      cursor += mem2_size;
+      image.l1_cache.assign(cursor, cursor + l1_size);
+      loaded.initial_state = std::move(image);
+      continue;
+    }
+
+    if (tag == kTagDiscState)
+    {
+      const auto fail = [&](std::string error) {
+        ERROR_LOG_FMT(ROLLBACK, "Replay: {} ({})", error, path);
+        loaded.frames.clear();
+        loaded.initial_state.reset();
+        loaded.error = std::move(error);
+        return loaded;
+      };
+      constexpr size_t kFixed = 16 + 8 + 4 + 2;
+      payload.resize(len);
+      if (len < kFixed || !file.ReadBytes(payload.data(), len))
+        return fail("its starting state is damaged");
+      pos += len;
+      const u32 state_size = ReadU32(payload.data());
+      const u32 mem1_size = ReadU32(payload.data() + 4);
+      const u32 mem2_size = ReadU32(payload.data() + 8);
+      const u32 l1_size = ReadU32(payload.data() + 12);
+      const u64 image_hash = ReadU64(payload.data() + 16);
+      const u32 ref_count = ReadU32(payload.data() + 24);
+      const u16 id_len = ReadU16(payload.data() + 28);
+      const u64 total = static_cast<u64>(state_size) + mem1_size + mem2_size + l1_size;
+      const u64 refs_size = static_cast<u64>(ref_count) * 20;
+      if (total == 0 || total > kMaxStateRawBytes || refs_size > kMaxStateRawBytes ||
+          len < kFixed + id_len)
+      {
+        return fail("its starting state is damaged");
+      }
+      const std::string disc_id(reinterpret_cast<const char*>(payload.data() + kFixed), id_len);
+      raw.resize(static_cast<size_t>(refs_size + total));
+      const size_t body = kFixed + id_len;
+      const size_t decompressed =
+          ZSTD_decompress(raw.data(), raw.size(), payload.data() + body, len - body);
+      if (ZSTD_isError(decompressed) || decompressed != raw.size())
+        return fail("its starting state is damaged");
+
+      std::vector<DiscRefs::Ref> refs(ref_count);
+      for (u32 i = 0; i < ref_count; ++i)
+      {
+        const u8* at = raw.data() + static_cast<size_t>(i) * 20;
+        refs[i] = {ReadU64(at), ReadU64(at + 8), ReadU32(at + 16)};
+      }
+      u8* image_data = raw.data() + refs_size;
+      if (!DiscRefs::Restore(DiscRefs::BootDisc(), refs, image_data, static_cast<size_t>(total)) ||
+          XXH3_64bits(image_data, static_cast<size_t>(total)) != image_hash)
+      {
+        return fail(
+            fmt::format("its starting state needs the disc it was recorded with ({})", disc_id));
+      }
+
+      Rollback::MachineImage image;
+      const u8* cursor = image_data;
       image.state.assign(cursor, cursor + state_size);
       cursor += state_size;
       image.mem1.assign(cursor, cursor + mem1_size);

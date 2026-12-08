@@ -100,6 +100,8 @@ void Write(Run& run, Core::System& system)
   pads[1] = run.pads[1];
   pads[2] = Orca::Net::UNPLUGGED_PAD;
   pads[3] = Orca::Net::UNPLUGGED_PAD;
+  if (const auto progress = PodraceReplay::ReadLsw1Progress(system))
+    run.record.NoteProgress(*progress);
   if (!run.record.WriteFrame(run.frame - run.replay_base, pads, checksum))
   {
     ERROR_LOG_FMT(ROLLBACK, "Solo: couldn't write the run's recording; it stops at frame {}",
@@ -143,6 +145,7 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
         if (!run.seen_new_game && run.frame < PodraceReplay::kFirstRunGraceFrames)
         {
           run.seen_new_game = true;
+          run.record.NoteNewGame();
         }
         else
         {

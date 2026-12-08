@@ -142,7 +142,9 @@ void Start(Core::System& system, Player& player)
   {
     ERROR_LOG_FMT(ROLLBACK, "Replay: no usable recording in {}", s.path);
     player.ended = true;
-    Status("ended", "the replay file is missing or damaged");
+    Status("ended", loaded.error.empty() ?
+                        "the replay file is missing or damaged" :
+                        fmt::format("couldn't play this replay: {}", loaded.error));
     Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
     return;
   }

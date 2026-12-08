@@ -21,6 +21,8 @@ pub const EXTENSION: &str = "podrace";
 
 const MAGIC: &[u8; 4] = b"PODR";
 const V2_VERSION: u16 = 2;
+/// v3 adds DISC_STATE (a starting state stored as disc references) and PROGRESS chunks.
+const V3_VERSION: u16 = 3;
 const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDR";
@@ -32,6 +34,16 @@ const TAG_CODES: u8 = 0x02;
 const TAG_FRAMES: u8 = 0x03;
 const TAG_FOOTER: u8 = 0x04;
 const TAG_STATE: u8 = 0x05;
+const TAG_DISC_STATE: u8 = 0x06;
+const TAG_PROGRESS: u8 = 0x07;
+
+/// The level of Negotiations' status screen: a file that never reaches it is a reset.
+const FIRST_LEVEL_CLEARED: i32 = 6;
+
+fn known_version(header: &[u8; 8]) -> bool {
+    &header[0..4] == MAGIC
+        && matches!(u16::from_le_bytes([header[4], header[5]]), V2_VERSION | V3_VERSION)
+}
 
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
@@ -69,9 +81,26 @@ pub struct Replay {
     pub frames: u32,
     /// File size on disk in bytes (0 for legacy folders).
     pub size: u64,
+    /// How far the run got, if the emulator recorded it (Podrace 0.5.9 and later).
+    pub progress: Option<Progress>,
+}
+
+/// The last PROGRESS chunk in a replay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The file starts at a New Game (a split from the previous file).
+    pub new_game: bool,
+    /// The furthest level reached after the start, or -1.
+    pub furthest: i32,
 }
 
 impl Replay {
+    /// A New Game that never got past the first level.
+    pub fn is_reset(&self) -> bool {
+        self.progress
+            .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
+    }
+
     pub fn folder(&self) -> &Path {
         if self.path.is_dir() {
             &self.path
@@ -174,7 +203,7 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
     }
     let mut header = [0u8; 8];
     file.read_exact(&mut header)?;
-    if &header[0..4] != MAGIC || u16::from_le_bytes([header[4], header[5]]) != V2_VERSION {
+    if !known_version(&header) {
         return Ok(None);
     }
     let mut pos = HEADER_SIZE;
@@ -192,7 +221,7 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
             file.read_exact(&mut buf)?;
             return Ok(String::from_utf8(buf).ok());
         }
-        if matches!(tag, TAG_FRAMES | TAG_STATE) {
+        if matches!(tag, TAG_FRAMES | TAG_STATE | TAG_DISC_STATE) {
             // CODES is always written before STATE and FRAMES.
             break;
         }
@@ -202,7 +231,7 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-fn load_v2(path: &Path) -> Option<(Meta, u32, u64)> {
+fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>)> {
     let mut file = File::open(path).ok()?;
     let file_len = file.metadata().ok()?.len();
     if file_len < HEADER_SIZE {
@@ -210,12 +239,11 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64)> {
     }
     let mut header = [0u8; 8];
     file.read_exact(&mut header).ok()?;
-    if &header[0..4] != MAGIC || u16::from_le_bytes([header[4], header[5]]) != V2_VERSION {
+    if !known_version(&header) {
         return None;
     }
 
-    // Fast path: check for the 13-byte FOOTER chunk at EOF so listing never walks frame chunks
-    // for cleanly finished replays.
+    // A clean FOOTER at EOF gives the frame count without decoding frame chunks.
     let mut footer_frames: Option<u32> = None;
     if file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
         file.seek(SeekFrom::End(-(FOOTER_CHUNK_SIZE as i64))).ok()?;
@@ -233,6 +261,7 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64)> {
     let mut pos = HEADER_SIZE;
     let mut meta: Option<Meta> = None;
     let mut scanned_frames: u32 = 0;
+    let mut progress: Option<Progress> = None;
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
@@ -251,10 +280,19 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64)> {
                 if file.read_exact(&mut buf).is_ok() {
                     meta = serde_json::from_slice(&buf).ok();
                 }
+                // PROGRESS chunks sit between the frame chunks, so keep walking (headers only).
                 pos += len;
-                if footer_frames.is_some() {
+            }
+            TAG_PROGRESS if len >= 5 => {
+                let mut body = vec![0u8; len as usize];
+                if file.read_exact(&mut body).is_err() {
                     break;
                 }
+                progress = Some(Progress {
+                    new_game: body[0] & 1 != 0,
+                    furthest: i32::from_le_bytes([body[1], body[2], body[3], body[4]]),
+                });
+                pos += len;
             }
             TAG_FRAMES if len >= 6 => {
                 let mut prefix = [0u8; 6];
@@ -291,19 +329,20 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64)> {
     if frames == 0 {
         return None;
     }
-    Some((meta.unwrap_or_default(), frames, file_len))
+    Some((meta.unwrap_or_default(), frames, file_len, progress))
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
     if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
         return None;
     }
-    let (meta, frames, size) = load_v2(path)?;
+    let (meta, frames, size, progress) = load_v2(path)?;
     Some(Replay {
         path: path.to_path_buf(),
         meta,
         frames,
         size,
+        progress,
     })
 }
 
@@ -537,6 +576,63 @@ mod tests {
         assert_eq!(replay.frames, 120);
         assert_eq!(replay.meta.started, 100);
         assert!(PlaybackFiles::open(&path).unwrap().codes.is_none());
+    }
+
+    fn append_progress(path: &Path, new_game: bool, furthest: i32) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut payload = vec![u8::from(new_game)];
+        payload.extend_from_slice(&furthest.to_le_bytes());
+        write_chunk(&mut file, TAG_PROGRESS, &payload).unwrap();
+    }
+
+    #[test]
+    fn v3_progress_marks_resets_and_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let meta = Meta {
+            started: 1,
+            solo: true,
+            ..Meta::default()
+        };
+        let path = create(root.path(), &meta, None).unwrap();
+        // The emulator writes v3 when the starting state is stored as disc references.
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(4)).unwrap();
+        file.write_all(&V3_VERSION.to_le_bytes()).unwrap();
+        drop(file);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write_chunk(&mut file, TAG_DISC_STATE, &[0; 32]).unwrap();
+        drop(file);
+        append_progress(&path, true, -1);
+        append_fake_frames_chunk(&path, 0, 120);
+        append_progress(&path, true, 3);
+        append_footer(&path, 120);
+
+        let replay = load(&path).unwrap();
+        assert_eq!(replay.frames, 120);
+        assert_eq!(
+            replay.progress,
+            Some(Progress {
+                new_game: true,
+                furthest: 3
+            })
+        );
+        assert!(replay.is_reset());
+        assert!(PlaybackFiles::open(&path).unwrap().codes.is_none());
+
+        // Reaching Negotiations' status screen makes it a run; the last PROGRESS chunk counts.
+        append_progress(&path, true, FIRST_LEVEL_CLEARED);
+        assert!(!load(&path).unwrap().is_reset());
+    }
+
+    #[test]
+    fn replays_without_a_new_game_are_never_resets() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        append_fake_frames_chunk(&path, 0, 120);
+        append_footer(&path, 120);
+        assert!(!load(&path).unwrap().is_reset());
+        append_progress(&path, false, 0);
+        assert!(!load(&path).unwrap().is_reset());
     }
 
     #[test]

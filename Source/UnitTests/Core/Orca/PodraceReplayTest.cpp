@@ -2,13 +2,17 @@
 
 #include <cstring>
 #include <filesystem>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
+#include "Core/Rollback/DiscRefs.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
 
@@ -74,6 +78,48 @@ Orca::Net::Pads MakePads(int frame, bool four_ports = false)
     pads[3] = Orca::Net::UNPLUGGED_PAD;
   }
   return pads;
+}
+struct Chunk
+{
+  u8 tag;
+  std::string body;
+};
+
+std::vector<Chunk> ReadChunks(const std::string& path, u16* version = nullptr)
+{
+  std::string raw;
+  EXPECT_TRUE(File::ReadFileToString(path, raw));
+  std::vector<Chunk> chunks;
+  if (raw.size() < 8)
+    return chunks;
+  if (version)
+    *version = static_cast<u16>(static_cast<u8>(raw[4]) | (static_cast<u8>(raw[5]) << 8));
+  size_t pos = 8;
+  while (pos + 5 <= raw.size())
+  {
+    u32 len = 0;
+    std::memcpy(&len, raw.data() + pos + 1, 4);
+    if (len > raw.size() - pos - 5)
+      break;
+    chunks.push_back({static_cast<u8>(raw[pos]), raw.substr(pos + 5, len)});
+    pos += 5 + len;
+  }
+  return chunks;
+}
+
+// The last PROGRESS chunk: (starts at a New Game, furthest level).
+std::optional<std::pair<bool, s32>> LastProgress(const std::string& path)
+{
+  std::optional<std::pair<bool, s32>> progress;
+  for (const Chunk& chunk : ReadChunks(path))
+  {
+    if (chunk.tag != Rollback::PodraceReplay::kTagProgress || chunk.body.size() < 5)
+      continue;
+    s32 furthest = 0;
+    std::memcpy(&furthest, chunk.body.data() + 1, 4);
+    progress = std::pair{(chunk.body[0] & 1) != 0, furthest};
+  }
+  return progress;
 }
 }  // namespace
 
@@ -246,4 +292,163 @@ TEST(PodraceReplayTest, FallsBackToLegacyTextPadsFormat)
   ASSERT_EQ(loaded.frames.size(), 5u);
   EXPECT_EQ(loaded.frames[3].checksum, 0xfeedfaceu);
   EXPECT_EQ(loaded.frames[4].pads, MakePads(4));
+}
+
+TEST(PodraceReplayTest, ProgressRecordsNewGameAndFurthestLevel)
+{
+  TempDir tmp;
+  const fs::path first = tmp.path / "2026-12-08_000000.podrace";
+  WriteLauncherHeader(first, R"({"started":1796688000,"solo":true})", "");
+
+  using Rollback::PodraceReplay::Lsw1Progress;
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(first.string()));
+  int frame = 0;
+  auto play = [&](s32 level, s32 pending, int frames) {
+    for (int i = 0; i < frames; ++i, ++frame)
+    {
+      writer.NoteProgress(Lsw1Progress{level, pending});
+      ASSERT_TRUE(writer.WriteFrame(frame, MakePads(frame), 0));
+    }
+  };
+  // The level the file starts on doesn't count until it changes (a stale level at boot).
+  play(40, -1, 30);
+  EXPECT_FALSE(LastProgress(first.string()).has_value());
+  writer.NoteNewGame();
+  play(130, -1, 30);  // The title screen and the Diner aren't levels.
+  play(130, 0, 30);   // Loading into level 0.
+  play(0, -1, 60);
+  play(3, -1, 60);
+  play(2, -1, 60);  // Going back doesn't lower the furthest level.
+  ASSERT_TRUE(writer.Close());
+
+  const auto progress = LastProgress(first.string());
+  ASSERT_TRUE(progress.has_value());
+  EXPECT_TRUE(progress->first);
+  EXPECT_EQ(progress->second, 3);
+  // PROGRESS chunks don't disturb the frames.
+  const auto loaded = Rollback::PodraceReplay::Load(first.string());
+  ASSERT_EQ(loaded.frames.size(), static_cast<size_t>(frame));
+  EXPECT_EQ(loaded.frames[200].pads, MakePads(200));
+}
+
+TEST(PodraceReplayTest, SplitStartsANewGameWithFreshProgress)
+{
+  TempDir tmp;
+  const fs::path first = tmp.path / "2026-12-08_000000.podrace";
+  WriteLauncherHeader(first, R"({"started":1796688000,"solo":true})", "");
+  Rollback::DiscRefs::SetBootDisc("");
+
+  using Rollback::PodraceReplay::Lsw1Progress;
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(first.string()));
+  for (int f = 0; f < 70; ++f)
+  {
+    writer.NoteProgress(Lsw1Progress{f < 10 ? 1 : 8, -1});
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  }
+  Rollback::MachineImage img;
+  img.state = {1, 2, 3};
+  img.mem1.assign(1024, 7);
+  const std::string second = writer.Split(1796688100, img);
+  ASSERT_FALSE(second.empty());
+  for (int f = 0; f < 70; ++f)
+  {
+    writer.NoteProgress(Lsw1Progress{f < 10 ? 130 : 0, -1});
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  }
+  ASSERT_TRUE(writer.Close());
+
+  EXPECT_EQ(LastProgress(first.string()), (std::pair<bool, s32>{false, 8}));
+  EXPECT_EQ(LastProgress(second), (std::pair<bool, s32>{true, 0}));
+  // Without a boot disc, the state is stored whole in a v2 file.
+  u16 version = 0;
+  ReadChunks(second, &version);
+  EXPECT_EQ(version, 2);
+  EXPECT_EQ(Rollback::PodraceReplay::Load(second).initial_state->state, img.state);
+}
+
+TEST(PodraceReplayTest, SplitStoresDiscCopiesAsReferences)
+{
+  TempDir tmp;
+  File::SetUserPath(D_USER_IDX, (tmp.path / "User").string() + DIR_SEP);
+
+  // A fake GameCube disc: a header the disc reader accepts, then random (incompressible) data.
+  std::vector<u8> disc(4u << 20);
+  std::mt19937 rng(1234);
+  for (u8& b : disc)
+    b = static_cast<u8>(rng());
+  std::memset(disc.data(), 0, 0x440);
+  std::memcpy(disc.data(), "GTSE01", 6);
+  const u8 magic[4] = {0xC2, 0x33, 0x9F, 0x3D};
+  std::memcpy(disc.data() + 0x1C, magic, 4);
+  std::memcpy(disc.data() + 0x20, "Test disc", 9);
+  const fs::path iso = tmp.path / "test.iso";
+  {
+    File::IOFile file(iso.string(), "wb");
+    ASSERT_TRUE(file.WriteBytes(disc.data(), disc.size()));
+  }
+  Rollback::DiscRefs::SetBootDisc(iso.string());
+
+  // RAM holding disc data at odd offsets (as ARAM does), between bytes that aren't from the disc.
+  Rollback::MachineImage img;
+  img.state.assign(1u << 20, 0);
+  std::memcpy(img.state.data() + 6, disc.data() + 0x100000, 300000);
+  std::memcpy(img.state.data() + 500001, disc.data() + 0x2345678 % disc.size(), 200000);
+  for (size_t i = 400000; i < 401000; ++i)
+    img.state[i] = static_cast<u8>(rng());
+  img.mem1.assign(2u << 20, 0);
+  std::memcpy(img.mem1.data() + 4096, disc.data() + 0x300004, 1000000);
+  img.mem1[4096 + 5000] ^= 0xFF;  // A patched byte splits a copy in two.
+  img.l1_cache.assign(256, 0x11);
+
+  const fs::path first = tmp.path / "2026-12-08_000000.podrace";
+  WriteLauncherHeader(first, R"({"started":1796688000,"solo":true})", "");
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(first.string()));
+  for (int f = 0; f < 70; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  const std::string second = writer.Split(1796688100, img);
+  ASSERT_FALSE(second.empty());
+  for (int f = 0; f < 70; ++f)
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  ASSERT_TRUE(writer.Close());
+
+  u16 version = 0;
+  const auto chunks = ReadChunks(second, &version);
+  EXPECT_EQ(version, Rollback::PodraceReplay::kDiscStateVersion);
+  size_t state_bytes = 0;
+  for (const Chunk& chunk : chunks)
+  {
+    EXPECT_NE(chunk.tag, Rollback::PodraceReplay::kTagState);
+    if (chunk.tag == Rollback::PodraceReplay::kTagDiscState)
+      state_bytes = chunk.body.size();
+  }
+  // 1.5 MB of random disc bytes become references; only ~1 KB of random RAM remains.
+  EXPECT_GT(state_bytes, 0u);
+  EXPECT_LT(state_bytes, 20000u);
+
+  const auto loaded = Rollback::PodraceReplay::Load(second);
+  ASSERT_TRUE(loaded.initial_state.has_value()) << loaded.error;
+  EXPECT_EQ(loaded.initial_state->state, img.state);
+  EXPECT_EQ(loaded.initial_state->mem1, img.mem1);
+  EXPECT_EQ(loaded.initial_state->l1_cache, img.l1_cache);
+  EXPECT_EQ(loaded.frames.size(), 70u);
+
+  // The cached index is reused, and a different disc can't restore the state.
+  EXPECT_TRUE(fs::exists(tmp.path / "User" / "Cache" / "PodraceDiscIndex"));
+  const fs::path other = tmp.path / "other.iso";
+  disc[0x100000 + 10] ^= 1;
+  {
+    File::IOFile file(other.string(), "wb");
+    ASSERT_TRUE(file.WriteBytes(disc.data(), disc.size()));
+  }
+  Rollback::DiscRefs::SetBootDisc(other.string());
+  const auto mismatched = Rollback::PodraceReplay::Load(second);
+  EXPECT_FALSE(mismatched.initial_state.has_value());
+  EXPECT_NE(mismatched.error.find("needs the disc"), std::string::npos);
+  Rollback::DiscRefs::SetBootDisc("");
+  const auto missing = Rollback::PodraceReplay::Load(second);
+  EXPECT_FALSE(missing.initial_state.has_value());
+  EXPECT_NE(missing.error.find("needs the disc"), std::string::npos);
 }
