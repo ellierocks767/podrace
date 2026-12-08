@@ -114,6 +114,11 @@ _start:
   bctrl
   li 0, 1
   stw 0, -0x4808(13)         # lbl_8040B238: the skip press, kept from gameplay
+  li 0, 0
+  stw 0, -0x4A8C(13)         # lbl_8040AFB4: a scene with its own music sets this while it
+  stw 0, -0x52D0(13)         # waits for the music (lbl_8040A770 too) and only clears it once
+                             # the music is ready; ended before then, it would stay set and
+                             # block the pause menu until the next level (main.c's pause check)
   lwz 3, 4(30)
 1:
 .else
