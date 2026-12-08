@@ -1,6 +1,6 @@
-# Nocuts Noships 3.2: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.3: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
-# Two parts, both in the one Gecko code:
+# Three parts, all in the one Gecko code:
 #
 # 1. A C2 hook in the cutscene update (`.Lskip`). Retail LEGO Star Wars carries a working
 #    "skip cutscene" path in fn_8011D78C (cut.c) that is never reachable: its gate
@@ -30,6 +30,35 @@
 #    opening crawl and intro levels (Table 1), outro levels to status (Table 2), the
 #    vehicle levels (auto-complete with their studs), level redirects, Dooku_C's reload,
 #    the Jedi_B seed, and the debug "Loading" text in the streaming rooms.
+#
+# 3. Plain writes (04) to the status screen code, for less time between levels.
+#
+#    An episode's last status screen (Maul, Dooku, Vader) goes straight to the Diner after
+#    Continue Story and the save menu, instead of loading the ending levels
+#    (Episode1Ending_A, Ep2_Ending1/2, Ep3_Ending_*) only for their scenes to lead there.
+#    Those levels have no scripts or level code, and their scenes only end with
+#    goto_level "map", so nothing is lost. This replaces 2.2's Episode1Ending_A redirect
+#    (a33) and Table 2's two ending entries, which loaded an ending level first.
+#    040DF180 3800007B, 040DF184 900D9970: in the status exit (fn_800DF0D0), the branch
+#       for an ending chapter sets lbl_80408F2C (the ending fade) after storing the
+#       chapter's first level as the target; it now stores 0x7B (the Diner) over it.
+#       The exit runs every frame once its timer ends, so a C0 rule changing the target
+#       afterwards could lose to it; patching the exit cannot.
+#    040DF120 4BFFFFF4: Bonus_Status's first completion branches to the exit's own
+#       Diner path (0x800DF114) instead of loading the credits. The credits level has
+#       no progress in it: its setup (fn_8010C8C8) only resets level state.
+#       This replaces 2.2's credits -> Diner redirect (a7d).
+#
+#    Every status screen is sped up with the game's own A skip:
+#    040DA618 48000050: `b 0x800DA668` in the status update (fn_800DA478), so each
+#       frame takes the path a held A takes. Each skippable step (studs, bars, unlocks,
+#       true Jedi and minikit counts) then ends on its first frame with its full reward,
+#       as a skip by A would. The branch also passes the one check that turns the A skip
+#       off: Negotiations' first Story status screen. The Continue Story / Diner menu, the
+#       save menu and the Diner fade are not skippable steps and stay as they are,
+#       including the menu's half-second guard before it takes a press.
+#    040DBBD8 60000000: drops the `stfs` that gives the step after the menu (type 0xB)
+#       its 1 s wait, so it ends on the next frame and the save menu opens right away.
 #
 # Build each part (add -Wa,-defsym,HOOK=1 to the clang line for the hook):
 #   clang --target=powerpc-none-eabi -c nocuts.s -o nocuts.o
@@ -147,15 +176,16 @@ _start:
   .byte 0x36,0x34, 0x41,0x3E, 0x49,0x48, 0x50,0x4F
   .byte 0x6B,0x69, 0x70,0x6F, 0x78,0x77, 0x1F,0x17
   .byte 0x4D,0x4C
-  # +26: Table 2 (13 levels): in Story, a level that leads to one of these loads it at once
-  # (the last two, episode-ending levels, load the Diner instead).
-  .byte 0x06,0x0D,0x16,0x2B,0x4B,0x61,0x20,0x4E,0x60,0x3C,0x3D,0x55,0x75
-  # +39: Signed offsets from r30 for slots 0..8 (9 halfwords)
-  .byte 0
+  # +26: Table 2 (11 levels): in Story, a level that leads to one of these loads it at once.
+.Lt2_data:
+  .byte 0x06,0x0D,0x16,0x2B,0x4B,0x61,0x20,0x4E,0x60,0x3C,0x3D
+  # +38: Signed offsets from r30 for slots 0..8 (9 halfwords)
+  .balign 2
+.Lslots:
   .short -0x0C54, -0x0C50, -0x0C4C, -0x0C48, -0x0E08, -0x0EC4
   .short -0x0ED1, -0x0E05, -0x1021
 
-  # +58: Rule bytecode
+  # +56: Rule bytecode
 .Lrules:
   # Debug "Loading <level>" text in the rooms that stream the next one.
   RULE f0;   SET V_FLAG, 0; ENDR f0
@@ -174,16 +204,12 @@ _start:
   # Rescue_Intro4 -> Rescue_A
   RULE a10;  IF_EQ V_AREA, 0x10; SET V_TGT, 0x11; ENDR a10
 
-  # Episode1Ending_A -> the Diner, unless Episode II/III are still locked or Z is held.
-  RULE a33a; IF_EQ V_AREA, 0x33; IF_EQ_M1 V_TGT; SET V_TGT, 0x7B; ENDR a33a
-  RULE a33b; IF_EQ V_AREA, 0x33; EXEC 1; SET_M1 V_TGT; ENDR a33b
-
   # Kamino_F, entered from Kamino_E in Story: load it once more.
   RULE t3a;  IF_EQ V_TGT, 0x3A; IF_EQ V_91F8, 0; IF_EQ V_S7, 0; SET V_S7, 1; ENDR t3a
   RULE s7b;  IF_EQ V_S7, 1; IF_EQ_M1 V_TGT; SET V_NEXT, 0x3A; SET V_912F, 1; SET V_TGT, 0x3A; SET V_S7, 2; ENDR s7b
 
   # Jedi_B: fixed RNG seed once per visit to the Diner.
-  RULE a49a; IF_EQ V_AREA, 0x49; IF_EQ V_S2, 0; EXEC 2; SET V_S2, 1; ENDR a49a
+  RULE a49a; IF_EQ V_AREA, 0x49; IF_EQ V_S2, 0; EXEC 1; SET V_S2, 1; ENDR a49a
 
   # Dooku_C: restart the room once on entry (Story), which skips its entry scene and
   # leaves Dooku without fight phases.
@@ -199,11 +225,8 @@ _start:
   # Dooku_Outro -> Dooku_Status
   RULE a52;  IF_EQ V_AREA, 0x52; SET V_TGT, 0x53; ENDR a52
 
-  # Credits after Bonus_Status -> the Diner
-  RULE a7d;  IF_EQ V_AREA, 0x7D; IF_EQ V_PREV, 0x7A; SET V_TGT, 0x7B; ENDR a7d
-
   # The Diner: reset the state bytes.
-  RULE a7b;  IF_EQ V_AREA, 0x7B; EXEC 3; ENDR a7b
+  RULE a7b;  IF_EQ V_AREA, 0x7B; EXEC 2; ENDR a7b
 
   .byte 0                    # end of rules
   .balign 4
@@ -232,18 +255,13 @@ _start:
   cmpwi 3, 0
   bne .Lt2_end
   lbz 3, -0x0C45(30)         # low byte of the next level
-  addi 9, 19, 25
-  li 5, 13
+  addi 9, 19, .Lt2_data - .Ldata - 1
+  li 5, 11
   mtctr 5
 .Lt2:
   lbzu 10, 1(9)
   cmpw 3, 10
   bne 1f
-  mfctr 11
-  cmpwi 11, 2
-  bgt 2f
-  li 3, 0x7B
-2:
   stw 3, -0x0C50(30)
   lwz 11, 0x11AC(30)
   cmpwi 11, 0
@@ -317,7 +335,7 @@ _start:
 .Lship_done:
 
   # --- Rule interpreter ---
-  addi 21, 19, 57            # r21 = &.Lrules - 1
+  addi 21, 19, .Lrules - .Ldata - 1
 .Lvm_rule:
   lbzu 14, 1(21)
   cmpwi 14, 0
@@ -345,7 +363,7 @@ _start:
   cmpwi 12, 9
   bge 3f
   slwi 9, 12, 1
-  addi 9, 9, 40
+  addi 9, 9, .Lslots - .Ldata
   lhax 9, 19, 9
   add 9, 30, 9
   cmpwi 12, 5
@@ -386,30 +404,15 @@ _start:
 
 .Lvm_exec:
   cmpwi 12, 1
-  beq .Lx_a33
-  cmpwi 12, 2
   beq .Lx_a49
-  # EXEC 3: the Diner: s[0] = 5, s[1..11] = 0
+  # EXEC 2: the Diner: s[0] = 5, s[1..11] = 0
   lis 3, 0x0500
   stw 3, 0(29)
   stw 25, 4(29)
   stw 25, 8(29)
   b .Lvm_op
 
-# EXEC 1: Episode1Ending_A unlock guard (passes -> rule executes SET_M1 V_TGT)
-.Lx_a33:
-  lhz 3, 0x0400(27)
-  cmpwi 3, 0x0101
-  bne .Lvm_skip
-  lhz 3, 0x0438(27)
-  cmpwi 3, 0x0101
-  bne .Lvm_skip
-  lhz 3, -0x6D40(26)
-  andi. 3, 3, 0x1000
-  bne .Lvm_skip
-  b .Lvm_op
-
-# EXEC 2: Jedi_B: write 0x0BD22DC6 to 0x80407B48
+# EXEC 1: Jedi_B: write 0x0BD22DC6 to 0x80407B48
 .Lx_a49:
   lis 3, 0x0BD2
   ori 3, 3, 0x2DC6
