@@ -30,3 +30,13 @@
 80037010 900D8524 60000000    # stw   -> nop
 80037014 80010014 80010014    # lwz   r0, 0x14(r1) (guard)
 80037024 4E800020 4E800020    # blr (guard)
+
+# --- Title FMVs never start ---------------------------------------------------------------------
+# fn_8010CA18 plays demointro (the title-screen attract movie) and demooutro. Its player
+# (fn_80048B04) calls PADRead itself and the flip directly, so it never hits the frame hook at
+# 0x80025C0C. A session pad is only updated there, and Y stays released for the whole movie.
+# Return before the file is opened. The title menu still clears its idle timer afterwards.
+8010CA18 9421FFC0 4E800020    # stwu r1, -0x40(r1) -> blr
+8010CA1C 7C0802A6 7C0802A6    # mflr r0 (guard)
+8010CA20 BF410028 BF410028    # stmw r26, 0x28(r1) (guard)
+8010CA24 90010044 90010044    # stw r0, 0x44(r1) (guard)
