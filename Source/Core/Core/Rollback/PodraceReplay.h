@@ -5,6 +5,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -16,6 +18,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/IOFile.h"
 #include "Core/Orca/Session/Session.h"
+#include "Core/Rollback/DiscRefs.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/Rollback.h"
 
@@ -24,8 +27,9 @@ namespace Core
 class System;
 }
 
-// Single-file binary replay format (.podrace v2):
-//   Header (8 bytes): "PODR" + u16 version (2) + u16 flags (0)
+// Single-file binary replay format (.podrace v2, or v3 for files with a DISC_STATE chunk, which
+// older readers can't play):
+//   Header (8 bytes): "PODR" + u16 version (2 or 3) + u16 flags (0)
 //   Chunk stream:     u8 tag + u32 len (little-endian) + payload[len]
 //     0x01 META:   UTF-8 JSON metadata written by the launcher before the run starts
 //     0x02 CODES:  optional UTF-8 Gecko codes INI written by the launcher
@@ -34,6 +38,13 @@ class System;
 //     0x04 FOOTER: u32 total_frames + "ENDR" (written on clean close; optional on crash)
 //     0x05 STATE:  optional starting MachineImage for runs split mid-session (u32 state_size +
 //                  u32 mem1_size + u32 mem2_size + u32 l1_size + zstd-compressed image)
+//     0x06 DISC_STATE: a STATE whose disc copies are stored as references (DiscRefs.h):
+//                  u32 state_size + u32 mem1_size + u32 mem2_size + u32 l1_size +
+//                  u64 XXH3 of the whole image + u32 ref_count + u16 disc_id_len + disc_id +
+//                  zstd(ref_count * (u64 image_offset, u64 disc_offset, u32 length) + the image
+//                  with those ranges zeroed). Playing it reads the ranges back from the disc.
+//     0x07 PROGRESS: u8 flags (1: the file starts at a New Game) + s32 furthest LSW1 level index
+//                  reached (-1: none yet). Appended whenever it changes; the last one counts.
 //
 // Compression and file I/O run on a single worker thread so recording and run splits never stall
 // emulation. Each FRAMES chunk is self-contained and flushed once per second so even an abrupt
@@ -42,12 +53,15 @@ namespace Rollback::PodraceReplay
 {
 constexpr char kMagic[4] = {'P', 'O', 'D', 'R'};
 constexpr u16 kVersion = 2;
+constexpr u16 kDiscStateVersion = 3;
 
 constexpr u8 kTagMeta = 0x01;
 constexpr u8 kTagCodes = 0x02;
 constexpr u8 kTagFrames = 0x03;
 constexpr u8 kTagFooter = 0x04;
 constexpr u8 kTagState = 0x05;
+constexpr u8 kTagDiscState = 0x06;
+constexpr u8 kTagProgress = 0x07;
 
 // Flush a self-contained compressed block once per second (60 frames).
 constexpr int kBlockFrames = 60;
@@ -62,7 +76,18 @@ struct Loaded
 {
   std::vector<Loopback::RecordedFrame> frames;
   std::optional<Rollback::MachineImage> initial_state;
+  // Why a starting state couldn't be loaded (e.g. it needs the disc), for the player.
+  std::string error;
 };
+
+// LSW1's current level-table index and pending (loading) level, as the launcher's room timer
+// reads them (room_timer.rs WATCH_SPEC).
+struct Lsw1Progress
+{
+  s32 level = -1;
+  s32 pending = -1;
+};
+std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 
 // Reads LSW1's New Game flag (0x80409118, matching ellierocks767/autosplitters) when playing
 // GL5E4F; returns std::nullopt for other games or before MEM1 is available.
@@ -94,6 +119,13 @@ public:
   // chunks every `kBlockFrames` frames to the worker thread.
   bool WriteFrame(int frame, const Orca::Net::Pads& pads, u64 checksum);
 
+  // The game's progress at the start of the next frame to be written. The furthest level
+  // reached since the file began (ignoring whatever level was current when it began, until that
+  // changes) is stored in the file for the launcher to tell runs from resets.
+  void NoteProgress(const Lsw1Progress& progress);
+  // The current (first) file's run starts at a New Game, though it didn't split.
+  void NoteNewGame();
+
   // Finishes the current replay file and opens a fresh sibling `.podrace` file starting from
   // `state` (with frame numbering reset to 0 and metadata `started` updated to `started_unix`).
   // Returns the new file path, or empty string on failure.
@@ -120,6 +152,7 @@ private:
     std::string meta_json;
     std::vector<u8> codes;
     Rollback::MachineImage state;
+    std::shared_future<std::shared_ptr<const DiscRefs::Index>> disc_index;
   };
 
   struct Op
@@ -128,17 +161,23 @@ private:
     {
       Frames,
       Split,
+      Progress,
       Close,
     };
     Kind kind = Kind::Frames;
     FrameBlock frames;
     SplitOp split;
+    std::vector<u8> progress;
   };
 
   void EnqueueBlock();
   void WorkerLoop();
   bool WriteFramesChunk(File::IOFile& file, const FrameBlock& block);
   bool WriteStateChunk(File::IOFile& file, const Rollback::MachineImage& state);
+  bool WriteDiscStateChunk(File::IOFile& file, const Rollback::MachineImage& state,
+                           const DiscRefs::Index& index);
+  void StartDiscIndex();
+  void EnqueueProgress();
   bool FinishFile(File::IOFile& file, const std::string& path, int total_frames);
   std::string NextSplitPath(u64 started_unix) const;
 
@@ -154,6 +193,16 @@ private:
   std::set<std::string> m_used_paths;
   std::string m_meta_json;
   std::vector<u8> m_codes;
+
+  // Progress of the current file (NoteProgress).
+  bool m_progress_started = false;
+  s32 m_progress_start_level = -1;
+  bool m_progress_moved = false;
+  s32 m_furthest_level = -1;
+  bool m_starts_at_new_game = false;
+
+  // The disc index for DISC_STATE chunks, built off-thread once the booted disc is known.
+  std::shared_future<std::shared_ptr<const DiscRefs::Index>> m_disc_index;
 
   std::mutex m_mutex;
   std::condition_variable m_cv;

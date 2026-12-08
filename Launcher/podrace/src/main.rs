@@ -163,6 +163,8 @@ struct App {
     solo_fast_loads: bool,
     /// The replay path waiting on a second click of Delete.
     confirm_delete: Option<std::path::PathBuf>,
+    /// Folded runs of resets the player opened, by their newest replay's path.
+    open_resets: std::collections::HashSet<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
     install: update::Install,
     /// This program, as it was started (an update moves the running file aside).
@@ -225,6 +227,7 @@ impl App {
             solo: None,
             solo_fast_loads: false,
             confirm_delete: None,
+            open_resets: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
             update: None,
