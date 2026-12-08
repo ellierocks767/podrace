@@ -1278,7 +1278,16 @@ impl App {
                             .on_hover_text("Records graphics commands on a worker thread (Vulkan and Direct3D 12).");
                     });
                     row(ui, "Fullscreen", |ui| {
-                        toggle(ui, &mut s.fullscreen);
+                        toggle(ui, &mut s.fullscreen).on_hover_text(if cfg!(windows) {
+                            "Starts the game full screen. Alt+Enter or F11 switches while it runs."
+                        } else {
+                            "Starts the game full screen. Alt+Enter switches while it runs."
+                        });
+                    });
+                    row(ui, "Background input", |ui| {
+                        toggle(ui, &mut s.background_input).on_hover_text(
+                            "The game keeps reading your controller while another window is in front, such as your stream or chat.",
+                        );
                     });
                     row(ui, "Connection stats", |ui| {
                         combo(ui, "link_stats", &mut s.link_stats, vec![
@@ -1592,6 +1601,11 @@ impl App {
                             ("X / Y", vec!["C", "S"], "/"),
                             ("Start", vec!["Enter"], "/"),
                             ("Reset", reset, "or"),
+                            (
+                                "Fullscreen",
+                                if cfg!(windows) { vec!["Alt+Enter", "F11"] } else { vec!["Alt+Enter"] },
+                                "or",
+                            ),
                         ] {
                             ui.label(RichText::new(what).color(WEAK));
                             ui.horizontal(|ui| {

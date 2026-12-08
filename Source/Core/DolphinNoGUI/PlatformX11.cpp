@@ -88,6 +88,7 @@ protected:
   void EmbedSetRect(const Embed::Rect& rect) override;
   void EmbedSetVisible(bool visible) override;
   void EmbedSetFocus(bool focus) override;
+  void ToggleFullscreen() override;
 
 private:
   bool InitEmbedded();
@@ -457,6 +458,16 @@ void PlatformX11::UpdateAppState()
 // Whether the X server has the keyboard in the app's window: on it, on a window inside it, or on
 // the window manager's frame around it. With PointerRoot focus the keyboard follows the pointer, so
 // the top-level window under the pointer stands for it.
+void PlatformX11::ToggleFullscreen()
+{
+  m_window_fullscreen = !m_window_fullscreen;
+  X11Utils::ToggleFullscreen(m_display, m_window);
+#ifdef HAVE_XRANDR
+  m_xrr_config->ToggleDisplayMode(m_window_fullscreen);
+#endif
+  UpdateWindowPosition();
+}
+
 bool PlatformX11::AppHasFocus()
 {
   Window focus = X_None;
@@ -639,12 +650,7 @@ void PlatformX11::ProcessEvents()
       }
       else if ((key == XK_Return) && (event.xkey.state & Mod1Mask))
       {
-        m_window_fullscreen = !m_window_fullscreen;
-        X11Utils::ToggleFullscreen(m_display, m_window);
-#ifdef HAVE_XRANDR
-        m_xrr_config->ToggleDisplayMode(m_window_fullscreen);
-#endif
-        UpdateWindowPosition();
+        RequestFullscreenToggle();
       }
       else if (key >= XK_F1 && key <= XK_F8)
       {

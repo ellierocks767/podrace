@@ -56,9 +56,10 @@ void Platform::SetTitle(const std::string& title)
 }
 
 // The Reset hotkey (Hotkeys.ini, General/Reset): the console's reset button. In a session the press
-// travels with this player's pad and lands on every machine (Rollback::RequestSyncedReset). Polled
-// from the window's loop, only while the window has focus; the app's embed has its own command.
-void Platform::PollResetHotkey()
+// travels with this player's pad and lands on every machine (Rollback::RequestSyncedReset). Also
+// General/Toggle Fullscreen, for a player who bound it in Dolphin. Polled from the window's loop,
+// only while the window has focus; the app's embed has its own commands.
+void Platform::PollHotkeys()
 {
   if (m_embed.enabled || !g_controller_interface.IsInit())
     return;
@@ -75,6 +76,19 @@ void Platform::PollResetHotkey()
   HotkeyManagerEmu::GetStatus(false);
   if (HotkeyManagerEmu::IsPressed(HK_RESET, false))
     system.GetProcessorInterface().ResetButton_Tap();
+  if (HotkeyManagerEmu::IsPressed(HK_FULLSCREEN, false))
+    RequestFullscreenToggle();
+}
+
+void Platform::RequestFullscreenToggle()
+{
+  if (IsEmbedded())
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - m_last_fullscreen_toggle < std::chrono::milliseconds(250))
+    return;
+  m_last_fullscreen_toggle = now;
+  ToggleFullscreen();
 }
 
 void Platform::UpdateRunningFlag()
@@ -93,7 +107,7 @@ void Platform::UpdateRunningFlag()
   if (InputCommon::Shortcuts::Get().UsesPolling() && g_controller_interface.IsInit())
     g_controller_interface.UpdateInput();
   EndSoloPauseForDropIn();
-  PollResetHotkey();
+  PollHotkeys();
   WatchRoomWhilePaused();
   UpdateTitle();
   if (m_shutdown_requested.TestAndClear())

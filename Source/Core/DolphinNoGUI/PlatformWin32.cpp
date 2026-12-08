@@ -63,6 +63,7 @@ protected:
   void EmbedSetRect(const Embed::Rect& rect) override;
   void EmbedSetVisible(bool visible) override;
   void EmbedSetFocus(bool focus) override;
+  void ToggleFullscreen() override;
 
 private:
   static constexpr TCHAR WINDOW_CLASS_NAME[] = _T("Orca");
@@ -95,6 +96,10 @@ private:
   int m_window_y = Config::Get(Config::MAIN_RENDER_WINDOW_YPOS);
   int m_window_width = Config::Get(Config::MAIN_RENDER_WINDOW_WIDTH);
   int m_window_height = Config::Get(Config::MAIN_RENDER_WINDOW_HEIGHT);
+  // The standalone window as it was before full screen, to put back.
+  WINDOWPLACEMENT m_windowed_placement{sizeof(WINDOWPLACEMENT)};
+  LONG_PTR m_windowed_style = 0;
+  LONG_PTR m_windowed_ex_style = 0;
 };
 
 PlatformWin32::~PlatformWin32()
@@ -265,9 +270,9 @@ bool PlatformWin32::Init()
   if (IsEmbedded())
     return true;
 
-  // TODO: Enter fullscreen if enabled.
   if (Config::Get(Config::MAIN_FULLSCREEN))
   {
+    ToggleFullscreen();
     ProcessEvents();
   }
 
@@ -301,6 +306,46 @@ void PlatformWin32::MainLoop()
 
     // TODO: Is this sleep appropriate?
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+// Borderless full screen on the monitor the window is on: no frame, covering the whole monitor.
+// The swap chain follows through WM_SIZE, and a backend set to exclusive full screen sees it through
+// Host_RendererIsFullscreen.
+void PlatformWin32::ToggleFullscreen()
+{
+  if (IsEmbedded() || !m_hwnd)
+    return;
+  if (!m_window_fullscreen)
+  {
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    if (!GetWindowPlacement(m_hwnd, &m_windowed_placement) ||
+        !GetMonitorInfo(MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+    {
+      return;
+    }
+    UpdateWindowPosition();
+    m_windowed_style = GetWindowLongPtr(m_hwnd, GWL_STYLE);
+    m_windowed_ex_style = GetWindowLongPtr(m_hwnd, GWL_EXSTYLE);
+    m_window_fullscreen = true;
+    SetWindowLongPtr(m_hwnd, GWL_STYLE,
+                     (m_windowed_style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW)) | WS_POPUP);
+    SetWindowLongPtr(m_hwnd, GWL_EXSTYLE,
+                     m_windowed_ex_style & ~static_cast<LONG_PTR>(WS_EX_CLIENTEDGE |
+                                                                 WS_EX_WINDOWEDGE));
+    const RECT& r = monitor.rcMonitor;
+    SetWindowPos(m_hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+  }
+  else
+  {
+    m_window_fullscreen = false;
+    SetWindowLongPtr(m_hwnd, GWL_STYLE, m_windowed_style);
+    SetWindowLongPtr(m_hwnd, GWL_EXSTYLE, m_windowed_ex_style);
+    SetWindowPlacement(m_hwnd, &m_windowed_placement);
+    SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    UpdateWindowPosition();
   }
 }
 
@@ -548,6 +593,10 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
     {
       platform->RequestShutdown();
     }
+    else if (wParam == VK_F11 && !(lParam & (1 << 30)))
+    {
+      platform->RequestFullscreenToggle();
+    }
     break;
 
   // The end of a Shift+Tab press: Tab or Shift let go.
@@ -609,6 +658,14 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
   case WM_SYSCHAR:
     if (platform && platform->IsEmbedded() && wParam != VK_F4)
       return 0;
+    // Alt+Enter: full screen on or off, as in Dolphin. Bit 29 is Alt held; bit 30 an auto-repeat.
+    // The WM_SYSCHAR that follows is swallowed too, or Windows beeps.
+    if (platform && wParam == VK_RETURN && (lParam & (1 << 29)))
+    {
+      if (msg == WM_SYSKEYDOWN && !(lParam & (1 << 30)))
+        platform->RequestFullscreenToggle();
+      return 0;
+    }
     return DefWindowProc(hwnd, msg, wParam, lParam);
 
   // When embedded, the app's window was destroyed along with ours, so stop.
