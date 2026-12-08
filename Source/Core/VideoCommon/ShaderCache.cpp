@@ -1030,7 +1030,8 @@ void ShaderCache::LoadPipelineUIDCache()
   constexpr size_t CACHE_HEADER_SIZE = sizeof(u32) + sizeof(u32);
   std::string filename =
       File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".uidcache";
-  const auto load = [this](File::IOFile& file) {
+  // With append_new, UIDs the cache didn't have yet are also written to the open user file.
+  const auto load = [this](File::IOFile& file, bool append_new = false) {
     u32 magic;
     u32 version;
     if (!file.ReadBytes(&magic, sizeof(magic)) || !file.ReadBytes(&version, sizeof(version)) ||
@@ -1049,7 +1050,8 @@ void ShaderCache::LoadPipelineUIDCache()
       SerializedGXPipelineUid uid;
       if (!file.ReadBytes(&uid, sizeof(uid)))
         return false;
-      AddSerializedGXPipelineUID(uid);
+      if (AddSerializedGXPipelineUID(uid) && append_new)
+        m_gx_pipeline_uid_cache_file.WriteBytes(&uid, sizeof(uid));
     }
     return true;
   };
@@ -1061,13 +1063,26 @@ void ShaderCache::LoadPipelineUIDCache()
     m_gx_pipeline_uid_cache_file.Close();
   }
 
-  if (!m_gx_pipeline_uid_cache_file.IsOpen())
+  // In a session, the shipped seed is merged into the player's cache every boot, so a newer
+  // release's seed reaches players who already have a cache.
+  const std::string seed_path = File::GetSysDirectory() + "Orca/ShaderUIDs/" +
+                                SConfig::GetInstance().GetGameID() + ".uidcache";
+  if (m_gx_pipeline_uid_cache_file.IsOpen())
   {
     if (Orca::SessionActive())
     {
-      const std::string seed_path =
-          File::GetSysDirectory() + "Orca/ShaderUIDs/" + SConfig::GetInstance().GetGameID() +
-          ".uidcache";
+      File::IOFile seed(seed_path, "rb");
+      if (seed)
+      {
+        load(seed, true);
+        m_gx_pipeline_uid_cache_file.Flush();
+      }
+    }
+  }
+  else
+  {
+    if (Orca::SessionActive())
+    {
       File::IOFile seed(seed_path, "rb");
       if (seed)
         load(seed);
@@ -1123,7 +1138,10 @@ void ShaderCache::LoadEFBCopyUIDCache()
     }
     return true;
   };
-  if (!load(filename) && Orca::SessionActive())
+  load(filename);
+  // Merge the shipped seed in every session boot, not only when the player has no cache yet.
+  // Duplicates are harmless: the pipeline map dedupes them and the file is rewritten from it.
+  if (Orca::SessionActive())
   {
     load(File::GetSysDirectory() + "Orca/ShaderUIDs/" + SConfig::GetInstance().GetGameID() +
          ".efbcopy.uidcache");
@@ -1161,18 +1179,19 @@ void ShaderCache::AppendEFBCopyUID(const TextureConversionShaderGen::TCShaderUid
   }
 }
 
-void ShaderCache::AddSerializedGXPipelineUID(const SerializedGXPipelineUid& uid)
+bool ShaderCache::AddSerializedGXPipelineUID(const SerializedGXPipelineUid& uid)
 {
   GXPipelineUid real_uid;
   UnserializePipelineUid(uid, real_uid);
 
   auto iter = m_gx_pipeline_cache.find(real_uid);
   if (iter != m_gx_pipeline_cache.end())
-    return;
+    return false;
 
   // Flag it as empty with a null pipeline object, for later compilation.
   auto& entry = m_gx_pipeline_cache[real_uid];
   entry.second = false;
+  return true;
 }
 
 void ShaderCache::AppendGXPipelineUID(const GXPipelineUid& config)
