@@ -1,4 +1,4 @@
-# Nocuts Noships 3.6: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
+# Nocuts Noships 3.7: coolestto's Nocuts Noships rebuilt around the game's own cutscene skip.
 #
 # Four parts, all in the one Gecko code:
 #
@@ -32,7 +32,8 @@
 #    the Jedi_B seed, and the debug "Loading" text in the streaming rooms.
 #
 # 3. A second C2 hook in the level switch (`.Lstatus`, built with HOOK2): in Story, a level
-#    end that would load a status screen (every one but Bonus_Status) gets the screen's
+#    end that would load a status screen (every one but Bonus_Status), or the outro level
+#    before one, gets the screen's
 #    progress and rewards there and then, and goes on to the next chapter's first room, or
 #    the Diner after an episode's last chapter (Maul, Dooku, Vader). See the hook for how.
 #    Saving moves to the Diner: its shop asks on the way out when progress is unsaved.
@@ -168,8 +169,12 @@ _start:
 # ---------------------------------------------------------------------------------------
 # C2 at 0x800A170C in the level switch (Menu_FullReset), which replaces
 # `lwz r10,lbl_804093B0` (the target) right after fn_800CCAFC; volatile registers are free
-# here. In Story, when the target is any status screen but Bonus_Status, run the screen
-# here instead of loading it:
+# here. In Story, when the target is any status screen but Bonus_Status, or an outro level
+# that only leads to one (FailedNeg_Outro, Gungan_Outro2, Rescue_Outro, PodRace_Outro1/2,
+# Retake_Outro, Kamino_Outro1/2, Jedi_Outro, Dooku_Outro, Cruiser_Outro1/2), run the screen
+# here instead of loading it. The outros, like the ending levels, have no level code (their
+# level table entries hold only a scene list), and their scenes are skipped anyway, so
+# going past them saves a level load at the end of each of those chapters:
 #   fn_800D9BB8 (the status init, which the switch itself calls at 0x800A17AC for a status
 #   target) writes the chapter's progress: completion, true Jedi, minikits, the next
 #   chapter made available, the episode and superkit checks and the character unlock list.
@@ -182,17 +187,18 @@ _start:
 #   to the Diner (040DF180 below), so those bosses go straight to the Diner with their
 #   rewards. No status screen means no save prompt: the Diner's shop asks to save on the way
 #   out whenever progress differs from the last save (0x800B2A50), as it always has.
-# Last, two values are set the way the status screen would have left them:
+# Last, two values are set the way the status screen and ending would have left them:
 #   NEXT (u32[0x804093B8]) to -1. It still names the skipped status screen, and a first room
 #   that does not set its own (Rescue_A) would have Table 2 load that screen again, so the
 #   hook would complete the new chapter as well (3.5 went Invasion -> Retake Theed Palace).
-#   The chapter (u32[0x804093C8]) to -1, the chapter of every status level. The switch keeps
-#   it as the previous chapter (lbl_8040AF98), and the Diner (0x800C8FF8) starts you at the
-#   door of that chapter's level unless it is -1, so without this an episode's last chapter
-#   left you outside its level door rather than in front of the episode doors.
+#   For the Diner only, the chapter (u32[0x804093C8]) to -1. The switch keeps it as the
+#   previous chapter (lbl_8040AF98), and the Diner (0x800C8FF8) starts you at the door of
+#   that chapter's level. The game came from an ending level, whose chapter (6, 12 or 19)
+#   has no door there, so it used its default spawn in front of the episode doors; -1, as
+#   after loading a save, does the same. Other chapters keep theirs, as after a status screen.
 # The switch then loads that level, and since it is no status level the init does not run
 # again. If the init finds fewer than two players it writes nothing and clears x0, and the
-# hook leaves the target alone, so the status screen loads as before.
+# hook leaves the target alone, so the outro or status screen loads as before.
 .Lstatus:
   lwz 0, -0x6848(13)         # u32[0x804091F8]: 0 in Story
   cmpwi 0, 0
@@ -200,11 +206,12 @@ _start:
   lwz 3, -0x6690(13)         # u32[0x804093B0] target
   bl 1f
   .byte 0x06,0x0D,0x16,0x20,0x2B,0x32,0x3D,0x47,0x4B,0x4E,0x53,0x57,0x61,0x63,0x68,0x6E,0x73
+  .byte 0x05,0x0C,0x15,0x1E,0x1F,0x2A,0x3B,0x3C,0x4A,0x52,0x5F,0x60
   .balign 4
 1:
   mflr 12
   addi 12, 12, -1
-  li 11, 17
+  li 11, 29
   mtctr 11
 2:
   lbzu 11, 1(12)
@@ -283,7 +290,10 @@ _start:
   bctrl
   li 0, -1
   stw 0, -0x6688(13)         # u32[0x804093B8] NEXT = -1
-  stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1, as on a status screen
+  lwz 3, -0x6690(13)
+  cmpwi 3, 0x7B              # going to the Diner?
+  bne .Lstatus_end
+  stw 0, -0x6678(13)         # u32[0x804093C8] chapter = -1, as after loading a save
 .Lstatus_end:
   lmw 29, 0x14(1)
   addi 1, 1, 0x20
