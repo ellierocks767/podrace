@@ -90,30 +90,42 @@ impl Codes {
         }
     }
 
-    /// Replaces an unmodified copy of the original 354-line Nocuts Noships 2.2 with the smaller
-    /// bundled version, keeping the user's enabled toggle and notes intact.
+    /// Replaces an unmodified copy of Nocuts Noships 2.2 (coolestto's original 354 lines, or
+    /// the compact C0 Podrace shipped before) with the bundled 3.0, keeping the user's enabled
+    /// toggle and notes intact.
     fn upgrade_nocuts(&mut self) {
-        const ORIGINAL_SHA256: &str =
-            "fbec5fdb357e67afd48e599f757688a428c7eb8317c39a28a2168e2c9f09a220";
-        self.upgrade_nocuts_matching(ORIGINAL_SHA256);
+        const OLD_SHA256: [&str; 2] = [
+            // coolestto's original
+            "fbec5fdb357e67afd48e599f757688a428c7eb8317c39a28a2168e2c9f09a220",
+            // Podrace's compact C0 of 2.2
+            "5ea8ebb2029e6177f63e37f1dddddc73a7d285807e9d9dfedeec814535d8605a",
+        ];
+        self.upgrade_nocuts_matching(&OLD_SHA256);
     }
 
-    fn upgrade_nocuts_matching(&mut self, expected_sha256: &str) {
+    fn upgrade_nocuts_matching(&mut self, old_sha256: &[&str]) {
+        const OLD_NAME: &str = "Nocuts Noships 2.2";
+        const CREATOR: &str = "coolestto";
         let bundled = Self::bundled();
         let Some(replacement) = bundled
             .list
             .iter()
-            .find(|code| code.name == "Nocuts Noships 2.2" && code.creator == "coolestto")
+            .find(|code| code.name.starts_with("Nocuts Noships") && code.creator == CREATOR)
         else {
             return;
         };
+        if self.list.iter().any(|code| code.name == replacement.name) {
+            return;
+        }
         for saved in &mut self.list {
-            if saved.name == replacement.name
-                && saved.creator == replacement.creator
+            if saved.name == OLD_NAME
+                && saved.creator == CREATOR
                 && saved.words().is_ok_and(|words| {
-                    format!("{:x}", Sha256::digest(words.join("\n"))) == expected_sha256
+                    let hash = format!("{:x}", Sha256::digest(words.join("\n")));
+                    old_sha256.contains(&hash.as_str())
                 })
             {
+                saved.name.clone_from(&replacement.name);
                 saved.lines.clone_from(&replacement.lines);
             }
         }
@@ -354,7 +366,7 @@ mod tests {
             [
                 "Baby Menu",
                 "Cutscene Pausing",
-                "Nocuts Noships 2.2",
+                "Nocuts Noships 3.0",
                 "Only Barrel"
             ]
         );
@@ -372,49 +384,67 @@ mod tests {
         assert!(total_bytes <= 1800, "bundled codes grew to {total_bytes} bytes");
     }
 
-    #[test]
-    fn upgrade_nocuts_replaces_matching_and_preserves_state() {
-        let old_lines = "0040911b 00000000\n044093b0 0000007b";
-        let old_hash = format!(
-            "{:x}",
-            Sha256::digest("0040911B 00000000\n044093B0 0000007B")
-        );
-        let mut codes = Codes {
+    fn saved_nocuts(lines: &str) -> Codes {
+        Codes {
             list: vec![Code {
                 name: "Nocuts Noships 2.2".into(),
                 creator: "coolestto".into(),
                 notes: "keep me".into(),
-                lines: old_lines.into(),
+                lines: lines.into(),
                 enabled: true,
             }],
-        };
-        codes.upgrade_nocuts_matching(&old_hash);
+        }
+    }
+
+    #[test]
+    fn upgrade_nocuts_replaces_matching_and_preserves_state() {
+        let old_hash = format!(
+            "{:x}",
+            Sha256::digest("0040911B 00000000\n044093B0 0000007B")
+        );
+        let mut codes = saved_nocuts("0040911b 00000000\n044093b0 0000007b");
+        codes.upgrade_nocuts_matching(&[old_hash.as_str()]);
         let bundled = Codes::bundled();
         let expected = bundled
             .list
             .iter()
-            .find(|c| c.name == "Nocuts Noships 2.2")
+            .find(|c| c.name == "Nocuts Noships 3.0")
             .unwrap();
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.0");
         assert_eq!(codes.list[0].lines, expected.lines);
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
     }
 
     #[test]
-    fn upgrade_nocuts_leaves_modified_copy_alone() {
-        let mut codes = Codes {
-            list: vec![Code {
-                name: "Nocuts Noships 2.2".into(),
-                creator: "coolestto".into(),
-                notes: "custom".into(),
-                lines: "0440911B 00000000".into(),
-                enabled: true,
-            }],
-        };
+    fn upgrade_nocuts_takes_the_compact_2_2() {
+        // The compact C0 of 2.2 that Podrace shipped before 3.0.
+        let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
         codes.upgrade_nocuts();
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.0");
+        assert!(codes.list[0].lines.contains("C211DE34"));
+        assert_eq!(codes.list[0].notes, "keep me");
+    }
+
+    #[test]
+    fn upgrade_nocuts_waits_if_3_0_is_already_saved() {
+        let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
+        codes.list.push(Code {
+            name: "Nocuts Noships 3.0".into(),
+            ..Code::default()
+        });
+        codes.upgrade_nocuts();
+        assert_eq!(codes.list[0].name, "Nocuts Noships 2.2");
+    }
+
+    #[test]
+    fn upgrade_nocuts_leaves_modified_copy_alone() {
+        let mut codes = saved_nocuts("0440911B 00000000");
+        codes.upgrade_nocuts();
+        assert_eq!(codes.list[0].name, "Nocuts Noships 2.2");
         assert_eq!(codes.list[0].lines, "0440911B 00000000");
         assert!(codes.list[0].enabled);
-        assert_eq!(codes.list[0].notes, "custom");
+        assert_eq!(codes.list[0].notes, "keep me");
     }
 
     #[test]
