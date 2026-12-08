@@ -124,6 +124,11 @@ install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
 # Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
 cp -R "$ROOT/Data/Sys" "$PKG/Sys"
 [ -s "$PKG/Sys/Orca/GL5E4F.ini" ] || fail "no Sys/Orca/GL5E4F.ini: the game's profile is missing"
+# Podrace only runs LSW1 (GL5): leave out Brawl's and Project+'s Orca data and other games'
+# GameSettings, as on Windows. The unit tests read them from Data/Sys, not from the package.
+rm -rf "$PKG"/Sys/Orca/{RSBE01,PPLUS32,PPLUS321}.* "$PKG/Sys/Orca/Textures/RSBE01" \
+  "$PKG/Sys/Orca/disc-layouts"
+find "$PKG/Sys/GameSettings" -maxdepth 1 -type f ! -name 'GL5*' -delete
 cp "$ROOT/Launcher/README.md" "$PKG/README.md"
 cp "$ROOT/COPYING" "$PKG/COPYING"
 cp -R "$ROOT/LICENSES" "$PKG/LICENSES"
