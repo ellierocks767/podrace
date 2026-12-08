@@ -140,7 +140,7 @@ with the round trip.
 ## Gecko codes
 
 The **Gecko codes** page keeps your codes. Podrace comes with Baby Menu, Cutscene Pausing, Nocuts
-Noships 3.2 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
+Noships 3.3 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
 (`$Name`, then the code lines), import a Dolphin game INI, or pick up the codes your Dolphin install
 already has for the game. Turn a code on or off with its switch. The codes that are on run in every
 game Podrace starts. Podrace never touches your own Dolphin's codes.

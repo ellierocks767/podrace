@@ -91,10 +91,10 @@ impl Codes {
     }
 
     /// Replaces an unmodified copy of an older Nocuts Noships (coolestto's original 2.2, the
-    /// compact C0 of 2.2 Podrace shipped before, 3.0 or 3.1) with the bundled one, keeping the
-    /// user's enabled toggle and notes intact.
+    /// compact C0 of 2.2 Podrace shipped before, 3.0, 3.1 or 3.2) with the bundled one, keeping
+    /// the user's enabled toggle and notes intact.
     fn upgrade_nocuts(&mut self) {
-        const OLD_SHA256: [&str; 4] = [
+        const OLD_SHA256: [&str; 5] = [
             // coolestto's original 2.2
             "fbec5fdb357e67afd48e599f757688a428c7eb8317c39a28a2168e2c9f09a220",
             // Podrace's compact C0 of 2.2
@@ -103,15 +103,18 @@ impl Codes {
             "316b56347f4518f867d8a258dc6a214833d350e49b329965480d3ac8038fad67",
             // 3.1, with 2.2's level redirects and Kashyyyk_A Free Play flag still in
             "785dba3c243bad02bed048e696b1dc9c018e30e919b483d5147006aae83e72b0",
+            // 3.2, before the status screen speed-up and the endings going to the Diner
+            "e15d62fc49a5d8d5dc3cae53eb00e253148f9f0bab9b31b38b61ca1d2bac2a0a",
         ];
         self.upgrade_nocuts_matching(&OLD_SHA256);
     }
 
     fn upgrade_nocuts_matching(&mut self, old_sha256: &[&str]) {
-        const OLD_NAMES: [&str; 3] = [
+        const OLD_NAMES: [&str; 4] = [
             "Nocuts Noships 2.2",
             "Nocuts Noships 3.0",
             "Nocuts Noships 3.1",
+            "Nocuts Noships 3.2",
         ];
         const CREATOR: &str = "coolestto";
         let bundled = Self::bundled();
@@ -374,7 +377,7 @@ mod tests {
             [
                 "Baby Menu",
                 "Cutscene Pausing",
-                "Nocuts Noships 3.2",
+                "Nocuts Noships 3.3",
                 "Only Barrel"
             ]
         );
@@ -416,9 +419,9 @@ mod tests {
         let expected = bundled
             .list
             .iter()
-            .find(|c| c.name == "Nocuts Noships 3.2")
+            .find(|c| c.name == "Nocuts Noships 3.3")
             .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 3.2");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.3");
         assert_eq!(codes.list[0].lines, expected.lines);
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
@@ -429,7 +432,7 @@ mod tests {
         // The compact C0 of 2.2 that Podrace shipped before 3.0.
         let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
         codes.upgrade_nocuts();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 3.2");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.3");
         assert!(codes.list[0].lines.contains("C211DE34"));
         assert_eq!(codes.list[0].notes, "keep me");
     }
@@ -443,23 +446,40 @@ mod tests {
         let expected = bundled
             .list
             .iter()
-            .find(|c| c.name == "Nocuts Noships 3.2")
+            .find(|c| c.name == "Nocuts Noships 3.3")
             .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 3.2");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.3");
         assert_eq!(codes.list[0].lines, expected.lines);
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
     }
 
     #[test]
-    fn upgrade_nocuts_waits_if_3_2_is_already_saved() {
+    fn upgrade_nocuts_waits_if_3_3_is_already_saved() {
         let mut codes = saved_nocuts(include_str!("testdata/nocuts-2.2-compact.txt"));
         codes.list.push(Code {
-            name: "Nocuts Noships 3.2".into(),
+            name: "Nocuts Noships 3.3".into(),
             ..Code::default()
         });
         codes.upgrade_nocuts();
         assert_eq!(codes.list[0].name, "Nocuts Noships 2.2");
+    }
+
+    #[test]
+    fn upgrade_nocuts_takes_3_2() {
+        let mut codes = saved_nocuts(include_str!("testdata/nocuts-3.2.txt"));
+        codes.list[0].name = "Nocuts Noships 3.2".into();
+        codes.upgrade_nocuts();
+        let bundled = Codes::bundled();
+        let expected = bundled
+            .list
+            .iter()
+            .find(|c| c.name == "Nocuts Noships 3.3")
+            .unwrap();
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.3");
+        assert_eq!(codes.list[0].lines, expected.lines);
+        assert!(codes.list[0].enabled);
+        assert_eq!(codes.list[0].notes, "keep me");
     }
 
     #[test]
@@ -471,9 +491,9 @@ mod tests {
         let expected = bundled
             .list
             .iter()
-            .find(|c| c.name == "Nocuts Noships 3.2")
+            .find(|c| c.name == "Nocuts Noships 3.3")
             .unwrap();
-        assert_eq!(codes.list[0].name, "Nocuts Noships 3.2");
+        assert_eq!(codes.list[0].name, "Nocuts Noships 3.3");
         assert_eq!(codes.list[0].lines, expected.lines);
         assert!(codes.list[0].enabled);
         assert_eq!(codes.list[0].notes, "keep me");
