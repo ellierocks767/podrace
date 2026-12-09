@@ -69,7 +69,7 @@ In the game:
 
 | Key | Does |
 |---|---|
-| **R** | Reset both games (the console's reset button). Hold it briefly. |
+| **Ctrl+Shift+R** | Reset both games (the console's reset button). Hold it briefly. |
 | Your controller | P1 or P2, as the lobby shows |
 
 Each player's game window shows only their own controller. Your partner's inputs come over the link.
@@ -93,7 +93,7 @@ explains this and the launcher's other messages.
 **Play solo** on the Play page starts a run on this machine, with no room and no partner. It has no
 link to wait on, so the game reads your controller on the frame it runs: no added input delay and
 no rollback. It uses your settings, Gecko codes and a fresh memory card, as a co-op run does, and the
-**R** key resets the game the same way.
+**Ctrl+Shift+R** resets the game the same way.
 
 Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2, so a second
 player can join on the same adapter. Without an adapter, port 2 stays empty.
