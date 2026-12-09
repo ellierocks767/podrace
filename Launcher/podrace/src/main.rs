@@ -198,7 +198,13 @@ impl App {
         let install = update::install();
         update::clean_up(&install, &update_downloads(&dirs));
         if settings.check_updates {
-            check_for_update(&install, &dirs, events_tx.clone(), cc.egui_ctx.clone());
+            check_for_update(
+                &install,
+                &dirs,
+                settings.beta_updates,
+                events_tx.clone(),
+                cc.egui_ctx.clone(),
+            );
         }
         let data = dirs.data.clone();
         std::thread::spawn(move || shaders::fetch(&data));
@@ -1316,6 +1322,7 @@ fn update_downloads(dirs: &Dirs) -> std::path::PathBuf {
 fn check_for_update(
     install: &update::Install,
     dirs: &Dirs,
+    beta: bool,
     events: Sender<Event>,
     ctx: egui::Context,
 ) {
@@ -1328,7 +1335,7 @@ fn check_for_update(
         };
         // PODRACE_UPDATE_TEST_FROM=0.1.0: check as that version, to test an update.
         let current = std::env::var("PODRACE_UPDATE_TEST_FROM").unwrap_or_else(|_| VERSION.into());
-        let release = match update::check(&install, &current) {
+        let release = match update::check(&install, &current, beta) {
             Ok(Some(release)) => release,
             Ok(None) => return,
             Err(e) => {
