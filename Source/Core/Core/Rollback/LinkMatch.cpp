@@ -488,7 +488,8 @@ void Start(Core::System& system, Match& match)
   Orca::UX::SetPerf(perf_mode == "fps"      ? Orca::UX::Perf::Fps :
                     perf_mode == "detailed" ? Orca::UX::Perf::Detailed :
                                               Orca::UX::Perf::Off);
-  Orca::Perf::Ready();
+  // Orca::Perf (YouGame's speed report and its switch to the Performance preset) stays off: the
+  // launcher reads no "orca perf" lines, and a runner's graphics are never changed mid-run.
 
   BringUp(match);
   if (match.ended)

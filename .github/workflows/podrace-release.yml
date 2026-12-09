@@ -387,6 +387,11 @@ jobs:
           # Source Sys, not build output: no generated or test files.
           Copy-Item -Recurse 'Data\Sys' "$pkg\Sys"
           if (-not (Test-Path "$pkg\Sys\Orca\GL5E4F.ini")) { throw 'no Sys\Orca\GL5E4F.ini' }
+          # Podrace only runs LSW1 (GL5): leave out Brawl's and Project+'s Orca data and other
+          # games' GameSettings, as on Linux.
+          Remove-Item "$pkg\Sys\Orca\RSBE01.*", "$pkg\Sys\Orca\PPLUS32.*", "$pkg\Sys\Orca\PPLUS321.*"
+          Remove-Item -Recurse "$pkg\Sys\Orca\Textures\RSBE01", "$pkg\Sys\Orca\disc-layouts"
+          Get-ChildItem "$pkg\Sys\GameSettings" -File | Where-Object { $_.Name -notlike 'GL5*' } | Remove-Item
           Copy-Item 'Launcher\README.md' "$pkg\README.md"
           Copy-Item 'COPYING' "$pkg\COPYING.txt"
           Copy-Item -Recurse 'LICENSES' "$pkg\LICENSES"
