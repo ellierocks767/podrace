@@ -338,7 +338,9 @@ bool Writer::Open(const std::string& path)
   m_starts_at_new_game = false;
   m_worker_ok = true;
   m_open = true;
-  m_worker = std::thread([this] { WorkerLoop(); });
+  // The worker starts on this path. Split() moves m_current_path on, possibly before the worker
+  // runs, so the worker mustn't read it.
+  m_worker = std::thread([this, path] { WorkerLoop(path); });
   if (!m_text_mode)
     StartDiscIndex();
   return true;
@@ -746,9 +748,8 @@ bool Writer::FinishFile(File::IOFile& file, const std::string& path, int total_f
   return file.Close() && ok;
 }
 
-void Writer::WorkerLoop()
+void Writer::WorkerLoop(std::string path)
 {
-  std::string path = m_current_path;
   File::IOFile file(path, "ab");
   int file_frames = 0;
   bool ok = file.IsOpen();

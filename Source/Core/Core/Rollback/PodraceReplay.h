@@ -171,7 +171,7 @@ private:
   };
 
   void EnqueueBlock();
-  void WorkerLoop();
+  void WorkerLoop(std::string path);
   bool WriteFramesChunk(File::IOFile& file, const FrameBlock& block);
   bool WriteStateChunk(File::IOFile& file, const Rollback::MachineImage& state);
   bool WriteDiscStateChunk(File::IOFile& file, const Rollback::MachineImage& state,
