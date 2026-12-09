@@ -57,6 +57,11 @@ release. A full update to an MSI install runs the next installer. If Podrace can
 folder, it links to the new release. Turn off automatic updates under *Settings → Updates*.
 Updates preserve your settings, codes and replays.
 
+Every change goes out first as a beta. Podrace updates to the stable release unless you turn on
+**Beta releases** under *Settings → Updates*, which takes each beta as soon as it's built. Both
+players need the same co-op version to play together, so a beta player may need their partner on
+the beta too. Turning betas off keeps your beta until a newer stable release comes out.
+
 The first start compiles the game's shaders, which takes about a minute. The launcher shows
 progress. Later starts are quick.
 
@@ -227,10 +232,13 @@ release zip. [LSW1.md](../LSW1.md) covers how the rollback works for this game.
 
 ### Releases
 
-Every push to `main` is a release. `.github/workflows/podrace-release.yml` builds the Linux and
+Every push to `main` is a beta release. `.github/workflows/podrace-release.yml` builds the Linux and
 Windows zips and the Windows installer (`Tools/podrace/podrace.wxs`, WiX 5), tags the commit with the
 next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
-one) and publishes it as the Latest release, which launchers update to (`podrace/src/update.rs`).
+one) and publishes it as a prerelease, which launchers with *Beta releases* on update to
+(`podrace/src/update.rs`). `Tools/podrace/promote-release.sh [VERSION]` makes a beta with both
+platforms' packages the stable (Latest) release, which every other launcher updates to. A pushed
+`podrace-vX.Y.Z` tag is published as stable directly.
 To start a new series, raise the version in `Launcher/Cargo.toml` (say to `0.2.0`);
 the next build takes it. The package names and `SHA256SUMS` are what the updater looks for.
 

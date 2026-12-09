@@ -50,6 +50,9 @@ pub struct Settings {
     pub room_timer: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
     pub check_updates: bool,
+    /// Take beta releases too: every change as soon as it's built, before it's promoted to the
+    /// stable release everyone else gets (update.rs).
+    pub beta_updates: bool,
     /// Shader compilation mode: "async_uber" (Hybrid Ubershaders) or "async_skip" (Skip Drawing).
     pub shader_mode: String,
     /// Decode GameCube textures on the GPU instead of the CPU.
@@ -101,6 +104,7 @@ impl Default for Settings {
             save_replays: true,
             room_timer: false,
             check_updates: true,
+            beta_updates: false,
             shader_mode: "async_uber".into(),
             gpu_texture_decoding: false,
             cpu_cull: false,

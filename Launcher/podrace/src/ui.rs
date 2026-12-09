@@ -1449,28 +1449,7 @@ impl App {
                         }
                     });
                 });
-                settings_card(ui, "Updates", "updates", |ui| {
-                    row(ui, "Check for updates", |ui| {
-                        toggle(ui, &mut s.check_updates).on_hover_text(
-                            "When Podrace opens, it looks for a newer release on GitHub, downloads \
-                             it, and installs it when you restart or close Podrace.",
-                        );
-                    });
-                    if let update::Install::Manual(why) = &self.install {
-                        row(ui, "", |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "This copy only links new releases: {why}."
-                                    ))
-                                    .small()
-                                    .color(WEAK),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    }
-                });
+                updates_card(ui, s, &self.install);
                 if open_replays {
                     open_path(&replays::root(&self.dirs.data));
                 }
@@ -2408,6 +2387,40 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// A card's heading.
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(display(21.0)).color(TEXT));
+}
+
+/// Settings → Updates.
+fn updates_card(ui: &mut egui::Ui, s: &mut settings::Settings, install: &update::Install) {
+    settings_card(ui, "Updates", "updates", |ui| {
+        row(ui, "Check for updates", |ui| {
+            toggle(ui, &mut s.check_updates).on_hover_text(
+                "When Podrace opens, it looks for a newer release on GitHub, downloads \
+                 it, and installs it when you restart or close Podrace.",
+            );
+        });
+        row(ui, "Beta releases", |ui| {
+            ui.add_enabled(s.check_updates, |ui: &mut egui::Ui| {
+                toggle(ui, &mut s.beta_updates)
+            })
+            .on_hover_text(
+                "Get every change as soon as it's built, before it becomes the stable \
+                 release. Both players need the same co-op version to play together. \
+                 Turning this off keeps a beta until a newer stable release is out.",
+            );
+        });
+        if let update::Install::Manual(why) = install {
+            row(ui, "", |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("This copy only links new releases: {why}."))
+                            .small()
+                            .color(WEAK),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+    });
 }
 
 fn settings_card(ui: &mut egui::Ui, title: &str, id: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -3521,6 +3534,17 @@ mod tests {
             });
         });
         img.save(dir.join("network_settings.png")).unwrap();
+
+        let mut updates = settings::Settings {
+            beta_updates: true,
+            ..settings::Settings::default()
+        };
+        let img = rasterize_egui(900, 260, |ui| {
+            page_body(ui, |ui| {
+                updates_card(ui, &mut updates, &update::Install::Zip("/nowhere".into()));
+            });
+        });
+        img.save(dir.join("updates_settings.png")).unwrap();
 
         // The Controls page's GameCube adapter card, in each state.
         let wa = |filtered: bool, interval: Option<u32>| adapter::WindowsAdapter {

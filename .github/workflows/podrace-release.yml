@@ -1,19 +1,21 @@
 # Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
 # and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
-# A push to main builds both and publishes them as the Latest release, the next version up
-# (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. A newer push cancels the
-# one already running, so a burst of merges ships one release of the tip. Linux is published
-# first and Windows is added after (the release job below); a push that lands in that gap
-# cancels the Windows upload, and that version can go out without Windows until the next
-# release replaces it. A pushed podrace-vX.Y.Z tag does the same with its own version. Run it
-# by hand to build the packages as workflow artifacts only; a manual run does not cancel a
-# release.
+# A push to main builds both and publishes them as a beta (a prerelease), the next version up
+# (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. Launchers with Beta
+# releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
+# everyone else updates to. A pushed podrace-vX.Y.Z tag does the same with its own version, as a
+# stable release. A newer push cancels the one already running, so a burst of merges ships one
+# release of the tip. Linux is published first and Windows is added after (the release job
+# below); a push that lands in that gap cancels the Windows upload, and that version can go out
+# without Windows until the next release replaces it. Run it by hand to build the packages as
+# workflow artifacts only; a manual run does not cancel a release.
 #
-# Launchers update themselves from the Latest release's packages and SHA256SUMS (update.rs), so
-# package names and the SHA256SUMS format are part of the updater's contract. Each zip comes with a
-# small update zip (-update.zip): the package without its emulator part, whose files and SHA-256s
-# are in emulator.sha256. A launcher whose emulator part matches downloads only that.
+# Launchers update themselves from the Latest release's packages and SHA256SUMS, or with Beta
+# releases on from the newest prerelease's (update.rs), so package names and the SHA256SUMS format
+# are part of the updater's contract. Each zip comes with a small update zip (-update.zip): the
+# package without its emulator part, whose files and SHA-256s are in emulator.sha256. A launcher
+# whose emulator part matches downloads only that.
 name: podrace release
 
 on:
@@ -468,8 +470,14 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           mv dist/SHA256SUMS-linux dist/SHA256SUMS
+          # Main's builds are betas (prereleases), for launchers with Beta releases on; one becomes
+          # the stable release with Tools/podrace/promote-release.sh. A pushed tag is stable at once.
+          case "$GITHUB_REF" in
+            refs/tags/*) channel=--latest ;;
+            *) channel="--prerelease --latest=false" ;;
+          esac
           gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "Podrace $VERSION" --generate-notes
+            $channel --title "Podrace $VERSION" --generate-notes
 
   release-windows:
     if: github.event_name == 'push'

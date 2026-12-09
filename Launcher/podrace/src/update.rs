@@ -1,4 +1,5 @@
-//! Updates. When Podrace opens it asks GitHub for the latest release. If that's newer, it
+//! Updates. When Podrace opens it asks GitHub for the latest release (or, with beta releases on,
+//! the newest prerelease or release that has this system's package). If that's newer, it
 //! downloads this platform's package in the background and checks it against the release's
 //! SHA256SUMS. The new version goes in when the player restarts Podrace from the sidebar, or
 //! otherwise when Podrace closes.
@@ -197,26 +198,57 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// The latest release, if it's newer than `current`.
-pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+/// The newest release to update to, if it's newer than `current`: the latest stable release, or
+/// with `beta`, the newest release or prerelease (main's builds go out as prereleases until one is
+/// promoted).
+pub fn check(install: &Install, current: &str, beta: bool) -> Result<Option<Release>, String> {
+    if !beta {
+        let json = get(&format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))?;
+        return Ok(release_from(install, current, &json));
+    }
+    let json = get(&format!(
+        "https://api.github.com/repos/{REPO}/releases?per_page=30"
+    ))?;
+    Ok(newest(
+        install,
+        current,
+        json.as_array().map(Vec::as_slice).unwrap_or_default(),
+    ))
+}
+
+fn get(url: &str) -> Result<serde_json::Value, String> {
     let text = agent()
-        .get(&url)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("couldn't ask GitHub for releases: {e}"))?
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("couldn't read GitHub's answer: {e}"))?;
-    let json: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))
+}
+
+/// The highest version in `releases` that's newer than `current` and ready for this system. One
+/// still waiting for this system's package gives way to the next one down.
+fn newest(install: &Install, current: &str, releases: &[serde_json::Value]) -> Option<Release> {
+    let mut found: Vec<Release> = releases
+        .iter()
+        .filter(|json| !json["draft"].as_bool().unwrap_or(false))
+        .filter_map(|json| release_from(install, current, json))
+        .collect();
+    found.sort_by_key(|release| parse_version(&release.version));
+    found.pop()
+}
+
+/// One release from GitHub's JSON, if it's newer than `current` and has this system's package.
+fn release_from(install: &Install, current: &str, json: &serde_json::Value) -> Option<Release> {
     let tag = json["tag_name"].as_str().unwrap_or_default();
-    let Some(version) = tag.strip_prefix(TAG_PREFIX) else {
-        return Ok(None);
-    };
+    let version = tag.strip_prefix(TAG_PREFIX)?;
     match (parse_version(version), parse_version(current)) {
         (Some(latest), Some(current)) if latest > current => {}
-        _ => return Ok(None),
+        _ => return None,
     }
     let assets: Vec<(String, String)> = json["assets"]
         .as_array()
@@ -240,9 +272,9 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
     // A release goes out with Linux's package and gets Windows' when that build finishes (SHA256SUMS
     // first, then the package): until this system's package is up, there's nothing to update to.
     if name.is_some() && (package.is_none() || sums.is_none()) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(Release {
+    Some(Release {
         version: version.to_string(),
         page: json["html_url"]
             .as_str()
@@ -251,7 +283,7 @@ pub fn check(install: &Install, current: &str) -> Result<Option<Release>, String
         package,
         update,
         sums,
-    }))
+    })
 }
 
 /// Downloads what `install` needs of the release, checks it, and unpacks a zip: the update zip
@@ -597,6 +629,53 @@ fn run_installer(_: &Path, _: &Path, _: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn github_release(
+        version: &str,
+        prerelease: bool,
+        draft: bool,
+        ready: bool,
+    ) -> serde_json::Value {
+        let platform = platform().unwrap_or("linux-x64");
+        let mut assets = vec![serde_json::json!({
+            "name": "SHA256SUMS",
+            "browser_download_url": format!("https://example.invalid/{version}/SHA256SUMS"),
+        })];
+        if ready {
+            assets.push(serde_json::json!({
+                "name": format!("podrace-{version}-{platform}.zip"),
+                "browser_download_url": format!("https://example.invalid/{version}/zip"),
+            }));
+        }
+        serde_json::json!({
+            "tag_name": format!("podrace-v{version}"),
+            "prerelease": prerelease,
+            "draft": draft,
+            "html_url": format!("https://example.invalid/{version}"),
+            "assets": assets,
+        })
+    }
+
+    #[test]
+    fn beta_takes_the_newest_ready_release() {
+        if platform().is_none() {
+            return;
+        }
+        let install = Install::Zip(PathBuf::from("/nowhere"));
+        let releases = [
+            github_release("0.7.0", false, true, true),  // a draft
+            github_release("0.6.4", true, false, false), // still waiting for this system's package
+            github_release("0.6.3", true, false, true),
+            github_release("0.6.2", false, false, true),
+        ];
+        let found = newest(&install, "0.6.1", &releases).map(|r| r.version);
+        assert_eq!(found.as_deref(), Some("0.6.3"));
+        assert!(newest(&install, "0.6.3", &releases).is_none());
+        // A stable release newer than the beta this install runs.
+        let stable = [github_release("0.6.5", false, false, true)];
+        let found = newest(&install, "0.6.3", &stable).map(|r| r.version);
+        assert_eq!(found.as_deref(), Some("0.6.5"));
+    }
+
     #[test]
     fn versions() {
         assert_eq!(parse_version("0.1.6"), Some((0, 1, 6)));
@@ -662,9 +741,17 @@ mod tests {
         fs::create_dir_all(&install).unwrap();
 
         assert!(!same_link_compat(&staged));
-        fs::write(staged.join(LINK_COMPAT_FILE), format!("{}\n", podrace_proto::LINK_COMPAT)).unwrap();
+        fs::write(
+            staged.join(LINK_COMPAT_FILE),
+            format!("{}\n", podrace_proto::LINK_COMPAT),
+        )
+        .unwrap();
         assert!(same_link_compat(&staged));
-        fs::write(staged.join(LINK_COMPAT_FILE), format!("{}\n", podrace_proto::LINK_COMPAT + 1)).unwrap();
+        fs::write(
+            staged.join(LINK_COMPAT_FILE),
+            format!("{}\n", podrace_proto::LINK_COMPAT + 1),
+        )
+        .unwrap();
         assert!(!same_link_compat(&staged));
 
         // Fast in-place MSI swap replaces podrace and keeps installer.txt intact.
@@ -677,7 +764,13 @@ mod tests {
             in_place: true,
             silent: true,
         };
-        apply(&Install::Msi(install.clone()), &ready, &install.join("podrace"), false).unwrap();
+        apply(
+            &Install::Msi(install.clone()),
+            &ready,
+            &install.join("podrace"),
+            false,
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(install.join("podrace")).unwrap(), "new");
         assert!(install.join(MSI_MARKER).is_file());
     }
