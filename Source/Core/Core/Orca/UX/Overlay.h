@@ -68,6 +68,8 @@ public:
   static constexpr double TOAST_MS = 3000;
   static constexpr double TOAST_FADE_MS = 500;
   static constexpr int WAITING_AFTER_MS = 250;
+  // A stall this long is a lost link more often than a slow frame: the line says it's coming back.
+  static constexpr int RECONNECTING_AFTER_MS = 5000;
   // Frame meter thresholds. Ok below 59 fps or a frame over 20 ms; Bad below 50 fps or a frame
   // over two frame periods (a hitch). The colour holds the worst of the last two seconds.
   static constexpr double PERF_WINDOW_MS = 1000;

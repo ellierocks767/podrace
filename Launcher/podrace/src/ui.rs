@@ -116,10 +116,11 @@ pub fn style(ctx: &egui::Context) {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle(event);
         }
+        self.reconnect_room(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -215,6 +216,9 @@ impl App {
             self.update_line(ui);
             ui.add_space(4.0);
             let (room_ok, room_text) = match &self.lobby {
+                Some(l) if l.offline && l.reconnect.is_some() => {
+                    (false, "Reconnecting to the room…".to_string())
+                }
                 Some(l) if l.offline => (false, "Room server lost".to_string()),
                 Some(l) => match &l.code {
                     Some(code) => (true, format!("In room {code}")),

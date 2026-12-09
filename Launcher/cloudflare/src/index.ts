@@ -21,6 +21,11 @@ const CODE_LEN = 4;
 const HELLO_TIMEOUT_MS = 10_000;
 const MAX_CONNECTIONS = 2_000;
 const MAX_CHAT = 300;
+/** SEAT_HOLD_SECS (podrace-proto): how long a seat dropped mid-run waits for its player. */
+const SEAT_HOLD_MS = 120_000;
+/** Signals kept for a dropped player, passed on when they're back. */
+const MAX_HELD_SIGNALS = 64;
+const SEAT_GONE = "The room server no longer holds your seat.";
 
 interface Env extends ShadersEnv {
   ROOMS: DurableObjectNamespace<Rooms>;
@@ -56,14 +61,29 @@ interface Member {
   seat?: 0 | 1;
   id?: string;
   player?: PlayerInfo;
+  /** Takes the seat back after a dropped connection (`hello.resume`). */
+  token?: string;
   ready?: boolean;
   swapped?: boolean;
   running?: boolean;
 }
 
 type Seated = Required<Omit<Member, "swapped" | "running">> & Pick<Member, "swapped" | "running">;
+
+/** A seat whose connection dropped mid-run, held for SEAT_HOLD_MS; kept in storage. */
+interface Away {
+  code: string;
+  seat: 0 | 1;
+  id: string;
+  player: PlayerInfo;
+  token: string;
+  swapped: boolean;
+  until: number;
+  signals: unknown[];
+}
+
 type ClientMsg =
-  | { t: "hello"; protocol: number; room: string | null; player: PlayerInfo }
+  | { t: "hello"; protocol: number; room: string | null; player: PlayerInfo; resume: string | null }
   | { t: "ready"; ready: boolean; swapped: boolean }
   | { t: "set_player_ports"; swapped: boolean }
   | { t: "set_room_settings"; settings: RoomSettings }
@@ -72,9 +92,11 @@ type ClientMsg =
   | { t: "signal"; data: unknown }
   | { t: "chat"; text: string };
 type ServerMsg =
-  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean; fast_loads_supported: boolean }
+  | { t: "joined"; room: string; seat: number; id: string; player_ports: boolean; room_settings: boolean; fast_loads_supported: boolean; resume: string }
   | { t: "peer"; seat: number; id: string; player: PlayerInfo }
   | { t: "peer_left" }
+  | { t: "peer_away" }
+  | { t: "peer_back" }
   | { t: "player_ports"; swapped: boolean }
   | { t: "room_settings"; settings: RoomSettings }
   | { t: "peer_ready"; ready: boolean }
@@ -101,6 +123,8 @@ export default {
 export class Rooms extends DurableObject<Env> {
   /** Room code to its seats; rebuilt from the sockets' attachments whenever the object wakes. */
   private rooms = new Map<string, [WebSocket | null, WebSocket | null]>();
+  /** Held seats by awayKey; loaded from storage whenever the object wakes. */
+  private away = new Map<string, Away>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -111,6 +135,18 @@ export class Rooms extends DurableObject<Env> {
       seats[m.seat] = ws;
       this.rooms.set(m.code, seats);
     }
+    ctx.blockConcurrencyWhile(async () => {
+      for (const [key, away] of await ctx.storage.list<Away>({ prefix: "away:" })) {
+        this.away.set(key, away);
+        if (!this.rooms.has(away.code)) this.rooms.set(away.code, [null, null]);
+      }
+    });
+  }
+
+  /** Wakes the object by `at`, unless an alarm is already due sooner. */
+  private async alarmBy(at: number): Promise<void> {
+    const set = await this.ctx.storage.getAlarm();
+    if (set === null || set > at) await this.ctx.storage.setAlarm(at);
   }
 
   async fetch(_request: Request): Promise<Response> {
@@ -121,13 +157,11 @@ export class Rooms extends DurableObject<Env> {
     const ws = pair[1];
     this.ctx.acceptWebSocket(ws);
     ws.serializeAttachment({ opened: Date.now() } satisfies Member);
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + HELLO_TIMEOUT_MS);
-    }
+    await this.alarmBy(Date.now() + HELLO_TIMEOUT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  /** Refuses sockets that sent no hello in time. */
+  /** Refuses sockets that sent no hello in time, and gives up seats held too long. */
   async alarm(): Promise<void> {
     const now = Date.now();
     let next = Infinity;
@@ -137,6 +171,16 @@ export class Rooms extends DurableObject<Env> {
       const due = m.opened + HELLO_TIMEOUT_MS;
       if (due <= now) refuse(ws, "No hello in time.");
       else next = Math.min(next, due);
+    }
+    for (const [key, away] of [...this.away]) {
+      if (away.until > now) {
+        next = Math.min(next, away.until);
+        continue;
+      }
+      this.away.delete(key);
+      await this.ctx.storage.delete(key);
+      console.log(`${away.id} didn't come back to room ${away.code}`);
+      await this.freeSeat(away.code, away.seat);
     }
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
@@ -182,6 +226,8 @@ export class Rooms extends DurableObject<Env> {
       room_settings: hello.player.room_settings,
     };
 
+    if (hello.room !== null && hello.resume !== null) return this.rejoin(ws, hello.room, hello.resume, player);
+
     let code: string;
     if (hello.room === null) {
       do code = randomString(CODE_ALPHABET, CODE_LEN);
@@ -196,11 +242,13 @@ export class Rooms extends DurableObject<Env> {
       }
     }
     const seats = this.rooms.get(code)!;
-    const seat = seats[0] === null ? 0 : seats[1] === null ? 1 : null;
+    const free = (i: 0 | 1) => seats[i] === null && !this.away.has(awayKey(code, i));
+    const seat = free(0) ? 0 : free(1) ? 1 : null;
     if (seat === null) return refuse(ws, `Room ${code} is full.`);
 
     const id = randomString("0123456789abcdef", 16);
-    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true });
+    const token = randomString("0123456789abcdef", 32);
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true, resume: token });
     const otherWs = seats[1 - seat];
     if (otherWs) {
       const other = member(otherWs) as Seated;
@@ -211,8 +259,54 @@ export class Rooms extends DurableObject<Env> {
       send(otherWs, { t: "peer", seat, id, player });
     }
     seats[seat] = ws;
-    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, ready: false } satisfies Member);
+    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, token, ready: false } satisfies Member);
     console.log(`${id} in room ${code} seat ${seat}`);
+  }
+
+  /** Takes a seat back with the token the join gave: one held after a dropped connection, or one
+   * whose old connection hasn't closed yet (it's replaced). The other player hears `peer_back`. */
+  private async rejoin(ws: WebSocket, room: string, token: string, player: PlayerInfo): Promise<void> {
+    const code = normalizeCode(room);
+    const seats = code === null ? undefined : this.rooms.get(code);
+    if (code === null || !seats) return refuse(ws, SEAT_GONE);
+    const seat = ([0, 1] as const).find(
+      (i) => this.away.get(awayKey(code, i))?.token === token || (seats[i] !== null && member(seats[i]!).token === token),
+    );
+    if (seat === undefined) return refuse(ws, SEAT_GONE);
+
+    const otherWs = seats[1 - seat];
+    const otherAway = this.away.get(awayKey(code, 1 - seat));
+    const away = this.away.get(awayKey(code, seat));
+    let id: string, swapped: boolean, running: boolean, signals: unknown[];
+    if (away) {
+      this.away.delete(awayKey(code, seat));
+      await this.ctx.storage.delete(awayKey(code, seat));
+      ({ id, swapped, signals } = away);
+      running = otherWs ? member(otherWs).running === true : true;
+    } else {
+      const oldWs = seats[seat]!;
+      const old = member(oldWs);
+      ({ id } = old as Seated);
+      swapped = old.swapped ?? false;
+      running = old.running ?? false;
+      signals = [];
+      // Unseated first, so its close doesn't give up the seat.
+      oldWs.serializeAttachment({ opened: old.opened } satisfies Member);
+      close(oldWs, 1000, "");
+    }
+
+    send(ws, { t: "joined", room: code, seat, id, player_ports: true, room_settings: true, fast_loads_supported: true, resume: token });
+    if (otherWs) {
+      const other = member(otherWs) as Seated;
+      send(ws, { t: "peer", seat: other.seat, id: other.id, player: other.player });
+    } else if (otherAway) {
+      send(ws, { t: "peer", seat: otherAway.seat, id: otherAway.id, player: otherAway.player });
+    }
+    for (const data of signals) send(ws, { t: "signal", data });
+    if (otherWs) send(otherWs, { t: "peer_back" });
+    seats[seat] = ws;
+    ws.serializeAttachment({ opened: member(ws).opened, code, seat, id, player, token, ready: false, swapped, running } satisfies Member);
+    console.log(`${id} back in room ${code} seat ${seat}`);
   }
 
   private async onMessage(me: Seated, msg: ClientMsg): Promise<void> {
@@ -281,8 +375,16 @@ export class Rooms extends DurableObject<Env> {
           if (ws) ws.serializeAttachment({ ...member(ws), running: false });
         }
         return toOther({ t: "peer_ended", reason: chars(msg.reason, 200) });
-      case "signal":
-        return toOther({ t: "signal", data: msg.data });
+      case "signal": {
+        // A dropped player gets the signals they missed when they're back.
+        const away = this.away.get(awayKey(me.code, 1 - me.seat));
+        if (!away) return toOther({ t: "signal", data: msg.data });
+        if (away.signals.length < MAX_HELD_SIGNALS) {
+          away.signals.push(msg.data);
+          await this.ctx.storage.put(awayKey(me.code, away.seat), away);
+        }
+        return;
+      }
       case "chat": {
         const text = chars(msg.text, MAX_CHAT);
         if (text.trim() !== "") toOther({ t: "chat", text });
@@ -291,7 +393,8 @@ export class Rooms extends DurableObject<Env> {
     }
   }
 
-  /** Closes a socket and gives up its seat (podrace-server's `leave`). */
+  /** Closes a socket (podrace-server's `leave`). Mid-run its seat is held for SEAT_HOLD_MS: the
+   * game's own link carries the run, and the launcher comes back with `hello.resume`. */
   private async drop(ws: WebSocket, code: number): Promise<void> {
     const m = member(ws);
     close(ws, code, "");
@@ -300,17 +403,47 @@ export class Rooms extends DurableObject<Env> {
     const seats = this.rooms.get(m.code);
     if (!seats || seats[m.seat] !== ws) return;
     seats[m.seat] = null;
-    if (m.seat === 0) await this.ctx.storage.delete(settingsKey(m.code));
-    const otherWs = seats[1 - m.seat];
+    if (m.running && m.token !== undefined && m.id !== undefined && m.player !== undefined) {
+      const away: Away = {
+        code: m.code,
+        seat: m.seat,
+        id: m.id,
+        player: m.player,
+        token: m.token,
+        swapped: m.swapped ?? false,
+        until: Date.now() + SEAT_HOLD_MS,
+        signals: [],
+      };
+      this.away.set(awayKey(m.code, m.seat), away);
+      await this.ctx.storage.put(awayKey(m.code, m.seat), away);
+      await this.alarmBy(away.until);
+      const otherWs = seats[1 - m.seat];
+      if (otherWs) send(otherWs, { t: "peer_away" });
+      console.log(`${m.id} dropped from room ${m.code}; holding the seat`);
+      return;
+    }
+    await this.freeSeat(m.code, m.seat);
+    console.log(`${m.id} left room ${m.code}`);
+  }
+
+  /** The seat is empty: the other player hears `peer_left`, and an empty room goes. */
+  private async freeSeat(code: string, seat: 0 | 1): Promise<void> {
+    const seats = this.rooms.get(code);
+    if (!seats) return;
+    if (seat === 0) await this.ctx.storage.delete(settingsKey(code));
+    const otherWs = seats[1 - seat];
     if (otherWs) {
       otherWs.serializeAttachment({ ...member(otherWs), ready: false, swapped: false, running: false });
       send(otherWs, { t: "peer_left" });
-    } else {
-      await this.ctx.storage.delete(settingsKey(m.code));
-      this.rooms.delete(m.code);
+    } else if (!this.away.has(awayKey(code, 1 - seat))) {
+      await this.ctx.storage.delete(settingsKey(code));
+      this.rooms.delete(code);
     }
-    console.log(`${m.id} left room ${m.code}`);
   }
+}
+
+function awayKey(code: string, seat: number): string {
+  return `away:${code}:${seat}`;
 }
 
 function settingsKey(code: string): string {
@@ -422,14 +555,17 @@ function parse(text: string): ClientMsg | null {
       const revision = opt(p.revision, (r): r is number => isUint(r, 255));
       const codes = opt(p.codes, isStr);
       const link = opt(p.link, (l): l is number => isUint(l, 0xffff_ffff));
+      const resume = opt(v.resume, isStr);
       if (p.player_ports !== undefined && typeof p.player_ports !== "boolean") return null;
       if (p.room_settings !== undefined && typeof p.room_settings !== "boolean") return null;
-      if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined)
+      if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined ||
+          resume === undefined)
         return null;
       return {
         t: "hello",
         protocol: v.protocol,
         room,
+        resume,
         player: {
           name: p.name,
           version: p.version,

@@ -101,7 +101,9 @@ constexpr u16 LOSS_UNKNOWN = 0xffff;
 constexpr auto LOSS_WINDOW = 2s;
 constexpr u64 LOSS_MIN_PACKETS = 20;
 constexpr int FIRST_BACKOFF_S = 2;
-constexpr int MAX_BACKOFF_S = 30;
+// Rebuilds back off to every 10 s at most, so a link lost mid-run gets several tries within
+// LinkMatch's minute of waiting.
+constexpr int MAX_BACKOFF_S = 10;
 // TURN credentials last 30 minutes and tickets hand them out with at least 15 left; older than
 // this, a new link asks for fresh ones first.
 constexpr auto ICE_FRESH_FOR = 10min;

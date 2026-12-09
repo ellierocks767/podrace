@@ -11,7 +11,10 @@ use tungstenite::{Error, Message, WebSocket};
 
 use crate::Event;
 
-const PING_EVERY: Duration = Duration::from_secs(20);
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// Both room servers answer pings, so this long without a word means the connection is gone even
+/// if the system hasn't noticed (a changed address, a router that forgot it).
+const SILENT_LIMIT: Duration = Duration::from_secs(25);
 
 pub struct Room {
     pub tx: Sender<ClientMsg>,
@@ -63,6 +66,7 @@ pub fn connect(
     urls: Vec<String>,
     room: Option<String>,
     player: PlayerInfo,
+    resume: Option<String>,
     generation: u64,
     events: Sender<Event>,
     wake: impl Fn() + Send + 'static,
@@ -71,7 +75,7 @@ pub fn connect(
     std::thread::spawn(move || {
         // A panic here must still end the session, or the lobby waits on the server forever.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&urls, room, player, rx, |msg| {
+            run(&urls, room, player, resume, rx, |msg| {
                 let _ = events.send(Event::Server(generation, msg));
                 wake();
             })
@@ -117,6 +121,7 @@ fn run(
     urls: &[String],
     room: Option<String>,
     player: PlayerInfo,
+    resume: Option<String>,
     rx: Receiver<ClientMsg>,
     on_message: impl Fn(ServerMsg),
 ) -> Result<(), String> {
@@ -126,13 +131,18 @@ fn run(
         protocol: PROTOCOL,
         room,
         player,
+        resume,
     };
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .map_err(|e| format!("Lost the room server: {e}"))?;
 
     // Hosted servers (Cloudflare's among them) drop a connection that stays quiet for long.
     let mut last_ping = Instant::now();
+    let mut last_heard = Instant::now();
     loop {
+        if last_heard.elapsed() >= SILENT_LIMIT {
+            return Err("The room server stopped answering.".into());
+        }
         if last_ping.elapsed() >= PING_EVERY {
             last_ping = Instant::now();
             ws.send(Message::Ping(Vec::new().into()))
@@ -152,7 +162,11 @@ fn run(
                 }
             }
         }
-        match ws.read() {
+        let read = ws.read();
+        if read.is_ok() {
+            last_heard = Instant::now();
+        }
+        match read {
             Ok(Message::Text(text)) => {
                 if let Ok(msg) = serde_json::from_str::<ServerMsg>(&text) {
                     let error = match &msg {

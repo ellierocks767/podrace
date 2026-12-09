@@ -97,7 +97,7 @@ constexpr int MULTI_PEER_HISTORY_FRAMES = 128;
 constexpr int HISTORY_AHEAD = 4096;
 constexpr int HISTORY_RESEND_PACKETS = 120;
 // Two-player drop-out parking: safety cap on how far ahead the active seat runs without acks from
-// the parked spectator (~15 s, matching PEER_SILENCE), the longest the active seat waits for a
+// the parked spectator (~15 s), the longest the active seat waits for a
 // lagging spectator to catch up on wake before forcing unpark, how many frames a piggybacked
 // wake button pad is held on both machines so the game sees a clean rising edge, the small jitter
 // refill buffer kept by the watching peer, and post-unpark clock rebalance pacing.

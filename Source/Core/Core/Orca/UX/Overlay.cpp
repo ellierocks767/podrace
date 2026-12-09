@@ -323,7 +323,9 @@ OverlayModel::Frame OverlayModel::View(double now_ms, Stats stats, Perf perf) co
       if (p.port == m_link.waiting_seat && p.remote)
         who = NameOf(p);
     }
-    f.waiting = fmt::format("Waiting for {}…", who);
+    f.waiting = m_link.stalled_ms > RECONNECTING_AFTER_MS ?
+                    fmt::format("Reconnecting to {}…", who) :
+                    fmt::format("Waiting for {}…", who);
   }
   for (const ToastEntry& t : m_toasts)
   {

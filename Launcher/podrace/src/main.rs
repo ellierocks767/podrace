@@ -74,6 +74,52 @@ struct Lobby {
     chat: String,
     /// The room server went away mid-run: the run carries on over its own link.
     offline: bool,
+    /// The room server's addresses, to come back to.
+    urls: Vec<String>,
+    /// The server's token for this seat (`Hello::resume`); None from servers before 0.7.
+    resume: Option<String>,
+    /// Offline mid-run: when to try the room server again, and until when it holds the seat.
+    reconnect: Option<Reconnect>,
+    /// The game's signals while offline, sent once back (the link may need them to rebuild).
+    held_signals: Vec<serde_json::Value>,
+    /// The host's seat was given up mid-run: leave the room once the run ends.
+    host_gone: bool,
+}
+
+struct Reconnect {
+    attempt: u32,
+    at: std::time::Instant,
+    until: std::time::Instant,
+}
+
+/// Signals kept while offline; the link offers again on its own after that.
+const MAX_HELD_SIGNALS: usize = 64;
+
+impl Reconnect {
+    fn first() -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            attempt: 0,
+            at: now + std::time::Duration::from_secs(1),
+            until: now + std::time::Duration::from_secs(podrace_proto::SEAT_HOLD_SECS),
+        }
+    }
+
+    /// The next try after a failed one: 2 seconds on, then 4, then every 5 while the seat is held.
+    fn next(&self) -> Option<Self> {
+        let attempt = self.attempt + 1;
+        let wait = std::time::Duration::from_secs(match attempt {
+            1 => 2,
+            2 => 4,
+            _ => 5,
+        });
+        let at = std::time::Instant::now() + wait;
+        (at < self.until).then_some(Self {
+            attempt,
+            at,
+            until: self.until,
+        })
+    }
 }
 
 struct Run {
@@ -436,9 +482,10 @@ impl App {
         let wake = self.wake.clone();
         self.room_generation += 1;
         let room_conn = net::connect(
-            url,
+            url.clone(),
             room,
             self.player(),
+            None,
             self.room_generation,
             self.events_tx.clone(),
             move || wake(),
@@ -461,7 +508,43 @@ impl App {
             fast_loads: false,
             chat: String::new(),
             offline: false,
+            urls: url,
+            resume: None,
+            reconnect: None,
+            held_signals: Vec::new(),
+            host_gone: false,
         });
+    }
+
+    /// Offline mid-run with a seat the server holds: try to take it back when it's time.
+    fn reconnect_room(&mut self, ctx: &egui::Context) {
+        let player = self.player();
+        let Some(lobby) = &mut self.lobby else { return };
+        let Some(reconnect) = &lobby.reconnect else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now < reconnect.at {
+            ctx.request_repaint_after(reconnect.at - now);
+            return;
+        }
+        let (Some(code), Some(token)) = (lobby.code.clone(), lobby.resume.clone()) else {
+            lobby.reconnect = None;
+            return;
+        };
+        // Due again only once this attempt fails (Event::Disconnected).
+        lobby.reconnect.as_mut().unwrap().at = reconnect.until;
+        let wake = self.wake.clone();
+        self.room_generation += 1;
+        lobby.room = net::connect(
+            lobby.urls.clone(),
+            Some(code),
+            player,
+            Some(token),
+            self.room_generation,
+            self.events_tx.clone(),
+            move || wake(),
+        );
     }
 
     fn start_hosting(&mut self) -> Result<(), String> {
@@ -609,11 +692,31 @@ impl App {
                 if generation == self.room_generation && self.lobby.is_some() =>
             {
                 if let (Some(lobby), Some(_)) = (&mut self.lobby, &self.run) {
+                    let first = !lobby.offline;
                     lobby.offline = true;
-                    self.log.push(
-                        "Lost the room server. The run carries on; you'll leave the room when it ends."
-                            .into(),
-                    );
+                    // A refusal (the seat is no longer held) ends the tries.
+                    let refused = reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains("no longer holds"));
+                    lobby.reconnect = match &lobby.reconnect {
+                        _ if lobby.resume.is_none() || refused => None,
+                        None => Some(Reconnect::first()),
+                        Some(r) => r.next(),
+                    };
+                    if first {
+                        self.log.push(if lobby.reconnect.is_some() {
+                            "Lost the room server; reconnecting. The run carries on over its own link."
+                                .into()
+                        } else {
+                            "Lost the room server. The run carries on; you'll leave the room when it ends."
+                                .into()
+                        });
+                    } else if lobby.reconnect.is_none() {
+                        self.log.push(
+                            "Couldn't get back into the room. The run carries on; you'll leave the room when it ends."
+                                .into(),
+                        );
+                    }
                     return;
                 }
                 if let Some(reason) = reason {
@@ -675,8 +778,12 @@ impl App {
                 }
             }
             Event::GameSignal(data) => {
-                if let Some(lobby) = &self.lobby {
-                    lobby.room.send(ClientMsg::Signal { data });
+                if let Some(lobby) = &mut self.lobby {
+                    if !lobby.offline {
+                        lobby.room.send(ClientMsg::Signal { data });
+                    } else if lobby.held_signals.len() < MAX_HELD_SIGNALS {
+                        lobby.held_signals.push(data);
+                    }
                 }
             }
             Event::GameReplay(kind, path) => {
@@ -820,6 +927,9 @@ impl App {
                 if self.lobby.as_ref().is_some_and(|l| l.offline) {
                     self.leave();
                     self.error = Some("Lost the room server.".into());
+                } else if self.lobby.as_ref().is_some_and(|l| l.host_gone) {
+                    self.leave();
+                    self.notice = Some("The host closed the room.".into());
                 }
             }
         }
@@ -836,7 +946,19 @@ impl App {
                 player_ports,
                 room_settings,
                 fast_loads_supported,
+                resume,
             } => {
+                if lobby.offline && lobby.code.as_deref() == Some(room.as_str()) {
+                    // Back in the room mid-run.
+                    lobby.offline = false;
+                    lobby.reconnect = None;
+                    for data in lobby.held_signals.drain(..) {
+                        lobby.room.send(ClientMsg::Signal { data });
+                    }
+                    self.log.push("Back in the room.".into());
+                    return;
+                }
+                lobby.resume = resume;
                 self.log.push(if seat == 0 {
                     format!("Room {room} is open. Send your partner the code.")
                 } else {
@@ -856,6 +978,10 @@ impl App {
                 }
             }
             ServerMsg::Peer { seat, id, player } => {
+                // Coming back into the room repeats who's there.
+                if lobby.peer.as_ref().is_some_and(|p| p.id == id) {
+                    return;
+                }
                 self.log.push(format!("{} is here.", player.name));
                 lobby.peer = Some(Peer {
                     seat,
@@ -868,6 +994,39 @@ impl App {
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
                     });
+                }
+            }
+            ServerMsg::PeerAway => {
+                if let Some(peer) = &lobby.peer {
+                    self.log.push(format!(
+                        "{} lost the room server; the run carries on over the link.",
+                        peer.player.name
+                    ));
+                }
+            }
+            ServerMsg::PeerBack => {
+                if let Some(peer) = &lobby.peer {
+                    self.log
+                        .push(format!("{} is back in the room.", peer.player.name));
+                }
+            }
+            ServerMsg::PeerLeft if self.run.is_some() => {
+                // Mid-run the game's own link decides: it ends the run if the other game is gone.
+                let name = lobby
+                    .peer
+                    .as_ref()
+                    .map(|p| p.player.name.clone())
+                    .unwrap_or_default();
+                self.log.push(format!(
+                    "{name} left the room; the run carries on over the link."
+                ));
+                if lobby.seat != 0 {
+                    lobby.host_gone = true;
+                } else {
+                    // The seat is free for the next to join once the run ends.
+                    lobby.peer = None;
+                    lobby.ready = false;
+                    lobby.swapped = false;
                 }
             }
             ServerMsg::PeerLeft => {
@@ -1418,4 +1577,29 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reconnecting_backs_off_until_the_seat_is_given_up() {
+        let waits = |r: &super::Reconnect| r.at.saturating_duration_since(Instant::now());
+        let first = super::Reconnect::first();
+        assert!(waits(&first) <= Duration::from_secs(1));
+        let second = first.next().unwrap();
+        assert!(waits(&second) > Duration::from_secs(1));
+        let third = second.next().unwrap();
+        assert!(waits(&third) > Duration::from_secs(3));
+        let fourth = third.next().unwrap();
+        assert!(waits(&fourth) > Duration::from_secs(4));
+        assert_eq!(fourth.until, first.until);
+        let late = super::Reconnect {
+            attempt: 9,
+            at: Instant::now(),
+            until: Instant::now() + Duration::from_secs(3),
+        };
+        assert!(late.next().is_none());
+    }
 }

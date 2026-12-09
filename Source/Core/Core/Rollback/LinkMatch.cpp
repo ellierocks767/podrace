@@ -57,8 +57,10 @@ constexpr std::string_view PREFIX = "lk ";
 // Before the first input from the other player: both games are still booting and the link is
 // still being found.
 constexpr std::chrono::milliseconds FIRST_INPUT_WAIT{60'000};
-// Once playing: how long a silent peer holds the game before the match ends.
-constexpr std::chrono::milliseconds PEER_SILENCE{15'000};
+// Once playing: how long a silent peer holds the game before the match ends. Long enough for a
+// dropped network to come back and the link to be rebuilt (the launchers pass its signals through
+// the room server, which holds a dropped player's seat for two minutes).
+constexpr std::chrono::milliseconds PEER_SILENCE{60'000};
 // A forward frame taking longer than two NTSC frame periods counts as a hitch (OnlineMatch.cpp).
 constexpr std::chrono::milliseconds HITCH_TIME{35};
 // How often direct-link RTT is sampled into the session's adaptive-delay rule.
