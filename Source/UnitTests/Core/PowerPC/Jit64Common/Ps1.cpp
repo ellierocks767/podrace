@@ -88,6 +88,10 @@ protected:
     // Plain loads and stores: no fastmem arena or fault handler in a unit test.
     Config::SetCurrent(Config::MAIN_FASTMEM, false);
     Config::SetCurrent(Config::MAIN_FASTMEM_ARENA, false);
+    // No block linking, so no BLR optimization and no stack guard: the guard read-protects pages
+    // at the bottom of this thread's stack, and gtest's main thread hasn't grown into them yet
+    // (mprotect fails with ENOMEM and PanicAlerts). Real runs use a CPU thread with a mapped stack.
+    SConfig::GetInstance().bJITNoBlockLinking = true;
     auto& system = Core::System::GetInstance();
     system.GetMemory().Init();
     system.GetPowerPC().Init(PowerPC::CPUCore::JIT64);

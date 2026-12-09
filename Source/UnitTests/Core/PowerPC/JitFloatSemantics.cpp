@@ -224,6 +224,10 @@ protected:
     Config::SetCurrent(Config::MAIN_FASTMEM, false);
     Config::SetCurrent(Config::MAIN_FASTMEM_ARENA, false);
     Config::SetCurrent(Config::MAIN_ACCURATE_NANS, true);
+    // No block linking, so no BLR optimization and no stack guard: the guard read-protects pages
+    // at the bottom of this thread's stack, and gtest's main thread hasn't grown into them yet
+    // (mprotect fails with ENOMEM and PanicAlerts). Real runs use a CPU thread with a mapped stack.
+    SConfig::GetInstance().bJITNoBlockLinking = true;
     auto& system = Core::System::GetInstance();
     system.GetMemory().Init();
     system.GetPowerPC().Init(HOST_JIT);
