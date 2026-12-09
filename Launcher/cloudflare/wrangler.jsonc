@@ -7,9 +7,17 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "Rooms" }]
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Rooms" },
+      { "name": "SHADERS", "class_name": "Shaders" }
+    ]
   },
   // SQLite-backed Durable Objects are on the Workers free plan.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Rooms"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Rooms"] },
+    { "tag": "v2", "new_sqlite_classes": ["Shaders"] }
+  ],
+  // Runners' shared shader lists (src/shaders.ts): change it and redeploy to start them over.
+  "vars": { "SHADERS_EPOCH": "1" },
   "observability": { "enabled": true }
 }

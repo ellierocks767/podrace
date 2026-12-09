@@ -7,6 +7,9 @@
 // attachment, from which the rooms are rebuilt on waking.
 
 import { DurableObject } from "cloudflare:workers";
+import { handleShaders, type ShadersEnv } from "./shaders";
+
+export { Shaders } from "./shaders";
 
 const PROTOCOL = 1;
 const MAX_MESSAGE = 64 * 1024;
@@ -19,7 +22,7 @@ const HELLO_TIMEOUT_MS = 10_000;
 const MAX_CONNECTIONS = 2_000;
 const MAX_CHAT = 300;
 
-interface Env {
+interface Env extends ShadersEnv {
   ROOMS: DurableObjectNamespace<Rooms>;
 }
 
@@ -83,6 +86,8 @@ type ServerMsg =
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const shaders = await handleShaders(request, env);
+    if (shaders) return shaders;
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response(
         "This is a Podrace room server. Enter its address in the Podrace launcher under Room server.\n",

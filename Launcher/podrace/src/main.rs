@@ -13,6 +13,7 @@ mod net;
 mod replays;
 mod room_timer;
 mod settings;
+mod shaders;
 mod ui;
 mod update;
 
@@ -179,6 +180,8 @@ struct App {
     adapter_applying: bool,
     /// The rate picked on the Controls page, until it's applied.
     adapter_choice: Option<u32>,
+    /// Ask whether to share shaders: set after a run while the setting has never been chosen.
+    ask_share_shaders: bool,
 }
 
 impl App {
@@ -197,6 +200,8 @@ impl App {
         if settings.check_updates {
             check_for_update(&install, &dirs, events_tx.clone(), cc.egui_ctx.clone());
         }
+        let data = dirs.data.clone();
+        std::thread::spawn(move || shaders::fetch(&data));
         Self {
             dirs,
             saved: settings.clone(),
@@ -236,6 +241,7 @@ impl App {
             adapter_reading: false,
             adapter_applying: false,
             adapter_choice: None,
+            ask_share_shaders: false,
         }
     }
 
@@ -689,6 +695,9 @@ impl App {
                 }
             }
             Event::GameExited(game::Kind::Solo, code) => {
+                if self.solo.is_some() {
+                    self.after_run();
+                }
                 if let Some(solo) = self.solo.take() {
                     if let Some(path) = solo.replay {
                         self.finish_replay(path);
@@ -774,6 +783,9 @@ impl App {
                 }
             }
             Event::GameExited(game::Kind::Link, code) => {
+                if self.run.is_some() {
+                    self.after_run();
+                }
                 if let Some(run) = self.run.take() {
                     if let Some(path) = run.replay {
                         self.finish_replay(path);
@@ -1043,6 +1055,7 @@ impl App {
             game::seat_names(port, &self.settings.name, &peer.player.name)
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
+        shaders::merge(&self.dirs.data, &self.dirs.user);
         match Game::start(
             &emulator,
             &self.settings,
@@ -1131,6 +1144,7 @@ impl App {
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
         };
+        shaders::merge(&self.dirs.data, &self.dirs.user);
         match Game::start(
             &emulator,
             &self.settings,
@@ -1157,6 +1171,23 @@ impl App {
 
 impl App {
     /// Starts the game for one player on their own, with their settings, controls and Gecko codes.
+    /// After a run's or a solo run's game closes: share its shaders, or ask the first time.
+    fn after_run(&mut self) {
+        match self.settings.share_shaders {
+            Some(true) => self.share_shaders_now(),
+            Some(false) => {}
+            None => self.ask_share_shaders = shaders::has_cache(&self.dirs.user),
+        }
+    }
+
+    /// Sends this player's new shaders, off the UI thread.
+    pub fn share_shaders_now(&self) {
+        let data = self.dirs.data.clone();
+        let user = self.dirs.user.clone();
+        let sys = game::find_emulator(&self.settings).and_then(|e| shaders::sys_dir(&e));
+        std::thread::spawn(move || shaders::share(&data, &user, sys.as_deref()));
+    }
+
     fn start_solo(&mut self) {
         self.error = None;
         if self.solo.is_some() || self.lobby.is_some() {
@@ -1215,6 +1246,7 @@ impl App {
             None
         };
         let _ = controls::ensure_defaults(&self.dirs.user);
+        shaders::merge(&self.dirs.data, &self.dirs.user);
         match Game::start(
             &emulator,
             &self.settings,

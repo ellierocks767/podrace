@@ -11,6 +11,18 @@ SQLite-backed Durable Object holds every room. Its sockets hibernate between mes
 lobby costs almost nothing. A run uses a few dozen requests: hello, ready, start, the link's
 signalling, and the end.
 
+## Shared shader lists
+
+The Worker also keeps runners' shared shader lists (`src/shaders.ts`, `/shaders/GL5E4F.uidcache` and
+`/shaders/GL5E4F.efbcopy.uidcache`). Launchers whose players agreed to share send the shader UIDs
+their games compiled after each run; every launcher fetches the list before a game starts and adds
+it to the game's cache, so shaders compile before the first frame instead of mid-run.
+
+A shader is only served once runners on at least two networks sent it (told apart by a hash of their
+address with a random salt the Worker keeps to itself; addresses aren't stored). Uploads are limited
+per network per day and the lists are capped. To start the lists over, for instance if a bad entry
+got in, change `SHADERS_EPOCH` in `wrangler.jsonc` and deploy again.
+
 ## Deploy
 
 Needs Node.js 20 or newer and a Cloudflare account (free).
@@ -34,6 +46,7 @@ Live logs (joins and leaves, by random id and room code; no names): `npx wrangle
 ```sh
 npm run dev                                   # ws://127.0.0.1:8787
 npm test                                      # the protocol test against it
+node test/shaders.mjs http://127.0.0.1:8787   # the shared shader lists
 node test/protocol.mjs ws://127.0.0.1:47800   # the same test against podrace-server
 npm run check                                 # TypeScript
 ```
