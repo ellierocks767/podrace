@@ -92,6 +92,14 @@ constexpr auto REPORT_EVERY = 500ms;
 constexpr auto NO_DATA_WINDOW = 3s;
 constexpr u64 NO_DATA_MIN_SENT = 30;
 constexpr size_t REPORT_SIZE = 16;
+// Reports from Podrace 0.6.1 on add, big-endian after the counts, the share of the peer's game
+// packets this side lost over the last LOSS_WINDOW, in permille (0xffff: not measured yet). Older
+// games read only the counts.
+constexpr size_t REPORT_LOSS_SIZE = REPORT_SIZE + 2;
+constexpr u16 LOSS_UNKNOWN = 0xffff;
+// Loss is measured over at least this long and this many of the peer's packets.
+constexpr auto LOSS_WINDOW = 2s;
+constexpr u64 LOSS_MIN_PACKETS = 20;
 constexpr int FIRST_BACKOFF_S = 2;
 constexpr int MAX_BACKOFF_S = 30;
 // TURN credentials last 30 minutes and tickets hand them out with at least 15 left; older than
@@ -915,6 +923,13 @@ struct Link : std::enable_shared_from_this<Link>
   // peer reported (REPORT_EVERY): what it sent, and what of this side's it received.
   u64 packets_sent = 0, packets_received = 0;
   std::optional<u64> peer_sent, peer_received;
+  // One-way loss of the game's packets, in permille (-1: not measured yet). In: the peer's packets
+  // that didn't arrive here, from its reported sent count against this side's received count at
+  // each report. Out: this side's that didn't arrive there, as the peer reports it.
+  int loss_in_permille = -1;
+  int loss_out_permille = -1;
+  std::optional<Clock::time_point> loss_window_at;
+  u64 loss_window_sent = 0, loss_window_received = 0;
   // Tests only (Test("blackhole")): this link drops the game's packets on the way out and keeps
   // sending keepalives, as a path that loses large datagrams would.
   std::atomic<bool> blackhole{false};
@@ -1045,8 +1060,39 @@ struct Link : std::enable_shared_from_this<Link>
         counts[i / 8] = counts[i / 8] << 8 | static_cast<u8>((*payload)[i]);
       peer_sent = counts[0];
       peer_received = counts[1];
+      if (payload->size() >= REPORT_LOSS_SIZE)
+      {
+        const u16 out = static_cast<u16>(static_cast<u8>((*payload)[REPORT_SIZE]) << 8 |
+                                         static_cast<u8>((*payload)[REPORT_SIZE + 1]));
+        loss_out_permille = out == LOSS_UNKNOWN ? -1 : std::min<int>(out, 1000);
+      }
+      MeasureLossIn(now);
     }
     return payload;
+  }
+
+  // Under m. At each report: over the last LOSS_WINDOW, the share of what the peer says it sent
+  // that never arrived here. Packets the peer sent before its report travel ahead of it, so the
+  // two counts line up.
+  void MeasureLossIn(Clock::time_point now)
+  {
+    if (!peer_sent)
+      return;
+    if (!loss_window_at || *peer_sent < loss_window_sent || packets_received < loss_window_received)
+    {
+      loss_window_at = now;
+      loss_window_sent = *peer_sent;
+      loss_window_received = packets_received;
+      return;
+    }
+    const u64 sent_now = *peer_sent - loss_window_sent;
+    if (now - *loss_window_at < LOSS_WINDOW || sent_now < LOSS_MIN_PACKETS)
+      return;
+    const u64 arrived = std::min(packets_received - loss_window_received, sent_now);
+    loss_in_permille = static_cast<int>((sent_now - arrived) * 1000 / sent_now);
+    loss_window_at = now;
+    loss_window_sent = *peer_sent;
+    loss_window_received = packets_received;
   }
 
   // Under m.
@@ -2228,17 +2274,22 @@ struct DirectLink::Impl
       {
         bool idle;
         u64 counts[2];
+        int loss_in;
         {
           std::lock_guard lock(peer.link->m);
           idle = now - peer.link->last_tx >= KEEPALIVE_EVERY;
           counts[0] = peer.link->packets_sent;
           counts[1] = peer.link->packets_received;
+          loss_in = peer.link->loss_in_permille;
         }
         if (idle || now - peer.last_report >= REPORT_EVERY)
         {
-          std::string report(REPORT_SIZE, '\0');
+          std::string report(REPORT_LOSS_SIZE, '\0');
           for (size_t i = 0; i < REPORT_SIZE; ++i)
             report[i] = static_cast<char>(counts[i / 8] >> (56 - 8 * (i % 8)));
+          const u16 loss = loss_in < 0 ? LOSS_UNKNOWN : static_cast<u16>(loss_in);
+          report[REPORT_SIZE] = static_cast<char>(loss >> 8);
+          report[REPORT_SIZE + 1] = static_cast<char>(loss & 0xff);
           Send(report, KIND_KEEPALIVE, peer.link.get());
           peer.last_report = now;
         }
@@ -2351,6 +2402,8 @@ struct DirectLink::Impl
         s.packets_received = peer.link->packets_received;
         s.peer_sent = peer.link->peer_sent.value_or(0);
         s.peer_received = peer.link->peer_received.value_or(0);
+        s.loss_in_permille = peer.link->loss_in_permille;
+        s.loss_out_permille = peer.link->loss_out_permille;
       }
       out[id] = std::move(s);
     }

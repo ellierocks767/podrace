@@ -51,6 +51,14 @@ double NowMs()
 
 // Read these fields only if LinkStats has them; otherwise the stall text stays off.
 template <typename T>
+std::pair<int, int> LossPermille(const T& stats)
+{
+  if constexpr (requires { stats.loss_in_permille; })
+    return {stats.loss_in_permille, stats.loss_out_permille};
+  else
+    return {-1, -1};
+}
+template <typename T>
 int StalledMs(const T& stats)
 {
   if constexpr (requires { stats.stalled_ms; })
@@ -101,6 +109,8 @@ LinkView ViewOf(const Events::LinkStats& stats)
   v.round_trip_ms = v.transport > 0 ? stats.link_rtt_ms : stats.round_trip_ms;
   v.stalled_ms = StalledMs(stats);
   v.waiting_seat = WaitingSeat(stats);
+  if (v.transport > 0)
+    std::tie(v.loss_in_permille, v.loss_out_permille) = LossPermille(stats);
   return v;
 }
 
@@ -337,8 +347,18 @@ OverlayModel::Frame OverlayModel::View(double now_ms, Stats stats, Perf perf) co
                                  fmt::format("{} ms", m_link.round_trip_ms) :
                                  std::string("– ms");
     const char* path = m_link.transport == 1 ? " direct" : m_link.transport == 2 ? " TURN" : "";
-    f.stats = stats == Stats::Full ? fmt::format("{}{} · delay {} · {:.1f} rb/s", ping, path,
-                                                 m_link.delay, m_link.rollbacks_per_second) :
+    // Loss each way, once measured: "loss 0.4% out · 1.2% in". Either side alone shows "–".
+    std::string loss;
+    if (m_link.loss_in_permille >= 0 || m_link.loss_out_permille >= 0)
+    {
+      const auto pct = [](int permille) {
+        return permille < 0 ? std::string("–") : fmt::format("{:.1f}%", permille / 10.0);
+      };
+      loss = fmt::format(" · loss {} out · {} in", pct(m_link.loss_out_permille),
+                         pct(m_link.loss_in_permille));
+    }
+    f.stats = stats == Stats::Full ? fmt::format("{}{} · delay {} · {:.1f} rb/s{}", ping, path,
+                                                 m_link.delay, m_link.rollbacks_per_second, loss) :
                                      ping;
   }
   Meter(now_ms, stats, perf, &f);

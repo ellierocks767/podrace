@@ -440,6 +440,43 @@ TEST(OrcaDirectLink, AnUpLinkLosingPacketsFallsBackToIpv4)
   }));
 }
 
+// Each side measures the share of the other's packets lost on the way in, and reports it back as
+// the other's loss out.
+TEST(OrcaDirectLink, LossIsMeasuredEachWay)
+{
+  Mesh mesh(2);
+  ASSERT_TRUE(mesh.WaitFor([&] { return mesh.AllUp(); })) << mesh.Stats(0, 1).reason;
+  EXPECT_EQ(mesh.Stats(0, 1).loss_in_permille, -1);
+  int sent = 0;
+  const auto send_both = [&] {
+    mesh.At(0).link->Send("a " + std::to_string(++sent));
+    mesh.At(1).link->Send("b " + std::to_string(sent));
+  };
+  // A clean link measures no loss either way.
+  ASSERT_TRUE(mesh.WaitFor(
+      [&] {
+        send_both();
+        return mesh.Stats(0, 1).loss_in_permille == 0 && mesh.Stats(0, 1).loss_out_permille == 0;
+      },
+      10s));
+
+  // a drops what b sends for a moment (short of the no-data rebuild).
+  mesh.At(0).link->Test("in");
+  const auto unblock = std::chrono::steady_clock::now() + 800ms;
+  ASSERT_TRUE(mesh.WaitFor(
+      [&] {
+        send_both();
+        if (std::chrono::steady_clock::now() >= unblock)
+          mesh.At(0).link->Test("on");
+        return mesh.Stats(0, 1).loss_in_permille > 0 && mesh.Stats(1, 0).loss_out_permille > 0;
+      },
+      10s))
+      << mesh.Stats(0, 1).loss_in_permille << " " << mesh.Stats(1, 0).loss_out_permille;
+  mesh.At(0).link->Test("on");
+  // Nothing went missing the other way.
+  EXPECT_EQ(mesh.Stats(1, 0).loss_in_permille, 0);
+}
+
 // Without a room relay behind the link (Podrace's Link), one that goes quiet rebuilds on its own.
 TEST(OrcaDirectLink, AQuietLinkRebuildsWithoutARelay)
 {

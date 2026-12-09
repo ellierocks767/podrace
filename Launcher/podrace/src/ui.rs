@@ -1366,6 +1366,7 @@ impl App {
                 network_settings_card(ui, s);
                 let mut open_user = false;
                 let mut open_logs = false;
+                let mut export_logs = false;
                 settings_card(ui, "Emulator", "emulator", |ui| {
                     row(ui, "Emulator", |ui| {
                         let found = game::find_emulator(s);
@@ -1395,6 +1396,16 @@ impl App {
                     row(ui, "Folders", |ui| {
                         open_user = ui.button("Emulator data (saves)").clicked();
                         open_logs = ui.button("Logs").clicked();
+                    });
+                    row(ui, "After a bad run", |ui| {
+                        export_logs = ui
+                            .button("Export logs…")
+                            .on_hover_text(
+                                "Saves one zip to send with a bug report: the last runs' logs (with \
+                                 the link's packets each way), your settings without the TURN \
+                                 login, and the versions.",
+                            )
+                            .clicked();
                     });
                     row(ui, "Debug logs", |ui| {
                         toggle(ui, &mut s.debug_logs).on_hover_text(
@@ -1459,11 +1470,31 @@ impl App {
                 if open_logs {
                     open_path(&self.dirs.user.join("Logs"));
                 }
+                if export_logs {
+                    self.export_logs();
+                }
                 if open_dolphin {
                     self.open_dolphin();
                 }
             });
         });
+    }
+
+    fn export_logs(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("podrace-logs.zip")
+            .add_filter("Zip", &["zip"])
+            .save_file()
+        else {
+            return;
+        };
+        match crate::export::write(&path, &self.dirs, &self.settings, &self.log) {
+            Ok(_) => {
+                self.error = None;
+                self.notice = Some(format!("Saved the logs to {}.", path.display()));
+            }
+            Err(e) => self.error = Some(format!("Couldn't export the logs: {e}")),
+        }
     }
 
     fn replays_page(&mut self, ui: &mut egui::Ui) {
