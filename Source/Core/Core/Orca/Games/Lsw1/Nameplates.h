@@ -133,8 +133,8 @@ struct Held
   float x = 0;
   float y = 0;
 };
-// Each axis keeps its held value until the new one is more than `deadzone` away, then follows it
-// exactly. Returns the position to draw.
+// Each axis keeps its held value while the new one is within `deadzone` of it, and is otherwise
+// pulled along to `deadzone` behind it, so a moving name keeps pace. Returns the position to draw.
 std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
 
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.

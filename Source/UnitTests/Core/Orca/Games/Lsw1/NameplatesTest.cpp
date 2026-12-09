@@ -370,12 +370,19 @@ TEST(Lsw1Nameplates, StandingNamesHoldStill)
 {
   Held held;
   EXPECT_EQ(Steady(&held, 100.4f, 50.6f, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
-  // Drift under a pixel either way, around the rounding edge: the name stays put.
+  // Drift within a pixel either way, around the rounding edge: the name stays put.
   for (const float d : {0.3f, -0.4f, 0.9f, -0.9f, 0.2f})
     EXPECT_EQ(Steady(&held, 100.4f + d, 50.6f - d, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
-  // A real move is followed exactly, one axis at a time.
-  EXPECT_EQ(Steady(&held, 102.0f, 50.8f, 1.0f), (std::array<float, 2>{102.0f, 50.6f}));
-  EXPECT_EQ(Steady(&held, 102.5f, 48.0f, 1.0f), (std::array<float, 2>{102.0f, 48.0f}));
+  // A move pulls the name along, trailing by the deadzone, one axis at a time.
+  EXPECT_EQ(Steady(&held, 102.0f, 50.8f, 1.0f), (std::array<float, 2>{101.0f, 50.6f}));
+  EXPECT_EQ(Steady(&held, 102.5f, 48.0f, 1.0f), (std::array<float, 2>{101.5f, 49.0f}));
+  // A steady walk moves the name the same amount every frame, with no hold-then-jump.
+  for (int i = 1; i <= 5; ++i)
+  {
+    const auto [hx, hy] = Steady(&held, 102.5f + 0.3f * i, 48.0f, 1.0f);
+    EXPECT_NEAR(hx, 101.5f + 0.3f * i, 1e-4f);
+    EXPECT_EQ(hy, 49.0f);
+  }
   // A fresh hold starts where the point is.
   held = {};
   EXPECT_EQ(Steady(&held, 7.0f, 8.0f, 1.0f), (std::array<float, 2>{7.0f, 8.0f}));
