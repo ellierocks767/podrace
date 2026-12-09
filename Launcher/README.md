@@ -254,6 +254,11 @@ A change to what the games run in co-op (the emulator, `Data/Sys` or `Launcher/p
 bumps `LINK_COMPAT` in `Launcher/proto/src/lib.rs` in the same pull request; the release build stops
 otherwise (`Tools/podrace/check-link-compat.sh`, which you can run before merging).
 
+Pull requests to `main` run `.github/workflows/podrace-checks.yml` before they can merge: the
+`LINK_COMPAT` check, the launcher's tests, and, when the emulator's sources changed, a Linux build of
+the emulator and its unit tests with the release's switches. The sync tests need the game's disc, so
+they run locally (`LSW1.md`).
+
 ## License
 
 GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com/yougame-co/yg-dolphin)
