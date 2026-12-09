@@ -38,7 +38,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |
 | Shared shader lists between runners, through the room server | done |
 | Required PR checks: LINK_COMPAT, launcher tests, the Linux emulator and unit tests | todo |
-| A beta update channel, with stable releases promoted by hand | todo |
+| A beta update channel, with stable releases promoted by hand (`Tools/podrace/promote-release.sh`) | done |
 | Desync recovery from the host's state, and reconnecting through room and link drops | todo |
 | Per-direction packet counters and an "Export logs" bundle | todo |
 | macOS | not planned |
