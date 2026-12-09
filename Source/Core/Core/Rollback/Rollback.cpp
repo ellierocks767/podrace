@@ -48,6 +48,7 @@
 #include "Core/Orca/Status.h"
 #include "Core/Orca/UX/OrbCombo.h"
 #include "Core/Orca/UX/Controllers.h"
+#include "Core/Orca/UX/GamePatches.h"
 #include "Core/Orca/UX/OverlayKey.h"
 #include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/JitInterface.h"
@@ -960,6 +961,16 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     auto& ppc_state = guard.GetSystem().GetPPCState();
     ppc_state.pc = *profile->frame_hook;
     ppc_state.npc = *profile->frame_hook;
+  }
+
+  // Podrace's runs (link, solo, replay): the profile's forced game patches (UX/GamePatches.h),
+  // which an online match applies in the UX frame hook (Orca::Events::NotifyFrame) and these modes
+  // never call. On every pass, re-runs too, before the session saves state here: what they write is
+  // a pure function of memory, so both games patch the same frame.
+  if (LinkMatch::Enabled() || Orca::SoloRun() || LinkReplay::Enabled())
+  {
+    Orca::UX::ApplyGamePatches(guard);
+    Orca::UX::ApplyToggledGamePatches(guard);
   }
 
   // An online match runs its session here.

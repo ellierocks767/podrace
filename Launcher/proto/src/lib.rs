@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
 /// before it. Bump it with any change to those; the release workflow checks
 /// (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 55;
+pub const LINK_COMPAT: u32 = 56;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
