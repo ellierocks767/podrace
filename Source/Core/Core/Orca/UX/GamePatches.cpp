@@ -13,6 +13,7 @@
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/Debugger/PPCDebugInterface.h"
 #include "Core/Orca/Profile.h"
@@ -323,9 +324,14 @@ PatchPlan PlanGamePatches(std::span<const GamePatch> patches, const GuestMemory&
   return plan;
 }
 
+std::string FastLoadsPatchesPath(std::string_view game)
+{
+  return File::GetSysDirectory() + "Orca/" + std::string(game) + ".fastloads.patches";
+}
+
 namespace
 {
-// Reloaded when the profile changes. CPU thread only.
+// Reloaded when the profile or Fast loads changes. CPU thread only.
 const std::vector<GamePatch>& ActivePatches()
 {
   static std::string s_for;
@@ -393,25 +399,36 @@ const std::vector<GamePatch>& ActivePatches()
     return s_patches;
   }
   const std::string game = profile ? profile->game_id : std::string{};
-  if (game != s_for)
+  // Fast loads adds <game>.fastloads.patches (a run forces FastDiscSpeed to its Fast loads choice,
+  // Orca/Profile.cpp).
+  const bool fast_loads = !game.empty() && Config::Get(Config::MAIN_FAST_DISC_SPEED);
+  // Short enough to stay in the string's own buffer: no allocation per frame.
+  const std::string want = fast_loads ? game + "+fast" : game;
+  if (want != s_for)
   {
-    s_for = game;
+    s_for = want;
     s_patches.clear();
-    const std::string path = File::GetSysDirectory() + "Orca/" + game + ".patches";
-    std::string text;
-    if (!game.empty() && File::ReadFileToString(path, text))
+    std::vector<std::string> paths{File::GetSysDirectory() + "Orca/" + game + ".patches"};
+    if (fast_loads)
+      paths.push_back(FastLoadsPatchesPath(game));
+    for (const std::string& path : paths)
     {
+      std::string text;
+      if (game.empty() || !File::ReadFileToString(path, text))
+        continue;
       std::string error;
       if (auto parsed = ParseGamePatches(text, &error))
       {
-        s_patches = std::move(*parsed);
-        NOTICE_LOG_FMT(ROLLBACK, "Orca: {} game patches from {}", s_patches.size(), path);
+        NOTICE_LOG_FMT(ROLLBACK, "Orca: {} game patches from {}", parsed->size(), path);
+        s_patches.insert(s_patches.end(), parsed->begin(), parsed->end());
       }
       else
       {
         ERROR_LOG_FMT(ROLLBACK, "Orca: {} refused, {}: no game patches", path, error);
         Orca::Status::Error("profile",
                             "Podrace's game data for this disc is damaged. Reinstall Podrace.");
+        s_patches.clear();
+        break;
       }
     }
   }

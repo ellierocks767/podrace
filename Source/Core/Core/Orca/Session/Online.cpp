@@ -39,6 +39,7 @@
 #include "Core/Orca/Session/Events.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/ControllerSource.h"
+#include "Core/Orca/UX/GamePatches.h"
 #include "Core/Orca/UX/Probe.h"
 #include "Core/Rollback/ReplayStream.h"
 
@@ -178,6 +179,10 @@ std::string CompatibilityKeyParts()
     std::vector<std::string> files{File::GetSysDirectory() + "Orca/" + profile->game_id + ".ini",
                                    // Orca's forced game patches (UX/GamePatches.h)
                                    File::GetSysDirectory() + "Orca/" + profile->game_id + ".patches"};
+    // and the ones Fast loads adds, for a game that has them (no field otherwise, so other games'
+    // keys stay as they were)
+    if (const std::string fast = UX::FastLoadsPatchesPath(profile->game_id); File::Exists(fast))
+      files.push_back(fast);
     // A launcher profile runs under two game IDs: its loader's, then the disc's.
     std::vector<std::pair<std::string, u16>> ini_games{{profile->game_id, profile->revision}};
     if (profile->IsLauncher())

@@ -90,7 +90,7 @@ TEST_F(OrcaGraphicsSettings, GameAffectingSettingsFromOutsideAreIgnored)
   Ini(Config::MAIN_LOW_DCBZ_HACK, true);
   Ini(Config::MAIN_OVERRIDE_BOOT_IOS, 36);
   Ini(Config::MAIN_HSP_DEVICE, HSP::HSPDeviceType::ARAMExpansion);
-  Ini(Config::MAIN_RUSH_FRAME_PRESENTATION, true);
+  Ini(Config::MAIN_RUSH_FRAME_PRESENTATION, false);
   Ini(Config::MAIN_MAX_FALLBACK, 500);
   Ini(Config::GFX_HACK_CAP_IMMEDIATE_XFB, true);
   Ini(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, false);
@@ -118,8 +118,7 @@ TEST_F(OrcaGraphicsSettings, GameAffectingSettingsFromOutsideAreIgnored)
   EXPECT_FALSE(Config::Get(Config::MAIN_LOW_DCBZ_HACK));
   EXPECT_EQ(Config::Get(Config::MAIN_OVERRIDE_BOOT_IOS), -1);
   EXPECT_EQ(Config::Get(Config::MAIN_HSP_DEVICE), HSP::HSPDeviceType::None);
-  EXPECT_EQ(Config::Get(Config::MAIN_RUSH_FRAME_PRESENTATION),
-            Config::MAIN_RUSH_FRAME_PRESENTATION.GetDefaultValue());
+  EXPECT_TRUE(Config::Get(Config::MAIN_RUSH_FRAME_PRESENTATION));
   EXPECT_EQ(Config::Get(Config::MAIN_MAX_FALLBACK), Config::MAIN_MAX_FALLBACK.GetDefaultValue());
   EXPECT_FALSE(Config::Get(Config::GFX_HACK_CAP_IMMEDIATE_XFB));
   EXPECT_TRUE(Config::Get(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM));
