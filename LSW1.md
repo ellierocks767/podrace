@@ -37,10 +37,11 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Player names over each player, latched with the picture they belong to (see "Player names") | done |
 | Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |
 | Shared shader lists between runners, through the room server | done |
-| Required PR checks: LINK_COMPAT, launcher tests, the Linux emulator and unit tests | todo |
+| Required PR checks: LINK_COMPAT, launcher tests, the Linux emulator and unit tests | done |
 | A beta update channel, with stable releases promoted by hand (`Tools/podrace/promote-release.sh`) | done |
-| Desync recovery from the host's state, and reconnecting through room and link drops | todo |
-| Per-direction packet counters and an "Export logs" bundle | todo |
+| Reconnecting through room and link drops: a dropped seat is held for 120 s and the run resumes | done |
+| Desync recovery | not planned until a desync is reported: a checksum mismatch ends the run cleanly |
+| Per-direction link loss and an "Export logs" bundle | done |
 | macOS | not planned |
 
 ## The frame boundary
