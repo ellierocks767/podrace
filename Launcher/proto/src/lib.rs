@@ -16,7 +16,10 @@ pub const PROTOCOL: u32 = 1;
 /// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
 /// before it. Bump it with any change to those; the release workflow checks
 /// (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 51;
+pub const LINK_COMPAT: u32 = 52;
+
+/// How long a room server holds the seat of a player whose connection dropped mid-run.
+pub const SEAT_HOLD_SECS: u64 = 120;
 
 /// Largest message either side accepts, in bytes.
 pub const MAX_MESSAGE: usize = 64 * 1024;
@@ -108,6 +111,10 @@ pub enum ClientMsg {
         protocol: u32,
         room: Option<String>,
         player: PlayerInfo,
+        /// Back after a dropped connection: the token `Joined` gave, to take the same seat and id
+        /// again while the server holds them (SEAT_HOLD_SECS).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<String>,
     },
     /// Ready to start with the port assignment shown in the lobby.
     Ready {
@@ -157,6 +164,10 @@ pub enum ServerMsg {
         room_settings: bool,
         #[serde(default)]
         fast_loads_supported: bool,
+        /// Kept by the launcher to take this seat back after a dropped connection (`Hello::resume`).
+        /// None from servers before Podrace 0.7.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<String>,
     },
     /// The other player is here (also sent on joining a room with someone in it).
     Peer {
@@ -166,6 +177,10 @@ pub enum ServerMsg {
     },
     /// The other player left.
     PeerLeft,
+    /// The other player's connection dropped mid-run; the server holds their seat for
+    /// SEAT_HOLD_SECS, then sends `PeerLeft` unless they're back (`PeerBack`).
+    PeerAway,
+    PeerBack,
     /// A new port assignment; both players must ready up again.
     PlayerPorts {
         swapped: bool,
@@ -265,5 +280,21 @@ mod tests {
         );
         let back: ServerMsg = serde_json::from_str(r#"{"t":"peer_left"}"#).unwrap();
         assert_eq!(back, ServerMsg::PeerLeft);
+        // A hello without a token reads as before, and doesn't send one.
+        let hello = r#"{"t":"hello","protocol":1,"room":null,"player":{"name":"x","version":"0.7.0","game":null,"revision":null}}"#;
+        let ClientMsg::Hello { resume, .. } = serde_json::from_str::<ClientMsg>(hello).unwrap()
+        else {
+            panic!("not a hello");
+        };
+        assert_eq!(resume, None);
+        let joined: ServerMsg = serde_json::from_str(
+            r#"{"t":"joined","room":"ABCD","seat":1,"id":"0","resume":"tok"}"#,
+        )
+        .unwrap();
+        assert!(matches!(joined, ServerMsg::Joined { resume: Some(t), .. } if t == "tok"));
+        assert_eq!(
+            serde_json::from_str::<ServerMsg>(r#"{"t":"peer_away"}"#).unwrap(),
+            ServerMsg::PeerAway
+        );
     }
 }

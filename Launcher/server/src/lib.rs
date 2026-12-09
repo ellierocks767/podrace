@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use podrace_proto::{
     normalize_code, ClientMsg, PlayerInfo, RoomSettings, ServerMsg, CODE_ALPHABET, CODE_LEN,
-    MAX_CODES_INI, MAX_CODE_NAMES, MAX_CODE_NAME_CHARS, MAX_MESSAGE, PROTOCOL,
+    MAX_CODES_INI, MAX_CODE_NAMES, MAX_CODE_NAME_CHARS, MAX_MESSAGE, PROTOCOL, SEAT_HOLD_SECS,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -20,16 +20,31 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const MAX_CONNECTIONS: usize = 2_000;
 const MAX_CHAT: usize = 300;
+/// Signals kept for a player whose connection dropped, to pass on when they're back.
+const MAX_HELD_SIGNALS: usize = 64;
 
 struct Member {
     id: String,
     player: PlayerInfo,
     tx: mpsc::UnboundedSender<ServerMsg>,
+    /// Takes the seat back after a dropped connection (`Hello::resume`).
+    token: String,
+    /// The connection holding the seat, so an old one that closes late leaves the new one be.
+    conn: u64,
+}
+
+/// A seat whose connection dropped mid-run, held for SEAT_HOLD_SECS.
+struct Away {
+    id: String,
+    player: PlayerInfo,
+    token: String,
+    signals: Vec<serde_json::Value>,
 }
 
 #[derive(Default)]
 struct Room {
     seats: [Option<Member>; 2],
+    away: [Option<Away>; 2],
     ready: [bool; 2],
     swapped: bool,
     settings: Option<RoomSettings>,
@@ -70,6 +85,8 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
 struct State {
     rooms: HashMap<String, Room>,
     connections: usize,
+    /// Numbers each connection, so a closing socket only frees a seat it still holds.
+    next_conn: u64,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -128,6 +145,7 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
         protocol,
         room,
         player,
+        resume,
     }) = hello
     else {
         return;
@@ -149,12 +167,17 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
-    let id = random_string(b"0123456789abcdef", 16);
     let joined = {
         let mut s = state.lock().unwrap();
-        join(&mut s, room, id.clone(), player, tx)
+        s.next_conn += 1;
+        let conn = s.next_conn;
+        match (room, resume) {
+            (Some(room), Some(token)) => rejoin(&mut s, &room, &token, player, tx, conn),
+            (room, _) => join(&mut s, room, player, tx, conn),
+        }
+        .map(|(code, seat, id)| (code, seat, id, conn))
     };
-    let (code, seat) = match joined {
+    let (code, seat, id, conn) = match joined {
         Ok(joined) => joined,
         Err(message) => {
             refuse(&mut sink, message).await;
@@ -192,9 +215,22 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
         }
     }
 
-    let mut s = state.lock().unwrap();
-    leave(&mut s, &code, seat);
-    eprintln!("{addr}: {id} left room {code}");
+    let held = {
+        let mut s = state.lock().unwrap();
+        leave(&mut s, &code, seat, conn)
+    };
+    match held {
+        Some(token) => {
+            eprintln!("{addr}: {id} dropped from room {code}; holding the seat");
+            let state = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(SEAT_HOLD_SECS)).await;
+                let mut s = state.lock().unwrap();
+                give_up_held(&mut s, &code, seat, &token);
+            });
+        }
+        None => eprintln!("{addr}: {id} left room {code}"),
+    }
 }
 
 async fn refuse<S: SinkExt<Message> + Unpin>(sink: &mut S, message: String) {
@@ -206,10 +242,12 @@ async fn refuse<S: SinkExt<Message> + Unpin>(sink: &mut S, message: String) {
 fn join(
     s: &mut State,
     room: Option<String>,
-    id: String,
     player: PlayerInfo,
     tx: mpsc::UnboundedSender<ServerMsg>,
-) -> Result<(String, u8), String> {
+    conn: u64,
+) -> Result<(String, u8, String), String> {
+    let id = random_string(b"0123456789abcdef", 16);
+    let token = random_string(b"0123456789abcdef", 32);
     let code = match room {
         None => loop {
             let code = random_string(CODE_ALPHABET, CODE_LEN);
@@ -229,10 +267,8 @@ fn join(
         }
     };
     let room = s.rooms.get_mut(&code).unwrap();
-    let seat = room
-        .seats
-        .iter()
-        .position(Option::is_none)
+    let seat = (0..2)
+        .find(|&i| room.seats[i].is_none() && room.away[i].is_none())
         .ok_or_else(|| format!("Room {code} is full."))?;
     let _ = tx.send(ServerMsg::Joined {
         room: code.clone(),
@@ -241,6 +277,7 @@ fn join(
         player_ports: true,
         room_settings: true,
         fast_loads_supported: true,
+        resume: Some(token.clone()),
     });
     if let Some(other) = &room.seats[1 - seat] {
         let _ = tx.send(ServerMsg::Peer {
@@ -262,9 +299,76 @@ fn join(
             player: player.clone(),
         });
     }
-    room.seats[seat] = Some(Member { id, player, tx });
+    room.seats[seat] = Some(Member {
+        id: id.clone(),
+        player,
+        tx,
+        token,
+        conn,
+    });
     room.ready[seat] = false;
-    Ok((code, seat as u8))
+    Ok((code, seat as u8, id))
+}
+
+/// Takes a seat back with the token `join` gave: one held after a dropped connection, or one whose
+/// old connection hasn't closed yet (it's replaced). The other player hears `PeerBack`.
+fn rejoin(
+    s: &mut State,
+    room: &str,
+    token: &str,
+    player: PlayerInfo,
+    tx: mpsc::UnboundedSender<ServerMsg>,
+    conn: u64,
+) -> Result<(String, u8, String), String> {
+    let gone = || "The room server no longer holds your seat.".to_string();
+    let code = normalize_code(room).ok_or_else(gone)?;
+    let room = s.rooms.get_mut(&code).ok_or_else(gone)?;
+    let seat = (0..2)
+        .find(|&i| {
+            room.away[i].as_ref().is_some_and(|a| a.token == token)
+                || room.seats[i].as_ref().is_some_and(|m| m.token == token)
+        })
+        .ok_or_else(gone)?;
+    let (id, signals) = match room.away[seat].take() {
+        Some(away) => (away.id, away.signals),
+        None => (room.seats[seat].as_ref().unwrap().id.clone(), Vec::new()),
+    };
+    let _ = tx.send(ServerMsg::Joined {
+        room: code.clone(),
+        seat: seat as u8,
+        id: id.clone(),
+        player_ports: true,
+        room_settings: true,
+        fast_loads_supported: true,
+        resume: Some(token.to_string()),
+    });
+    let other = 1 - seat;
+    if let Some((id, player)) = room.seats[other]
+        .as_ref()
+        .map(|m| (&m.id, &m.player))
+        .or(room.away[other].as_ref().map(|a| (&a.id, &a.player)))
+    {
+        let _ = tx.send(ServerMsg::Peer {
+            seat: other as u8,
+            id: id.clone(),
+            player: player.clone(),
+        });
+    }
+    for data in signals {
+        let _ = tx.send(ServerMsg::Signal { data });
+    }
+    if let Some(other) = &room.seats[other] {
+        let _ = other.tx.send(ServerMsg::PeerBack);
+    }
+    // Replacing a member drops its sender, which ends its old connection.
+    room.seats[seat] = Some(Member {
+        id: id.clone(),
+        player,
+        tx,
+        token: token.to_string(),
+        conn,
+    });
+    Ok((code, seat as u8, id))
 }
 
 fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
@@ -356,7 +460,16 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 },
             );
         }
-        ClientMsg::Signal { data } => to_other(room, ServerMsg::Signal { data }),
+        ClientMsg::Signal { data } => {
+            // A dropped player gets the signals they missed when they're back.
+            if let Some(away) = &mut room.away[other] {
+                if away.signals.len() < MAX_HELD_SIGNALS {
+                    away.signals.push(data);
+                }
+            } else {
+                to_other(room, ServerMsg::Signal { data });
+            }
+        }
         ClientMsg::Chat { text } => {
             let text: String = text.chars().take(MAX_CHAT).collect();
             if !text.trim().is_empty() {
@@ -366,20 +479,62 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
     }
 }
 
-fn leave(s: &mut State, code: &str, seat: u8) {
+/// A connection closed. Mid-run its seat is held (returns the token to give up on later): the
+/// game's own link carries the run, and the launcher comes back with `Hello::resume`.
+fn leave(s: &mut State, code: &str, seat: u8, conn: u64) -> Option<String> {
+    let room = s.rooms.get_mut(code)?;
+    let me = seat as usize;
+    if room.seats[me].as_ref().is_none_or(|m| m.conn != conn) {
+        // Replaced by a resumed connection.
+        return None;
+    }
+    let member = room.seats[me].take().unwrap();
+    if room.running {
+        if let Some(other) = &room.seats[1 - me] {
+            let _ = other.tx.send(ServerMsg::PeerAway);
+        }
+        room.away[me] = Some(Away {
+            id: member.id,
+            player: member.player,
+            token: member.token.clone(),
+            signals: Vec::new(),
+        });
+        return Some(member.token);
+    }
+    free_seat(s, code, seat);
+    None
+}
+
+/// The held seat's player didn't come back in time.
+fn give_up_held(s: &mut State, code: &str, seat: u8, token: &str) {
     let Some(room) = s.rooms.get_mut(code) else {
         return;
     };
-    room.seats[seat as usize] = None;
+    if room.away[seat as usize]
+        .as_ref()
+        .is_none_or(|a| a.token != token)
+    {
+        return;
+    }
+    room.away[seat as usize] = None;
+    free_seat(s, code, seat);
+}
+
+/// The seat is empty: the other player hears `PeerLeft`, and an empty room goes.
+fn free_seat(s: &mut State, code: &str, seat: u8) {
+    let Some(room) = s.rooms.get_mut(code) else {
+        return;
+    };
     room.ready = [false, false];
     room.swapped = false;
     room.running = false;
     if seat == 0 {
         room.settings = None;
     }
-    if let Some(other) = &room.seats[1 - seat as usize] {
-        let _ = other.tx.send(ServerMsg::PeerLeft);
-    } else {
+    let other = 1 - seat as usize;
+    if let Some(member) = &room.seats[other] {
+        let _ = member.tx.send(ServerMsg::PeerLeft);
+    } else if room.away[other].is_none() {
         s.rooms.remove(code);
     }
 }

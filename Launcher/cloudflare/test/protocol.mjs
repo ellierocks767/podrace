@@ -86,7 +86,9 @@ const tests = {
     const typed = ` ${joined.room.slice(0, 2).toLowerCase()}-${joined.room.slice(2)} `;
     const b = await client({ room: typed, player: { name: "x".repeat(40), version: "0.1.0" } });
     const bj = await b.next();
-    assert.deepEqual({ ...bj, id: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true, fast_loads_supported: true });
+    assert.match(bj.resume, /^[0-9a-f]{32}$/);
+    assert.notEqual(bj.resume, joined.resume);
+    assert.deepEqual({ ...bj, id: "", resume: "" }, { t: "joined", room: joined.room, seat: 1, id: "", player_ports: true, room_settings: true, fast_loads_supported: true, resume: "" });
     assert.deepEqual(await b.next(), { t: "peer", seat: 0, id: joined.id, player: player("Ellie") });
     assert.deepEqual(await b.next(), { t: "peer_ready", ready: true });
     assert.deepEqual(await a.next(), {
@@ -293,6 +295,61 @@ const tests = {
 
     guest.close();
     host.close();
+  },
+
+  async "a seat dropped mid-run is held and taken back"() {
+    const host = await client({ room: null, player: player("Host", true, true) });
+    const hj = await host.next();
+    const guest = await client({ room: hj.room, player: player("Guest", true, true) });
+    const gj = await guest.next();
+    await guest.next();
+    await host.next();
+    guest.send({ t: "ready", ready: true });
+    assert.deepEqual(await host.next(), { t: "peer_ready", ready: true });
+    host.send({ t: "ready", ready: true });
+    assert.deepEqual(await guest.next(), { t: "peer_ready", ready: true });
+    host.send({ t: "start", delay: 2 });
+    assert.equal((await host.next()).t, "start");
+    assert.equal((await guest.next()).t, "start");
+
+    // Mid-run, a drop holds the seat: no one else gets it, and signals wait for its player.
+    guest.close();
+    assert.deepEqual(await host.next(), { t: "peer_away" });
+    const other = await client({ room: hj.room, player: player("Other") });
+    assert.deepEqual(await other.next(), { t: "error", message: `Room ${hj.room} is full.` });
+    host.send({ t: "signal", data: { n: 1 } });
+    host.send({ t: "signal", data: { n: 2 } });
+    await new Promise((r) => setTimeout(r, 200));
+    const wrong = await client({ room: hj.room, resume: "0".repeat(32), player: player("Guest", true, true) });
+    assert.deepEqual(await wrong.next(), { t: "error", message: "The room server no longer holds your seat." });
+    await wrong.closes();
+
+    const back = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true, true) });
+    assert.deepEqual(await back.next(), { ...gj });
+    assert.deepEqual(await back.next(), { t: "peer", seat: 0, id: hj.id, player: player("Host", true, true) });
+    assert.deepEqual(await back.next(), { t: "signal", data: { n: 1 } });
+    assert.deepEqual(await back.next(), { t: "signal", data: { n: 2 } });
+    assert.deepEqual(await host.next(), { t: "peer_back" });
+    host.send({ t: "signal", data: { n: 3 } });
+    assert.deepEqual(await back.next(), { t: "signal", data: { n: 3 } });
+
+    // A launcher that noticed the drop first takes over the old connection.
+    const again = await client({ room: hj.room, resume: gj.resume, player: player("Guest", true, true) });
+    assert.deepEqual(await again.next(), { ...gj });
+    assert.equal((await again.next()).t, "peer");
+    assert.deepEqual(await host.next(), { t: "peer_back" });
+    await back.closes();
+    await host.quiet();
+    again.send({ t: "chat", text: "hi" });
+    assert.deepEqual(await host.next(), { t: "chat", text: "hi" });
+
+    // After the run, a drop gives up the seat.
+    again.send({ t: "ended", reason: "done" });
+    assert.deepEqual(await host.next(), { t: "peer_ended", reason: "done" });
+    again.close();
+    assert.deepEqual(await host.next(), { t: "peer_left" });
+    host.close();
+    await host.closes();
   },
 
   async "full room"() {

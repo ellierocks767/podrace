@@ -965,6 +965,10 @@ TEST(OrcaUXOverlay, WaitingOnlyAfterAQuarterSecondOfStall)
   m.Update(link, 160);
   EXPECT_EQ(m.View(160, Stats::Off).waiting, "Waiting for ada\u2026");
   EXPECT_EQ(m.View(160, Stats::Off).signal, Signal::Bad);
+  // Long enough to be a lost link.
+  link.stalled_ms = 5100;
+  m.Update(link, 180);
+  EXPECT_EQ(m.View(180, Stats::Off).waiting, "Reconnecting to ada\u2026");
   // No stall time reported (-1): no waiting line.
   link.stalled_ms = -1;
   m.Update(link, 200);
