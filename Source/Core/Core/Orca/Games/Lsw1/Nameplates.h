@@ -32,12 +32,15 @@ class GuestMemory;
 // game's portrait bubble, a round icon in a P1/P2 ring; GL5E4F.patches skips that draw in every
 // session (it has to be both games, as the RAM checksum covers the code) and Podrace draws a ring
 // of the same size there instead, in the seat colour around "P1"/"P2", with the name above it.
+// The game also shows the bubble over a player in plain view for a while after a respawn or a
+// character swap; there the usual name stands in for it.
 // Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in play
 // only happens in camera pans and cuts.
 //
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
 // ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off, and holding Z for
-// one second toggles them for the current run; a hidden player still gets the ring.
+// one second toggles them for the current run; a hidden player still gets the ring, and one the
+// game would flag after a respawn or swap gets a "P1"/"P2" name, blinking as the bubble did.
 //
 // Timing: the names are read at the start of the game's flip (fn_80036D50, an HLE start hook,
 // HLE.cpp), and the presenter latches them when it shows the next XFB copy, so each picture gets
@@ -107,9 +110,12 @@ struct Plate
   int port = 0;
   std::string name;
   Spot spot;
-  // The game can't see this player, or they are respawning (blinking as the game's bubble did);
-  // `spot` is where the game would centre its portrait bubble, and Podrace's ring sits there.
+  // The game can't see this player: `spot` is where it would centre its portrait bubble, and
+  // Podrace's ring sits there.
   bool hidden = false;
+  // In plain view, but the game would show its bubble anyway: its timer after a respawn or a
+  // character swap, blinking under two seconds left. The name over the head stands in for it.
+  bool flagged = false;
   // Follows the game's hearts sliding in, 0..1.
   float fade = 1.0f;
 };
@@ -140,7 +146,8 @@ std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
 // With names off (ORCA_NAMEPLATES=off) or held away with Z, a hidden player still needs the
-// ring that replaces the game's bubble: keep only those, without their names.
+// ring that replaces the game's bubble: keep only those, without their names. A player flagged
+// after a respawn or swap keeps a "P1"/"P2" name in the bubble's place.
 void MarkersOnly(std::vector<Plate>* plates);
 // Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
 // level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.

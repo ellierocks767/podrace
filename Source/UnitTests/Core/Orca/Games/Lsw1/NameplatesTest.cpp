@@ -240,20 +240,29 @@ TEST(Lsw1Nameplates, MarkerTakesTheGamesBubble)
   EXPECT_TRUE(plates[1].hidden);
   EXPECT_NEAR(plates[1].spot.u, 0.75f, 1e-3f);
   EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f);
-  // Respawning shows it too.
+  // The game's timer (a respawn or a swap) flags a player in plain view: their name stays over
+  // their head, with no ring.
   memory.Put32(kP1 + 0xF28, 0);
   constexpr u32 kState = 0x80500100;
   memory.Fill(kState, 0x700);
   memory.Put32(kP1 + 0xEEC, kState);
   memory.PutF(kState + 0x6F8, 1.5f);
-  EXPECT_TRUE(FromGame(memory, kNames)[1].hidden);
+  plates = FromGame(memory, kNames);
+  EXPECT_FALSE(plates[1].hidden);
+  EXPECT_TRUE(plates[1].flagged);
+  EXPECT_NEAR(plates[1].spot.v, plates[0].spot.v, 1e-3f);
   // It blinks as the game's did under two seconds left: off for 0.2 of every 0.4.
   memory.PutF(kState + 0x6F8, 1.3f);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].hidden);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
   memory.PutF(kState + 0x6F8, 2.5f);
-  EXPECT_TRUE(FromGame(memory, kNames)[1].hidden);
+  EXPECT_TRUE(FromGame(memory, kNames)[1].flagged);
   memory.PutF(kState + 0x6F8, 0);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].hidden);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
+  // Out of sight wins over the timer.
+  memory.PutF(kState + 0x6F8, 2.5f);
+  memory.Put32(kP1 + 0xF28, 0x40);
+  EXPECT_TRUE(FromGame(memory, kNames)[1].hidden);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
 }
 
 TEST(Lsw1Nameplates, NamesOffStillMarkHiddenPlayers)
@@ -263,8 +272,13 @@ TEST(Lsw1Nameplates, NamesOffStillMarkHiddenPlayers)
   ASSERT_EQ(plates.size(), 1u);
   EXPECT_EQ(plates[0].port, 1);
   EXPECT_TRUE(plates[0].hidden);
-  // The marker shows the seat, not a name.
+  // The ring shows the seat, not a name.
   EXPECT_TRUE(plates[0].name.empty());
+  // One the game flags after a respawn or swap gets the seat as its name.
+  plates = {{0, "Anakin", {0.2f, 0.4f}, false, true}};
+  MarkersOnly(&plates);
+  ASSERT_EQ(plates.size(), 1u);
+  EXPECT_EQ(plates[0].name, "P1");
 }
 
 TEST(Lsw1Nameplates, OnlyJoinedPlayersGetNames)

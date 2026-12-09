@@ -156,22 +156,37 @@ bool MenuUp(GuestMemory& memory)
   return !id || *id != -1;
 }
 
-// Where the game would draw its bubble over this player (GL5E4F.patches skips the draw), and when.
+// Why the game would draw its bubble over this player (GL5E4F.patches skips the draw): they are
+// out of its sight, or its timer runs (a respawn or a character swap, the player in plain view),
+// blinking under two seconds left.
+enum class BubbleFor
+{
+  None,
+  Hidden,
+  Timer,
+};
+
+BubbleFor BubbleReason(GuestMemory& memory, u32 object)
+{
+  if (!Word(memory, object + kHiddenWord))
+    return BubbleFor::None;
+  if ((memory.Read32(object + kHiddenWord) & kHidden) != 0)
+    return BubbleFor::Hidden;
+  if (!Word(memory, object + kState))
+    return BubbleFor::None;
+  const u32 state = memory.Read32(object + kState);
+  if (!InMem1(state) || !Word(memory, state + kRespawn))
+    return BubbleFor::None;
+  const float t = F32(memory, state + kRespawn);
+  const bool shown =
+      t > 0 && (t >= kRespawnSteady || std::fmod(t, kRespawnBlink) >= kRespawnBlinkOn);
+  return shown ? BubbleFor::Timer : BubbleFor::None;
+}
+
+// Where the game would centre its bubble.
 bool Bubble(GuestMemory& memory, u32 object, Vec3* centre)
 {
-  if (!Word(memory, object + kHiddenWord) || !Word(memory, object + kBubbleY))
-    return false;
-  bool shown = (memory.Read32(object + kHiddenWord) & kHidden) != 0;
-  if (!shown && Word(memory, object + kState))
-  {
-    const u32 state = memory.Read32(object + kState);
-    if (InMem1(state) && Word(memory, state + kRespawn))
-    {
-      const float t = F32(memory, state + kRespawn);
-      shown = t > 0 && (t >= kRespawnSteady || std::fmod(t, kRespawnBlink) >= kRespawnBlinkOn);
-    }
-  }
-  if (!shown)
+  if (!Word(memory, object + kBubbleY))
     return false;
   const Vec3 at{F32(memory, object + kBubbleX), F32(memory, object + kBubbleY) + kBubbleLift,
                 F32(memory, object + kBubbleZ)};
@@ -430,12 +445,16 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
       continue;
     Plate plate{port, Shown(names[port], port), Place(Transform(head, clip))};
     plate.fade = fade;
+    const BubbleFor reason = BubbleReason(memory, object);
     Vec3 bubble;
-    if (Bubble(memory, object, &bubble))
+    if (reason == BubbleFor::Hidden && Bubble(memory, object, &bubble))
     {
       plate.spot = Place(Transform(bubble, clip));
       plate.hidden = true;
     }
+    // In plain view the name over the head already says who it is; the ring is only for a player
+    // behind something, whose head would be hidden.
+    plate.flagged = reason == BubbleFor::Timer;
     // In play the game keeps both players on camera; off it is a pan or a cut, so no name.
     if (!plate.spot.off_screen)
       plates.push_back(std::move(plate));
@@ -445,9 +464,14 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
 
 void MarkersOnly(std::vector<Plate>* plates)
 {
-  std::erase_if(*plates, [](const Plate& plate) { return !plate.hidden; });
+  std::erase_if(*plates, [](const Plate& plate) { return !plate.hidden && !plate.flagged; });
   for (Plate& plate : *plates)
-    plate.name.clear();
+  {
+    if (plate.hidden)
+      plate.name.clear();
+    else
+      plate.name = Shown("", plate.port);
+  }
 }
 
 bool FpsHudVisible(GuestMemory& memory)
