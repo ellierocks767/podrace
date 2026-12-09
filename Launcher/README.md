@@ -77,6 +77,17 @@ Each player's game window shows only their own controller. Your partner's inputs
 To end a run, click **Stop the game** in the launcher or close the game window. Your partner's
 game stops too, and you both return to the lobby to start the next one.
 
+### If the connection drops
+
+A short drop doesn't end the run. If the link between the two games drops, the game waits for
+your partner, showing **Waiting for** and then **Reconnecting to** their name, and carries on once
+the link is back. If your launcher loses the room server, the run carries on over its own link
+while the launcher gets back into the room; the room server holds your seat for two minutes.
+
+A run ends if nothing arrives from the other game for a minute. The launcher then says
+**Run over: the other player stopped answering**. [Troubleshooting](../docs/TROUBLESHOOTING.md)
+explains this and the launcher's other messages.
+
 ### Playing solo
 
 **Play solo** on the Play page starts a run on this machine, with no room and no partner. It has no
@@ -124,6 +135,8 @@ Pick one:
 - **Run `podrace-server` yourself** on any small server (`podrace-server 0.0.0.0:47800`). Put it
   behind a TLS proxy such as Caddy and give players a `wss://` address, so the link's key
   exchange is encrypted.
+
+[Hosting your own room server](../docs/SELF-HOSTING.md) covers each of these step by step.
 
 The launcher reads a room server address like this:
 

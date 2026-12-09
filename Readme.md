@@ -127,7 +127,10 @@ rollbacks or ping spikes.
 - **The run ends with a desync**: turn off any Gecko code that rewrites the game's code while it
   runs. Try the run with custom Gecko codes disabled to isolate the cause.
 
-Bugs and questions go in [issues](https://github.com/ellierocks767/podrace/issues).
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains the launcher's messages and what
+**Export logs** collects. Bugs and questions go in
+[issues](https://github.com/ellierocks767/podrace/issues); attach the exported logs zip after a
+bad run.
 
 ## How it works
 
@@ -142,7 +145,7 @@ boundary.
   and TURN fallbacks and a key both players derive.
 - **The room server** only swaps room codes and connection details; it never carries game traffic.
   Podrace's own runs on Cloudflare, and you can host one on your computer, run `podrace-server`, or
-  [deploy a free Worker](Launcher/cloudflare).
+  deploy a free Worker: see [hosting your own room server](docs/SELF-HOSTING.md).
 - **The launcher** (Rust, egui) runs the lobby and starts both emulators together, from the same
   frame on a blank card.
 
