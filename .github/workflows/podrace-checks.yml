@@ -1,0 +1,145 @@
+# Podrace PR checks: what a merge to main must pass before it ships, since every merge publishes
+# the next release as Latest (podrace-release.yml).
+#
+# - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
+# - launcher: the launcher, room server and protocol tests.
+# - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
+#   tests on) so it reuses main's compiler cache. Skipped when the emulator's sources are
+#   unchanged; a skipped required check counts as passed.
+#
+# The sync tests need the game's disc, so they stay local (LSW1.md).
+name: podrace checks
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: podrace-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compat:
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 10
+    outputs:
+      emulator: ${{ steps.changes.outputs.emulator }}
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: LINK_COMPAT bumped if co-op changed
+        run: Tools/podrace/check-link-compat.sh
+
+      # The same paths the release's "Emulator changed since the last release" leaves out.
+      - name: Emulator changed
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- . ':!Launcher' ':!Tools/podrace' ':!Data/Sys' ':!*.md' \
+            ':!.github/workflows/podrace-release.yml'; then
+            echo "emulator=" >> "$GITHUB_OUTPUT"
+            echo "The emulator's sources are unchanged: no emulator build."
+          else
+            echo "emulator=1" >> "$GITHUB_OUTPUT"
+          fi
+
+  launcher:
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 30
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pkg-config \
+            libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            Launcher/target
+          key: podrace-checks-cargo-${{ hashFiles('Launcher/Cargo.lock') }}
+          restore-keys: |
+            podrace-checks-cargo-
+            podrace-linux-cargo-
+
+      - name: Tests
+        working-directory: Launcher
+        run: cargo test --workspace --locked
+
+  emulator:
+    needs: [compat]
+    if: needs.compat.outputs.emulator != ''
+    runs-on: blacksmith-4vcpu-ubuntu-2204 # the release's runner and compiler, for cache hits
+    timeout-minutes: 120
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Submodules (all but Qt and FFmpeg-bin)
+        run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
+
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build pkg-config ccache \
+            gcc-12 g++-12 libx11-dev libxi-dev libxext-dev libxrandr-dev libegl-dev libgl-dev \
+            libvulkan-dev libxkbcommon-dev libwayland-dev
+
+      # Restored from main's release builds; saved only under this PR, for its next push.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: podrace-checks-ccache-${{ github.sha }}
+          restore-keys: |
+            podrace-checks-ccache-
+            podrace-linux-ccache-
+
+      # The release's switches (Tools/podrace-package-linux.sh), with Qt off and the tests on.
+      - name: Build
+        env:
+          CC: gcc-12
+          CXX: g++-12
+          CCACHE_DIR: /home/runner/.cache/ccache
+        run: |
+          ccache --zero-stats
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DENABLE_QT=OFF -DENABLE_NOGUI=ON \
+            -DENABLE_WAYLAND=ON \
+            -DORCA_BUILD_DISC_TOOLS=OFF \
+            -DUSE_SYSTEM_LIBS=OFF -DENCODE_FRAMEDUMPS=OFF -DENABLE_LLVM=OFF \
+            -DENABLE_ANALYTICS=OFF -DENABLE_AUTOUPDATE=OFF -DUSE_DISCORD_PRESENCE=OFF \
+            -DUSE_RETRO_ACHIEVEMENTS=OFF -DUSE_MGBA=OFF -DUSE_UPNP=OFF -DENABLE_VULKAN=ON \
+            -DENABLE_CLI_TOOL=OFF -DENABLE_TESTS=ON -DUSE_SANITIZERS=OFF \
+            -DORCA_BUNDLE_TRUST_TEST_KEY=OFF -DORCA_BUNDLE_PUBLIC_KEY= \
+            -DENABLE_ALSA=OFF -DENABLE_PULSEAUDIO=OFF -DENABLE_BLUEZ=OFF -DENABLE_EVDEV=OFF \
+            -DENABLE_HWDB=OFF -DCMAKE_DISABLE_FIND_PACKAGE_LIBUDEV=ON -DUSE_SYSTEM_ICONV=ON \
+            -DBUNDLE_SPEEX=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIBNG=ON \
+            -DCMAKE_C_FLAGS="-ffile-prefix-map=$PWD=." -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PWD=."
+          cmake --build build --target dolphin-nogui tests --parallel "$(nproc)"
+          ccache --show-stats
+
+      - name: Unit tests
+        run: build/Binaries/Tests/tests --gtest_brief=1
