@@ -137,6 +137,30 @@ pub fn find_dolphin(emulator: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The debugging logs Settings → Debug logs turns on (Settings::debug_logs), off by default:
+/// warnings and info lines (the log otherwise keeps notices and errors) from the JIT, the CPU,
+/// the core and the boot, the guest's own prints until its first frame (Orca/BootLogs.h), the
+/// JIT code log (Rollback/Diag.h) in a file beside the run's log, the JIT warm-up's per-frame
+/// lines with what it found in RAM (Orca/JitWarm.cpp), and every ICE line of the link
+/// (Orca/Session/DirectLink.cpp). Off, the variables are cleared so a shell's own can't leak in.
+fn debug_logs(command: &mut Command, settings: &Settings, log: &Path) {
+    const VARS: [&str; 3] = ["YG_JITCODE_LOG", "ORCA_JITWARM_LOG", "ORCA_DIRECT_ICE_LOG"];
+    if !settings.debug_logs {
+        for var in VARS {
+            command.env_remove(var);
+        }
+        return;
+    }
+    command.arg("-C").arg("Logger.Options.Verbosity=4");
+    for name in ["JIT", "PowerPC", "CORE", "BOOT", "OSREPORT", "OSREPORT_HLE"] {
+        command.arg("-C").arg(format!("Logger.Logs.{name}=True"));
+    }
+    command
+        .env(VARS[0], log.with_extension("jitcode.log"))
+        .env(VARS[1], "2")
+        .env(VARS[2], "1");
+}
+
 fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscreen: bool) -> Command {
     let mut command = Command::new(emulator);
     command
@@ -293,6 +317,7 @@ impl Game {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        debug_logs(&mut command, settings, &log);
         let mut replay_files = None;
         match launch {
             Launch::Link(plan) => {
@@ -584,6 +609,46 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn debug_logs_turn_on_only_when_set() {
+        use super::debug_logs;
+        use crate::settings::Settings;
+        use std::path::Path;
+        use std::process::Command;
+        let log = Path::new("/u/Logs/podrace-run.log");
+        let env = |command: &Command, key: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let mut settings = Settings::default();
+        let mut off = Command::new("x");
+        debug_logs(&mut off, &settings, log);
+        assert_eq!(off.get_args().count(), 0);
+        assert_eq!(
+            env(&off, "YG_JITCODE_LOG"),
+            Some(None),
+            "a shell's own is cleared"
+        );
+
+        settings.debug_logs = true;
+        let mut on = Command::new("x");
+        debug_logs(&mut on, &settings, log);
+        let args: Vec<_> = on
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"Logger.Options.Verbosity=4".into()));
+        assert!(args.contains(&"Logger.Logs.JIT=True".into()));
+        assert_eq!(
+            env(&on, "YG_JITCODE_LOG"),
+            Some(Some("/u/Logs/podrace-run.jitcode.log".into()))
+        );
+        assert_eq!(env(&on, "ORCA_JITWARM_LOG"), Some(Some("2".into())));
+        assert_eq!(env(&on, "ORCA_DIRECT_ICE_LOG"), Some(Some("1".into())));
+    }
+
     #[test]
     fn game_start_passes_ux_env_and_forwards_signalling_without_logging_it() {
         use std::os::unix::fs::PermissionsExt;
