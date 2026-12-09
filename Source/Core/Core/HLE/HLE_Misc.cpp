@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "Core/HLE/HLE_Misc.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Rollback/Diag.h"
 #include "Core/Rollback/Rollback.h"
 
@@ -88,5 +89,10 @@ void GeckoReturnTrampoline(const Core::CPUThreadGuard& guard)
 void OrcaFrameBoundary(const Core::CPUThreadGuard& guard)
 {
   Rollback::OnFrameBoundary(guard);
+}
+// Start hook at LSW1's flip: reads the player names this frame's picture shows.
+void OrcaLsw1Flip(const Core::CPUThreadGuard& guard)
+{
+  Orca::UX::Lsw1::OnFlip(guard, LR(guard.GetSystem().GetPPCState()));
 }
 }  // namespace HLE_Misc
