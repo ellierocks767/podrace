@@ -65,6 +65,10 @@ struct LinkStats
   // and that link's round trip (-1: none).
   int transport = 0;
   int link_rtt_ms = -1;
+  // That link's one-way loss of game packets over the last few seconds, in permille (-1: not
+  // measured): friends' packets lost on the way in, and this machine's lost on the way out.
+  int loss_in_permille = -1;
+  int loss_out_permille = -1;
   int confirmed_frame = -1;
   // The game is stalled on a friend's input: for how long, and whose seat (-1: nobody).
   int stalled_ms = 0;

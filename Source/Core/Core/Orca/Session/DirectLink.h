@@ -84,6 +84,11 @@ struct DirectStats
   u64 packets_received = 0;
   u64 peer_sent = 0;
   u64 peer_received = 0;
+  // One-way loss of the game's packets over the last two seconds or so, in permille (-1: not
+  // measured yet): the peer's packets lost on the way here, and this side's lost on the way there
+  // (as the peer measured it; -1 with a peer from before Podrace 0.6.1).
+  int loss_in_permille = -1;
+  int loss_out_permille = -1;
   // The longest a send took on the caller's thread, in microseconds.
   int max_send_us = 0;
   // Links built for this peer, and the latest reason ("new", "failed", "silent", "upgrade", ...).

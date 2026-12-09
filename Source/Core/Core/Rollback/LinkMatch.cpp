@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <algorithm>
 #include <array>
@@ -344,6 +345,8 @@ struct Match
   int stats_rollbacks = 0;
   int stats_rbmax = 0;
   bool stats_init = false;
+  // When the link's counters were last written to the log during the match.
+  std::optional<Clock::time_point> counters_logged;
   // Drop-out solo parking state (LSW1).
   bool park_enabled = false;
   int last_dropped_seat = -1;
@@ -604,6 +607,32 @@ void Record(Match& match, bool flush_all = false)
                                match.progress_samples.lower_bound(match.recorded));
 }
 
+// The link's counters, for the run's log: written every LINK_LOG_EVERY during a match and at its
+// end, so a log sent after a bad run shows when the link went wrong and in which direction.
+constexpr auto LINK_LOG_EVERY = std::chrono::seconds(30);
+void LogLinkCounters(const Match& match, std::string_view when)
+{
+  const auto link = match.link.Stats(TheSettings()->peer);
+  if (!link)
+    return;
+  const auto pct = [](int permille) {
+    return permille < 0 ? std::string("?") : fmt::format("{:.1f}%", permille / 10.0);
+  };
+  NOTICE_LOG_FMT(
+      ROLLBACK,
+      "Link {}: {} links built (last: {}), {} {}{}{}; this link's packets: {} sent, the "
+      "peer got {}; the peer sent {}, {} arrived; recent loss {} out, {} in; {} refused, {} over "
+      "the rate",
+      when, link->builds, link->reason.empty() ? "-" : link->reason,
+      link->kind == Orca::Net::LinkKind::Relay ? "down" :
+      link->kind == Orca::Net::LinkKind::Turn  ? "relay" :
+                                                 "direct",
+      link->pair.empty() ? "?" : link->pair, link->family.empty() ? "" : " " + link->family,
+      link->v4_only ? ", IPv4 only" : "", link->packets_sent, link->peer_received, link->peer_sent,
+      link->packets_received, pct(link->loss_out_permille), pct(link->loss_in_permille),
+      link->auth_drops + link->replays, link->floods);
+}
+
 void End(Match& match, const std::string& reason, bool error)
 {
   if (match.ended)
@@ -639,20 +668,7 @@ void End(Match& match, const std::string& reason, bool error)
     NOTICE_LOG_FMT(ROLLBACK, "Link: spectated match ended at frame {} ({}): {} checksums matched",
                    match.spectate.frame, reason, match.spectate.checked);
   }
-  if (const auto link = match.link.Stats(TheSettings()->peer))
-  {
-    NOTICE_LOG_FMT(
-        ROLLBACK,
-        "Link: {} links built (last: {}), {} {}{}{}; this link's packets: {} sent, the "
-        "peer got {}; the peer sent {}, {} arrived; {} refused, {} over the rate",
-        link->builds, link->reason.empty() ? "-" : link->reason,
-        link->kind == Orca::Net::LinkKind::Relay ? "down" :
-        link->kind == Orca::Net::LinkKind::Turn  ? "relay" :
-                                                   "direct",
-        link->pair.empty() ? "?" : link->pair, link->family.empty() ? "" : " " + link->family,
-        link->v4_only ? ", IPv4 only" : "", link->packets_sent, link->peer_received,
-        link->peer_sent, link->packets_received, link->auth_drops + link->replays, link->floods);
-  }
+  LogLinkCounters(match, "at the end");
   Status("ended", reason);
   match.session.reset();
   match.port.reset();
@@ -747,8 +763,17 @@ void PublishLinkStats(Match& match, int stalled_ms = 0)
     out.transport = static_cast<int>(link_stats->kind);
     out.link_rtt_ms = link_stats->rtt_ms;
     out.round_trip_ms = link_stats->rtt_ms;
+    out.loss_in_permille = link_stats->loss_in_permille;
+    out.loss_out_permille = link_stats->loss_out_permille;
   }
   const auto now = Clock::now();
+  if (!match.counters_logged)
+    match.counters_logged = now;
+  else if (now - *match.counters_logged >= LINK_LOG_EVERY)
+  {
+    match.counters_logged = now;
+    LogLinkCounters(match, fmt::format("at frame {}", stats.confirmed_frame));
+  }
   if (!match.stats_init)
   {
     match.stats_init = true;
@@ -831,6 +856,8 @@ void PublishSpectateStats(Match& match, int stalled_ms)
     out.transport = static_cast<int>(link_stats->kind);
     out.link_rtt_ms = link_stats->rtt_ms;
     out.round_trip_ms = link_stats->rtt_ms;
+    out.loss_in_permille = link_stats->loss_in_permille;
+    out.loss_out_permille = link_stats->loss_out_permille;
   }
   Orca::Events::PublishLinkStats(out);
 }

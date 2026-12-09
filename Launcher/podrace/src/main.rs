@@ -8,6 +8,7 @@ mod art;
 mod codes;
 mod controls;
 mod disc;
+mod export;
 mod game;
 mod net;
 mod replays;

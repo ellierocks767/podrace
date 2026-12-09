@@ -1005,6 +1005,34 @@ TEST(OrcaUXOverlay, SignalFromRoundTripAndRecentStalls)
   EXPECT_EQ(signal_at(link, {{0, 0}}), Signal::Good);
 }
 
+TEST(OrcaUXOverlay, FullStatsShowLossEachWayOnceMeasured)
+{
+  OverlayModel m;
+  LinkView link;
+  link.online = true;
+  link.round_trip_ms = 42;
+  link.transport = 1;
+  link.delay = 2;
+  link.rollbacks_per_second = 1.25;
+  link.loss_in_permille = 12;
+  link.loss_out_permille = -1;  // a peer from before 0.6.1 doesn't report it
+  m.Update(link, 0);
+  EXPECT_EQ(m.View(0, Stats::Full).stats,
+            "42 ms direct \u00b7 delay 2 \u00b7 1.2 rb/s \u00b7 loss \u2013 out \u00b7 1.2% in");
+  EXPECT_EQ(m.View(0, Stats::Ping).stats, "42 ms");
+  link.loss_out_permille = 4;
+  m.Update(link, 1);
+  EXPECT_EQ(m.View(1, Stats::Full).stats,
+            "42 ms direct \u00b7 delay 2 \u00b7 1.2 rb/s \u00b7 loss 0.4% out \u00b7 1.2% in");
+
+  Orca::Events::LinkStats relayed;
+  relayed.loss_in_permille = 30;  // not over the direct link, so not shown
+  EXPECT_EQ(ViewOf(relayed).loss_in_permille, -1);
+  relayed.transport = 1;
+  relayed.link_rtt_ms = 20;
+  EXPECT_EQ(ViewOf(relayed).loss_in_permille, 30);
+}
+
 TEST(OrcaUXOverlay, StatsReadoutOnlyWhenAskedAndOnline)
 {
   OverlayModel m;
