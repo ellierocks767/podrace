@@ -511,3 +511,21 @@ TEST(OrcaGamePatches, TheShippedFilesLandAsBefore)
     EXPECT_GT(planned.size(), 10u);
   }
 }
+
+TEST(OrcaGamePatches, TheFastLoadsFileSkipsOnlyTheCloseWait)
+{
+  // The Fast loads file turns fn_80009C00's main-thread wait loop into a branch past it, and only
+  // when both neighbouring words match the retail code.
+  const auto patches = Shipped("GL5E4F.fastloads.patches");
+  ASSERT_EQ(patches.size(), 3u);
+  Memory m;
+  for (const GamePatch& p : patches)
+    m.Write32(p.address, p.original.value_or(0));
+  const auto plan = PlanGamePatches(patches, m, false);
+  ASSERT_EQ(plan.writes.size(), 1u);
+  EXPECT_EQ(plan.writes[0].address, 0x80009CB0u);
+  EXPECT_EQ(plan.writes[0].value, 0x48000048u);
+
+  m.Write32(0x80009CB4, 0);
+  EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
+}

@@ -36,7 +36,8 @@ frame-for-frame identical.
 5. The host can click **Swap player ports** to switch who plays as Player 1 and Player 2, and can
    change shared room settings for both players. Changing them clears both Ready buttons.
    **Fast loads** defaults to off in every new room, which uses Wii disc timing for the GameCube
-   disc. The host can turn it on to skip emulated disc delays for NoCuts runs that allow it.
+   disc. The host can turn it on to skip emulated disc delays, and the game's wait for a screen
+   refresh after each file it loads, for NoCuts runs that allow it.
    The room server needs Fast loads support to offer the toggle.
 6. Both players click **I'm ready**. The host can change the input delay (Auto by default) and clicks **Start the run**.
 
@@ -82,7 +83,8 @@ Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's p
 player can join on the same adapter. Without an adapter, port 2 stays empty.
 
 **Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on under
-**Play solo** to skip emulated disc delays for NoCuts runs that allow it.
+**Play solo** to skip emulated disc delays and the game's wait after each file it loads, and to
+run loading screens at full speed (muted), for NoCuts runs that allow it.
 
 Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
 

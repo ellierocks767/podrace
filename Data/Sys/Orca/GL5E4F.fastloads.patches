@@ -1,0 +1,12 @@
+# Podrace's Fast loads patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), on in a run
+# only with Fast loads (PODRACE_FAST_LOADS, Orca/UX/GamePatches.cpp), on top of GL5E4F.patches.
+# Same format. This file is hashed into the lobby key. Addresses from lsw1-decomp.
+
+# --- File closes don't wait for a retrace (LSW1.md, "Loading screens") ---------------------------
+# fn_80009C00 closes a disc file. On the main thread (lbl_80407F70) it hands the handle to a helper
+# thread (fn_8000A724, priority 20, below the main thread's) and loops OSReport + the reset poll +
+# VIWaitForRetrace until the helper has run DVDClose, so every close of a loaded file costs up to a
+# field. Other threads call DVDClose directly at .L_80009CF8; the main thread does the same.
+80009CAC 7C030000 7C030000    # cmpw r3, r0 (guard)
+80009CB0 40820048 48000048    # bne .L_80009CF8 -> b .L_80009CF8
+80009CB4 3C608021 3C608021    # lis  r3, lbl_80209DF0@ha (guard)

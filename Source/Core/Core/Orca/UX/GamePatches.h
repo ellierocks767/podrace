@@ -75,6 +75,10 @@ struct GamePatch
   std::vector<PatchCondition> when;
 };
 
+// <game>.fastloads.patches in Data/Sys/Orca: patches added to <game>.patches while a run has Fast
+// loads (FastDiscSpeed forced on, Orca/Profile.cpp). Hashed into the lobby key like the other.
+std::string FastLoadsPatchesPath(std::string_view game);
+
 // Nullopt, with a reason, for the first malformed line or a repeated address.
 std::optional<std::vector<GamePatch>> ParseGamePatches(std::string_view text, std::string* error);
 

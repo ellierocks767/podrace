@@ -2104,7 +2104,8 @@ fn solo_run_options(
         ui.checkbox(room_timer, "Room timer")
             .on_hover_text("Show an in-game timer that freezes during room loads.");
         ui.checkbox(fast_loads, "Fast loads").on_hover_text(
-            "Turns off Emulate Disc Speed. Unlocks load times for NoCuts runs that allow it.",
+            "Turns off Emulate Disc Speed and the game's wait after each file it loads, and runs \
+             loading screens at full speed. Unlocks load times for NoCuts runs that allow it.",
         );
     });
 }
@@ -2556,7 +2557,10 @@ fn room_run_options(
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled(editable, egui::Checkbox::new(fast_loads, "Fast loads"))
                 .on_hover_text("Unlocks load times for NoCuts runs that allow it.");
-            ui.label(RichText::new("Turns off Emulate Disc Speed").color(WEAK));
+            ui.label(
+                RichText::new("Turns off Emulate Disc Speed and the wait after each file loads")
+                    .color(WEAK),
+            );
         });
     }
     if let Some(names) = host_codes {

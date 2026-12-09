@@ -41,6 +41,12 @@ bool InRingSnapshotWithAram();
 bool IsResimulating();
 void SetResimulating(bool resimulating);
 
+// A solo run with Fast loads that has gone 100 ms of emulated time (as of `ticks`) without a frame
+// boundary, i.e. is loading: emulation runs unthrottled and its sound is dropped until the next
+// boundary. Host-side only. The no-argument form returns the last answer, for the audio mixer.
+bool IsFastLoad(u64 ticks);
+bool IsFastLoad();
+
 // Holds InSnapshotDoState() true for its lifetime.
 class SnapshotScope
 {

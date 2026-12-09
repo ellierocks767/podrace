@@ -50,6 +50,24 @@ the flip functions directly, not through the swap. No frame boundary fires durin
 rollback or input happens there either. Both machines load the same data from the same disc
 timings, so this should stay in sync. The sync test has to prove that.
 
+The loader's file close (`fn_80009C00`) doesn't close a file itself on the main thread
+(`lbl_80407F70`). It hands the handle to a helper thread (`fn_8000A724`, priority 20, below the
+main thread's) and loops `OSReport`, the reset poll and `VIWaitForRetrace` until the helper has run
+`DVDClose`, so each file loaded costs up to a field (16.7 ms). Every load path closes this way:
+`NuFileClose`, `NuFileLoadBuffer`, `NuDatFileLoadBuffer` and `NuDatOpenEx`. `NuDatFileLoadBuffer`'s
+sector read path (`NuDatFileLoadBufferLsn`), which skips the open and close, is gated on
+`lbl_80407A54`, and the only write to it (`NuInitHardware`, `0x800393F8`) stores 0.
+
+**Fast loads** turns off Emulate Disc Speed and adds `Data/Sys/Orca/GL5E4F.fastloads.patches`,
+which makes the main thread call `DVDClose` directly (`0x80009CB0`, `bne` to `b`), as other
+threads do. That changes emulation, so both players need Fast loads on (the room setting does it).
+In a solo run with Fast loads, 100 ms of emulated time without a boundary also lets the throttle
+go, muted, until the next boundary (`Rollback::IsFastLoad`). Link runs keep the throttle there: the
+faster machine would wait out the difference at every load's end.
+
+The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
+every session (`GL5E4F.patches`), so no movie plays without boundaries.
+
 **To verify:** that the hook fires exactly once per displayed frame in each loop, and that the sync
 test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
 loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
@@ -89,6 +107,18 @@ did. The sync test (fuzzed co-op, 7200 frames) passes.
 
 **To verify:** press to glass on a real screen, a heavy story level on real hardware speeds, and a
 run over a real link.
+
+### Rush Frame Presentation
+
+The press-to-copy time above is emulated time. With Dolphin's throttle, which sleeps at each event
+so emulated time keeps up with wall time, it also took that long on the wall clock (4.6 ms in the
+Diner, more in heavy levels). Runs force Rush Frame Presentation on, and it is Podrace Dolphin's
+default: the throttle sleeps once after each present (at the flip's retrace wait, just before the
+pad read) and the frame then runs from the pad read to its XFB copy at host speed. Host-side only:
+emulated time and the lobby key don't change, and how far it may run ahead is capped at half the
+audio buffer (40 ms). Time sync, rollback re-runs and Smooth Early Presentation pace from the
+throttle reference, which it leaves alone; the pacer follows the earlier arrivals within about 50
+frames. Not yet measured press to glass.
 
 ### Fewer rollbacks: pads sent as the game reads them
 
@@ -150,7 +180,8 @@ These are forced in every session (`Source/Core/Core/Orca/Profile.cpp`). Each ma
   (formatted with the session's pinned RTC), never touches the player's own cards, and is saved
   in every rollback snapshot. Runs start from New Game on it.
 - **Wii disc timing on the GameCube disc** by default, with a pinned RTC on both machines.
-  **Fast loads** can be enabled for a room or solo run to skip emulated disc delays.
+  **Fast loads** can be enabled for a room or solo run to skip emulated disc delays and the
+  loader's wait after each file (see "Loading screens").
 - **EFB and XFB copies stay on the GPU.** If LSW1 reads an EFB copy back into RAM for game logic,
   that would desync. Nothing suggests it does; the sync test will show it.
 - **Two GameCube pads** by default; four ports online.

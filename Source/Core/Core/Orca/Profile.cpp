@@ -254,7 +254,11 @@ void ForEachUniversalSetting(F&& f, bool fast_loads = false)
   // Pacing: full speed, Dolphin's throttle. A slower speed would stall the other player every
   // frame, and the rest interact with Orca's presentation pacing and rollback re-runs.
   f(Config::MAIN_EMULATION_SPEED, 1.0f);
-  f(Config::MAIN_RUSH_FRAME_PRESENTATION, Config::MAIN_RUSH_FRAME_PRESENTATION.GetDefaultValue());
+  // Latency: the throttle sleeps once after each present, so the frame runs from its pad read to
+  // its XFB copy at host speed instead of over the same emulated time (LSW1.md, "Rush Frame
+  // Presentation"). Host-side only: it moves sleeps, never emulated time. Time sync, re-runs and
+  // Smooth Early Presentation still pace from the throttle reference, which it leaves alone.
+  f(Config::MAIN_RUSH_FRAME_PRESENTATION, true);
   f(Config::MAIN_MAX_FALLBACK, Config::MAIN_MAX_FALLBACK.GetDefaultValue());
   f(Config::MAIN_TIMING_VARIANCE, Config::MAIN_TIMING_VARIANCE.GetDefaultValue());
   f(Config::MAIN_CORRECT_TIME_DRIFT, Config::MAIN_CORRECT_TIME_DRIFT.GetDefaultValue());
@@ -1244,7 +1248,7 @@ std::string DescribeForcedSettings(const Profile& profile)
 {
   return fmt::format("Orca: profile {} rev {}{}: CPUThread={} CPUCore={} FMA={} RTC={}:{} "
                      "FastDiscSpeed={} SI={},{},{},{} SlotA={} EFBToTexture={} XFBToTexture={} EFBAccess={} BBox={} "
-                     "ImmediateXFB={} VSync={} SmoothEarlyPresentation={} AudioBufferSize={} "
+                     "ImmediateXFB={} VSync={} SmoothEarlyPresentation={} RushFramePresentation={} AudioBufferSize={} "
                      "ShaderCompilationMode={} WaitForShaders={} ShaderCompilerThreads={} "
                      "GFXBackend={}",
                      profile.game_id, profile.revision,
@@ -1266,6 +1270,7 @@ std::string DescribeForcedSettings(const Profile& profile)
                      Config::Get(Config::GFX_HACK_BBOX_ENABLE),
                      Config::Get(Config::GFX_HACK_IMMEDIATE_XFB), Config::Get(Config::GFX_VSYNC),
                      Config::Get(Config::MAIN_SMOOTH_EARLY_PRESENTATION),
+                     Config::Get(Config::MAIN_RUSH_FRAME_PRESENTATION),
                      Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE),
                      static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE)),
                      Config::Get(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING),

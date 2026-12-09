@@ -220,8 +220,9 @@ std::size_t Mixer::MixSurround(float* samples, std::size_t num_samples)
 
 void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 {
-  // Orca rollback: frames re-run after a load already played their sound the first time.
-  if (Rollback::IsResimulating())
+  // Orca rollback: frames re-run after a load already played their sound the first time. A fast
+  // load's sound would come in faster than it plays (Rollback::IsFastLoad).
+  if (Rollback::IsResimulating() || Rollback::IsFastLoad())
     return;
   if (IsOutputSampleRateValid())
   {
@@ -246,7 +247,7 @@ void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 
 void Mixer::PushStreamingSamples(const s16* samples, std::size_t num_samples)
 {
-  if (Rollback::IsResimulating())
+  if (Rollback::IsResimulating() || Rollback::IsFastLoad())
     return;
   if (IsOutputSampleRateValid())
   {
@@ -595,7 +596,8 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
       // granules at full volume for that long is heard as the music stuttering; fade them out at
       // once instead, and let the next real granule fade back in.
       bool looping = m_queue_looping.load(std::memory_order_relaxed);
-      m_queue_fading.store(looping || Rollback::IsResimulating(), std::memory_order_relaxed);
+      m_queue_fading.store(looping || Rollback::IsResimulating() || Rollback::IsFastLoad(),
+                           std::memory_order_relaxed);
       m_queue_looping.store(true, std::memory_order_relaxed);
     }
     else

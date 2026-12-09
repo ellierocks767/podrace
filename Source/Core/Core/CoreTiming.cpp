@@ -414,9 +414,12 @@ TimePoint CoreTimingManager::CalculateTargetHostTimeInternal(s64 target_cycle)
 
 bool CoreTimingManager::IsSpeedUnlimited() const
 {
-  // Orca: frames re-run after a rollback load catch up to the present as fast as possible.
+  // Orca: frames re-run after a rollback load catch up to the present as fast as possible, and so
+  // do a solo run's loads with Fast loads. The slice's start time, not GetTicks: this also runs on
+  // the GPU thread, which mustn't read the CPU's downcount.
   return m_throttle_adj_clock_per_sec == 0 || Core::GetIsThrottlerTempDisabled() ||
-         Rollback::IsResimulating();
+         Rollback::IsResimulating() ||
+         Rollback::IsFastLoad(static_cast<u64>(m_globals.global_timer));
 }
 
 std::pair<s64, TimePoint> CoreTimingManager::GetThrottleReference() const

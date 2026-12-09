@@ -85,6 +85,10 @@ bool s_frame_shown = true;
 // and the fraction of a frame held over to the next hold. CPU thread only.
 u64 s_frame_start_ticks = 0;
 std::chrono::steady_clock::time_point s_frame_start_wall{};
+// Fast loads in a solo run: the emulated tick past which no boundary means a load (IsFastLoad),
+// never while it is the maximum. Set at boundaries, read by the throttle on any thread.
+std::atomic<u64> s_fast_load_after{~u64{0}};
+std::atomic<bool> s_in_fast_load{false};
 double s_frame_held_ms = 0;
 int s_frame_held_frames = 0;
 double s_frame_held_carry = 0;
@@ -266,6 +270,18 @@ bool IsResimulating()
 void SetResimulating(bool resimulating)
 {
   s_resimulating.store(resimulating, std::memory_order_relaxed);
+}
+
+bool IsFastLoad(u64 ticks)
+{
+  const bool loading = ticks >= s_fast_load_after.load(std::memory_order_relaxed);
+  s_in_fast_load.store(loading, std::memory_order_relaxed);
+  return loading;
+}
+
+bool IsFastLoad()
+{
+  return s_in_fast_load.load(std::memory_order_relaxed);
 }
 
 SnapshotScope::SnapshotScope(bool ring, bool cow_fake_vmem, bool aram_undo, u64 tmem_snapshot)
@@ -917,6 +933,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     InputGate::Clear();
     s_frame_start_ticks = 0;
     s_frame_held_carry = 0;
+    s_fast_load_after.store(~u64{0}, std::memory_order_relaxed);
+    s_in_fast_load.store(false, std::memory_order_relaxed);
     return;
   }
   Orca::Status::GameStarted();
@@ -1103,5 +1121,15 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     Orca::Activity::OnBoundary(!IsResimulating());
   s_frame_start_ticks = guard.GetSystem().GetCoreTiming().GetTicks();
   s_frame_start_wall = std::chrono::steady_clock::now();
+  // Fast loads in a solo run: LSW1's loader draws its screens by calling the flip itself, so no
+  // boundary fires while it loads (LSW1.md, "Loading screens"). Past 100 ms of emulated time
+  // without one, the throttle lets go until the next boundary. A slow frame is at most a few
+  // fields. Solo only: in a link run the faster machine would then wait at every load's end.
+  s_in_fast_load.store(false, std::memory_order_relaxed);
+  s_fast_load_after.store(
+      Orca::SoloRun() && Config::Get(Config::MAIN_FAST_DISC_SPEED) ?
+          s_frame_start_ticks + guard.GetSystem().GetSystemTimers().GetTicksPerSecond() / 10 :
+          ~u64{0},
+      std::memory_order_relaxed);
 }
 }  // namespace Rollback
