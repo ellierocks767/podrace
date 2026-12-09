@@ -301,6 +301,46 @@ impl App {
                 self.notice = None;
             }
         }
+        if self.ask_share_shaders && self.settings.share_shaders.is_none() {
+            let mut choice = None;
+            banner_frame(ACCENT).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(RichText::new("Share your shaders?").strong().color(TEXT)).wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Podrace can send the list of shaders your game compiled, so other \
+                             runners' games compile them before a run instead of stuttering \
+                             mid-run. It holds no names, saves or inputs. You can change this in \
+                             Settings.",
+                        )
+                        .color(WEAK),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let share = egui::Button::new(RichText::new("Share").color(INK))
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE);
+                    if ui.add(share).clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button("Don't share").clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+            if let Some(share) = choice {
+                self.settings.share_shaders = Some(share);
+                self.ask_share_shaders = false;
+                if share {
+                    self.share_shaders_now();
+                }
+            }
+        }
     }
 
     fn play_page(&mut self, ui: &mut egui::Ui) {
@@ -1385,6 +1425,21 @@ impl App {
                     });
                     row(ui, "Folder", |ui| {
                         open_replays = ui.button("Replays").clicked();
+                    });
+                });
+                settings_card(ui, "Shaders", "shaders", |ui| {
+                    row(ui, "Share shaders", |ui| {
+                        let mut on = s.share_shaders == Some(true);
+                        if toggle(ui, &mut on)
+                            .on_hover_text(
+                                "After each run, Podrace sends the list of shaders your game \
+                                 compiled (no names, saves or inputs). Shaders runners share are \
+                                 added to everyone's game before it starts, either way.",
+                            )
+                            .changed()
+                        {
+                            s.share_shaders = Some(on);
+                        }
                     });
                 });
                 settings_card(ui, "Updates", "updates", |ui| {

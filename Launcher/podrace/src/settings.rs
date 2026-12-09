@@ -62,6 +62,9 @@ pub struct Settings {
     pub pause_rollback_on_dropout: bool,
     /// Run the GPU thread separately during rollback (YG_DUAL_CORE=1). Both players must match.
     pub dual_core: bool,
+    /// Send the shaders this player's game compiled to the shared lists (shaders.rs). None until
+    /// asked, after the first run.
+    pub share_shaders: Option<bool>,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -101,6 +104,7 @@ impl Default for Settings {
             backend_multithreading: true,
             pause_rollback_on_dropout: true,
             dual_core: false,
+            share_shaders: None,
         }
     }
 }
