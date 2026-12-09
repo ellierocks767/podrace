@@ -33,7 +33,17 @@ class GuestMemory;
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
 // ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off.
 // Holding Z for one second toggles visibility for the current run.
-// Rollback.cpp samples at each frame boundary that will be shown, in link, solo and replay runs.
+//
+// Timing: the names are read at the start of the game's flip (fn_80036D50, an HLE start hook,
+// HLE.cpp), and the presenter latches them when it shows the next XFB copy, so each picture gets
+// the positions it was drawn with. Every flip path (the frame swap at 0x80025AD4, the loader's
+// screens, FMV) first busy-waits on draw sync 0xB000 (fn_80037188), which the swap's begin-frame
+// (fn_800356FC) sets behind the previous frame's copy. So when the flip starts, the previous copy has
+// been processed and shown, and this frame's copy (GXCopyDisp inside the flip) hasn't been issued.
+// In a level the loop (fn_800CA4AC) updates, renders (fn_800274BC .. fn_80027564), then swaps, so
+// what the flip reads is what the picture shows. The frame boundary (the pad read, after the copy)
+// was a frame late whenever the copy was shown before it, and which of the two came first moved
+// with the GPU's load.
 //
 // Layout, from the matching decomp (lsw1-decomp, config/GL5E4F):
 //   gPlayer1Pointer  0x801D5338  two pointers, port 0 then port 1 (DrawStats indexes this base)
@@ -113,9 +123,27 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
 // level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.
 bool FpsHudVisible(GuestMemory& memory);
 
-// Host snapshot the video thread draws. Sample publishes (CPU thread); Clear drops it.
+// The game's flip, and the instruction expected there (stwu r1, -0x10(r1)).
+inline constexpr u32 FLIP = 0x80036D50;
+inline constexpr u32 FLIP_WORD = 0x9421FFF0;
+// Where the frame swap (NuRndrFootPrints) returns to after its flip (bl at 0x80025AD4). The disc
+// loader's loading screens (0x80009DDC, 0x80009E3C) and the FMV player (0x80048B9C) flip too.
+inline constexpr u32 SWAP_FLIP_RETURN = 0x80025AD8;
+// Whether this session's game is LSW1, so HLE installs the flip hook.
+bool WantsFlipHook();
+// The flip hook, given the return address: reads this frame's names at the swap's flip (CPU
+// thread, re-runs included, so a rollback's corrected picture gets its own). Loading screens and
+// FMV show none.
+void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address);
+// The presenter, when an XFB copy becomes the picture (ImmediateSwap/ViSwap): the names read at the
+// flip that issued it become the ones drawn.
+void LatchForPicture();
+
+// At each shown frame boundary (CPU thread): the Z hold and the FPS HUD's visibility. Clear drops
+// everything.
 void Sample(const Core::CPUThreadGuard& guard);
 void Clear();
+// The names drawn with the current picture.
 std::vector<Plate> Current();
 // Host-side room timer text (e.g. "0:15.700"), shown at the in-game FPS HUD spot while
 // FpsHudVisible is true. Cleared with std::nullopt or Clear().

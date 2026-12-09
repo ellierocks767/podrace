@@ -4,6 +4,7 @@
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cfloat>
 #include <chrono>
@@ -85,8 +86,10 @@ constexpr float kEdge = 0.86f;
 constexpr std::size_t kNameBytes = 20;
 
 std::mutex g_lock;
+// Read at the last flip, and latched for the picture on screen.
 std::vector<Plate> g_plates;
-bool g_nameplates_hidden = false;
+std::vector<Plate> g_shown;
+std::atomic<bool> g_nameplates_hidden = false;
 std::optional<std::chrono::steady_clock::time_point> g_z_pressed_at;
 bool g_z_hold_handled = false;
 std::optional<std::string> g_room_timer;
@@ -104,7 +107,7 @@ void UpdateNameplateVisibility(bool z_pressed, std::chrono::steady_clock::time_p
     g_z_pressed_at = now;
   if (!g_z_hold_handled && now - *g_z_pressed_at >= kZHoldTime)
   {
-    g_nameplates_hidden = !g_nameplates_hidden;
+    g_nameplates_hidden.store(!g_nameplates_hidden.load());
     g_z_hold_handled = true;
   }
 }
@@ -431,6 +434,35 @@ bool FpsHudVisible(GuestMemory& memory)
   return (flags & kHudOn) != 0 && (flags & kHudOff) == 0;
 }
 
+bool WantsFlipHook()
+{
+  return Lsw1();
+}
+
+void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address)
+{
+  if (!Lsw1())
+    return;
+  GuardMemory memory(guard);
+  // A launcher's loader runs before the game is in RAM.
+  if (!Word(memory, FLIP) || memory.Read32(FLIP) != FLIP_WORD)
+    return;
+  // The launcher's "Player names" setting.
+  static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
+  std::vector<Plate> plates;
+  if (return_address == SWAP_FLIP_RETURN && !off &&
+      !g_nameplates_hidden.load(std::memory_order_relaxed))
+    plates = FromGame(memory, LauncherNames());
+  std::lock_guard lock(g_lock);
+  g_plates = std::move(plates);
+}
+
+void LatchForPicture()
+{
+  std::lock_guard lock(g_lock);
+  g_shown = g_plates;
+}
+
 void Sample(const Core::CPUThreadGuard& guard)
 {
   if (!Lsw1())
@@ -440,13 +472,16 @@ void Sample(const Core::CPUThreadGuard& guard)
   }
   GuardMemory memory(guard);
   const bool fps_hud = FpsHudVisible(memory);
-  // The launcher's "Player names" setting.
-  static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
   const bool z_pressed =
       memory.Valid(kShoulderButtons) && (memory.Read8(kShoulderButtons) & kZButton) != 0;
   std::lock_guard lock(g_lock);
   UpdateNameplateVisibility(z_pressed, std::chrono::steady_clock::now());
-  g_plates = off || g_nameplates_hidden ? std::vector<Plate>{} : FromGame(memory, LauncherNames());
+  // Hidden now, not from the next picture on.
+  if (g_nameplates_hidden.load(std::memory_order_relaxed))
+  {
+    g_plates.clear();
+    g_shown.clear();
+  }
   g_room_timer_hud_visible = fps_hud;
 }
 
@@ -454,6 +489,7 @@ void Clear()
 {
   std::lock_guard lock(g_lock);
   g_plates.clear();
+  g_shown.clear();
   g_nameplates_hidden = false;
   g_z_pressed_at.reset();
   g_z_hold_handled = false;
@@ -464,7 +500,7 @@ void Clear()
 std::vector<Plate> Current()
 {
   std::lock_guard lock(g_lock);
-  return g_plates;
+  return g_shown;
 }
 
 void SetRoomTimer(std::optional<std::string> text)
@@ -560,8 +596,12 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
         std::clamp(l.min.x, x + margin, x + w - margin - (l.max.x - l.min.x)) - l.min.x;
     const float sy =
         std::clamp(l.min.y, y + margin, y + h - margin - (l.max.y - l.min.y)) - l.min.y;
-    l.min = ImVec2(l.min.x + sx, l.min.y + sy);
-    l.max = ImVec2(l.max.x + sx, l.max.y + sy);
+    // ImGui draws text at whole pixels: move the backdrop with the text's snapped origin, so the
+    // name doesn't wobble inside it as the player moves.
+    const float text_x = l.min.x + sx + pad_x, text_y = l.min.y + sy + pad_y;
+    const float snap_x = std::round(text_x) - text_x, snap_y = std::round(text_y) - text_y;
+    l.min = ImVec2(l.min.x + sx + snap_x, l.min.y + sy + snap_y);
+    l.max = ImVec2(l.max.x + sx + snap_x, l.max.y + sy + snap_y);
     const ImVec2 centre((l.min.x + l.max.x) / 2, (l.min.y + l.max.y) / 2);
     const float hw = (l.max.x - l.min.x) / 2, hh = (l.max.y - l.min.y) / 2;
     const float round = std::min(hh, 0.6f * unit);
@@ -590,7 +630,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     }
     dl->AddRectFilled(l.min, l.max, fill, round);
 
-    const ImVec2 text_at(std::round(centre.x - l.text_w / 2), std::round(l.min.y + pad_y));
+    const ImVec2 text_at(std::round(l.min.x + pad_x), std::round(l.min.y + pad_y));
     const char* const text = l.plate->name.c_str();
     const float stroke = std::max(1.0f, std::round(px * 0.035f));
     const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));

@@ -72,6 +72,33 @@ every session (`GL5E4F.patches`), so no movie plays without boundaries.
 test passes across a level load. If it fails, try the main loop's own end in `game/main.s` (the
 loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 
+## Player names
+
+The names above the players are read at the start of the game's flip (`fn_80036D50`,
+`ngc_video.c`), through an HLE start hook (`OrcaLsw1Flip`, HLE.cpp), not at the frame boundary. The
+presenter latches what was read there when the copy that flip issues becomes the picture
+(`Presenter::ImmediateSwap`, `ViSwap`), and the overlay draws that.
+
+Why the flip: every caller of the flip first runs `fn_80037188`, which busy-waits until
+`GXReadDrawSync()` reads `0xB000`. The swap's begin-frame (`fn_800356FC`) sets that token after the
+frame's draws, behind the previous copy in the FIFO. So at the flip's first instruction the previous
+copy has been shown (single core presents on the CPU thread when the GPU reaches the copy) and this
+frame's copy (`GXCopyDisp`, inside the flip) hasn't been issued. In a level the loop (`fn_800CA4AC`)
+updates, renders (`fn_800274BC` to `fn_80027564`), then swaps, and the HUD pass (`fn_800D8038`)
+ends by restoring the scene's clip matrix (`lbl_801B1778`, `NuCameraCalcFrustrumPlanes`), so the
+positions and matrix read at the flip are the ones the picture was drawn with.
+
+The frame boundary (the pad read) comes after the copy is issued. Single core runs the GPU in time
+slots, so whether that copy had been shown by then moved with the GPU's load, and the names were a
+frame behind the picture on some frames and not others. That read as lag and judder, more so once
+Rush showed each copy as soon as it was processed. Re-run frames read the flip too, so a rollback's
+corrected picture gets its own names. Only the swap's flip reads them (the hook checks its return
+address, `0x80025AD8`); the disc loader's loading screens (`0x80009DDC`, `0x80009E3C`) and the
+FMV player (`fn_80048B04`, `0x80048B9C`) flip too, and show none. The Z hold and the FPS HUD's visibility stay on the boundary.
+
+ImGui draws text at whole pixels, so each name's backdrop and pointer take the text's snapped
+origin, and the name no longer shifts inside its backdrop as the player moves.
+
 ## Input latency
 
 Two changes, both in the compatibility key, take the time from a press to the copy that shows it

@@ -18,6 +18,7 @@
 #include "Core/HLE/HLE_OS.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Host.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Profile.h"
 #include "Core/PowerPC/PPCSymbolDB.h"
 #include "Core/PowerPC/PowerPC.h"
@@ -29,7 +30,7 @@ namespace HLE
 static std::map<u32, u32> s_hooked_addresses;
 
 // clang-format off
-constexpr std::array<Hook, 24> os_patches{{
+constexpr std::array<Hook, 25> os_patches{{
     // Placeholder, os_patches[0] is the "non-existent function" index
     {"FAKE_TO_SKIP_0",               HLE_Misc::UnimplementedFunction,       HookType::Replace, HookFlag::Generic},
 
@@ -65,6 +66,8 @@ constexpr std::array<Hook, 24> os_patches{{
 
     // Orca rollback: once per game frame, at the address the game's profile names (Core/Rollback)
     {"OrcaFrameBoundary",            HLE_Misc::OrcaFrameBoundary,           HookType::Start,   HookFlag::Fixed},
+    // LSW1's flip, where the player names are read (Orca/Games/Lsw1/Nameplates)
+    {"OrcaLsw1Flip",                 HLE_Misc::OrcaLsw1Flip,                HookType::Start,   HookFlag::Fixed},
 }};
 // clang-format on
 
@@ -131,6 +134,11 @@ void PatchFixedFunctions(Core::System& system)
                     profile->game_id, *profile->frame_hook_word, hook, word);
     }
   }
+
+  // LSW1's player names, read at the start of the game's flip. The hook checks the instruction
+  // there on every pass, since a launcher's loader boots before the game is in RAM.
+  if (Orca::UX::Lsw1::WantsFlipHook())
+    Patch(system, Orca::UX::Lsw1::FLIP, "OrcaLsw1Flip");
 }
 
 void PatchFunctions(Core::System& system)
