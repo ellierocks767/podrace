@@ -65,6 +65,9 @@ pub struct Settings {
     /// Send the shaders this player's game compiled to the shared lists (shaders.rs). None until
     /// asked, after the first run.
     pub share_shaders: Option<bool>,
+    /// Turn on the emulator's debugging logs (game.rs debug_logs): more log categories at info
+    /// level, the JIT code and JIT warm-up logs, and every ICE line of the link. Off by default.
+    pub debug_logs: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -105,6 +108,7 @@ impl Default for Settings {
             pause_rollback_on_dropout: true,
             dual_core: false,
             share_shaders: None,
+            debug_logs: false,
         }
     }
 }

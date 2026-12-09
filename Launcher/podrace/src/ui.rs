@@ -1396,6 +1396,13 @@ impl App {
                         open_user = ui.button("Emulator data (saves)").clicked();
                         open_logs = ui.button("Logs").clicked();
                     });
+                    row(ui, "Debug logs", |ui| {
+                        toggle(ui, &mut s.debug_logs).on_hover_text(
+                            "Writes much more to the logs from the next game on: the JIT, the CPU, \
+                             the link's connection and the JIT warm-up. For tracking down a bug; \
+                             leave it off for runs.",
+                        );
+                    });
                     row(ui, "All options", |ui| {
                         ui.vertical(|ui| {
                             let label = if dolphin_open { "Podrace Dolphin is open" } else { "Open Podrace Dolphin" };
