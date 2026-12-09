@@ -1,0 +1,175 @@
+# Troubleshooting Podrace
+
+This page covers what the launcher's messages mean, what to try for each, and what to send when
+you report a bad run. For first steps with Podrace, see the [player guide](../Launcher/README.md).
+
+## Before anything else
+
+- **Both players should be on the latest release.** Restart Podrace and it updates itself. If you
+turned on **Beta releases** under *Settings → Updates*, your partner may need betas on too.
+- **Try a solo run.** If **Play solo** stutters too, the cause is this computer's settings rather
+than the link. See the [performance guide](../Readme.md#performance-and-input-latency).
+- **Turn on connection stats.** *Settings → Video → Connection stats → Ping, delay and rollbacks*
+shows the round trip, the path (direct or TURN), input delay and rollbacks per second in the
+top left of the game.
+
+## Reporting a bad run
+
+After a run goes wrong, open *Settings → Emulator → After a bad run → Export logs…*. It saves one
+zip. Attach it to an [issue](https://github.com/ellierocks767/podrace/issues) with a line about
+what happened and roughly when. If you can, have your partner export theirs too: each side's log
+only shows its own half of the link.
+
+The zip contains:
+
+| File | What it holds |
+|---|---|
+| `about.txt` | The Podrace version, your OS, the emulator's path and the emulator's data folder. |
+| `settings.json` | Your launcher settings. A TURN user and password are replaced by `(set, not exported)`. |
+| `launcher.txt` | The launcher's own messages from this session, as shown under the lobby. |
+| `Logs/` | The emulator's logs: `podrace-run.log` for the last co-op run, `podrace-solo.log` and `podrace-replay.log` for the last solo run and replay. A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
+| `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
+
+The zip does not include your disc image, your replays, your Gecko codes or your memory cards.
+Your player name is in `settings.json` and in the logs.
+
+### Reading a run log
+
+Lines starting with `Link` in `podrace-run.log` describe the connection:
+
+- `Link: match … as port N with …, input delay N` when the run starts.
+- `Link: up, …` each time the link connects, with the path it took; `Link: lost; rebuilding`
+when it drops.
+- `Link at frame N: …` every 30 seconds, and `Link at the end: …` when the run ends. These lines
+give the counts each way: packets this game sent and how many the other game got, packets
+the other game sent and how many arrived here, recent loss each way, and how many times the
+link was rebuilt. Loss in only one direction usually points at one player's upload or Wi-Fi.
+- `Link: frame N: … rollbacks, … re-run frames, deepest …, … stalls, …` with rollback totals.
+- `Link: match ended at frame N (reason): …` with the reason the run ended.
+
+**Debug logs** under *Settings → Emulator* writes much more from the next game on. Turn it on only
+when an issue asks for it, and turn it off for runs.
+
+## Messages in the launcher
+
+### Connecting and rooms
+
+**Reaching the room server…** stays up, or **Couldn't reach the room server at …**
+
+The launcher can't reach the room server. Check your internet connection. If you entered a
+room server under *Settings → Network → Room server*, check the address, or clear it to use
+Podrace's own server.
+
+**There is no room ABCD. Check the code with the host.**
+
+The code is wrong, or the host left and the room closed. Room codes are four letters. Both
+players must use the same room server: a room on Podrace's server doesn't exist on a community
+server.
+
+**Room ABCD is full.**
+
+A room holds two players. If a player dropped out of a run, the room server holds their seat
+for two minutes so that player can get back in. See [Mid-run drops](#mid-run-drops).
+
+**This room server speaks protocol N, your launcher M: update Podrace.**
+
+The launcher and the room server are different generations. Restart Podrace to update it. If
+you run your own room server, update it too: see [Self-hosting](SELF-HOSTING.md#updating).
+
+**Your partner needs a newer version of Podrace** or the lobby says you can't run together
+
+The two copies run different co-op versions. Both players restart Podrace to update. With
+betas on for only one player, the beta player turns **Beta releases** off and waits for the
+next stable release, or the other player turns betas on.
+
+**Finding a path to your partner…** stays up
+
+The room works, but the two games can't reach each other directly. This happens when both
+players are behind strict NAT (CGNAT, some mobile, campus and office networks). Connect through
+[Tailscale](https://tailscale.com) or another VPN, or set a TURN relay under *Settings →
+Network*. See [connecting](../Launcher/README.md#when-the-direct-link-wont-connect).
+
+**I'm ready** stays off
+
+Your partner hasn't joined yet, or the lobby shows a compatibility message. Close **Podrace
+Dolphin** if you opened it from *Settings → Emulator*.
+
+**The host closed the room.**
+
+The host left. Open a new room.
+
+### Mid-run drops
+
+A run doesn't depend on the room server once it starts: the two games talk to each other
+directly. The launcher keeps trying to get back into the room in the background.
+
+**Lost the room server; reconnecting. The run carries on over its own link.**
+
+Your connection to the room server dropped. Keep playing. The launcher retries for up to two
+minutes and says **Back in the room.** when it gets in.
+
+**Couldn't get back into the room. The run carries on; you'll leave the room when it ends.**
+
+The launcher stopped trying. Finish the run; you go back to the Play page afterwards and can
+open a new room.
+
+**The room server no longer holds your seat.**
+
+You were away for more than two minutes, so the room server gave your seat up. Open or join a
+new room after the run.
+
+**(name) lost the room server; the run carries on over the link.** / **(name) is back in the room.**
+
+The same thing from your side, for your partner.
+
+**Lost the link, reconnecting…** in the launcher, or **Reconnecting to (name)…** in the game
+
+The link between the two games dropped and is rebuilding. The game waits for your partner
+rather than running ahead. Most drops recover within a few seconds. The game shows
+**Waiting for (name)…** first and switches to **Reconnecting to (name)…** after five seconds.
+
+### How a run ended
+
+When a run ends on its own, the launcher shows **Run over: (reason). Log: (path)**. The log
+path is the run's `podrace-run.log`.
+
+**the other player stopped answering**
+
+Nothing arrived from the other game for a minute. Their game or computer closed, or their
+connection went down for longer than a short drop. Start a new run.
+
+**the other player's game didn't start**
+
+The other game sent no input within a minute of the start. It may have failed to start or is still
+compiling shaders after an update. Check that both players can start a solo run.
+
+**Desync at frame N: … here, … there**
+
+The two games stopped matching, so the run ends rather than carrying on as two different
+games. Desyncs haven't been seen in normal play. The usual cause is a Gecko code that rewrites
+the game's code while it runs. Try the run with custom Gecko codes off. If it happens without
+custom codes, export logs from both sides and open an issue.
+
+**the emulator stopped (code N)** or **the emulator crashed**
+
+The game's emulator closed unexpectedly on this computer. Export logs and open an issue.
+
+**the game was closed**
+
+Someone closed the game window. That ends the run for both players.
+
+### Solo runs and replays
+
+**The emulator isn't beside Podrace.**
+
+The emulator is missing from Podrace's folder. Reinstall, or extract the whole zip again.
+If you keep the emulator elsewhere, set it under *Settings → Emulator*.
+
+**The replay stopped: it no longer matches the run (Desync at frame …)**
+
+The replay was recorded with a different disc revision or with codes that rewrite the game.
+Use the same disc image as the recording.
+
+**Leave the room to watch a replay.**
+
+Replays can't play while you're in a room. Leave the room first.
