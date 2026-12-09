@@ -1654,12 +1654,12 @@ impl App {
                 page_header(
                     ui,
                     "Controls",
-                    "Port 1 is yours: a GameCube controller in the adapter's port 1, else the keyboard or the first gamepad.",
+                    "Port 1 is yours: the GameCube controller in your adapter's port 1.",
                 );
                 self.banners(ui);
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    heading(ui, "Mapping");
+                    heading(ui, "Hotkeys");
                     let reset = controls::reset_binding(&self.dirs.user).unwrap_or_else(|| "Not bound".into());
                     egui::Grid::new("keys").num_columns(2).min_col_width(150.0).spacing([16.0, 10.0]).show(ui, |ui| {
                         // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
@@ -1672,10 +1672,6 @@ impl App {
                             .collect();
                         let reset: Vec<&str> = reset.iter().map(String::as_str).collect();
                         for (what, keys, between) in [
-                            ("Move", vec!["Arrow keys"], "/"),
-                            ("A / B", vec!["X", "Z"], "/"),
-                            ("X / Y", vec!["C", "S"], "/"),
-                            ("Start", vec!["Enter"], "/"),
                             ("Reset", reset, "or"),
                             (
                                 "Fullscreen",
@@ -1698,9 +1694,8 @@ impl App {
                     });
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Keyboard defaults shown; a gamepad maps like Dolphin's. Reset presses the console's \
-                             reset button for both players on the same frame: use it on an episode's last \
-                             status screen to skip the ending.")
+                        RichText::new("Reset presses the console's reset button for both players on the same frame: \
+                             use it on an episode's last status screen to skip the ending.")
                             .color(WEAK),
                     );
                 });

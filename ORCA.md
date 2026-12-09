@@ -574,7 +574,7 @@ with no link and no rollback (`Rollback/SoloRun.h`). Each frame boundary reads t
 the SI relatch, so the game sees them on the frame they were read. Port 1 is the player's own
 controller (`ReadLocalPad`); port 2 is the GameCube adapter's port 2 when port 1 plays on the
 adapter, else unplugged. Like a link run it may open the adapter, plays the Gecko codes in
-`ORCA_LINK_GECKO`, and takes the synced reset (R).
+`ORCA_LINK_GECKO`, and takes the synced reset (Ctrl+Shift+R by default).
 
 The pads go through the link's wire format (`PadCodec.h`), so a solo run records with the same
 variables as a link run (`ORCA_LINK_RECORD`, `ORCA_LINK_WATCH`, `ORCA_LINK_WATCH_OUT`): both ports'

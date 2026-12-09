@@ -13,7 +13,7 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 **Co-op the way runs need it**
 
 - A fresh shared memory card in slot A for each run, so you can save as on a console.
-- A synced reset (**R**): both games reset on the same frame, for episode-end skips.
+- A synced reset (**Ctrl+Shift+R**): both games reset on the same frame, for episode-end skips.
 - Optional player names above each character.
 
 **Timing you can compare**
