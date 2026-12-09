@@ -3,7 +3,8 @@
 
 // Co-op nameplates (Games/Lsw1/Nameplates.h). The projection is the decomp's clip multiply
 // (NuVecMtxTransformH), each joined port gets a name while the HUD is up and no menu
-// is, a player off camera gets none, and a name moves above the game's bubble when that is up.
+// is, a player off camera gets none, and and a player the game would mark with its bubble
+// is flagged for Podrace's marker in its place.
 
 #include <bit>
 #include <cmath>
@@ -220,7 +221,7 @@ TEST(Lsw1Nameplates, HiddenWhileAMenuIsUp)
   EXPECT_TRUE(FromGame(memory, kNames).empty());
 }
 
-TEST(Lsw1Nameplates, NameSitsOnTheGamesBubble)
+TEST(Lsw1Nameplates, MarkerTakesTheGamesBubble)
 {
   FakeMemory memory;
   Scene(memory);
@@ -230,13 +231,13 @@ TEST(Lsw1Nameplates, NameSitsOnTheGamesBubble)
   memory.PutF(kP1 + 0x90, 0.5f);
   memory.PutF(kP1 + 0x198, 0.3f);
   memory.PutF(kP1 + 0x98, 0);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].bubble);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].hidden);
   // Hidden from the camera long enough.
   memory.Put32(kP1 + 0xF28, 0x40);
   std::vector<Plate> plates = FromGame(memory, kNames);
   ASSERT_EQ(plates.size(), 2u);
-  EXPECT_FALSE(plates[0].bubble);
-  EXPECT_TRUE(plates[1].bubble);
+  EXPECT_FALSE(plates[0].hidden);
+  EXPECT_TRUE(plates[1].hidden);
   EXPECT_NEAR(plates[1].spot.u, 0.75f, 1e-3f);
   EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f);
   // Respawning shows it too.
@@ -245,9 +246,25 @@ TEST(Lsw1Nameplates, NameSitsOnTheGamesBubble)
   memory.Fill(kState, 0x700);
   memory.Put32(kP1 + 0xEEC, kState);
   memory.PutF(kState + 0x6F8, 1.5f);
-  EXPECT_TRUE(FromGame(memory, kNames)[1].bubble);
+  EXPECT_TRUE(FromGame(memory, kNames)[1].hidden);
+  // It blinks as the game's did under two seconds left: off for 0.2 of every 0.4.
+  memory.PutF(kState + 0x6F8, 1.3f);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].hidden);
+  memory.PutF(kState + 0x6F8, 2.5f);
+  EXPECT_TRUE(FromGame(memory, kNames)[1].hidden);
   memory.PutF(kState + 0x6F8, 0);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].bubble);
+  EXPECT_FALSE(FromGame(memory, kNames)[1].hidden);
+}
+
+TEST(Lsw1Nameplates, NamesOffStillMarkHiddenPlayers)
+{
+  std::vector<Plate> plates{{0, "Anakin", {0.2f, 0.4f}, false}, {1, "Obi-Wan", {0.7f, 0.3f}, true}};
+  MarkersOnly(&plates);
+  ASSERT_EQ(plates.size(), 1u);
+  EXPECT_EQ(plates[0].port, 1);
+  EXPECT_TRUE(plates[0].hidden);
+  // The marker shows the seat, not a name.
+  EXPECT_TRUE(plates[0].name.empty());
 }
 
 TEST(Lsw1Nameplates, OnlyJoinedPlayersGetNames)
@@ -347,6 +364,21 @@ TEST(Lsw1Nameplates, ShownNames)
   // 19 ASCII bytes then a two-byte letter cut at 20: the cut letter goes.
   EXPECT_EQ(Shown(std::string(19, 'x') + "\xc3\xa9z", 0), std::string(19, 'x'));
   EXPECT_EQ(Shown(std::string(18, 'x') + "\xc3\xa9z", 0), std::string(18, 'x') + "\xc3\xa9");
+}
+
+TEST(Lsw1Nameplates, StandingNamesHoldStill)
+{
+  Held held;
+  EXPECT_EQ(Steady(&held, 100.4f, 50.6f, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
+  // Drift under a pixel either way, around the rounding edge: the name stays put.
+  for (const float d : {0.3f, -0.4f, 0.9f, -0.9f, 0.2f})
+    EXPECT_EQ(Steady(&held, 100.4f + d, 50.6f - d, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
+  // A real move is followed exactly, one axis at a time.
+  EXPECT_EQ(Steady(&held, 102.0f, 50.8f, 1.0f), (std::array<float, 2>{102.0f, 50.6f}));
+  EXPECT_EQ(Steady(&held, 102.5f, 48.0f, 1.0f), (std::array<float, 2>{102.0f, 48.0f}));
+  // A fresh hold starts where the point is.
+  held = {};
+  EXPECT_EQ(Steady(&held, 7.0f, 8.0f, 1.0f), (std::array<float, 2>{7.0f, 8.0f}));
 }
 
 TEST(Lsw1Nameplates, FpsHudHiddenDuringCutscenesAndHudOffLevels)

@@ -78,6 +78,11 @@ constexpr u32 kBubbleY = 0x198;
 constexpr float kBubbleLift = 0.1f;
 // The bubble's radius as a share of the picture height, measured off a 918-pixel capture.
 constexpr float kBubbleRadius = 0.04f;
+// In its last two seconds a respawn blinks: shown while fmod(timer, 0.4) >= 0.2 (NuFmod,
+// 0x8010305C, lbl_801A99B8/D0/D4).
+constexpr float kRespawnSteady = 2.0f;
+constexpr float kRespawnBlink = 0.4f;
+constexpr float kRespawnBlinkOn = 0.2f;
 // GameCube MEM1.
 constexpr u32 kMem1 = 0x80000000;
 constexpr u32 kMem1End = 0x81800000;
@@ -151,7 +156,7 @@ bool MenuUp(GuestMemory& memory)
   return !id || *id != -1;
 }
 
-// Where the game draws its bubble over this player, when it does.
+// Where the game would draw its bubble over this player (GL5E4F.patches skips the draw), and when.
 bool Bubble(GuestMemory& memory, u32 object, Vec3* centre)
 {
   if (!Word(memory, object + kHiddenWord) || !Word(memory, object + kBubbleY))
@@ -160,7 +165,11 @@ bool Bubble(GuestMemory& memory, u32 object, Vec3* centre)
   if (!shown && Word(memory, object + kState))
   {
     const u32 state = memory.Read32(object + kState);
-    shown = InMem1(state) && Word(memory, state + kRespawn) && F32(memory, state + kRespawn) > 0;
+    if (InMem1(state) && Word(memory, state + kRespawn))
+    {
+      const float t = F32(memory, state + kRespawn);
+      shown = t > 0 && (t >= kRespawnSteady || std::fmod(t, kRespawnBlink) >= kRespawnBlinkOn);
+    }
   }
   if (!shown)
     return false;
@@ -279,6 +288,17 @@ const Names& LauncherNames()
 
 ImFont* g_menu_font = nullptr;  // Owned by the on-screen UI's ImGui atlas.
 
+// Where each port's name was last drawn (video thread only). A held spot is dropped when its port
+// has no name, is hidden from the camera or comes back into view, or the picture changes size or
+// place.
+struct HeldPort
+{
+  Held held;
+  bool hidden = false;
+};
+std::array<HeldPort, kPorts> g_held;
+ImVec4 g_held_picture;
+
 ImFont* FontForName(std::string_view name)
 {
   if (!g_menu_font)
@@ -372,6 +392,20 @@ std::string Shown(std::string_view raw, int port)
   return name.empty() ? "P" + std::to_string(port + 1) : name;
 }
 
+std::array<float, 2> Steady(Held* held, float x, float y, float deadzone)
+{
+  if (!held->valid)
+  {
+    *held = {true, x, y};
+    return {x, y};
+  }
+  if (std::fabs(x - held->x) > deadzone)
+    held->x = x;
+  if (std::fabs(y - held->y) > deadzone)
+    held->y = y;
+  return {held->x, held->y};
+}
+
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
 {
   if (!HudShown(memory) || MenuUp(memory))
@@ -399,13 +433,20 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
     if (Bubble(memory, object, &bubble))
     {
       plate.spot = Place(Transform(bubble, clip));
-      plate.bubble = true;
+      plate.hidden = true;
     }
     // In play the game keeps both players on camera; off it is a pan or a cut, so no name.
     if (!plate.spot.off_screen)
       plates.push_back(std::move(plate));
   }
   return plates;
+}
+
+void MarkersOnly(std::vector<Plate>* plates)
+{
+  std::erase_if(*plates, [](const Plate& plate) { return !plate.hidden; });
+  for (Plate& plate : *plates)
+    plate.name.clear();
 }
 
 bool FpsHudVisible(GuestMemory& memory)
@@ -450,9 +491,12 @@ void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address)
   // The launcher's "Player names" setting.
   static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
   std::vector<Plate> plates;
-  if (return_address == SWAP_FLIP_RETURN && !off &&
-      !g_nameplates_hidden.load(std::memory_order_relaxed))
+  if (return_address == SWAP_FLIP_RETURN)
+  {
     plates = FromGame(memory, LauncherNames());
+    if (off || g_nameplates_hidden.load(std::memory_order_relaxed))
+      MarkersOnly(&plates);
+  }
   std::lock_guard lock(g_lock);
   g_plates = std::move(plates);
 }
@@ -479,8 +523,8 @@ void Sample(const Core::CPUThreadGuard& guard)
   // Hidden now, not from the next picture on.
   if (g_nameplates_hidden.load(std::memory_order_relaxed))
   {
-    g_plates.clear();
-    g_shown.clear();
+    MarkersOnly(&g_plates);
+    MarkersOnly(&g_shown);
   }
   g_room_timer_hud_visible = fps_hud;
 }
@@ -530,45 +574,105 @@ void ClearFont()
   g_menu_font = nullptr;
 }
 
+namespace
+{
+// Lettering as the game draws it (LEGO_FONT_06): light letters inside a black outline about a
+// twelfth of the capital height thick, on no backdrop.
+void GameText(ImDrawList* dl, ImFont* font, float px, ImVec2 at, ImU32 letters, float fade,
+              const char* text)
+{
+  const float stroke = std::max(1.0f, std::round(px * 0.055f));
+  const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
+  for (const float r : {stroke, std::max(1.0f, std::round(stroke / 2))})
+  {
+    for (const ImVec2 d : {ImVec2(-1, 0), ImVec2(1, 0), ImVec2(0, -1), ImVec2(0, 1),
+                           ImVec2(-0.7f, -0.7f), ImVec2(0.7f, -0.7f), ImVec2(-0.7f, 0.7f),
+                           ImVec2(0.7f, 0.7f)})
+    {
+      dl->AddText(font, px, ImVec2(at.x + std::round(d.x * r), at.y + std::round(d.y * r)),
+                  outline, text);
+    }
+  }
+  dl->AddText(font, px, at, letters, text);
+}
+
+// The seat colour lifted toward white, as the game tints its white lettering (Text3D's colour).
+ImU32 SeatLetters(int port, float fade)
+{
+  const ImVec4 seat = ImGui::ColorConvertU32ToFloat4(SeatColour(port, 1.0f));
+  constexpr float lift = 0.45f;
+  return ImGui::ColorConvertFloat4ToU32(ImVec4(seat.x + (1 - seat.x) * lift,
+                                               seat.y + (1 - seat.y) * lift,
+                                               seat.z + (1 - seat.z) * lift, fade));
+}
+}  // namespace
+
 void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
 {
   if (!dl || !(w >= 1.0f) || !(h >= 1.0f))
     return;
   const std::vector<Plate> plates = Current();
   if (plates.empty())
+  {
+    g_held = {};
     return;
+  }
   const float unit = Orca::UX::OverlayUnit(h);
   if (!(unit > 0))
     return;
 
-  const float px = 3.6f * unit;  // letter height
-  const float pad_x = 0.9f * unit, pad_y = 0.35f * unit;
-  const float tip = 0.85f * unit;  // the pointer's length
-  const float gap = 0.5f * unit;   // between the head and the pointer's tip
-  const float half = 0.9f * unit;  // the pointer's half width at its base
+  const float px = 3.6f * unit;     // letter height
+  const float gap = 0.4f * unit;    // between the head and the arrow's point
+  const float ring = kBubbleRadius * h;  // the game's bubble, measured
+  const char* const arrow = "\xE2\x86\x93";  // the game's own down arrow (U+2193, byte 0x23)
 
   struct Laid
   {
     const Plate* plate;
     ImFont* font;
-    ImVec2 min, max;  // the backdrop
-    ImVec2 tip;       // where the pointer touches
-    float text_w;
+    ImVec2 min, max;  // the name's letters
+    ImVec2 at;        // the head, or the centre of the game's bubble
   };
+  const ImVec4 picture(x, y, w, h);
+  if (picture.x != g_held_picture.x || picture.y != g_held_picture.y ||
+      picture.z != g_held_picture.z || picture.w != g_held_picture.w)
+  {
+    g_held = {};
+    g_held_picture = picture;
+  }
+  std::array<bool, kPorts> seen{};
+  // A game pixel of the 480-line picture, in this target's pixels.
+  const float deadzone = std::max(1.0f, h / 480.0f);
+  ImFont* const arrow_font = FontForName(arrow);
+  const ImVec2 arrow_size = arrow_font->CalcTextSizeA(px, FLT_MAX, 0, arrow);
+
   std::vector<Laid> laid;
   for (const Plate& plate : plates)
   {
     ImFont* const font = FontForName(plate.name);
-    const float tw = font->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str()).x;
-    const float pw = tw + 2 * pad_x, ph = px + 2 * pad_y;
-    const ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
-    Laid l{&plate, font, {}, {}, {}, tw};
-    // Above the head, pointer down to it; over the game's bubble, pointer down to the bubble.
-    const float clear = plate.bubble ? kBubbleRadius * h : 0.0f;
-    l.tip = ImVec2(at.x, at.y - clear - gap);
-    l.min = ImVec2(at.x - pw / 2, l.tip.y - tip - ph);
-    l.max = ImVec2(l.min.x + pw, l.min.y + ph);
+    const ImVec2 size = font->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str());
+    ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
+    if (plate.port >= 0 && plate.port < kPorts)
+    {
+      HeldPort& port = g_held[plate.port];
+      seen[plate.port] = true;
+      if (port.hidden != plate.hidden)
+        port = {{}, plate.hidden};
+      const auto [hx, hy] = Steady(&port.held, at.x, at.y, deadzone);
+      at = ImVec2(hx, hy);
+    }
+    Laid l{&plate, font, {}, {}, at};
+    // Above the head with the arrow down to it, or above the ring that replaces the bubble.
+    const float bottom = plate.hidden ? at.y - ring - gap : at.y - gap - arrow_size.y;
+    l.min = ImVec2(at.x - size.x / 2, bottom - size.y);
+    l.max = ImVec2(l.min.x + size.x, bottom);
     laid.push_back(l);
+  }
+
+  for (int port = 0; port < kPorts; ++port)
+  {
+    if (!seen[port])
+      g_held[port] = {};
   }
 
   // Two players side by side: lift the higher name clear of the other.
@@ -576,8 +680,8 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
   {
     Laid& a = laid[0];
     Laid& b = laid[1];
-    const bool overlap =
-        a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
+    const bool overlap = !a.plate->name.empty() && !b.plate->name.empty() && a.min.x < b.max.x &&
+                         b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
     if (overlap)
     {
       Laid& upper = a.min.y <= b.min.y ? a : b;
@@ -589,57 +693,48 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
   }
 
   const float margin = 0.8f * unit;
-  for (Laid& l : laid)
+  for (const Laid& l : laid)
   {
-    // Keep the name on the picture.
-    const float sx =
-        std::clamp(l.min.x, x + margin, x + w - margin - (l.max.x - l.min.x)) - l.min.x;
-    const float sy =
-        std::clamp(l.min.y, y + margin, y + h - margin - (l.max.y - l.min.y)) - l.min.y;
-    // ImGui draws text at whole pixels: move the backdrop with the text's snapped origin, so the
-    // name doesn't wobble inside it as the player moves.
-    const float text_x = l.min.x + sx + pad_x, text_y = l.min.y + sy + pad_y;
-    const float snap_x = std::round(text_x) - text_x, snap_y = std::round(text_y) - text_y;
-    l.min = ImVec2(l.min.x + sx + snap_x, l.min.y + sy + snap_y);
-    l.max = ImVec2(l.max.x + sx + snap_x, l.max.y + sy + snap_y);
-    const ImVec2 centre((l.min.x + l.max.x) / 2, (l.min.y + l.max.y) / 2);
-    const float hw = (l.max.x - l.min.x) / 2, hh = (l.max.y - l.min.y) / 2;
-    const float round = std::min(hh, 0.6f * unit);
-
     const int port = l.plate->port;
     const float fade = std::clamp(l.plate->fade, 0.0f, 1.0f);
-    const ImU32 fill = SeatColour(port, 0.4f * fade);
-    const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(std::lround(255.0f * fade)));
+    const ImU32 letters = SeatLetters(port, fade);
+    // ImGui draws text at whole pixels.
+    const ImVec2 at(std::round(l.at.x), std::round(l.at.y));
 
-    // Pointer: from where the line to the tip leaves the backdrop, so the see-through shapes
-    // don't overlap and darken.
-    float dx = l.tip.x - centre.x, dy = l.tip.y - centre.y;
-    const float len = std::sqrt(dx * dx + dy * dy);
-    if (len > 1.0f)
+    if (l.plate->hidden)
     {
-      dx /= len;
-      dy /= len;
-      const float t = std::min(std::fabs(dx) > 1e-4f ? hw / std::fabs(dx) : FLT_MAX,
-                               std::fabs(dy) > 1e-4f ? hh / std::fabs(dy) : FLT_MAX);
-      if (len > t + 1.0f)
-      {
-        const ImVec2 base(centre.x + dx * t, centre.y + dy * t);
-        dl->AddTriangleFilled(ImVec2(base.x - dy * half, base.y + dx * half),
-                              ImVec2(base.x + dy * half, base.y - dx * half), l.tip, fill);
-      }
+      // In place of the game's portrait bubble: a ring of its size in the seat colour, edged in
+      // black like the game's icons, around the seat's "P1"/"P2" in the game's lettering.
+      const ImU32 black = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
+      const float band = std::max(2.0f, std::round(0.2f * ring));
+      const float edge = std::max(1.0f, std::round(0.06f * ring));
+      dl->AddCircleFilled(at, ring, IM_COL32(0, 0, 0, static_cast<int>(std::lround(110.0f * fade))),
+                          48);
+      dl->AddCircle(at, ring - band / 2, black, 48, band + 2 * edge);
+      dl->AddCircle(at, ring - band / 2, SeatColour(port, fade), 48, band);
+      const std::string seat = Shown("", port);
+      ImFont* const seat_font = FontForName(seat);
+      const float seat_px = std::min(px, 0.9f * ring);
+      const ImVec2 seat_size = seat_font->CalcTextSizeA(seat_px, FLT_MAX, 0, seat.c_str());
+      GameText(dl, seat_font, seat_px,
+               ImVec2(std::round(at.x - seat_size.x / 2), std::round(at.y - seat_size.y / 2)),
+               IM_COL32(255, 255, 255, static_cast<int>(std::lround(255.0f * fade))), fade,
+               seat.c_str());
     }
-    dl->AddRectFilled(l.min, l.max, fill, round);
+    if (l.plate->name.empty())
+      continue;
 
-    const ImVec2 text_at(std::round(l.min.x + pad_x), std::round(l.min.y + pad_y));
-    const char* const text = l.plate->name.c_str();
-    const float stroke = std::max(1.0f, std::round(px * 0.035f));
-    const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
-    for (const ImVec2 offset :
-         {ImVec2(-stroke, 0), ImVec2(stroke, 0), ImVec2(0, -stroke), ImVec2(0, stroke)})
+    // Keep the name on the picture.
+    const float nw = l.max.x - l.min.x, nh = l.max.y - l.min.y;
+    const ImVec2 name_at(std::round(std::clamp(l.min.x, x + margin, x + w - margin - nw)),
+                         std::round(std::clamp(l.min.y, y + margin, y + h - margin - nh)));
+    if (!l.plate->hidden)
     {
-      dl->AddText(l.font, px, ImVec2(text_at.x + offset.x, text_at.y + offset.y), outline, text);
+      GameText(dl, arrow_font, px,
+               ImVec2(std::round(at.x - arrow_size.x / 2), name_at.y + nh), letters, fade,
+               arrow);
     }
-    dl->AddText(l.font, px, text_at, white, text);
+    GameText(dl, l.font, px, name_at, letters, fade, l.plate->name.c_str());
   }
 }
 
