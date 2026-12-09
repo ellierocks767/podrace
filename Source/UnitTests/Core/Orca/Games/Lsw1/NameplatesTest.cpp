@@ -349,6 +349,21 @@ TEST(Lsw1Nameplates, ShownNames)
   EXPECT_EQ(Shown(std::string(18, 'x') + "\xc3\xa9z", 0), std::string(18, 'x') + "\xc3\xa9");
 }
 
+TEST(Lsw1Nameplates, StandingNamesHoldStill)
+{
+  Held held;
+  EXPECT_EQ(Steady(&held, 100.4f, 50.6f, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
+  // Drift under a pixel either way, around the rounding edge: the name stays put.
+  for (const float d : {0.3f, -0.4f, 0.9f, -0.9f, 0.2f})
+    EXPECT_EQ(Steady(&held, 100.4f + d, 50.6f - d, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
+  // A real move is followed exactly, one axis at a time.
+  EXPECT_EQ(Steady(&held, 102.0f, 50.8f, 1.0f), (std::array<float, 2>{102.0f, 50.6f}));
+  EXPECT_EQ(Steady(&held, 102.5f, 48.0f, 1.0f), (std::array<float, 2>{102.0f, 48.0f}));
+  // A fresh hold starts where the point is.
+  held = {};
+  EXPECT_EQ(Steady(&held, 7.0f, 8.0f, 1.0f), (std::array<float, 2>{7.0f, 8.0f}));
+}
+
 TEST(Lsw1Nameplates, FpsHudHiddenDuringCutscenesAndHudOffLevels)
 {
   FakeMemory memory;

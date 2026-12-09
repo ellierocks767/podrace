@@ -279,6 +279,16 @@ const Names& LauncherNames()
 
 ImFont* g_menu_font = nullptr;  // Owned by the on-screen UI's ImGui atlas.
 
+// Where each port's name was last drawn (video thread only). A held spot is dropped when its port
+// has no name, moves on or off the game's bubble, or the picture changes size or place.
+struct HeldPort
+{
+  Held held;
+  bool bubble = false;
+};
+std::array<HeldPort, kPorts> g_held;
+ImVec4 g_held_picture;
+
 ImFont* FontForName(std::string_view name)
 {
   if (!g_menu_font)
@@ -370,6 +380,20 @@ std::string Shown(std::string_view raw, int port)
       c = ' ';
   }
   return name.empty() ? "P" + std::to_string(port + 1) : name;
+}
+
+std::array<float, 2> Steady(Held* held, float x, float y, float deadzone)
+{
+  if (!held->valid)
+  {
+    *held = {true, x, y};
+    return {x, y};
+  }
+  if (std::fabs(x - held->x) > deadzone)
+    held->x = x;
+  if (std::fabs(y - held->y) > deadzone)
+    held->y = y;
+  return {held->x, held->y};
 }
 
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
@@ -536,7 +560,10 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     return;
   const std::vector<Plate> plates = Current();
   if (plates.empty())
+  {
+    g_held = {};
     return;
+  }
   const float unit = Orca::UX::OverlayUnit(h);
   if (!(unit > 0))
     return;
@@ -555,13 +582,33 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     ImVec2 tip;       // where the pointer touches
     float text_w;
   };
+  const ImVec4 picture(x, y, w, h);
+  if (picture.x != g_held_picture.x || picture.y != g_held_picture.y ||
+      picture.z != g_held_picture.z || picture.w != g_held_picture.w)
+  {
+    g_held = {};
+    g_held_picture = picture;
+  }
+  std::array<bool, kPorts> seen{};
+  // A game pixel of the 480-line picture, in this target's pixels.
+  const float deadzone = std::max(1.0f, h / 480.0f);
+
   std::vector<Laid> laid;
   for (const Plate& plate : plates)
   {
     ImFont* const font = FontForName(plate.name);
     const float tw = font->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str()).x;
     const float pw = tw + 2 * pad_x, ph = px + 2 * pad_y;
-    const ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
+    ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
+    if (plate.port >= 0 && plate.port < kPorts)
+    {
+      HeldPort& port = g_held[plate.port];
+      seen[plate.port] = true;
+      if (port.bubble != plate.bubble)
+        port = {{}, plate.bubble};
+      const auto [hx, hy] = Steady(&port.held, at.x, at.y, deadzone);
+      at = ImVec2(hx, hy);
+    }
     Laid l{&plate, font, {}, {}, {}, tw};
     // Above the head, pointer down to it; over the game's bubble, pointer down to the bubble.
     const float clear = plate.bubble ? kBubbleRadius * h : 0.0f;
@@ -569,6 +616,12 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     l.min = ImVec2(at.x - pw / 2, l.tip.y - tip - ph);
     l.max = ImVec2(l.min.x + pw, l.min.y + ph);
     laid.push_back(l);
+  }
+
+  for (int port = 0; port < kPorts; ++port)
+  {
+    if (!seen[port])
+      g_held[port] = {};
   }
 
   // Two players side by side: lift the higher name clear of the other.

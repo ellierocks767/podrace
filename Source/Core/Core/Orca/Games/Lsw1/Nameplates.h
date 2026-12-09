@@ -117,6 +117,20 @@ Spot Place(Clip clip);
 // A name as shown: trimmed, at most 20 bytes, never a cut UTF-8 sequence; "P1"/"P2" if empty.
 std::string Shown(std::string_view raw, int port);
 
+// Where a name was last drawn, in picture pixels. The game moves a standing player's projected
+// head by fractions of a pixel (camera easing and shake, fn_800AC8C8), and names snap to whole
+// pixels of a game-resolution target that is then scaled up, so such drift made a name hop by a
+// whole game pixel back and forth.
+struct Held
+{
+  bool valid = false;
+  float x = 0;
+  float y = 0;
+};
+// Each axis keeps its held value until the new one is more than `deadzone` away, then follows it
+// exactly. Returns the position to draw.
+std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
+
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
 // Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
