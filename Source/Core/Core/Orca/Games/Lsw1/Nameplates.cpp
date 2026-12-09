@@ -399,10 +399,11 @@ std::array<float, 2> Steady(Held* held, float x, float y, float deadzone)
     *held = {true, x, y};
     return {x, y};
   }
-  if (std::fabs(x - held->x) > deadzone)
-    held->x = x;
-  if (std::fabs(y - held->y) > deadzone)
-    held->y = y;
+  // A deadband: the point may wander `deadzone` either side of what is drawn before it pulls it
+  // along, so a moving name keeps the player's pace (trailing by at most the deadzone) rather
+  // than holding and then jumping to catch up.
+  held->x = std::clamp(held->x, x - deadzone, x + deadzone);
+  held->y = std::clamp(held->y, y - deadzone, y + deadzone);
   return {held->x, held->y};
 }
 
@@ -632,6 +633,9 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     ImFont* font;
     ImVec2 min, max;  // the name's letters
     ImVec2 at;        // the head, or the centre of the game's bubble
+    // The whole stack, name to arrow point or ring, for keeping two apart.
+    float left, right, bottom;
+    bool lifted;  // moved above the other's stack; its arrow would point into it
   };
   const ImVec4 picture(x, y, w, h);
   if (picture.x != g_held_picture.x || picture.y != g_held_picture.y ||
@@ -661,11 +665,17 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
       const auto [hx, hy] = Steady(&port.held, at.x, at.y, deadzone);
       at = ImVec2(hx, hy);
     }
-    Laid l{&plate, font, {}, {}, at};
+    Laid l{&plate, font, {}, {}, at, 0, 0, 0, false};
     // Above the head with the arrow down to it, or above the ring that replaces the bubble.
     const float bottom = plate.hidden ? at.y - ring - gap : at.y - gap - arrow_size.y;
     l.min = ImVec2(at.x - size.x / 2, bottom - size.y);
     l.max = ImVec2(l.min.x + size.x, bottom);
+    const float half = std::max(size.x / 2, plate.hidden ? ring : arrow_size.x / 2);
+    l.left = at.x - half;
+    l.right = at.x + half;
+    l.bottom = plate.hidden ? at.y + ring : at.y - gap;
+    if (plate.name.empty())
+      l.min.y = l.max.y = at.y - ring;
     laid.push_back(l);
   }
 
@@ -675,20 +685,32 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
       g_held[port] = {};
   }
 
-  // Two players side by side: lift the higher name clear of the other.
+  // Two players close together: lift the higher name above the other's whole stack (its name
+  // and arrow, or its name and ring). The lifted name keeps no arrow, which would point down
+  // into the other name; it reads as the second name over that spot.
   if (laid.size() == 2)
   {
     Laid& a = laid[0];
     Laid& b = laid[1];
-    const bool overlap = !a.plate->name.empty() && !b.plate->name.empty() && a.min.x < b.max.x &&
-                         b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
+    const bool overlap = a.left < b.right && b.left < a.right && a.min.y < b.bottom &&
+                         b.min.y < a.bottom;
     if (overlap)
     {
-      Laid& upper = a.min.y <= b.min.y ? a : b;
-      const Laid& lower = &upper == &a ? b : a;
-      const float lift = upper.max.y - lower.min.y + 0.3f * unit;
-      upper.min.y -= lift;
-      upper.max.y -= lift;
+      Laid* upper = a.min.y <= b.min.y ? &a : &b;
+      Laid* lower = upper == &a ? &b : &a;
+      // Only a name can move; a ring stays where the game's bubble was.
+      if (upper->plate->name.empty())
+        std::swap(upper, lower);
+      if (!upper->plate->name.empty())
+      {
+        const float lift = upper->max.y - lower->min.y + 0.3f * unit;
+        if (lift > 0)
+        {
+          upper->min.y -= lift;
+          upper->max.y -= lift;
+        }
+        upper->lifted = true;
+      }
     }
   }
 
@@ -728,7 +750,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     const float nw = l.max.x - l.min.x, nh = l.max.y - l.min.y;
     const ImVec2 name_at(std::round(std::clamp(l.min.x, x + margin, x + w - margin - nw)),
                          std::round(std::clamp(l.min.y, y + margin, y + h - margin - nh)));
-    if (!l.plate->hidden)
+    if (!l.plate->hidden && !l.lifted)
     {
       GameText(dl, arrow_font, px,
                ImVec2(std::round(at.x - arrow_size.x / 2), name_at.y + nh), letters, fade,
