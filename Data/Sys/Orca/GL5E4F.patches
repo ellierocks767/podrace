@@ -40,3 +40,12 @@
 8010CA1C 7C0802A6 7C0802A6    # mflr r0 (guard)
 8010CA20 BF410028 BF410028    # stmw r26, 0x28(r1) (guard)
 8010CA24 90010044 90010044    # stw r0, 0x44(r1) (guard)
+
+# --- No portrait bubble over a hidden player -----------------------------------------------------
+# FindContext (fn_80102BE0) draws a joined player's portrait and P1/P2 ring (two Text3D calls,
+# fn_800D5680) while the camera can't see them (+0xF28 bit 0x40) or they respawn. Podrace's own
+# marker takes its place (Orca/Games/Lsw1/Nameplates.h). Branch past both draws to the code after.
+80103070 40830128 40830128    # bns   .L_80103198 (guard)
+80103074 3D20801B 48000124    # lis   r9, lbl_801A99D8@ha -> b 0x80103198
+80103078 C01E0198 C01E0198    # lfs   f0, 0x198(r30) (guard)
+8010307C C17E0090 C17E0090    # lfs   f11, 0x90(r30) (guard)
