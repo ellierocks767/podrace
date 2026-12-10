@@ -265,6 +265,65 @@ TEST(Lsw1Nameplates, MarkerTakesTheGamesBubble)
   EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
 }
 
+TEST(Lsw1Nameplates, RingScalesWithTheCamerasDistance)
+{
+  FakeMemory memory;
+  Scene(memory);
+  // A perspective clip: x and y scaled by 2, w = z (the camera looks down +z).
+  memory.Fill(kClip, 64);
+  memory.PutF(kClip + 0, 2);
+  memory.PutF(kClip + 20, 2);
+  memory.PutF(kClip + 40, 1);
+  memory.PutF(kClip + 44, 1);
+  Player(memory, 0, kP0, 0, -1, 4, true);
+  Player(memory, 1, kP1, 0, -1, 4, true);
+  memory.Put32(kP1 + 0xF28, 0x40);
+  memory.PutF(kP1 + 0x90, 0);
+  memory.PutF(kP1 + 0x198, -0.1f);
+  memory.PutF(kP1 + 0x98, 4);
+  // Unreadable ring model: no size, so the draw falls back to the measured one.
+  std::vector<Plate> plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  ASSERT_TRUE(plates[1].hidden);
+  EXPECT_EQ(plates[1].ring, 0.0f);
+
+  // Level special 0xC9 (P1/blue, picked by +0x284 == 0): scene, special, display.
+  constexpr u32 kScene = 0x80610000, kSpecial = 0x80611000, kInstance = 0x80612000;
+  constexpr u32 kGobjs = 0x80613000, kGobj = 0x80614000;
+  const u32 slot = kLevelData + 0x76C + 0xC9 * 16;
+  memory.Fill(kLevelData, 0x76C + 0x100 * 16);
+  memory.Put32(kLevelData + 0x1A8, kLevelInfo);
+  memory.Put32(kLevelInfo + 4, 0x2);  // the table runs over the level info; put its flags back
+  memory.Put32(slot, kScene);
+  memory.Put32(slot + 4, kSpecial);
+  memory.Put32(slot + 8, 0);
+  memory.Fill(kScene, 0x20);
+  memory.Put32(kScene + 0x14, kGobjs);
+  memory.Fill(kSpecial, 0x50);
+  memory.Put32(kSpecial + 0x40, kInstance);
+  memory.Fill(kInstance, 0x50);
+  memory.Write16(kInstance + 0x40, 2);
+  memory.Fill(kGobjs, 16);
+  memory.Put32(kGobjs + 8, kGobj);
+  memory.Fill(kGobj, 0x50);
+  memory.PutF(kGobj + 0x1C, -1.5f);  // box min x
+  memory.PutF(kGobj + 0x28, 1.5f);   // box max x
+
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  // At depth 4: 0.32 world units span 2 * 0.32 / 4 = 0.16 of NDC x, so the game scales the model
+  // by 0.16 * 0.525 and its half-width 1.5 is that over a HUD half-height of 224 / 572.5.
+  const float hud = 224.0f / 572.5f;
+  const float near_ring = 1.5f * 0.16f * 0.525f / hud / 2;
+  EXPECT_NEAR(plates[1].ring, near_ring, 1e-5f);
+  // Twice as far, half the size.
+  memory.PutF(kP1 + 0x98, 8);
+  Player(memory, 0, kP0, 0, -1, 8, true);
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_NEAR(plates[1].ring, near_ring / 2, 1e-5f);
+}
+
 TEST(Lsw1Nameplates, NamesOffStillMarkHiddenPlayers)
 {
   std::vector<Plate> plates{{0, "Anakin", {0.2f, 0.4f}, false}, {1, "Obi-Wan", {0.7f, 0.3f}, true}};

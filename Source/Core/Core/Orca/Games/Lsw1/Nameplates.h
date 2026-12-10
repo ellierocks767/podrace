@@ -65,6 +65,10 @@ class GuestMemory;
 //   NuVecMtxTransformH (src/numath/nuvec.c) does that multiply and divides by w
 //   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble would be up, FindContext
 //     (fn_80102BE0) would draw it at (+0x90, +0x198 + 0.1, +0x98)
+//   The bubble's size (Text3D flag 4, fn_800D5EC8 and fn_800D6028): the NDC x span of 0.32 world
+//     units along the camera's right axis, times 0.525, scales the ring's model (the level's
+//     special 0xC8/0xC9, icon_back_green/blue) in a HUD view 640/1222 by 224/(1145 * 0.5) wide
+//     at depth 1. So it shrinks and grows with the camera's distance, as a world-space disc would.
 //   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
 //   lbl_8040A6BC  DrawStats' slide-in, 0 while intros and cutscenes keep the hearts off screen
 //   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
@@ -118,6 +122,9 @@ struct Plate
   bool flagged = false;
   // Follows the game's hearts sliding in, 0..1.
   float fade = 1.0f;
+  // With `hidden`: the radius of the game's bubble there, as a share of the picture height. The
+  // game sizes it by the camera's distance each frame; 0 if it couldn't be read.
+  float ring = 0;
 };
 
 using Names = std::array<std::string, 2>;
