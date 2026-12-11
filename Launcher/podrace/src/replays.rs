@@ -72,6 +72,9 @@ pub struct Meta {
     pub fast_loads: bool,
     /// Spectator mode: the host played ports 1 and 2 and the guest watched.
     pub spectator: bool,
+    /// The game drew its own bubble over hidden players (PODRACE_BUBBLE=1). Runs before it was
+    /// recorded always skipped it.
+    pub bubble: bool,
 }
 
 pub struct Replay {

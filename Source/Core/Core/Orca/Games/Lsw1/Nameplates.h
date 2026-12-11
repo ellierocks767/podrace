@@ -28,19 +28,20 @@ class GuestMemory;
 // player's name floats over their character, with the game's down arrow to their head. Both are
 // drawn as the game draws its own text: its lettering (Podrace Menu, from LEGO_FONT_06) in a thick
 // black outline, no backdrop, tinted toward the seat colour (P1 blue, P2 green, as in the
-// launcher) the way Text3D tints its white letters. A player the game can't see would get the
-// game's portrait bubble, a round icon in a P1/P2 ring; GL5E4F.patches skips that draw in every
-// session (it has to be both games, as the RAM checksum covers the code) and Podrace draws a ring
-// of the same size there instead, in the seat colour around "P1"/"P2", with the name above it.
-// The game also shows the bubble over a player in plain view for a while after a respawn or a
-// character swap; there the usual name stands in for it.
+// launcher) the way Text3D tints its white letters. A player the game can't see gets the game's
+// portrait bubble, a round icon in a P1/P2 ring, as does one in plain view for a while after a
+// respawn or a character swap. In a run where both players have names on, GL5E4F.nobubble.patches
+// skips that draw, and the name stands in for it: centred where the bubble would be, or over the
+// head. Otherwise the game shows its bubble (PODRACE_BUBBLE=1) and those players get no name.
+// Both games of a run must agree, as the RAM checksum covers the code, so the launchers decide it
+// together when the run starts.
 // Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in play
 // only happens in camera pans and cuts.
 //
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
 // ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off, and holding Z for
-// one second toggles them for the current run; a hidden player still gets the ring, and one the
-// game would flag after a respawn or swap gets a "P1"/"P2" name, blinking as the bubble did.
+// one second toggles them for the current run. Without the game's bubble, a player it would mark
+// still gets "P1"/"P2" in its place, blinking as the bubble did.
 //
 // Timing: the names are read at the start of the game's flip (fn_80036D50, an HLE start hook,
 // HLE.cpp), and the presenter latches them when it shows the next XFB copy, so each picture gets
@@ -65,17 +66,13 @@ class GuestMemory;
 //   NuVecMtxTransformH (src/numath/nuvec.c) does that multiply and divides by w
 //   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble would be up, FindContext
 //     (fn_80102BE0) would draw it at (+0x90, +0x198 + 0.1, +0x98)
-//   The bubble's size (Text3D flag 4, fn_800D5EC8 and fn_800D6028): the NDC x span of 0.32 world
-//     units along the camera's right axis, times 0.525, scales the ring's model (the level's
-//     special 0xC8/0xC9, icon_back_green/blue) in a HUD view 640/1222 by 224/(1145 * 0.5) wide
-//     at depth 1. So it shrinks and grows with the camera's distance, as a world-space disc would.
 //   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
 //   lbl_8040A6BC  DrawStats' slide-in, 0 while intros and cutscenes keep the hearts off screen
 //   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
 //     (*(*0x80409410 + 0x1A8) + 4) have 0x2 set and 0x4000 clear
 //
 // Nothing here writes guest memory: the sample only reads, and the draw is host-side, so it cannot
-// desync a run. The one game change, skipping the bubble, is a session patch in GL5E4F.patches.
+// desync a run. The one game change, skipping the bubble, is GL5E4F.nobubble.patches.
 namespace Orca::UX::Lsw1
 {
 inline constexpr std::string_view GAME_ID = "GL5E4F";
@@ -114,17 +111,13 @@ struct Plate
   int port = 0;
   std::string name;
   Spot spot;
-  // The game can't see this player: `spot` is where it would centre its portrait bubble, and
-  // Podrace's ring sits there.
+  // The game can't see this player: `spot` is where it would centre its portrait bubble.
   bool hidden = false;
   // In plain view, but the game would show its bubble anyway: its timer after a respawn or a
-  // character swap, blinking under two seconds left. The name over the head stands in for it.
+  // character swap, blinking under two seconds left.
   bool flagged = false;
   // Follows the game's hearts sliding in, 0..1.
   float fade = 1.0f;
-  // With `hidden`: the radius of the game's bubble there, as a share of the picture height. The
-  // game sizes it by the camera's distance each frame; 0 if it couldn't be read.
-  float ring = 0;
 };
 
 using Names = std::array<std::string, 2>;
@@ -152,10 +145,12 @@ std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
 
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
-// With names off (ORCA_NAMEPLATES=off) or held away with Z, a hidden player still needs the
-// ring that replaces the game's bubble: keep only those, without their names. A player flagged
-// after a respawn or swap keeps a "P1"/"P2" name in the bubble's place.
+// With names off (ORCA_NAMEPLATES=off) or held away with Z and the game's bubble skipped, a
+// player it would mark (hidden or flagged) still needs something in its place: keep only those,
+// named "P1"/"P2".
 void MarkersOnly(std::vector<Plate>* plates);
+// With the game's bubble shown (RunShowsGameBubble, UX/GamePatches.h), it marks hidden and flagged players itself: drop their plates.
+void LeaveToBubble(std::vector<Plate>* plates);
 // Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
 // level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.
 bool FpsHudVisible(GuestMemory& memory);

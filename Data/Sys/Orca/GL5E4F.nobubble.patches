@@ -1,0 +1,13 @@
+# Podrace's no-bubble patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), on top of
+# GL5E4F.patches in a run where both players have names on (Orca/UX/GamePatches.cpp). The launcher
+# sets PODRACE_BUBBLE=1 to leave them out when either has names off. Same format. This file is
+# hashed into the lobby key, with whether the run leaves it out. Addresses from lsw1-decomp.
+
+# --- No portrait bubble over a marked player -----------------------------------------------------
+# FindContext (fn_80102BE0) draws a joined player's portrait and P1/P2 ring (two Text3D calls,
+# fn_800D5680) while the camera can't see them (+0xF28 bit 0x40) or they respawn. Their name takes
+# its place (Orca/Games/Lsw1/Nameplates.h). Branch past both draws to the code after.
+80103070 40830128 40830128    # bns   .L_80103198 (guard)
+80103074 3D20801B 48000124    # lis   r9, lbl_801A99D8@ha -> b 0x80103198
+80103078 C01E0198 C01E0198    # lfs   f0, 0x198(r30) (guard)
+8010307C C17E0090 C17E0090    # lfs   f11, 0x90(r30) (guard)

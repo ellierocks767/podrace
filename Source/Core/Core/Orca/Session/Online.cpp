@@ -183,6 +183,13 @@ std::string CompatibilityKeyParts()
     // keys stay as they were)
     if (const std::string fast = UX::FastLoadsPatchesPath(profile->game_id); File::Exists(fast))
       files.push_back(fast);
+    // and the no-bubble ones, with whether this run leaves them out: both games must agree
+    if (const std::string nb = UX::NoBubblePatchesPath(profile->game_id); File::Exists(nb))
+    {
+      files.push_back(nb);
+      if (UX::RunShowsGameBubble())
+        parts += "bubble|";
+    }
     // A launcher profile runs under two game IDs: its loader's, then the disc's.
     std::vector<std::pair<std::string, u16>> ini_games{{profile->game_id, profile->revision}};
     if (profile->IsLauncher())

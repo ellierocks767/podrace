@@ -78,6 +78,11 @@ struct GamePatch
 // <game>.fastloads.patches in Data/Sys/Orca: patches added to <game>.patches while a run has Fast
 // loads (FastDiscSpeed forced on, Orca/Profile.cpp). Hashed into the lobby key like the other.
 std::string FastLoadsPatchesPath(std::string_view game);
+// <game>.nobubble.patches: added unless the run shows the game's own bubble over a player it marks
+// (PODRACE_BUBBLE=1, Games/Lsw1/Nameplates.h). Hashed into the lobby key with that choice.
+std::string NoBubblePatchesPath(std::string_view game);
+// Whether this run leaves <game>.nobubble.patches out (PODRACE_BUBBLE=1).
+bool RunShowsGameBubble();
 
 // Nullopt, with a reason, for the first malformed line or a repeated address.
 std::optional<std::vector<GamePatch>> ParseGamePatches(std::string_view text, std::string* error);

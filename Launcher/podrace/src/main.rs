@@ -54,6 +54,26 @@ struct Peer {
     id: String,
     player: PlayerInfo,
     ready: bool,
+    /// Their "Player names" setting, from their launcher's signal; None until it arrives.
+    nametags: Option<bool>,
+}
+
+/// A signal between the launchers, not for the game: this player's "Player names" setting. A run
+/// skips the game's own bubble over a hidden or respawning player only when both have names on,
+/// so the names stand in for it; both games must agree (game.rs, PODRACE_BUBBLE).
+const NAMETAGS_SIGNAL: &str = "podrace_nametags";
+
+fn nametags_signal(on: bool) -> serde_json::Value {
+    serde_json::json!({ NAMETAGS_SIGNAL: on })
+}
+
+fn signalled_nametags(data: &serde_json::Value) -> Option<bool> {
+    data.as_object()?.get(NAMETAGS_SIGNAL)?.as_bool()
+}
+
+/// Whether a run shows the game's own bubble: unless both players have names on.
+fn run_shows_bubble(mine: bool, peer: Option<bool>) -> bool {
+    !(mine && peer == Some(true))
 }
 
 struct Lobby {
@@ -400,7 +420,20 @@ impl App {
         }
     }
 
+    /// Tells the other launcher this player's "Player names" setting (NAMETAGS_SIGNAL).
+    fn share_nametags(&mut self) {
+        let on = self.settings.nametags;
+        if let Some(lobby) = &mut self.lobby {
+            if lobby.peer.is_some() && !lobby.offline {
+                lobby.room.send(ClientMsg::Signal {
+                    data: nametags_signal(on),
+                });
+            }
+        }
+    }
+
     fn sync_host_room_settings(&mut self) {
+        self.share_nametags();
         if self.run.is_some() {
             return;
         }
@@ -988,6 +1021,10 @@ impl App {
                     id,
                     player,
                     ready: false,
+                    nametags: None,
+                });
+                lobby.room.send(ClientMsg::Signal {
+                    data: nametags_signal(self.settings.nametags),
                 });
                 if lobby.seat == 0 && lobby.room_settings_sync {
                     lobby.room_settings = local_settings.clone();
@@ -1103,6 +1140,11 @@ impl App {
                     None => self.log.push(format!("{why}.")),
                 }
             }
+            ServerMsg::Signal { data } if signalled_nametags(&data).is_some() => {
+                if let Some(peer) = &mut lobby.peer {
+                    peer.nametags = signalled_nametags(&data);
+                }
+            }
             ServerMsg::Signal { data } => match &self.run {
                 Some(run) => run.game.signal(&data),
                 None => self.pending_signals.push(data),
@@ -1155,6 +1197,7 @@ impl App {
         } else {
             self.settings.room_timer
         };
+        let bubble = run_shows_bubble(self.settings.nametags, peer.nametags);
         let codes_result = if synced && lobby.seat != 0 {
             match lobby.room_settings.codes_ini.as_deref() {
                 Some(ini) => Codes::write_sanitized_ini(ini, &self.dirs.user),
@@ -1188,6 +1231,7 @@ impl App {
                 dual_core,
                 fast_loads,
                 spectator: spectate,
+                bubble,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(path) => Some(path),
@@ -1213,6 +1257,7 @@ impl App {
             codes,
             record: record.clone(),
             spectate,
+            bubble,
         };
         let names = if spectate {
             let host = if port == 0 { &self.settings.name } else { &peer.player.name };
@@ -1301,6 +1346,7 @@ impl App {
             },
             dual_core: replay.meta.dual_core,
             fast_loads: replay.meta.fast_loads,
+            bubble: replay.meta.bubble,
         };
         self.start_playback(plan, title);
     }
@@ -1398,6 +1444,7 @@ impl App {
                 codes: codes.is_some(),
                 dual_core: self.settings.dual_core,
                 fast_loads: self.solo_fast_loads,
+                bubble: run_shows_bubble(self.settings.nametags, Some(true)),
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
@@ -1582,6 +1629,21 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_bubble_goes_only_when_both_have_names_on() {
+        use super::{nametags_signal, run_shows_bubble, signalled_nametags};
+        assert!(!run_shows_bubble(true, Some(true)));
+        assert!(run_shows_bubble(true, Some(false)));
+        assert!(run_shows_bubble(false, Some(true)));
+        // Not heard from the other launcher: the game's own bubble, as theirs decides alike.
+        assert!(run_shows_bubble(true, None));
+        assert_eq!(signalled_nametags(&nametags_signal(false)), Some(false));
+        assert_eq!(signalled_nametags(&nametags_signal(true)), Some(true));
+        // The game's own link signals pass through to it.
+        assert_eq!(signalled_nametags(&serde_json::json!({"key": "k"})), None);
+        assert_eq!(signalled_nametags(&serde_json::json!("offer")), None);
+    }
 
     #[test]
     fn reconnecting_backs_off_until_the_seat_is_given_up() {
