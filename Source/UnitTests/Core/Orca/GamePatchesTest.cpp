@@ -530,19 +530,10 @@ TEST(OrcaGamePatches, TheFastLoadsFileSkipsOnlyTheCloseWait)
   EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
 }
 
-TEST(OrcaGamePatches, TheNoBubbleFileSkipsOnlyFindContextsBubble)
+TEST(OrcaGamePatches, TheGamesBubbleStays)
 {
-  // FindContext (fn_80102BE0) branches past its two bubble draws to 0x80103198; the main file
-  // leaves that code alone, so a run with the game's bubble runs it as shipped.
-  const auto patches = Shipped("GL5E4F.nobubble.patches");
-  ASSERT_EQ(patches.size(), 4u);
-  Memory m;
-  for (const GamePatch& p : patches)
-    m.Write32(p.address, p.original.value_or(0));
-  const auto plan = PlanGamePatches(patches, m, false);
-  ASSERT_EQ(plan.writes.size(), 1u);
-  EXPECT_EQ(plan.writes[0].address, 0x80103074u);
-  EXPECT_EQ(plan.writes[0].value, 0x48000124u);
+  // FindContext (fn_80102BE0) draws its portrait bubble over a player it marks at
+  // 0x80103074..0x80103194 as shipped: Podrace's names make room for it (Games/Lsw1/Nameplates.h).
   for (const GamePatch& p : Shipped("GL5E4F.patches"))
-    EXPECT_FALSE(p.address >= 0x80103070 && p.address < 0x80103080) << std::hex << p.address;
+    EXPECT_FALSE(p.address >= 0x80103010 && p.address < 0x80103198) << std::hex << p.address;
 }

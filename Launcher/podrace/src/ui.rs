@@ -1358,7 +1358,7 @@ impl App {
                     });
                     row(ui, "Player names", |ui| {
                         toggle(ui, &mut s.nametags)
-                            .on_hover_text("Each player's name over their character, so viewers can tell who is who. Names stand in for the game's own bubble over a hidden player; if either player turns them off, the run shows the bubble instead.");
+                            .on_hover_text("Each player's name over their character, so viewers can tell who is who.");
                     });
                 });
                 settings_card(ui, "Audio", "audio", |ui| {
