@@ -3,8 +3,8 @@
 
 // Co-op nameplates (Games/Lsw1/Nameplates.h). The projection is the decomp's clip multiply
 // (NuVecMtxTransformH), each joined port gets a name while the HUD is up and no menu
-// is, a player off camera gets none, and a player the game would mark with its bubble is
-// flagged, for their name in its place or, with the game's bubble shown, for none.
+// is, a player off camera gets none, a player the game marks with its bubble gets their name over
+// it, and names follow the bubble's size.
 
 #include <bit>
 #include <cmath>
@@ -221,7 +221,7 @@ TEST(Lsw1Nameplates, HiddenWhileAMenuIsUp)
   EXPECT_TRUE(FromGame(memory, kNames).empty());
 }
 
-TEST(Lsw1Nameplates, MarkerTakesTheGamesBubble)
+TEST(Lsw1Nameplates, NameGoesOverTheGamesBubble)
 {
   FakeMemory memory;
   Scene(memory);
@@ -231,67 +231,44 @@ TEST(Lsw1Nameplates, MarkerTakesTheGamesBubble)
   memory.PutF(kP1 + 0x90, 0.5f);
   memory.PutF(kP1 + 0x198, 0.3f);
   memory.PutF(kP1 + 0x98, 0);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].hidden);
-  // Hidden from the camera long enough.
+  EXPECT_EQ(FromGame(memory, kNames)[1].bubble, 0.0f);
+  // Hidden from the camera long enough: the name sits on the bubble's centre, to go over it.
   memory.Put32(kP1 + 0xF28, 0x40);
   std::vector<Plate> plates = FromGame(memory, kNames);
   ASSERT_EQ(plates.size(), 2u);
-  EXPECT_FALSE(plates[0].hidden);
-  EXPECT_TRUE(plates[1].hidden);
+  EXPECT_EQ(plates[0].bubble, 0.0f);
+  EXPECT_GT(plates[1].bubble, 0.0f);
   EXPECT_NEAR(plates[1].spot.u, 0.75f, 1e-3f);
   EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f);
-  // The game's timer (a respawn or a swap) flags a player in plain view: their name stays over
-  // their head.
+  // The game's timer (a respawn or a swap) puts it over a player in plain view too, through its
+  // blink.
   memory.Put32(kP1 + 0xF28, 0);
   constexpr u32 kState = 0x80500100;
   memory.Fill(kState, 0x700);
   memory.Put32(kP1 + 0xEEC, kState);
-  memory.PutF(kState + 0x6F8, 1.5f);
-  plates = FromGame(memory, kNames);
-  EXPECT_FALSE(plates[1].hidden);
-  EXPECT_TRUE(plates[1].flagged);
-  EXPECT_NEAR(plates[1].spot.v, plates[0].spot.v, 1e-3f);
-  // It blinks as the game's did under two seconds left: off for 0.2 of every 0.4.
-  memory.PutF(kState + 0x6F8, 1.3f);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
-  memory.PutF(kState + 0x6F8, 2.5f);
-  EXPECT_TRUE(FromGame(memory, kNames)[1].flagged);
+  for (const float t : {2.5f, 1.5f, 1.3f})
+  {
+    memory.PutF(kState + 0x6F8, t);
+    plates = FromGame(memory, kNames);
+    EXPECT_GT(plates[1].bubble, 0.0f) << t;
+    EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f) << t;
+  }
   memory.PutF(kState + 0x6F8, 0);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
-  // Out of sight wins over the timer.
-  memory.PutF(kState + 0x6F8, 2.5f);
-  memory.Put32(kP1 + 0xF28, 0x40);
-  EXPECT_TRUE(FromGame(memory, kNames)[1].hidden);
-  EXPECT_FALSE(FromGame(memory, kNames)[1].flagged);
+  EXPECT_EQ(FromGame(memory, kNames)[1].bubble, 0.0f);
 }
 
-TEST(Lsw1Nameplates, NamesOffStillMarkHiddenPlayers)
+TEST(Lsw1Nameplates, NamesFollowTheBubblesSize)
 {
-  std::vector<Plate> plates{{0, "Anakin", {0.2f, 0.4f}, false}, {1, "Obi-Wan", {0.7f, 0.3f}, true}};
-  MarkersOnly(&plates);
-  ASSERT_EQ(plates.size(), 1u);
-  EXPECT_EQ(plates[0].port, 1);
-  EXPECT_TRUE(plates[0].hidden);
-  // The seat stands in for the bubble, not the name.
-  EXPECT_EQ(plates[0].name, "P2");
-  // One the game flags after a respawn or swap gets the seat as its name.
-  plates = {{0, "Anakin", {0.2f, 0.4f}, false, true}};
-  MarkersOnly(&plates);
-  ASSERT_EQ(plates.size(), 1u);
-  EXPECT_EQ(plates[0].name, "P1");
-}
-
-TEST(Lsw1Nameplates, TheGamesBubbleMarksItsOwn)
-{
-  // With the game's bubble shown, players it marks (hidden or flagged) get no name of ours.
-  std::vector<Plate> plates{{0, "Anakin", {0.2f, 0.4f}, false},
-                            {1, "Obi-Wan", {0.7f, 0.3f}, true}};
-  LeaveToBubble(&plates);
-  ASSERT_EQ(plates.size(), 1u);
-  EXPECT_EQ(plates[0].name, "Anakin");
-  plates = {{0, "Anakin", {0.2f, 0.4f}, false, true}};
-  LeaveToBubble(&plates);
-  EXPECT_TRUE(plates.empty());
+  // An identity camera with perspective w = z: twice as far, half the span.
+  Mtx clip{};
+  clip[0] = clip[5] = clip[10] = 1;
+  clip[11] = 1;  // w = z
+  const float near = BubbleScale({0, 0, 2}, clip);
+  const float far = BubbleScale({0, 0, 4}, clip);
+  ASSERT_GT(near, 0.0f);
+  EXPECT_NEAR(near / far, 2.0f, 1e-3f);
+  // Behind the camera: no size.
+  EXPECT_EQ(BubbleScale({0, 0, -2}, clip), 0.0f);
 }
 
 TEST(Lsw1Nameplates, OnlyJoinedPlayersGetNames)

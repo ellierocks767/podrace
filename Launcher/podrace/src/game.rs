@@ -31,9 +31,6 @@ pub struct LinkPlan {
     pub record: Option<PathBuf>,
     /// Spectator mode (ORCA_LINK_SPECTATE): seat 0 plays ports 1 and 2, seat 1 watches.
     pub spectate: bool,
-    /// The game draws its own bubble over a hidden or respawning player (PODRACE_BUBBLE=1), as it
-    /// does unless both players have names on. Both games must agree.
-    pub bubble: bool,
 }
 
 /// A saved full-run replay to play back (replays.rs).
@@ -42,7 +39,6 @@ pub struct ReplayPlan {
     pub seat_names: [String; 2],
     pub dual_core: bool,
     pub fast_loads: bool,
-    pub bubble: bool,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -318,7 +314,6 @@ impl Game {
             .env_remove("ORCA_LINK_RECORD")
             .env_remove("ORCA_LINK_REPLAY")
             .env_remove("ORCA_ROOM_TIMER")
-            .env_remove("PODRACE_BUBBLE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -344,9 +339,6 @@ impl Game {
                 }
                 if plan.fast_loads {
                     command.env("PODRACE_FAST_LOADS", "1");
-                }
-                if plan.bubble {
-                    command.env("PODRACE_BUBBLE", "1");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -383,10 +375,6 @@ impl Game {
                 if fast_loads {
                     command.env("PODRACE_FAST_LOADS", "1");
                 }
-                // Alone, names off brings back the game's bubble.
-                if !settings.nametags {
-                    command.env("PODRACE_BUBBLE", "1");
-                }
                 if settings.dual_core {
                     command.env("YG_DUAL_CORE", "1");
                 }
@@ -413,9 +401,6 @@ impl Game {
                 }
                 if plan.fast_loads {
                     command.env("PODRACE_FAST_LOADS", "1");
-                }
-                if plan.bubble {
-                    command.env("PODRACE_BUBBLE", "1");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -688,7 +673,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\nFAST=%s\\nBUBBLE=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${PODRACE_BUBBLE-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\nFAST=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -738,7 +723,6 @@ mod tests {
             codes: None,
             record: None,
             spectate: false,
-            bubble: false,
         };
 
         // Default: ping on ("1"), frame meter off ("off"), dropout parking on ("1").
@@ -751,11 +735,6 @@ mod tests {
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
         assert!(out.contains("TIMER=\n"), "got:\n{out}");
-        assert!(out.contains("BUBBLE=unset\n"), "got:\n{out}");
-        plan.bubble = true;
-        let out = run(&settings, Launch::Link(&plan));
-        assert!(out.contains("BUBBLE=1\n"), "got:\n{out}");
-        plan.bubble = false;
 
         // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
         settings.link_stats = "full".into();
@@ -819,20 +798,6 @@ mod tests {
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
-        assert!(out.contains("BUBBLE=unset\n"), "got:\n{out}");
-
-        // Alone, names off brings back the game's bubble.
-        settings.nametags = false;
-        let out = run(
-            &settings,
-            Launch::Solo {
-                codes: None,
-                record: None,
-                fast_loads: false,
-            },
-        );
-        assert!(out.contains("BUBBLE=1\n"), "got:\n{out}");
-        settings.nametags = true;
 
         let out = run(
             &settings,
@@ -855,10 +820,8 @@ mod tests {
             seat_names: ["P1".into(), "P2".into()],
             dual_core: false,
             fast_loads: false,
-            bubble: false,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
-        assert!(out.contains("BUBBLE=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 
@@ -866,11 +829,9 @@ mod tests {
         let replay_dc = ReplayPlan {
             dual_core: true,
             fast_loads: true,
-            bubble: true,
             ..replay_sc
         };
         let out = run(&settings, Launch::Replay(&replay_dc));
-        assert!(out.contains("BUBBLE=1\n"), "got:\n{out}");
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
