@@ -19,6 +19,7 @@
 #include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/UX/GameFont.h"
+#include "Core/Orca/UX/GamePatches.h"
 #include "Core/Orca/UX/Overlay.h"
 
 namespace Orca::UX::Lsw1
@@ -76,25 +77,6 @@ constexpr u32 kBubbleX = 0x90;
 constexpr u32 kBubbleZ = 0x98;
 constexpr u32 kBubbleY = 0x198;
 constexpr float kBubbleLift = 0.1f;
-// The bubble's radius as a share of the picture height, measured off a 918-pixel capture. Only a
-// fallback for when its size can't be read (BubbleRing).
-constexpr float kBubbleRadius = 0.04f;
-// How the game sizes the bubble each frame. FindContext queues it with Text3D (fn_800D5680) at
-// 2 * lbl_804094D8 (0.16) with flags 0x87. Flag 4 makes fn_800D5EC8 set its scale to the NDC x
-// span of that many world units along the camera's right axis (MenuHeader +0xB8) times
-// lbl_804094A0 (0.525); fn_800D6028 then draws the ring's model at that scale at depth ~1 in the
-// HUD view, whose half-height there is lbl_8040B094 = 224 / (1145 * 0.5) (fn_800D9784).
-constexpr float kBubbleWorld = 0.32f;
-constexpr float kBubbleScale = 0.525f;
-constexpr float kHudHalfHeight = 224.0f / (1145.0f * 0.5f);
-// The ring's model, level special 0xC8 (icon_back_green) or 0xC9 (icon_back_blue) in the table at
-// level +0x76C, 16 bytes each (nuhspecial_s: scene, special, display). FindContext picks 0xC9
-// when the player's +0x284 byte is 0.
-constexpr u32 kSpecials = 0x76C;
-constexpr u32 kSpecialSize = 16;
-constexpr u32 kRingGreen = 0xC8;
-constexpr u32 kRingBlue = 0xC9;
-constexpr u32 kRingPick = 0x284;
 // In its last two seconds a respawn blinks: shown while fmod(timer, 0.4) >= 0.2 (NuFmod,
 // 0x8010305C, lbl_801A99B8/D0/D4).
 constexpr float kRespawnSteady = 2.0f;
@@ -213,75 +195,6 @@ bool Bubble(GuestMemory& memory, u32 object, Vec3* centre)
     return false;
   *centre = at;
   return true;
-}
-
-// Half the width of the ring's model, in its own units (nuspecial.c fn_800137D0: the gobj's
-// bounding box, or the display special's).
-std::optional<float> RingModelRadius(GuestMemory& memory, u32 object)
-{
-  if (!Word(memory, kLevel) || !memory.Valid(object + kRingPick))
-    return std::nullopt;
-  const u32 level = memory.Read32(kLevel);
-  const u32 index = memory.Read8(object + kRingPick) == 0 ? kRingBlue : kRingGreen;
-  const u32 slot = level + kSpecials + index * kSpecialSize;
-  if (!InMem1(level) || !Word(memory, slot + 8))
-    return std::nullopt;
-  const u32 scene = memory.Read32(slot);
-  const u32 special = memory.Read32(slot + 4);
-  const u32 display = memory.Read32(slot + 8);
-  u32 box = 0;
-  if (special != 0)
-  {
-    // gobjs[special->instance->objid], box min at +0x1C, max at +0x28.
-    if (!InMem1(scene) || !InMem1(special) || !Word(memory, scene + 0x14) ||
-        !Word(memory, special + 0x40))
-      return std::nullopt;
-    const u32 instance = memory.Read32(special + 0x40);
-    if (!InMem1(instance) || !memory.Valid(instance + 0x41))
-      return std::nullopt;
-    const s16 id = static_cast<s16>(memory.Read16(instance + 0x40));
-    const u32 gobjs = memory.Read32(scene + 0x14);
-    if (id < 0 || !InMem1(gobjs) || !Word(memory, gobjs + id * 4u))
-      return std::nullopt;
-    const u32 gobj = memory.Read32(gobjs + id * 4u);
-    if (!InMem1(gobj))
-      return std::nullopt;
-    box = gobj + 0x1C;
-  }
-  else if (InMem1(display))
-  {
-    box = display + 0x80;  // boundsMin, then boundsMax at +0x90
-  }
-  if (box == 0 || !Word(memory, box) || !Word(memory, box + 0x0C))
-    return std::nullopt;
-  const float half = (F32(memory, box + 0x0C) - F32(memory, box)) / 2;
-  if (!Finite(half) || half < 0.01f || half > 100.0f)
-    return std::nullopt;
-  return half;
-}
-
-// The radius the game gives its bubble at `centre` this frame, as a share of the picture height.
-std::optional<float> BubbleRing(GuestMemory& memory, u32 object, Vec3 centre, const Mtx& clip)
-{
-  const std::optional<float> model = RingModelRadius(memory, object);
-  if (!model)
-    return std::nullopt;
-  // The camera's right axis: the clip matrix's x column is it times the projection's x scale.
-  const float rx = clip[0], ry = clip[4], rz = clip[8];
-  const float len = std::sqrt(rx * rx + ry * ry + rz * rz);
-  if (!Finite(len) || len < 1.0e-6f)
-    return std::nullopt;
-  const Vec3 side{centre.x + rx / len * kBubbleWorld, centre.y + ry / len * kBubbleWorld,
-                  centre.z + rz / len * kBubbleWorld};
-  const Clip a = Transform(centre, clip);
-  const Clip b = Transform(side, clip);
-  if (!(a.w > 1.0e-4f) || !(b.w > 1.0e-4f))
-    return std::nullopt;
-  const float scale = std::fabs(b.x / b.w - a.x / a.w) * kBubbleScale;
-  const float ring = *model * scale / kHudHalfHeight / 2;
-  if (!Finite(ring) || ring <= 0.0f || ring > 1.0f)
-    return std::nullopt;
-  return ring;
 }
 
 bool HudShown(GuestMemory& memory)
@@ -537,10 +450,7 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
     {
       plate.spot = Place(Transform(bubble, clip));
       plate.hidden = true;
-      plate.ring = BubbleRing(memory, object, bubble, clip).value_or(0.0f);
     }
-    // In plain view the name over the head already says who it is; the ring is only for a player
-    // behind something, whose head would be hidden.
     plate.flagged = reason == BubbleFor::Timer;
     // In play the game keeps both players on camera; off it is a pan or a cut, so no name.
     if (!plate.spot.off_screen)
@@ -553,13 +463,14 @@ void MarkersOnly(std::vector<Plate>* plates)
 {
   std::erase_if(*plates, [](const Plate& plate) { return !plate.hidden && !plate.flagged; });
   for (Plate& plate : *plates)
-  {
-    if (plate.hidden)
-      plate.name.clear();
-    else
-      plate.name = Shown("", plate.port);
-  }
+    plate.name = Shown("", plate.port);
 }
+
+void LeaveToBubble(std::vector<Plate>* plates)
+{
+  std::erase_if(*plates, [](const Plate& plate) { return plate.hidden || plate.flagged; });
+}
+
 
 bool FpsHudVisible(GuestMemory& memory)
 {
@@ -606,6 +517,8 @@ void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address)
   if (return_address == SWAP_FLIP_RETURN)
   {
     plates = FromGame(memory, LauncherNames());
+    if (RunShowsGameBubble())
+      LeaveToBubble(&plates);
     if (off || g_nameplates_hidden.load(std::memory_order_relaxed))
       MarkersOnly(&plates);
   }
@@ -743,8 +656,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     ImFont* font;
     ImVec2 min, max;  // the name's letters
     ImVec2 at;        // the head, or the centre of the game's bubble
-    float ring;       // the radius of the ring in its place
-    // The whole stack, name to arrow point or ring, for keeping two apart.
+    // The whole stack, name and arrow point, for keeping two apart.
     float left, right, bottom;
     bool lifted;  // moved above the other's stack; its arrow would point into it
   };
@@ -776,19 +688,15 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
       const auto [hx, hy] = Steady(&port.held, at.x, at.y, deadzone);
       at = ImVec2(hx, hy);
     }
-    // The game's bubble grows and shrinks with the camera's distance, and so does the ring.
-    const float ring = (plate.ring > 0 ? plate.ring : kBubbleRadius) * h;
-    Laid l{&plate, font, {}, {}, at, ring, 0, 0, 0, false};
-    // Above the head with the arrow down to it, or above the ring that replaces the bubble.
-    const float bottom = plate.hidden ? at.y - ring - gap : at.y - gap - arrow_size.y;
+    Laid l{&plate, font, {}, {}, at, 0, 0, 0, false};
+    // Above the head with the arrow down to it, or centred where the game's bubble would be.
+    const float bottom = plate.hidden ? at.y + size.y / 2 : at.y - gap - arrow_size.y;
     l.min = ImVec2(at.x - size.x / 2, bottom - size.y);
     l.max = ImVec2(l.min.x + size.x, bottom);
-    const float half = std::max(size.x / 2, plate.hidden ? ring : arrow_size.x / 2);
+    const float half = std::max(size.x / 2, plate.hidden ? 0.0f : arrow_size.x / 2);
     l.left = at.x - half;
     l.right = at.x + half;
-    l.bottom = plate.hidden ? at.y + ring : at.y - gap;
-    if (plate.name.empty())
-      l.min.y = l.max.y = at.y - ring;
+    l.bottom = plate.hidden ? bottom : at.y - gap;
     laid.push_back(l);
   }
 
@@ -799,7 +707,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
   }
 
   // Two players close together: lift the higher name above the other's whole stack (its name
-  // and arrow, or its name and ring). The lifted name keeps no arrow, which would point down
+  // and arrow). The lifted name keeps no arrow, which would point down
   // into the other name; it reads as the second name over that spot.
   if (laid.size() == 2)
   {
@@ -810,20 +718,14 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     if (overlap)
     {
       Laid* upper = a.min.y <= b.min.y ? &a : &b;
-      Laid* lower = upper == &a ? &b : &a;
-      // Only a name can move; a ring stays where the game's bubble was.
-      if (upper->plate->name.empty())
-        std::swap(upper, lower);
-      if (!upper->plate->name.empty())
+      const Laid* lower = upper == &a ? &b : &a;
+      const float lift = upper->max.y - lower->min.y + 0.3f * unit;
+      if (lift > 0)
       {
-        const float lift = upper->max.y - lower->min.y + 0.3f * unit;
-        if (lift > 0)
-        {
-          upper->min.y -= lift;
-          upper->max.y -= lift;
-        }
-        upper->lifted = true;
+        upper->min.y -= lift;
+        upper->max.y -= lift;
       }
+      upper->lifted = true;
     }
   }
 
@@ -836,27 +738,6 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     // ImGui draws text at whole pixels.
     const ImVec2 at(std::round(l.at.x), std::round(l.at.y));
 
-    if (l.plate->hidden)
-    {
-      const float ring = l.ring;
-      // In place of the game's portrait bubble: a ring of its size in the seat colour, edged in
-      // black like the game's icons, around the seat's "P1"/"P2" in the game's lettering.
-      const ImU32 black = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
-      const float band = std::max(2.0f, std::round(0.2f * ring));
-      const float edge = std::max(1.0f, std::round(0.06f * ring));
-      dl->AddCircleFilled(at, ring, IM_COL32(0, 0, 0, static_cast<int>(std::lround(110.0f * fade))),
-                          48);
-      dl->AddCircle(at, ring - band / 2, black, 48, band + 2 * edge);
-      dl->AddCircle(at, ring - band / 2, SeatColour(port, fade), 48, band);
-      const std::string seat = Shown("", port);
-      ImFont* const seat_font = FontForName(seat);
-      const float seat_px = std::min(px, 0.9f * ring);
-      const ImVec2 seat_size = seat_font->CalcTextSizeA(seat_px, FLT_MAX, 0, seat.c_str());
-      GameText(dl, seat_font, seat_px,
-               ImVec2(std::round(at.x - seat_size.x / 2), std::round(at.y - seat_size.y / 2)),
-               IM_COL32(255, 255, 255, static_cast<int>(std::lround(255.0f * fade))), fade,
-               seat.c_str());
-    }
     if (l.plate->name.empty())
       continue;
 

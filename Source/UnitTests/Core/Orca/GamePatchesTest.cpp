@@ -529,3 +529,20 @@ TEST(OrcaGamePatches, TheFastLoadsFileSkipsOnlyTheCloseWait)
   m.Write32(0x80009CB4, 0);
   EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
 }
+
+TEST(OrcaGamePatches, TheNoBubbleFileSkipsOnlyFindContextsBubble)
+{
+  // FindContext (fn_80102BE0) branches past its two bubble draws to 0x80103198; the main file
+  // leaves that code alone, so a run with the game's bubble runs it as shipped.
+  const auto patches = Shipped("GL5E4F.nobubble.patches");
+  ASSERT_EQ(patches.size(), 4u);
+  Memory m;
+  for (const GamePatch& p : patches)
+    m.Write32(p.address, p.original.value_or(0));
+  const auto plan = PlanGamePatches(patches, m, false);
+  ASSERT_EQ(plan.writes.size(), 1u);
+  EXPECT_EQ(plan.writes[0].address, 0x80103074u);
+  EXPECT_EQ(plan.writes[0].value, 0x48000124u);
+  for (const GamePatch& p : Shipped("GL5E4F.patches"))
+    EXPECT_FALSE(p.address >= 0x80103070 && p.address < 0x80103080) << std::hex << p.address;
+}
