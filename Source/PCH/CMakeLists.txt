@@ -8,6 +8,15 @@ add_library(use_pch INTERFACE)
 # Uncomment this return to disable PCH
 #return()
 
+# A compiler cache (sccache on Podrace's Windows CI) can't cache builds that share this PCH, so
+# with one the header is only force-included, not precompiled: the same code, which some sources
+# need (they rely on its windows.h).
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+  target_compile_options(use_pch INTERFACE "/FI${CMAKE_CURRENT_SOURCE_DIR}/pch.h")
+  target_link_libraries(use_pch INTERFACE fmt::fmt)
+  return()
+endif()
+
 add_library(build_pch pch.h pch.cpp)
 
 # fmt/format.h is included in the PCH

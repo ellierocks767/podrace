@@ -19,8 +19,10 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
+#include "Core/HW/DSP.h"
 #include "Core/HW/HW.h"
 #include "Core/HW/Memmap.h"
+#include "Core/MemTools.h"
 #include "Core/Orca/Games/Brawl/BrawlModule.h"
 #include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/Orca/Profile.h"
@@ -411,4 +413,41 @@ TEST_F(OrcaSnapshot, UnlabeledReplayComparesFullRamUnlessViewNamesAreUsed)
   EXPECT_NE(lines.find("done fail frames=2 checked=1 mismatched=1"), std::string::npos) << lines;
   EXPECT_NE(lines.find("done ok frames=2 checked=0 mismatched=0"), std::string::npos) << lines;
   EXPECT_NE(lines.find("checksums not compared (view names)"), std::string::npos) << lines;
+}
+
+TEST_F(OrcaSnapshot, GameCubeRingSnapshotsStaySlimAndRestoreAramAndFakeVMem)
+{
+  EMM::InstallExceptionHandler();
+  Common::ScopeGuard uninstall_handler([] { EMM::UninstallExceptionHandler(); });
+  SetSession("1");
+  auto& memory = m_system.GetMemory();
+  auto& dsp = m_system.GetDSP();
+  ASSERT_NE(memory.GetRAM(), nullptr);
+  ASSERT_NE(memory.GetFakeVMEM(), nullptr);
+  ASSERT_TRUE(dsp.CanSnapshotARAM());
+
+  dsp.WriteARAM(0x11, 0x0010);
+  dsp.WriteARAM(0x22, 0x5000);
+  memory.GetFakeVMEM()[0x2000] = 0x33;
+
+  Rollback::SnapshotRing ring(4);
+  ring.Save(m_system, 10);
+  // FakeVMEM (32 MB), ARAM (16 MB), and empty FIFO (2 MB) must not bloat the ring state buffer.
+  EXPECT_LT(ring.LastState().size(), 2u * 1024u * 1024u);
+
+  dsp.WriteARAM(0xAA, 0x0010);
+  dsp.WriteARAM(0xBB, 0x5000);
+  memory.GetFakeVMEM()[0x2000] = 0xCC;
+  ring.Save(m_system, 11);
+
+  ASSERT_TRUE(ring.Load(m_system, 10));
+  EXPECT_EQ(dsp.ReadARAM(0x0010), 0x11);
+  EXPECT_EQ(dsp.ReadARAM(0x5000), 0x22);
+  EXPECT_EQ(memory.GetFakeVMEM()[0x2000], 0x33);
+
+  // Subsequent writes after a rewind are still tracked cleanly.
+  dsp.WriteARAM(0xDD, 0x0010);
+  ASSERT_TRUE(ring.Load(m_system, 10));
+  EXPECT_EQ(dsp.ReadARAM(0x0010), 0x11);
+  ring.Reset(m_system);
 }

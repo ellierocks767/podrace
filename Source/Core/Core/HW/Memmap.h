@@ -119,12 +119,22 @@ public:
   void DoState(PointerWrap& p);
 
   void UpdateDBATMappings(const PowerPC::BatTable& dbat_table);
-  // Every host mapping of MEM1 and MEM2: the RAM views, and the fastmem arena's physical, BAT and
-  // page-table views.
+  enum class RollbackRegion
+  {
+    Mem1,
+    Mem2,
+    FakeVMem,
+  };
+  // Every host mapping of MEM1, MEM2 and (on GameCube without MMU) FakeVMEM: the direct views,
+  // and the fastmem arena's physical, BAT and page-table views.
   std::vector<GuestRamView> GetGuestRamViews() const;
-  // A further mapping of MEM1 (or MEM2) that nothing else uses, so rollback snapshots can read and
-  // restore pages whatever their protection elsewhere. Made on first use; null if it can't be.
-  u8* GetRollbackAlias(bool exram);
+  // A further mapping of a tracked region that nothing else uses, so rollback snapshots can read
+  // and restore pages whatever their protection elsewhere. Made on first use; null if it can't be.
+  u8* GetRollbackAlias(RollbackRegion region);
+  u8* GetRollbackAlias(bool exram)
+  {
+    return GetRollbackAlias(exram ? RollbackRegion::Mem2 : RollbackRegion::Mem1);
+  }
   bool HasPageTableMappings() const { return !m_page_table_mapped_entries.empty(); }
   void AddPageTableMapping(u32 logical_address, u32 translated_address, bool writeable);
   void RemovePageTableMappings(const std::set<u32>& mappings);
@@ -214,8 +224,8 @@ private:
   u8* m_exram = nullptr;
   u8* m_l1_cache = nullptr;
   u8* m_fake_vmem = nullptr;
-  // GetRollbackAlias's mappings of MEM1 and MEM2.
-  std::array<u8*, 2> m_rollback_alias{};
+  // GetRollbackAlias's mappings of MEM1, MEM2 and FakeVMEM.
+  std::array<u8*, 3> m_rollback_alias{};
 
   // m_ram_size is the amount allocated by the emulator, whereas m_ram_size_real
   // is what will be reported in lowmem, and thus used by emulated software.

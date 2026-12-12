@@ -214,6 +214,9 @@ struct Config
   int frame_rate = 60;
   // Request a one-frame wait (StepKind::Wait) while this player runs ahead of the others.
   bool time_sync = true;
+  // True when OnRoundTrip() receives direct peer-to-peer RTTs (DirectLink) rather than each
+  // player's RTT to a relay: one-way transit is half the direct RTT, not half the sum of both.
+  bool direct_rtt = false;
   // Deepest rollback allowed; beyond it the session stalls until inputs arrive.
   int max_rollback = 7;
   // Players exchange a state checksum every this many confirmed frames (a full RAM hash costs a few

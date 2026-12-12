@@ -7219,3 +7219,31 @@ TEST(OrcaCoSeats, RetiredCopiesDoNotCarryIntoANewLeadStay)
   EXPECT_TRUE(host.ErrorFromPeer());
   EXPECT_EQ(host.Error(), "Invalid input group");
 }
+
+TEST(OrcaSession, DirectRttCoversOneWayWithoutDoubling)
+{
+  Config cfg;
+  cfg.seats = 2;
+  cfg.local_seat = 0;
+  cfg.input_delay = 2;
+  cfg.max_delay = 6;
+  cfg.direct_rtt = true;
+  FakeGame game;
+  struct NullTransport final : Transport
+  {
+    void Send(const Packet&) override {}
+    std::vector<Packet> Receive() override { return {}; }
+    bool Connected() const override { return true; }
+  } transport;
+  Session session(cfg, game, transport);
+  // 200 ms direct RTT -> 100 ms one-way (~6 frames) fits in 2 delay + 7 rollback: stays at 2.
+  for (int i = 0; i < 5; ++i)
+    session.OnRoundTrip(200);
+  EXPECT_EQ(session.GetStats().rtt_median, 200);
+  EXPECT_EQ(session.GetStats().delay, 2);
+  // 340 ms direct RTT -> 170 ms one-way (~11 frames): raises delay proactively without waiting on peer_rtt.
+  for (int i = 0; i < RTT_SAMPLES; ++i)
+    session.OnRoundTrip(340);
+  EXPECT_EQ(session.GetStats().rtt_median, 340);
+  EXPECT_GT(session.GetStats().delay, 2);
+}

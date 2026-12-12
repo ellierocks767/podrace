@@ -1,0 +1,1717 @@
+ninja: Entering directory `build'
+[1/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/aria.c.o
+[2/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/cmac.c.o
+[3/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/aesni.c.o
+[4/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/arc4.c.o
+[5/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/blowfish.c.o
+[6/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/base64.c.o
+[7/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/chachapoly.c.o
+[8/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/asn1parse.c.o
+[9/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/cipher_wrap.c.o
+[10/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/chacha20.c.o
+[11/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/asn1write.c.o
+[12/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ctr_drbg.c.o
+[13/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ccm.c.o
+[14/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ecjpake.c.o
+[15/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/constant_time.c.o
+[16/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ecdh.c.o
+[17/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/havege.c.o
+[18/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/entropy_poll.c.o
+[19/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/dhm.c.o
+[20/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/cipher.c.o
+[21/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/md2.c.o
+[22/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ecdsa.c.o
+[23/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/md4.c.o
+[24/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/hkdf.c.o
+[25/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/memory_buffer_alloc.c.o
+[26/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/camellia.c.o
+[27/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/mps_reader.c.o
+[28/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/mps_trace.c.o
+[29/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/entropy.c.o
+[30/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/error.c.o
+[31/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/padlock.c.o
+[32/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/nist_kw.c.o
+[33/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/hmac_drbg.c.o
+[34/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/md.c.o
+[35/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/platform.c.o
+[36/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/des.c.o
+[37/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/aes.c.o
+[38/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/gcm.c.o
+[39/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pk.c.o
+[40/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/platform_util.c.o
+[41/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/md5.c.o
+[42/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/oid.c.o
+[43/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pk_wrap.c.o
+[44/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pem.c.o
+[45/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pkcs5.c.o
+[46/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pkwrite.c.o
+[47/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pkcs12.c.o
+[48/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_client.c.o
+[49/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_se.c.o
+[50/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/poly1305.c.o
+[51/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_aead.c.o
+[52/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_driver_wrappers.c.o
+[53/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ecp_curves.c.o
+[54/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_hash.c.o
+[55/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_cipher.c.o
+[56/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_its_file.c.o
+[57/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/pkparse.c.o
+[58/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_ecp.c.o
+[59/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_storage.c.o
+[60/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_rsa.c.o
+[61/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_mac.c.o
+[62/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/threading.c.o
+[63/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto_slot_management.c.o
+[64/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/version.c.o
+[65/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/version_features.c.o
+[66/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/certs.c.o
+[67/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/rsa_internal.c.o
+[68/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/pkcs11.c.o
+[69/1367] Generating include/content-type-v1-client-protocol.h, content-type-v1-protocol.c
+[70/1367] Generating include/pointer-warp-v1-client-protocol.h, pointer-warp-v1-protocol.c
+[71/1367] Generating include/pointer-constraints-unstable-v1-client-protocol.h, pointer-constraints-unstable-v1-protocol.c
+[72/1367] Generating include/relative-pointer-unstable-v1-client-protocol.h, relative-pointer-unstable-v1-protocol.c
+[73/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/xtea.c.o
+[74/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/timing.c.o
+[75/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/bignum.c.o
+[76/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ecp.c.o
+[77/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509_create.c.o
+[78/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509write_csr.c.o
+[79/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509write_crt.c.o
+[80/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509_csr.c.o
+[81/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509_crl.c.o
+[82/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/sha512.c.o
+[83/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/ripemd160.c.o
+[84/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_cache.c.o
+[85/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/sha256.c.o
+[86/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/sha1.c.o
+[87/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509.c.o
+[88/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/debug.c.o
+[89/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_ciphersuites.c.o
+[90/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_tls13_keys.c.o
+[91/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_cookie.c.o
+[92/1367] cd /home/ellie/.cache/podrace-flip/build && /usr/bin/cmake -DPROJECT_SOURCE_DIR=/home/ellie/.cache/podrace-flip -DPROJECT_BINARY_DIR=/home/ellie/.cache/podrace-flip/build -DDISTRIBUTOR=None -DDOLPHIN_DEFAULT_UPDATE_TRACK= -DGIT_FOUND=TRUE -DGIT_EXECUTABLE=/usr/bin/git -DDOLPHIN_WC_REVISION= -DDOLPHIN_WC_DESCRIBE= -DDOLPHIN_WC_BRANCH= -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0.0 -P /home/ellie/.cache/podrace-flip/CMake/ScmRevGen.cmake
+fatal: bad revision '^master'
+[93/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/net_sockets.c.o
+[94/1367] Building C object Externals/wayland-protocols/CMakeFiles/wayland_protocols.dir/content-type-v1-protocol.c.o
+[95/1367] Building C object Externals/wayland-protocols/CMakeFiles/wayland_protocols.dir/pointer-warp-v1-protocol.c.o
+[96/1367] Building C object Externals/wayland-protocols/CMakeFiles/wayland_protocols.dir/pointer-constraints-unstable-v1-protocol.c.o
+[97/1367] Building C object Externals/wayland-protocols/CMakeFiles/wayland_protocols.dir/relative-pointer-unstable-v1-protocol.c.o
+[98/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_ticket.c.o
+[99/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/amigaos.c.o
+[100/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/asyn-ares.c.o
+[101/1367] Building CXX object Externals/Bochs_disasm/CMakeFiles/bdisasm.dir/syntax.cc.o
+[102/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/rsa.c.o
+[103/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/asyn-base.c.o
+[104/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cf-h2-proxy.c.o
+[105/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/bufref.c.o
+[106/1367] Building CXX object Externals/Bochs_disasm/CMakeFiles/bdisasm.dir/resolve.cc.o
+[107/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/asyn-thrdd.c.o
+[108/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/altsvc.c.o
+[109/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cf-haproxy.c.o
+[110/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/bufq.c.o
+[111/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedx509.dir/x509_crt.c.o
+[112/1367] Building CXX object Externals/Bochs_disasm/CMakeFiles/bdisasm.dir/dis_decode.cc.o
+[113/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/content_encoding.c.o
+[114/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_des.c.o
+[115/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cf-https-connect.c.o
+[116/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_addrinfo.c.o
+[117/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cf-h1-proxy.c.o
+[118/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_cli.c.o
+[119/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_fnmatch.c.o
+[120/1367] Building CXX object Externals/Bochs_disasm/CMakeFiles/bdisasm.dir/dis_groups.cc.o
+[121/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_endian.c.o
+[122/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedcrypto.dir/psa_crypto.c.o
+[123/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/conncache.c.o
+[124/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_srv.c.o
+[125/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_get_line.c.o
+[126/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_gethostname.c.o
+[127/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cshutdn.c.o
+[128/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_gssapi.c.o
+[129/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_memrchr.c.o
+[130/1367] Linking C static library Externals/mbedtls/library/libmbedcrypto.a
+[131/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_sasl.c.o
+[132/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_rtmp.c.o
+[133/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_sspi.c.o
+[134/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_range.c.o
+[135/1367] Linking C static library Externals/mbedtls/library/libmbedx509.a
+[136/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_threads.c.o
+[137/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/dict.c.o
+[138/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cf-socket.c.o
+[139/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cfilters.c.o
+[140/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_msg.c.o
+[141/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cookie.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/cookie.c: In function ‘bad_domain’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/cookie.c:416:17: warning: initialization discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  416 |     char *dot = memchr(domain, '.', len);
+      |                 ^~~~~~
+[142/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_ntlm_core.c.o
+[143/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/connect.c.o
+[144/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/easyoptions.c.o
+[145/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_sha512_256.c.o
+[146/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/easygetopt.c.o
+[147/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cw-out.c.o
+[148/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/fake_addrinfo.c.o
+[149/1367] Building C object Externals/mbedtls/library/CMakeFiles/mbedtls.dir/ssl_tls.c.o
+[150/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/cw-pause.c.o
+[151/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/file.c.o
+[152/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curl_trc.c.o
+[153/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/ftp.c.o
+[154/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/dynhds.c.o
+[155/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/ftplistparser.c.o
+[156/1367] Linking C static library Externals/mbedtls/library/libmbedtls.a
+[157/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/fileinfo.c.o
+[158/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/fopen.c.o
+[159/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/gopher.c.o
+[160/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/getenv.c.o
+[161/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/escape.c.o
+[162/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/hostip4.c.o
+[163/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/hsts.c.o
+[164/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/easy.c.o
+[165/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/hmac.c.o
+[166/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/hostip6.c.o
+[167/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/getinfo.c.o
+[168/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http2.c.o
+[169/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http_negotiate.c.o
+[170/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/hash.c.o
+[171/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/formdata.c.o
+[172/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http_digest.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/http_digest.c: In function ‘Curl_output_digest’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/http_digest.c:148:9: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  148 |     tmp = strchr((const char *)uripath, '?');
+      |         ^
+[173/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/headers.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/headers.c: In function ‘Curl_headers_push’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/headers.c:291:7: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  291 |   end = strchr(header, '\r');
+      |       ^
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/headers.c:293:9: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  293 |     end = strchr(header, '\n');
+      |         ^
+[174/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http1.c.o
+[175/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/httpsrr.c.o
+[176/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/krb5.c.o
+[177/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/ldap.c.o
+[178/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http_ntlm.c.o
+[179/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/macos.c.o
+[180/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/imap.c.o
+[181/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/idn.c.o
+[182/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/if2ip.c.o
+[183/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http_chunks.c.o
+[184/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/llist.c.o
+[185/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/memdebug.c.o
+[186/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/mqtt.c.o
+[187/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http_proxy.c.o
+[188/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/md5.c.o
+[189/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/openldap.c.o
+[190/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/doh.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/doh.c: In function ‘doh_req_encode’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/doh.c:140:17: warning: initialization discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  140 |     char *dot = strchr(hostp, '.');
+      |                 ^~~~~~
+[191/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/http_aws_sigv4.c.o
+[192/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/hostip.c.o
+[193/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/md4.c.o
+[194/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/pop3.c.o
+[195/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/noproxy.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/noproxy.c: In function ‘Curl_check_noproxy’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/noproxy.c:151:14: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  151 |       endptr = strchr(name, ']');
+      |              ^
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/noproxy.c:231:17: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  231 |           slash = strchr(check, '/');
+      |                 ^
+[196/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/pingpong.c.o
+[197/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/psl.c.o
+[198/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/netrc.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/netrc.c: In function ‘parsenetrc’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/netrc.c:331:12: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  331 |         nl = strchr(tok, '\n');
+      |            ^
+[199/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/rtsp.c.o
+[200/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/rename.c.o
+[201/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/rand.c.o
+[202/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/sha256.c.o
+[203/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/smb.c.o
+[204/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/multi_ev.c.o
+[205/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/slist.c.o
+[206/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/parsedate.c.o
+[207/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/request.c.o
+[208/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/progress.c.o
+[209/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/smtp.c.o
+[210/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/socketpair.c.o
+[211/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/share.c.o
+[212/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/socks_gssapi.c.o
+[213/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/select.c.o
+[214/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/socks_sspi.c.o
+[215/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/speedcheck.c.o
+[216/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/splay.c.o
+[217/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/strdup.c.o
+[218/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/system_win32.c.o
+[219/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/strcase.c.o
+[220/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/strequal.c.o
+[221/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/telnet.c.o
+[222/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/tftp.c.o
+[223/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/strerror.c.o
+[224/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/uint-bset.c.o
+[225/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/uint-hash.c.o
+[226/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/cleartext.c.o
+[227/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/sendf.c.o
+[228/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/uint-table.c.o
+[229/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/cram.c.o
+[230/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/uint-spbset.c.o
+[231/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/version.c.o
+[232/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/digest_sspi.c.o
+[233/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/socks.c.o
+[234/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/gsasl.c.o
+[235/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/krb5_gssapi.c.o
+[236/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/setopt.c.o
+[237/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/mime.c.o
+[238/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/ntlm_sspi.c.o
+[239/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/krb5_sspi.c.o
+[240/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/transfer.c.o
+[241/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/oauth2.c.o
+[242/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/spnego_gssapi.c.o
+[243/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/spnego_sspi.c.o
+[244/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/gtls.c.o
+[245/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/hostcheck.c.o
+[246/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/keylog.c.o
+[247/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/vauth.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vauth/vauth.c: In function ‘Curl_auth_user_contains_domain’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vauth/vauth.c:136:15: warning: initialization discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  136 |     char *p = strpbrk(user, "\\/@");
+      |               ^~~~~~~
+[248/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/openssl.c.o
+[249/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/rustls.c.o
+[250/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/digest.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vauth/digest.c: In function ‘auth_digest_get_key_value’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vauth/digest.c:206:12: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  206 |   find_pos = strstr(chlg, key);
+      |            ^
+[251/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/schannel.c.o
+[252/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/mbedtls_threadlock.c.o
+[253/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/schannel_verify.c.o
+[254/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/cipher_suite.c.o
+[255/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vauth/ntlm.c.o
+[256/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/vtls_spack.c.o
+[257/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/wolfssl.c.o
+[258/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vquic/curl_ngtcp2.c.o
+[259/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vquic/curl_msh3.c.o
+[260/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vquic/curl_osslq.c.o
+[261/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vquic/curl_quiche.c.o
+[262/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/ws.c.o
+[263/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vquic/vquic-tls.c.o
+[264/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vssh/libssh.c.o
+[265/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vssh/libssh2.c.o
+[266/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vssh/curl_path.c.o
+[267/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vquic/vquic.c.o
+[268/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/mprintf.c.o
+[269/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vssh/wolfssh.c.o
+[270/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/multi.c.o
+[271/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/inet_ntop.c.o
+[272/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/inet_pton.c.o
+[273/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/urlapi.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c: In function ‘parse_hostname_login’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c:356:7: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  356 |   ptr = memchr(login, '@', len);
+      |       ^
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c: In function ‘urldecode_host’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c:663:7: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  663 |   per = strchr(hostname, '%');
+      |       ^
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c: In function ‘parseurl’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c:1147:12: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1147 |   fragment = strchr(path, '#');
+      |            ^
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/urlapi.c:1173:9: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 1173 |   query = memchr(path, '?', pathlen);
+      |         ^
+[274/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/multibyte.c.o
+[275/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/nonblock.c.o
+[276/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/version_win32.c.o
+[277/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/dynbuf.c.o
+[278/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/timediff.c.o
+[279/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/base64.c.o
+[280/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/timeval.c.o
+[281/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/wait.c.o
+[282/1367] Linking C static library Externals/wayland-protocols/libwayland_protocols.a
+[283/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/mbedtls.c.o
+[284/1367] Linking CXX static library Externals/Bochs_disasm/libbdisasm.a
+[285/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/winapi.c.o
+[286/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/warnless.c.o
+[287/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/curlx/strparse.c.o
+[288/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/vtls_scache.c.o
+[289/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/x509asn1.c.o
+[290/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/url.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/url.c: In function ‘parse_connect_to_string’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/url.c:3089:24: warning: initialization discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 3089 |       char *ptr_next = strchr(ptr, ':');
+      |                        ^~~~~~
+[291/1367] Building C object Externals/FatFs/CMakeFiles/FatFs.dir/ffunicode.c.o
+[292/1367] Building CXX object Externals/FreeSurround/CMakeFiles/FreeSurround.dir/source/KissFFTR.cpp.o
+[293/1367] Building C object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_strings.c.o
+[294/1367] Building C object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb.c.o
+[295/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/vtls/vtls.c.o
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vtls/vtls.c: In function ‘pubkey_pem_to_der’:
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vtls/vtls.c:663:13: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  663 |   begin_pos = strstr(pem, "-----BEGIN PUBLIC KEY-----");
+      |             ^
+/home/ellie/.cache/podrace-flip/Externals/curl/curl/lib/vtls/vtls.c:676:11: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+  676 |   end_pos = strstr(pem + pem_count, "\n-----END PUBLIC KEY-----");
+      |           ^
+[296/1367] Building CXX object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_utils.cpp.o
+[297/1367] Building CXX object Externals/FreeSurround/CMakeFiles/FreeSurround.dir/source/KissFFT.cpp.o
+[298/1367] cd /home/ellie/.cache/podrace-flip/Externals/mGBA/mgba && /usr/bin/cmake -DBINARY_NAME=mgba -DCONFIG_FILE=/home/ellie/.cache/podrace-flip/Externals/mGBA/mgba/src/core/version.c.in -DOUT_FILE=/home/ellie/.cache/podrace-flip/build/Externals/mGBA/mgba/version.c -P /home/ellie/.cache/podrace-flip/Externals/mGBA/mgba/version.cmake
+[299/1367] Building CXX object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_log.cpp.o
+[300/1367] Building C object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_sndio.c.o
+[301/1367] Building CXX object Externals/imgui/CMakeFiles/imgui.dir/imgui/imgui_demo.cpp.o
+[302/1367] Building C object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_alsa.c.o
+[303/1367] Building C object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_pulse.c.o
+[304/1367] Building CXX object Externals/imgui/CMakeFiles/imgui.dir/imgui_user_config.cpp.o
+[305/1367] Building CXX object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_mixer.cpp.o
+[306/1367] Building CXX object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_jack.cpp.o
+[307/1367] Building CXX object Externals/FreeSurround/CMakeFiles/FreeSurround.dir/source/ChannelMaps.cpp.o
+[308/1367] Building CXX object Externals/FreeSurround/CMakeFiles/FreeSurround.dir/source/FreeSurroundDecoder.cpp.o
+[309/1367] Building C object Externals/FatFs/CMakeFiles/FatFs.dir/ff.c.o
+[310/1367] Linking C static library Externals/FatFs/libFatFs.a
+[311/1367] Building C object Externals/curl/curl/lib/CMakeFiles/libcurl_static.dir/__/__/orca-http.c.o
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c: In function ‘http_target’:
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c:2040:22: warning: initialization discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 2040 |         char *type = strstr(path, ";type=");
+      |                      ^~~~~~
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c: In function ‘verify_header’:
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c:3612:15: warning: initialization discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 3612 |   char *ptr = memchr(hd, 0x00, hdlen);
+      |               ^~~~~~
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c:3625:9: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 3625 |     ptr = memchr(hd, ':', hdlen);
+      |         ^
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c: In function ‘http_parse_headers’:
+/home/ellie/.cache/podrace-flip/build/Externals/curl/orca-http.c:4158:13: warning: assignment discards ‘const’ qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 4158 |     end_ptr = memchr(buf, '\n', blen);
+      |             ^
+[312/1367] Linking C static library Externals/curl/curl/lib/libcurl.a
+[313/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Assembler/AssemblerShared.cpp.o
+[314/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/CommonFuncs.cpp.o
+[315/1367] Building CXX object Externals/cubeb/CMakeFiles/cubeb.dir/cubeb/src/cubeb_resampler.cpp.o
+[316/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/ColorUtil.cpp.o
+[317/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Config/ConfigInfo.cpp.o
+[318/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Crypto/HMAC.cpp.o
+[319/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Crypto/bn.cpp.o
+[320/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Assembler/GekkoAssembler.cpp.o
+[321/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Assembler/GekkoParser.cpp.o
+[322/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Config/Layer.cpp.o
+[323/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Analytics.cpp.o
+[324/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Assembler/GekkoLexer.cpp.o
+[325/1367] Building CXX object Externals/imgui/CMakeFiles/imgui.dir/imgui/imgui_tables.cpp.o
+[326/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/DynamicLibrary.cpp.o
+[327/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Config/Config.cpp.o
+[328/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Crypto/ec.cpp.o
+[329/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Crypto/AES.cpp.o
+[330/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Debug/MemoryPatches.cpp.o
+[331/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/DirectIOFile.cpp.o
+[332/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/ENet.cpp.o
+[333/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Debug/Watches.cpp.o
+[334/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Assembler/GekkoIRGen.cpp.o
+[335/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/FloatUtils.cpp.o
+[336/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Crypto/SHA1.cpp.o
+[337/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Image.cpp.o
+[338/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Hash.cpp.o
+[339/1367] Building CXX object Externals/imgui/CMakeFiles/imgui.dir/imgui/imgui_draw.cpp.o
+[340/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/IOFile.cpp.o
+[341/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/FileSearch.cpp.o
+[342/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/HostDisassembler.cpp.o
+[343/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/LocaleUtil.cpp.o
+[344/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/CWDemangler.cpp.o
+[345/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/JitRegister.cpp.o
+[346/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/MemoryUtil.cpp.o
+[347/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/QoSSession.cpp.o
+[348/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/HttpRequest.cpp.o
+[349/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/IniFile.cpp.o
+[350/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/PcapFile.cpp.o
+[351/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Assembler/AssemblerTables.cpp.o
+[352/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GekkoDisassembler.cpp.o
+[353/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/SocketContext.cpp.o
+[354/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Matrix.cpp.o
+[355/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/FilesystemWatcher.cpp.o
+[356/1367] Building CXX object Externals/imgui/CMakeFiles/imgui.dir/imgui/imgui_widgets.cpp.o
+[357/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/JsonUtil.cpp.o
+[358/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Random.cpp.o
+[359/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Profiler.cpp.o
+[360/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/FileUtil.cpp.o
+[361/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/MsgHandler.cpp.o
+[362/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/SDCardUtil.cpp.o
+[363/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Version.cpp.o
+[364/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/SettingsHandler.cpp.o
+[365/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/TimeUtil.cpp.o
+[366/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Thread.cpp.o
+[367/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/SFMLHelper.cpp.o
+[368/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/NandPaths.cpp.o
+[369/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Timer.cpp.o
+[370/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/SymbolDB.cpp.o
+[371/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Network.cpp.o
+[372/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/UPnP.cpp.o
+[373/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/MemArenaUnix.cpp.o
+[374/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/FatFsUtil.cpp.o
+[375/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/x64ABI.cpp.o
+[376/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Logging/ConsoleListenerNix.cpp.o
+[377/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLContext.cpp.o
+[378/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/x64FPURoundMode.cpp.o
+[379/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/TraversalClient.cpp.o
+[380/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLUtil.cpp.o
+[381/1367] Linking CXX static library Externals/FreeSurround/libFreeSurround.a
+[382/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Logging/LogManager.cpp.o
+[383/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/add_scalar.c.o
+[384/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/keypair.c.o
+[385/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/seed.c.o
+[386/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/sign.c.o
+[387/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/key_exchange.c.o
+[388/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/ge.c.o
+[389/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/StringUtil.cpp.o
+[390/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/sha512.c.o
+[391/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/fe.c.o
+[392/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/verify.c.o
+[393/1367] Building C object Externals/ed25519/CMakeFiles/ed25519.dir/sc.c.o
+[394/1367] Linking CXX static library Externals/cubeb/libcubeb.a
+[395/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/bitmap-cache.c.o
+[396/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLInterface/EGL.cpp.o
+[397/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLX11Window.cpp.o
+[398/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/cache-set.c.o
+[399/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLInterface/EGLWayland.cpp.o
+[400/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/config.c.o
+[401/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/directories.c.o
+[402/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/core.c.o
+[403/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/lockstep.c.o
+[404/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLInterface/EGLX11.cpp.o
+[405/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/interface.c.o
+[406/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/cheats.c.o
+[407/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/WebSocket.cpp.o
+[408/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/log.c.o
+[409/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/input.c.o
+[410/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/sync.c.o
+[411/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/rewind.c.o
+[412/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/map-cache.c.o
+[413/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Wayland/ContentType.cpp.o
+[414/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/serialize.c.o
+[415/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/timing.c.o
+[416/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/Wayland/Connection.cpp.o
+[417/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/library.c.o
+[418/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/tile-cache.c.o
+[419/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/mem-search.c.o
+[420/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/core/thread.c.o
+[421/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/sm83/sm83.c.o
+[422/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/input.c.o
+[423/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/cheats.c.o
+[424/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc/licensed.c.o
+[425/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc/huc-3.c.o
+[426/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/io.c.o
+[427/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc.c.o
+[428/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc/pocket-cam.c.o
+[429/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/gb.c.o
+[430/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc/mbc.c.o
+[431/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/core.c.o
+[432/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/x64CPUDetect.cpp.o
+[433/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/sm83/decoder.c.o
+[434/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc/tama5.c.o
+[435/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/serialize.c.o
+[436/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/renderers/cache-set.c.o
+[437/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/sio.c.o
+[438/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/mbc/unlicensed.c.o
+[439/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/overrides.c.o
+[440/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/timer.c.o
+[441/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/arm/decoder.c.o
+[442/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/memory.c.o
+[443/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/arm/arm.c.o
+[444/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/audio.c.o
+[445/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/x64Emitter.cpp.o
+[446/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/arm/decoder-thumb.c.o
+[447/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/video.c.o
+[448/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/audio.c.o
+[449/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cart/matrix.c.o
+[450/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/sm83/isa-sm83.c.o
+[451/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cart/gpio.c.o
+[452/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cart/unlicensed.c.o
+[453/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cart/vfame.c.o
+[454/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/arm/isa-thumb.c.o
+[455/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cheats.c.o
+[456/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cart/ereader.c.o
+[457/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/bios.c.o
+[458/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/hle-bios.c.o
+[459/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cheats/gameshark.c.o
+[460/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cheats/parv3.c.o
+[461/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/cheats/codebreaker.c.o
+[462/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/input.c.o
+[463/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/dma.c.o
+[464/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/common.c.o
+[465/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/gl.c.o
+[466/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/renderers/software.c.o
+[467/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/overrides.c.o
+[468/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/cache-set.c.o
+[469/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/gba.c.o
+[470/1367] Building CXX object Externals/imgui/CMakeFiles/imgui.dir/imgui/imgui.cpp.o
+[471/1367] Linking CXX static library Externals/imgui/libimgui.a
+[472/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/core.c.o
+[473/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/io.c.o
+[474/1367] Building CXX object Source/Core/Common/CMakeFiles/common.dir/GL/GLExtensions/GLExtensions.cpp.o
+[475/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/sharkport.c.o
+[476/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/serialize.c.o
+[477/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/sio/gbp.c.o
+[478/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/timer.c.o
+[479/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/sio.c.o
+[480/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/savedata.c.o
+[481/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/gbk-table.c.o
+[482/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/circle-buffer.c.o
+[483/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/crc32.c.o
+[484/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/formatting.c.o
+[485/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/configuration.c.o
+[486/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/hash.c.o
+[487/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/software-bg.c.o
+[488/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/video.c.o
+[489/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/software-obj.c.o
+[490/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/md5.c.o
+[491/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/elf-read.c.o
+[492/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/audio-buffer.c.o
+[493/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/audio-resampler.c.o
+[494/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vfs.c.o
+[495/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/video-software.c.o
+[496/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/convolve.c.o
+[497/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/geometry.c.o
+[498/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/image/png-io.c.o
+[499/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/image/font.c.o
+[500/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/sha1.c.o
+[501/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/image/export.c.o
+[502/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/string.c.o
+[503/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/interpolator.c.o
+[504/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/patch.c.o
+[505/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/version.c.o
+[506/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/table.c.o
+[507/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/patch-ips.c.o
+[508/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/ring-fifo.c.o
+[509/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vector.c.o
+[510/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/sfo.c.o
+[511/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/patch-fast.c.o
+[512/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/text-codec.c.o
+[513/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/patch-ups.c.o
+[514/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vfs/vfs-fifo.c.o
+[515/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zAlloc.c.o
+[516/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/platform/posix/memory.c.o
+[517/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vfs/vfs-fd.c.o
+[518/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zBuf.c.o
+[519/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vfs/vfs-mem.c.o
+[520/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zBuf2.c.o
+[521/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/inih/ini.c.o
+[522/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vfs/vfs-dirent.c.o
+[523/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zCrc.c.o
+[524/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zCrcOpt.c.o
+[525/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/CpuArch.c.o
+[526/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/vfs/vfs-lzma.c.o
+[527/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Delta.c.o
+[528/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Bra86.c.o
+[529/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Bra.c.o
+[530/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/BraIA64.c.o
+[531/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/util/image.c.o
+[532/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Bcj2.c.o
+[533/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zDec.c.o
+[534/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zFile.c.o
+[535/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Ppmd7Dec.c.o
+[536/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zStream.c.o
+[537/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Lzma2Dec.c.o
+[538/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/sio/lockstep.c.o
+[539/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/sio/printer.c.o
+[540/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/arm/decoder-arm.c.o
+[541/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/extra/battlechip.c.o
+[542/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/sio/dolphin.c.o
+[543/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/feature/commandline.c.o
+[544/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/Ppmd7.c.o
+[545/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/feature/video-backend.c.o
+[546/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gb/extra/proxy.c.o
+[547/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/extra/proxy.c.o
+[548/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/feature/proxy-backend.c.o
+[549/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/LzmaDec.c.o
+[550/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/feature/updater.c.o
+[551/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/feature/thread-proxy.c.o
+[552/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/third-party/lzma/7zArcIn.c.o
+[553/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/sio/lockstep.c.o
+[554/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/consoleinfo.c.o
+[555/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/alloc.c.o
+[556/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/feature/video-logger.c.o
+[557/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rapi/rc_api_user.c.o
+[558/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rapi/rc_api_info.c.o
+[559/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rapi/rc_api_editor.c.o
+[560/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/condition.c.o
+[561/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/lboard.c.o
+[562/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/format.c.o
+[563/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rapi/rc_api_runtime.c.o
+[564/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/condset.c.o
+[565/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/trigger.c.o
+[566/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/operand.c.o
+[567/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/memref.c.o
+[568/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rhash/md5.c.o
+[569/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/runtime.c.o
+[570/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/value.c.o
+[571/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/richpresence.c.o
+[572/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rhash/aes.c.o
+[573/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rapi/rc_api_common.c.o
+[574/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rc_compat.c.o
+[575/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rc_client_raintegration.c.o
+[576/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rc_version.c.o
+[577/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rhash/cdreader.c.o
+[578/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rc_client_external.c.o
+[579/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rc_util.c.o
+[580/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/base64.c.o
+[581/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/runtime_progress.c.o
+[582/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rhash/hash.c.o
+[583/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/addr.c.o
+[584/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/conn.c.o
+[585/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/const_time.c.o
+[586/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rcheevos/rc_validate.c.o
+[587/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/crc32.c.o
+[588/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/conn_thread.c.o
+[589/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/server.c.o
+[590/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/log.c.o
+[591/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/conn_mux.c.o
+[592/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/conn_poll.c.o
+[593/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/juice.c.o
+[594/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rhash/hash_disc.c.o
+[595/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/random.c.o
+[596/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/timestamp.c.o
+[597/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/tcp.c.o
+[598/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/ice.c.o
+[599/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/udp.c.o
+[600/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/hmac.c.o
+[601/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/turn.c.o
+[602/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/hash.c.o
+[603/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/libjuice/src/stun.c.o
+[604/1367] Building C object Externals/libjuice/CMakeFiles/juice.dir/agent.c.o
+[605/1367] Building C object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/platform/platform.c.o
+[606/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/buffer.cpp.o
+[607/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/shm.cpp.o
+[608/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/imp/codecvt.cpp.o
+[609/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/sync/waiter.cpp.o
+[610/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/imp/nameof.cpp.o
+[611/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/memory.c.o
+[612/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/sync/condition.cpp.o
+[613/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/imp/system.cpp.o
+[614/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/imp/fmt.cpp.o
+[615/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/mem/bytes_allocator.cpp.o
+[616/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/mem/central_cache_allocator.cpp.o
+[617/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/gba/renderers/software-mode0.c.o
+[618/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/sync/semaphore.cpp.o
+[619/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/sync/mutex.cpp.o
+[620/1367] Building C object Externals/rcheevos/CMakeFiles/rcheevos.dir/rcheevos/src/rc_client.c.o
+[621/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/mem/new_delete_resource.cpp.o
+[622/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/platform/platform.cpp.o
+[623/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/mem/monotonic_buffer_resource.cpp.o
+[624/1367] Linking CXX static library Source/Core/Common/libcommon.a
+[625/1367] Building CXX object Externals/implot/CMakeFiles/implot.dir/implot/implot.cpp.o
+[626/1367] Building C object Externals/mGBA/mgba/CMakeFiles/mgba.dir/src/arm/isa-arm.c.o
+[627/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/mem/new.cpp.o
+[628/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/SurroundDecoder.cpp.o
+[629/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/NullSoundStream.cpp.o
+[630/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ImageOperations.cpp.o
+[631/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/WaveFile.cpp.o
+[632/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/CubebStream.cpp.o
+[633/1367] Building CXX object Externals/cpp-ipc/cpp-ipc/src/CMakeFiles/ipc.dir/libipc/ipc.cpp.o
+[634/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/CubebUtils.cpp.o
+[635/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/AlsaSoundStream.cpp.o
+[636/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/Mixer.cpp.o
+[637/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/PulseAudioStream.cpp.o
+[638/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/DynamicInputTextureManager.cpp.o
+[639/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/GCAdapter.cpp.o
+[640/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/Shortcuts.cpp.o
+[641/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/Control/Control.cpp.o
+[642/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/InputProfile.cpp.o
+[643/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/InputConfig.cpp.o
+[644/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/Control/Input.cpp.o
+[645/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/Control/Output.cpp.o
+[646/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControllerEmu.cpp.o
+[647/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Buttons.cpp.o
+[648/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/AnalogStick.cpp.o
+[649/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Cursor.cpp.o
+[650/1367] Building CXX object Source/Core/AudioCommon/CMakeFiles/audiocommon.dir/AudioCommon.cpp.o
+[651/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Attachments.cpp.o
+[652/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Force.cpp.o
+[653/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/IMUAccelerometer.cpp.o
+[654/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/IMUCursor.cpp.o
+[655/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/ControlGroup.cpp.o
+[656/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/IRPassthrough.cpp.o
+[657/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Slider.cpp.o
+[658/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/IMUGyroscope.cpp.o
+[659/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/InputBackend.cpp.o
+[660/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/MixedTriggers.cpp.o
+[661/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/ModifySettingsButton.cpp.o
+[662/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Tilt.cpp.o
+[663/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/ControlGroup/Triggers.cpp.o
+[664/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControlReference/ControlReference.cpp.o
+[665/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/Setting/NumericSetting.cpp.o
+[666/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerEmu/StickGate.cpp.o
+[667/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControlReference/FunctionExpression.cpp.o
+[668/1367] Linking C static library Externals/ed25519/libed25519.a
+[669/1367] Linking C static library Externals/mGBA/mgba/libmgba.a
+[670/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/Xlib/XInput2.cpp.o
+[671/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/Wayland/Wayland.cpp.o
+[672/1367] Linking C static library Externals/rcheevos/librcheevos.a
+[673/1367] Linking C static library Externals/libjuice/libjuice.a
+[674/1367] Linking CXX static library lib/libipc.a
+[675/1367] Linking CXX static library Source/Core/AudioCommon/libaudiocommon.a
+[676/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/DynamicInputTextures/DITConfiguration.cpp.o
+[677/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp: In member function ‘void ciface::DualShockUDPClient::InputBackend::HotplugThreadFunc()’:
+/home/ellie/.cache/podrace-flip/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp:264:76: warning: ‘static std::optional<sf::IpAddress> sf::IpAddress::resolve(std::string_view)’ is deprecated: Use sf::Dns::resolve() instead [-Wdeprecated-declarations]
+  264 |         if (std::optional<sf::IpAddress> server_ip = sf::IpAddress::resolve(server.m_address))
+      |                                                      ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~
+In file included from /usr/include/SFML/Network/UdpSocket.hpp:32,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp:12:
+/usr/include/SFML/Network/IpAddress.hpp:79:100: note: declared here
+   79 |     [[deprecated("Use sf::Dns::resolve() instead")]] [[nodiscard]] static std::optional<IpAddress> resolve(
+      |                                                                                                    ^~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp: In member function ‘virtual ciface::Core::DeviceRemoval ciface::DualShockUDPClient::Device::UpdateInput()’:
+/home/ellie/.cache/podrace-flip/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp:645:74: warning: ‘static std::optional<sf::IpAddress> sf::IpAddress::resolve(std::string_view)’ is deprecated: Use sf::Dns::resolve() instead [-Wdeprecated-declarations]
+  645 |     if (m_socket.send(&data_req, sizeof(data_req), sf::IpAddress::resolve(m_server_address).value(),
+      |                                                    ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~
+/usr/include/SFML/Network/IpAddress.hpp:79:100: note: declared here
+   79 |     [[deprecated("Use sf::Dns::resolve() instead")]] [[nodiscard]] static std::optional<IpAddress> resolve(
+      |                                                                                                    ^~~~~~~
+[678/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/DynamicInputTextures/DITSpecification.cpp.o
+[679/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/Pipes/Pipes.cpp.o
+[680/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/ControllerInterface.cpp.o
+[681/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/CoreDevice.cpp.o
+[682/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/SteamDeck/SteamDeck.cpp.o
+[683/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/SDL/SDL.cpp.o
+[684/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/evdev/evdev.cpp.o
+[685/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/SDL/SDLGamepad.cpp.o
+[686/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/ShaderCompiler.cpp.o
+[687/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/MappingCommon.cpp.o
+[688/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControllerInterface/Wiimote/WiimoteController.cpp.o
+[689/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/StagingBuffer.cpp.o
+[690/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/CommandBufferManager.cpp.o
+[691/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/ObjectCache.cpp.o
+[692/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKPerfQuery.cpp.o
+[693/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKBoundingBox.cpp.o
+[694/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/StateTracker.cpp.o
+[695/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKPipeline.cpp.o
+[696/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKShader.cpp.o
+[697/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKStreamBuffer.cpp.o
+[698/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKMain.cpp.o
+[699/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKVertexFormat.cpp.o
+[700/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKGfx.cpp.o
+[701/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWBoundingBox.cpp.o
+[702/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKSwapChain.cpp.o
+[703/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/EfbCopy.cpp.o
+[704/1367] Building CXX object Source/Core/InputCommon/CMakeFiles/inputcommon.dir/ControlReference/ExpressionParser.cpp.o
+[705/1367] Linking CXX static library Source/Core/InputCommon/libinputcommon.a
+[706/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SetupUnit.cpp.o
+[707/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKTexture.cpp.o
+[708/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VKVertexManager.cpp.o
+[709/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VulkanContext.cpp.o
+[710/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/Rasterizer.cpp.o
+[711/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/Clipper.cpp.o
+[712/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWEfbInterface.cpp.o
+[713/1367] Building CXX object Externals/tinygltf/CMakeFiles/tinygltf.dir/tinygltf/tiny_gltf.cc.o
+[714/1367] Linking CXX static library Externals/tinygltf/libtinygltf.a
+[715/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWOGLWindow.cpp.o
+[716/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWTexture.cpp.o
+[717/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWmain.cpp.o
+[718/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/TextureSampler.cpp.o
+[719/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWGfx.cpp.o
+[720/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/TransformUnit.cpp.o
+[721/1367] Building CXX object Source/Core/VideoBackends/Null/CMakeFiles/videonull.dir/NullTexture.cpp.o
+[722/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/Tev.cpp.o
+[723/1367] Building CXX object Source/Core/VideoBackends/Null/CMakeFiles/videonull.dir/NullGfx.cpp.o
+[724/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLBoundingBox.cpp.o
+[725/1367] Building CXX object Source/Core/VideoBackends/Vulkan/CMakeFiles/videovulkan.dir/VulkanLoader.cpp.o
+[726/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/SWVertexLoader.cpp.o
+[727/1367] Building CXX object Source/Core/VideoBackends/Null/CMakeFiles/videonull.dir/NullBackend.cpp.o
+[728/1367] Building CXX object Source/Core/VideoBackends/Null/CMakeFiles/videonull.dir/NullVertexManager.cpp.o
+[729/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLPerfQuery.cpp.o
+[730/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLStreamBuffer.cpp.o
+[731/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLTexture.cpp.o
+[732/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLNativeVertexFormat.cpp.o
+[733/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/AbstractFramebuffer.cpp.o
+[734/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLShader.cpp.o
+[735/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLMain.cpp.o
+[736/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLGfx.cpp.o
+[737/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/SamplerCache.cpp.o
+[738/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLPipeline.cpp.o
+[739/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/AbstractStagingTexture.cpp.o
+[740/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/CustomAsset.cpp.o
+[741/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLConfig.cpp.o
+[742/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/AbstractTexture.cpp.o
+[743/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/OGLVertexManager.cpp.o
+[744/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/AbstractGfx.cpp.o
+[745/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/CustomAssetCache.cpp.o
+[746/1367] Building CXX object Source/Core/VideoBackends/OGL/CMakeFiles/videoogl.dir/ProgramShaderCache.cpp.o
+[747/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/CustomAssetLoader.cpp.o
+[748/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/CustomTextureData.cpp.o
+[749/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/TextureSamplerValue.cpp.o
+[750/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/BoundingBox.cpp.o
+[751/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/AsyncShaderCompiler.cpp.o
+[752/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/TextureAssetUtils.cpp.o
+[753/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/BPMemory.cpp.o
+[754/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/AsyncRequests.cpp.o
+[755/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/TextureAsset.cpp.o
+[756/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/DriverDetails.cpp.o
+[757/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/MaterialAsset.cpp.o
+[758/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/BPFunctions.cpp.o
+[759/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/MeshAsset.cpp.o
+[760/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/ShaderAsset.cpp.o
+[761/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/CommandProcessor.cpp.o
+[762/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Assets/DirectFilesystemAssetLibrary.cpp.o
+[763/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/EFBInterface.cpp.o
+[764/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/BroadcastFrame.cpp.o
+[765/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GeometryShaderManager.cpp.o
+[766/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Fifo.cpp.o
+[767/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/FreeLookCamera.cpp.o
+[768/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/CPUCull.cpp.o
+[769/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GeometryShaderGen.cpp.o
+[770/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Config/GraphicsModFeature.cpp.o
+[771/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Config/GraphicsModAsset.cpp.o
+[772/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/CPMemory.cpp.o
+[773/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/FramebufferShaderGen.cpp.o
+[774/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/FrameDumper.cpp.o
+[775/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/FramebufferManager.cpp.o
+[776/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/CustomPipeline.cpp.o
+[777/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Config/GraphicsMod.cpp.o
+[778/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Config/GraphicsTargetGroup.cpp.o
+[779/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/NetPlayChatUI.cpp.o
+[780/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/FBInfo.cpp.o
+[781/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/Actions/MoveAction.cpp.o
+[782/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/Actions/PrintAction.cpp.o
+[783/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/Actions/ScaleAction.cpp.o
+[784/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/Actions/CustomPipelineAction.cpp.o
+[785/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Config/GraphicsTarget.cpp.o
+[786/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/IndexGenerator.cpp.o
+[787/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/Actions/SkipAction.cpp.o
+[788/1367] Building CXX object Source/Core/VideoBackends/Software/CMakeFiles/videosoftware.dir/TextureEncoder.cpp.o
+[789/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/GraphicsModActionFactory.cpp.o
+[790/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/LightingShaderGen.cpp.o
+[791/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/CustomShaderCache.cpp.o
+[792/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/OnScreenDisplay.cpp.o
+[793/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/BPStructs.cpp.o
+[794/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PerfQueryBase.cpp.o
+[795/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/NetPlayGolfUI.cpp.o
+[796/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PerformanceTracker.cpp.o
+[797/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PixelEngine.cpp.o
+[798/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PerformanceMetrics.cpp.o
+[799/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Config/GraphicsModGroup.cpp.o
+[800/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PipelineUtils.cpp.o
+[801/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PresentLayout.cpp.o
+[802/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PresentPacing.cpp.o
+[803/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PixelShaderManager.cpp.o
+[804/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/OpcodeDecoding.cpp.o
+[805/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/GraphicsModSystem/Runtime/GraphicsModManager.cpp.o
+[806/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/RenderState.cpp.o
+[807/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/InvalidTextures.cpp.o
+[808/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/HiresTextures.cpp.o
+[809/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/Resource.cpp.o
+[810/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/TexturePool.cpp.o
+[811/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/OnScreenUI.cpp.o
+[812/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/ShaderCompileUtils.cpp.o
+[813/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/TextureAndSamplerResource.cpp.o
+[814/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Spirv.cpp.o
+[815/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/TextureDataResource.cpp.o
+[816/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/ShaderGenCommon.cpp.o
+[817/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureConfig.cpp.o
+[818/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PixelShaderGen.cpp.o
+[819/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/CustomResourceManager.cpp.o
+[820/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Present.cpp.o
+[821/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/MaterialResource.cpp.o
+[822/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/PostProcessing.cpp.o
+[823/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Resources/ShaderResource.cpp.o
+[824/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Statistics.cpp.o
+[825/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureDecoder_Common.cpp.o
+[826/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TMEM.cpp.o
+[827/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureConverterShaderGen.cpp.o
+[828/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureInfo.cpp.o
+[829/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureUtils.cpp.o
+[830/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/UberShaderCommon.cpp.o
+[831/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureConversionShader.cpp.o
+[832/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoader_Color.cpp.o
+[833/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoader_TextCoord.cpp.o
+[834/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoader_Normal.cpp.o
+[835/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoader.cpp.o
+[836/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoader_Position.cpp.o
+[837/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/UberShaderVertex.cpp.o
+[838/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/XFMemory.cpp.o
+[839/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexShaderGen.cpp.o
+[840/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/ShaderCache.cpp.o
+[841/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/UberShaderPixel.cpp.o
+[842/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoaderManager.cpp.o
+[843/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexShaderManager.cpp.o
+[844/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VideoState.cpp.o
+[845/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoaderBase.cpp.o
+[846/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/Widescreen.cpp.o
+[847/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/CISOBlob.cpp.o
+[848/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/XFStateManager.cpp.o
+[849/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureCacheBase.cpp.o
+[850/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VideoConfig.cpp.o
+[851/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexManagerBase.cpp.o
+[852/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/TextureDecoder_x64.cpp.o
+[853/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/CachedBlob.cpp.o
+[854/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/Blob.cpp.o
+[855/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VideoBackendBase.cpp.o
+[856/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/FileBlob.cpp.o
+[857/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/VertexLoaderX64.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/VideoCommon/VertexLoaderX64.cpp: In member function ‘void VertexLoaderX64::ReadVertex(Gen::OpArg, VertexComponentFormat, ComponentFormat, int, int, bool, u8, AttributeFormat*)’:
+/home/ellie/.cache/podrace-flip/Source/Core/VideoCommon/VertexLoaderX64.cpp:83:43: warning: ignoring attributes on template argument ‘__m128i’ [-Wignored-attributes]
+   83 |   using ShuffleRow = std::array<__m128i, 3>;
+      |                                           ^
+[858/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/CompressedBlob.cpp.o
+[859/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/LaggedFibonacciGenerator.cpp.o
+[860/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/DiscScrubber.cpp.o
+[861/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/FrameDumpFFMpeg.cpp.o
+[862/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/Enums.cpp.o
+[863/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/DiscUtils.cpp.o
+[864/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/Filesystem.cpp.o
+[865/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/DiscExtractor.cpp.o
+[866/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/FileSystemGCWii.cpp.o
+[867/1367] Building CXX object Source/Core/VideoCommon/CMakeFiles/videocommon.dir/XFStructs.cpp.o
+[868/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/NFSBlob.cpp.o
+[869/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/TGCBlob.cpp.o
+[870/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/SplitFileBlob.cpp.o
+[871/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/ScrubbedBlob.cpp.o
+[872/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/VolumeDisc.cpp.o
+[873/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/Volume.cpp.o
+[874/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/VolumeFileBlobReader.cpp.o
+[875/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/NANDImporter.cpp.o
+[876/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/VolumeWad.cpp.o
+[877/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/WbfsBlob.cpp.o
+[878/1367] Building CXX object Externals/discord-rpc/src/CMakeFiles/discord-rpc.dir/connection_unix.cpp.o
+[879/1367] Building CXX object Externals/discord-rpc/src/CMakeFiles/discord-rpc.dir/discord_register_linux.cpp.o
+[880/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/GameModDescriptor.cpp.o
+[881/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/DirectoryBlob.cpp.o
+[882/1367] Building CXX object Externals/discord-rpc/src/CMakeFiles/discord-rpc.dir/rpc_connection.cpp.o
+[883/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/WiiSaveBanner.cpp.o
+[884/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/VolumeGC.cpp.o
+[885/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/WIACompression.cpp.o
+[886/1367] Building CXX object Externals/discord-rpc/src/CMakeFiles/discord-rpc.dir/discord_rpc.cpp.o
+[887/1367] Building CXX object Externals/discord-rpc/src/CMakeFiles/discord-rpc.dir/serialization.cpp.o
+[888/1367] Linking CXX static library Externals/discord-rpc/src/libdiscord-rpc.a
+[889/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/WiiEncryptionCache.cpp.o
+[890/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/RiivolutionParser.cpp.o
+[891/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/RiivolutionPatcher.cpp.o
+[892/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/VolumeWii.cpp.o
+[893/1367] Building CXX object Externals/cpp-optparse/CMakeFiles/cpp-optparse.dir/cpp-optparse/OptionParser.cpp.o
+[894/1367] Linking CXX static library Externals/cpp-optparse/libcpp-optparse.a
+[895/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/VolumeVerifier.cpp.o
+[896/1367] Building CXX object Source/Core/DiscIO/CMakeFiles/discio.dir/WIABlob.cpp.o
+[897/1367] Building CXX object Externals/implot/CMakeFiles/implot.dir/implot/implot_items.cpp.o
+[898/1367] Linking CXX static library Externals/implot/libimplot.a
+[899/1367] Linking CXX static library Source/Core/VideoBackends/Vulkan/libvideovulkan.a
+[900/1367] Linking CXX static library Source/Core/VideoBackends/Software/libvideosoftware.a
+[901/1367] Linking CXX static library Source/Core/VideoBackends/Null/libvideonull.a
+[902/1367] Linking CXX static library Source/Core/VideoBackends/OGL/libvideoogl.a
+[903/1367] Linking CXX static library Source/Core/VideoCommon/libvideocommon.a
+[904/1367] Linking CXX static library Source/Core/DiscIO/libdiscio.a
+[905/1367] Generating AchievementApprovedHash.h
+[906/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/FreeLookSettings.cpp.o
+[907/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/CheatGeneration.cpp.o
+[908/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/SessionSettings.cpp.o
+[909/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ARDecrypt.cpp.o
+[910/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/AchievementSettings.cpp.o
+[911/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/NetplaySettings.cpp.o
+[912/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/DefaultLocale.cpp.o
+[913/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/GraphicsSettings.cpp.o
+[914/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Boot/ElfReader.cpp.o
+[915/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Boot/Boot_WiiWAD.cpp.o
+[916/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Boot/DolReader.cpp.o
+[917/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/SYSCONFSettings.cpp.o
+[918/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/UISettings.cpp.o
+[919/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/WiimoteSettings.cpp.o
+[920/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ConfigLoaders/IsSettingSaveable.cpp.o
+[921/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Boot/Boot_BS2Emu.cpp.o
+[922/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ActionReplay.cpp.o
+[923/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ConfigLoaders/MovieConfigLoader.cpp.o
+[924/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/Dump.cpp.o
+[925/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ConfigLoaders/BaseConfigLoader.cpp.o
+[926/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/BootManager.cpp.o
+[927/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/CPUThreadConfigCallback.cpp.o
+[928/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/AchievementManager.cpp.o
+[929/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ConfigLoaders/NetPlayConfigLoader.cpp.o
+[930/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/BranchWatch.cpp.o
+[931/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Config/MainSettings.cpp.o
+[932/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ConfigLoaders/GameConfigLoader.cpp.o
+[933/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/OSThread.cpp.o
+[934/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/Debugger_SymbolMap.cpp.o
+[935/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Boot/Boot.cpp.o
+[936/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/ConfigManager.cpp.o
+[937/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPCaptureLogger.cpp.o
+[938/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPAccelerator.cpp.o
+[939/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPAnalyzer.cpp.o
+[940/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/RSO.cpp.o
+[941/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/CoreTiming.cpp.o
+[942/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPHWInterface.cpp.o
+[943/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPCodeUtil.cpp.o
+[944/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPMemoryMap.cpp.o
+[945/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPCore.cpp.o
+[946/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPStacks.cpp.o
+[947/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntArithmetic.cpp.o
+[948/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntBranch.cpp.o
+[949/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPDisassembler.cpp.o
+[950/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPTables.cpp.o
+[951/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/DSPAssembler.cpp.o
+[952/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntExtOps.cpp.o
+[953/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/CheatSearch.cpp.o
+[954/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DolphinAnalytics.cpp.o
+[955/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntLoadStore.cpp.o
+[956/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntMisc.cpp.o
+[957/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntMultiplier.cpp.o
+[958/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPIntTables.cpp.o
+[959/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Interpreter/DSPInterpreter.cpp.o
+[960/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/DSPEmitterBase.cpp.o
+[961/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSPEmulator.cpp.o
+[962/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/LabelMap.cpp.o
+[963/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/CodeTrace.cpp.o
+[964/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HLE/HLE_Misc.cpp.o
+[965/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/FifoPlayer/FifoDataFile.cpp.o
+[966/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HLE/HLE_VarArgs.cpp.o
+[967/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Core.cpp.o
+In file included from /usr/include/c++/16/memory:80,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/Core.h:13,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/Core.cpp:4:
+In destructor ‘constexpr std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = Common::MoveOnlyFunction<void()>::FuncBase; _Dp = std::default_delete<Common::MoveOnlyFunction<void()>::FuncBase>]’,
+    inlined from ‘constexpr Common::MoveOnlyFunction<void()>::~MoveOnlyFunction()’ at /home/ellie/.cache/podrace-flip/Source/Core/Common/Functional.h:20:7,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_destroy() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:325:35,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_reset() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:361:14,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_reset() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:358:7,
+    inlined from ‘constexpr std::_Optional_payload<_Tp, false, _Copy, _Move>::~_Optional_payload() [with _Tp = Common::MoveOnlyFunction<void()>; bool _Copy = false; bool _Move = false]’ at /usr/include/c++/16/optional:484:65,
+    inlined from ‘constexpr std::_Optional_base<Common::MoveOnlyFunction<void()>, false, false>::~_Optional_base()’ at /usr/include/c++/16/optional:508:12,
+    inlined from ‘constexpr std::optional<Common::MoveOnlyFunction<void()> >::~optional()’ at /usr/include/c++/16/optional:812:11,
+    inlined from ‘Common::ScopeGuard<Callable>::~ScopeGuard() [with Callable = Common::MoveOnlyFunction<void()>]’ at /home/ellie/.cache/podrace-flip/Source/Core/Common/ScopeGuard.h:18:27,
+    inlined from ‘constexpr void std::default_delete<_Tp>::operator()(_Tp*) const [with _Tp = Common::ScopeGuard<Common::MoveOnlyFunction<void()> >]’ at /usr/include/c++/16/bits/unique_ptr.h:92:2,
+    inlined from ‘constexpr std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = Common::ScopeGuard<Common::MoveOnlyFunction<void()> >; _Dp = std::default_delete<Common::ScopeGuard<Common::MoveOnlyFunction<void()> > >]’ at /usr/include/c++/16/bits/unique_ptr.h:408:17:
+/usr/include/c++/16/bits/unique_ptr.h:407:19: warning: ‘*(Common::MoveOnlyFunction<void()>::FuncBase**)MEM[(struct ScopeGuard * &)this_3(D)]’ may be used uninitialized [-Wmaybe-uninitialized]
+  407 |         if (__ptr != nullptr)
+      |             ~~~~~~^~~~~~~~~~
+In destructor ‘constexpr std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = Common::MoveOnlyFunction<void()>::FuncBase; _Dp = std::default_delete<Common::MoveOnlyFunction<void()>::FuncBase>]’,
+    inlined from ‘constexpr Common::MoveOnlyFunction<void()>::~MoveOnlyFunction()’ at /home/ellie/.cache/podrace-flip/Source/Core/Common/Functional.h:20:7,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_destroy() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:325:35,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_reset() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:361:14,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_reset() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:358:7,
+    inlined from ‘constexpr std::_Optional_payload<_Tp, false, _Copy, _Move>::~_Optional_payload() [with _Tp = Common::MoveOnlyFunction<void()>; bool _Copy = false; bool _Move = false]’ at /usr/include/c++/16/optional:484:65,
+    inlined from ‘constexpr std::_Optional_base<Common::MoveOnlyFunction<void()>, false, false>::~_Optional_base()’ at /usr/include/c++/16/optional:508:12,
+    inlined from ‘constexpr std::optional<Common::MoveOnlyFunction<void()> >::~optional()’ at /usr/include/c++/16/optional:812:11,
+    inlined from ‘Common::ScopeGuard<Callable>::~ScopeGuard() [with Callable = Common::MoveOnlyFunction<void()>]’ at /home/ellie/.cache/podrace-flip/Source/Core/Common/ScopeGuard.h:18:27,
+    inlined from ‘constexpr void std::default_delete<_Tp>::operator()(_Tp*) const [with _Tp = Common::ScopeGuard<Common::MoveOnlyFunction<void()> >]’ at /usr/include/c++/16/bits/unique_ptr.h:92:2,
+    inlined from ‘constexpr std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = Common::ScopeGuard<Common::MoveOnlyFunction<void()> >; _Dp = std::default_delete<Common::ScopeGuard<Common::MoveOnlyFunction<void()> > >]’ at /usr/include/c++/16/bits/unique_ptr.h:408:17,
+    inlined from ‘void Core::EmuThreadBoot(System&, std::unique_ptr<BootParameters>, WindowSystemInfo)’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Core.cpp:682:1:
+/usr/include/c++/16/bits/unique_ptr.h:407:19: warning: ‘*(Common::MoveOnlyFunction<void()>::FuncBase**)MEM[(struct ScopeGuard * &)&video_guard]’ may be used uninitialized [-Wmaybe-uninitialized]
+  407 |         if (__ptr != nullptr)
+      |             ~~~~~~^~~~~~~~~~
+In destructor ‘constexpr std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = Common::MoveOnlyFunction<void()>::FuncBase; _Dp = std::default_delete<Common::MoveOnlyFunction<void()>::FuncBase>]’,
+    inlined from ‘constexpr Common::MoveOnlyFunction<void()>::~MoveOnlyFunction()’ at /home/ellie/.cache/podrace-flip/Source/Core/Common/Functional.h:20:7,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_destroy() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:325:35,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_reset() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:361:14,
+    inlined from ‘constexpr void std::_Optional_payload_base<_Tp>::_M_reset() [with _Tp = Common::MoveOnlyFunction<void()>]’ at /usr/include/c++/16/optional:358:7,
+    inlined from ‘constexpr std::_Optional_payload<_Tp, false, _Copy, _Move>::~_Optional_payload() [with _Tp = Common::MoveOnlyFunction<void()>; bool _Copy = false; bool _Move = false]’ at /usr/include/c++/16/optional:484:65,
+    inlined from ‘constexpr std::_Optional_base<Common::MoveOnlyFunction<void()>, false, false>::~_Optional_base()’ at /usr/include/c++/16/optional:508:12,
+    inlined from ‘constexpr std::optional<Common::MoveOnlyFunction<void()> >::~optional()’ at /usr/include/c++/16/optional:812:11,
+    inlined from ‘Common::ScopeGuard<Callable>::~ScopeGuard() [with Callable = Common::MoveOnlyFunction<void()>]’ at /home/ellie/.cache/podrace-flip/Source/Core/Common/ScopeGuard.h:18:27,
+    inlined from ‘constexpr void std::default_delete<_Tp>::operator()(_Tp*) const [with _Tp = Common::ScopeGuard<Common::MoveOnlyFunction<void()> >]’ at /usr/include/c++/16/bits/unique_ptr.h:92:2,
+    inlined from ‘constexpr std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = Common::ScopeGuard<Common::MoveOnlyFunction<void()> >; _Dp = std::default_delete<Common::ScopeGuard<Common::MoveOnlyFunction<void()> > >]’ at /usr/include/c++/16/bits/unique_ptr.h:408:17,
+    inlined from ‘void Core::EmuThreadBoot(System&, std::unique_ptr<BootParameters>, WindowSystemInfo)’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Core.cpp:682:1:
+/usr/include/c++/16/bits/unique_ptr.h:407:19: warning: ‘*(Common::MoveOnlyFunction<void()>::FuncBase**)<unknown>’ may be used uninitialized [-Wmaybe-uninitialized]
+  407 |         if (__ptr != nullptr)
+      |             ~~~~~~^~~~~~~~~~
+[968/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/FifoPlayer/FifoRecorder.cpp.o
+[969/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/AddressSpace.cpp.o
+[970/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/FifoPlayer/FifoPlayer.cpp.o
+[971/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HLE/HLE.cpp.o
+[972/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/GeckoCodeConfig.cpp.o
+[973/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/FreeLookManager.cpp.o
+[974/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/AudioInterface.cpp.o
+[975/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/GeckoCode.cpp.o
+[976/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Debugger/PPCDebugInterface.cpp.o
+[977/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/CPU.cpp.o
+[978/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/MailHandler.cpp.o
+[979/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HotkeyManager.cpp.o
+[980/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSP.cpp.o
+[981/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/DSPHLE.cpp.o
+[982/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/AESnd.cpp.o
+[983/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/ASnd.cpp.o
+[984/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/CARD.cpp.o
+[985/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/INIT.cpp.o
+[986/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/GBA.cpp.o
+[987/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/ROM.cpp.o
+[988/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DVD/DVDMath.cpp.o
+[989/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPLLE/DSPSymbols.cpp.o
+[990/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/AX.cpp.o
+[991/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/UCodes.cpp.o
+[992/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPLLE/DSPHost.cpp.o
+[993/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPLLE/DSPLLE.cpp.o
+[994/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/BBA/TAPServerConnection.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/TAPServerConnection.cpp: In function ‘int ExpansionInterface::ConnectToDestination(const std::string&)’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/TAPServerConnection.cpp:69:31: warning: ‘static std::optional<sf::IpAddress> sf::IpAddress::resolve(std::string_view)’ is deprecated: Use sf::Dns::resolve() instead [-Wdeprecated-declarations]
+   69 |         sf::IpAddress::resolve(destination.substr(0, colon_offset));
+      |         ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/TAPServerConnection.cpp:24:
+/usr/include/SFML/Network/IpAddress.hpp:79:100: note: declared here
+   79 |     [[deprecated("Use sf::Dns::resolve() instead")]] [[nodiscard]] static std::optional<IpAddress> resolve(
+      |                                                                                                    ^~~~~~~
+[995/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/BBA/TAPServerBBA.cpp.o
+[996/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HLE/HLE_OS.cpp.o
+[997/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DVD/FileMonitor.cpp.o
+[998/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/Zelda.cpp.o
+[999/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DSPHLE/UCodes/AXWii.cpp.o
+[1000/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/BBA/XLINK_KAI_BBA.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/XLINK_KAI_BBA.cpp: In member function ‘virtual bool ExpansionInterface::CEXIETHERNET::XLinkNetworkInterface::Activate()’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/XLINK_KAI_BBA.cpp:32:45: warning: ‘static std::optional<sf::IpAddress> sf::IpAddress::resolve(std::string_view)’ is deprecated: Use sf::Dns::resolve() instead [-Wdeprecated-declarations]
+   32 |   m_sf_recipient_ip = sf::IpAddress::resolve(m_dest_ip.c_str()).value_or(sf::IpAddress::Any);
+      |                       ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~
+In file included from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/EXI_DeviceEthernet.h:11,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/XLINK_KAI_BBA.cpp:6:
+/usr/include/SFML/Network/IpAddress.hpp:79:100: note: declared here
+   79 |     [[deprecated("Use sf::Dns::resolve() instead")]] [[nodiscard]] static std::optional<IpAddress> resolve(
+      |                                                                                                    ^~~~~~~
+[1001/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/Modem/TAPServerModem.cpp.o
+[1002/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DVD/DVDThread.cpp.o
+[1003/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceAD16.cpp.o
+[1004/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/BBA/BuiltIn.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/BuiltIn.cpp: In member function ‘virtual bool ExpansionInterface::CEXIETHERNET::BuiltInBBAInterface::Activate()’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/BuiltIn.cpp:85:40: warning: ‘static std::optional<sf::IpAddress> sf::IpAddress::resolve(std::string_view)’ is deprecated: Use sf::Dns::resolve() instead [-Wdeprecated-declarations]
+   85 |   const u32 ip = sf::IpAddress::resolve(m_local_ip)
+      |                  ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~
+In file included from /usr/include/SFML/Network/Dns.hpp:32,
+                 from /usr/include/SFML/Network.hpp:31,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/BuiltIn.h:13,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/BuiltIn.cpp:4:
+/usr/include/SFML/Network/IpAddress.hpp:79:100: note: declared here
+   79 |     [[deprecated("Use sf::Dns::resolve() instead")]] [[nodiscard]] static std::optional<IpAddress> resolve(
+      |                                                                                                    ^~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/BuiltIn.cpp: In member function ‘void ExpansionInterface::CEXIETHERNET::BuiltInBBAInterface::HandleUDPFrame(const Common::UDPPacket&)’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/EXI/BBA/BuiltIn.cpp:537:36: warning: ‘static std::optional<sf::IpAddress> sf::IpAddress::resolve(std::string_view)’ is deprecated: Use sf::Dns::resolve() instead [-Wdeprecated-declarations]
+  537 |     target = sf::IpAddress::resolve(m_dns_ip.c_str()).value_or(sf::IpAddress::Any);
+      |              ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~
+/usr/include/SFML/Network/IpAddress.hpp:79:100: note: declared here
+   79 |     [[deprecated("Use sf::Dns::resolve() instead")]] [[nodiscard]] static std::optional<IpAddress> resolve(
+      |                                                                                                    ^~~~~~~
+[1005/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceDummy.cpp.o
+[1006/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DVD/DVDInterface.cpp.o
+[1007/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_Channel.cpp.o
+[1008/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceBaseboard.cpp.o
+[1009/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_Device.cpp.o
+[1010/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceAGP.cpp.o
+[1011/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/DVD/AMMediaboard.cpp.o
+[1012/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GBAPad.cpp.o
+[1013/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceGecko.cpp.o
+[1014/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GBAPadEmu.cpp.o
+[1015/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCKeyboard.cpp.o
+[1016/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCMemcard/GCIFile.cpp.o
+[1017/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCKeyboardEmu.cpp.o
+[1018/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI.cpp.o
+[1019/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceModem.cpp.o
+[1020/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceEthernet.cpp.o
+[1021/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceMemoryCard.cpp.o
+[1022/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCMemcard/GCMemcardUtils.cpp.o
+[1023/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCPad.cpp.o
+[1024/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/HSP/HSP_Device.cpp.o
+[1025/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/HSP/HSP_DeviceNull.cpp.o
+[1026/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCMemcard/GCMemcardRaw.cpp.o
+[1027/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceIPL.cpp.o
+[1028/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCMemcard/GCMemcard.cpp.o
+[1029/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GPFifo.cpp.o
+[1030/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCPadEmu.cpp.o
+[1031/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/MagCard/C1231BR.cpp.o
+[1032/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/HSP/HSP.cpp.o
+[1033/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/MagCard/C1231LR.cpp.o
+[1034/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/HSP/HSP_DeviceARAMExpansion.cpp.o
+[1035/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceDanceMat.cpp.o
+[1036/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GCMemcard/GCMemcardDirectory.cpp.o
+[1037/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/MemoryInterface.cpp.o
+[1038/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/HSP/HSP_DeviceGBPlayer.cpp.o
+[1039/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/MagCard/MagneticCardReader.cpp.o
+[1040/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceNull.cpp.o
+[1041/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceGCSteeringWheel.cpp.o
+[1042/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/HW.cpp.o
+[1043/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceKeyboard.cpp.o
+[1044/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_Device.cpp.o
+[1045/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceGCAdapter.cpp.o
+[1046/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/MMIO.cpp.o
+[1047/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceGBA.cpp.o
+[1048/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/ProcessorInterface.cpp.o
+[1049/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/StreamADPCM.cpp.o
+[1050/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Memmap.cpp.o
+[1051/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceGCController.cpp.o
+[1052/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Sram.cpp.o
+[1053/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/FZeroAX.cpp.o
+[1054/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI.cpp.o
+[1055/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SystemTimers.cpp.o
+[1056/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/Touchscreen.cpp.o
+[1057/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceAMBaseboard.cpp.o
+[1058/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/MarioKartGP.cpp.o
+[1059/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/SerialDevice.cpp.o
+[1060/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/DeckReader.cpp.o
+[1061/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/IOPorts.cpp.o
+[1062/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Camera.cpp.o
+[1063/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WII_IPC.cpp.o
+[1064/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/JVSIO.cpp.o
+[1065/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Triforce/ICCardReader.cpp.o
+[1066/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/DesiredWiimoteState.cpp.o
+In file included from /home/ellie/.cache/podrace-flip/Source/Core/InputCommon/ControllerEmu/ControllerEmu.h:13,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteCommon/WiimoteReport.h:11,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.h:9,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:4:
+/home/ellie/.cache/podrace-flip/Source/Core/Common/BitUtils.h: In instantiation of ‘Common::BitCastPtrType<T, PtrType>::operator T() const [with T = WiimoteEmu::DrawsomeTablet::DataFormat; PtrType = const unsigned char]’:
+/usr/include/c++/16/variant:230:4:   required from ‘constexpr std::__detail::__variant::_Uninitialized<_Type, <anonymous> >::_Uninitialized(std::in_place_index_t<0>, _Args&& ...) [with _Args = {Common::BitCastPtrType<WiimoteEmu::DrawsomeTablet::DataFormat, const unsigned char>}; _Type = WiimoteEmu::DrawsomeTablet::DataFormat; bool <anonymous> = true]’
+  230 |         : _M_storage(std::forward<_Args>(__args)...)
+      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/bits/stl_construct.h:133:7:   required from ‘constexpr void std::_Construct(_Tp*, _Args&& ...) [with _Tp = __detail::__variant::_Uninitialized<WiimoteEmu::DrawsomeTablet::DataFormat, true>; _Args = {const in_place_index_t<0>&, Common::BitCastPtrType<WiimoteEmu::DrawsomeTablet::DataFormat, const unsigned char>}]’
+  133 |       ::new(static_cast<void*>(__p)) _Tp(std::forward<_Args>(__args)...);
+      |       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/variant:578:22:   required from ‘constexpr void std::__detail::__variant::__emplace(_Variant_storage<_Triv, _Types ...>&, _Args&& ...) [with long unsigned int _Np = 7; bool _Triv = true; _Types = {std::monostate, WiimoteEmu::Nunchuk::DataFormat, WiimoteEmu::Classic::DataFormat, WiimoteEmu::Guitar::DataFormat, WiimoteEmu::Drums::DesiredState, WiimoteEmu::Turntable::DataFormat, WiimoteEmu::UDrawTablet::DataFormat, WiimoteEmu::DrawsomeTablet::DataFormat, WiimoteEmu::TaTaCon::DesiredState, WiimoteEmu::Shinkansen::DesiredState}; _Args = {Common::BitCastPtrType<WiimoteEmu::DrawsomeTablet::DataFormat, const unsigned char>}]’
+  578 |       std::_Construct(__addr, in_place_index<0>,
+      |       ~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~
+  579 |                       std::forward<_Args>(__args)...);
+      |                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/variant:1654:33:   required from ‘constexpr std::enable_if_t<((bool)is_constructible_v<std::variant<_Types>::__to_type<_Np, typename std::enable_if<(_Np < sizeof... (_Types)), void>::type>, _Args ...>), std::variant<_Types>::__to_type<_Np>&> std::variant<_Types>::emplace(_Args&& ...) [with long unsigned int _Np = 7; _Args = {Common::BitCastPtrType<WiimoteEmu::DrawsomeTablet::DataFormat, const unsigned char>}; _Types = {std::monostate, WiimoteEmu::Nunchuk::DataFormat, WiimoteEmu::Classic::DataFormat, WiimoteEmu::Guitar::DataFormat, WiimoteEmu::Drums::DesiredState, WiimoteEmu::Turntable::DataFormat, WiimoteEmu::UDrawTablet::DataFormat, WiimoteEmu::DrawsomeTablet::DataFormat, WiimoteEmu::TaTaCon::DesiredState, WiimoteEmu::Shinkansen::DesiredState}; std::enable_if_t<((bool)is_constructible_v<__to_type<_Np, typename std::enable_if<(_Np < sizeof... (_Types)), void>::type>, _Args ...>), __to_type<_Np>&> = WiimoteEmu::DrawsomeTablet::DataFormat&; __to_type<_Np> = WiimoteEmu::DrawsomeTablet::DataFormat; typename std::enable_if<(_Np < sizeof... (_Types)), void>::type = void]’
+ 1654 |               __variant::__emplace<_Np>(*this, std::forward<_Args>(__args)...);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/variant:1606:33:   required from ‘constexpr std::enable_if_t<((bool)(is_constructible_v<_Tp, _Args ...> && __exactly_once<_Tp>)), _Tp&> std::variant<_Types>::emplace(_Args&& ...) [with _Tp = WiimoteEmu::DrawsomeTablet::DataFormat; _Args = {Common::BitCastPtrType<WiimoteEmu::DrawsomeTablet::DataFormat, const unsigned char>}; _Types = {std::monostate, WiimoteEmu::Nunchuk::DataFormat, WiimoteEmu::Classic::DataFormat, WiimoteEmu::Guitar::DataFormat, WiimoteEmu::Drums::DesiredState, WiimoteEmu::Turntable::DataFormat, WiimoteEmu::UDrawTablet::DataFormat, WiimoteEmu::DrawsomeTablet::DataFormat, WiimoteEmu::TaTaCon::DesiredState, WiimoteEmu::Shinkansen::DesiredState}; std::enable_if_t<((bool)(is_constructible_v<_Tp, _Args ...> && __exactly_once<_Tp>)), _Tp&> = WiimoteEmu::DrawsomeTablet::DataFormat&]’
+ 1606 |           return this->emplace<__index>(std::forward<_Args>(__args)...);
+      |                  ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:235:39:   required from ‘WiimoteEmu::DeserializeDesiredState(DesiredWiimoteState*, const SerializedWiimoteState&)::<lambda()> [with T = WiimoteEmu::DrawsomeTablet::DataFormat]’
+  235 |       state->extension.data.emplace<T>(Common::BitCastPtr<T>(&d[pos]));
+      |       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Common/VariantUtil.h:49:45:   recursively required from ‘void WithVariantAlternative(std::size_t, Func&&) [with Variant = std::variant<std::monostate, WiimoteEmu::Nunchuk::DataFormat, WiimoteEmu::Classic::DataFormat, WiimoteEmu::Guitar::DataFormat, WiimoteEmu::Drums::DesiredState, WiimoteEmu::Turntable::DataFormat, WiimoteEmu::UDrawTablet::DataFormat, WiimoteEmu::DrawsomeTablet::DataFormat, WiimoteEmu::TaTaCon::DesiredState, WiimoteEmu::Shinkansen::DesiredState>; long unsigned int I = 1; Func = WiimoteEmu::DeserializeDesiredState(DesiredWiimoteState*, const SerializedWiimoteState&)::<lambda()>; std::size_t = long unsigned int]’
+   49 |       WithVariantAlternative<Variant, I + 1>(index - 1, std::forward<Func>(func));
+      |       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Common/VariantUtil.h:49:45:   required from ‘void WithVariantAlternative(std::size_t, Func&&) [with Variant = std::variant<std::monostate, WiimoteEmu::Nunchuk::DataFormat, WiimoteEmu::Classic::DataFormat, WiimoteEmu::Guitar::DataFormat, WiimoteEmu::Drums::DesiredState, WiimoteEmu::Turntable::DataFormat, WiimoteEmu::UDrawTablet::DataFormat, WiimoteEmu::DrawsomeTablet::DataFormat, WiimoteEmu::TaTaCon::DesiredState, WiimoteEmu::Shinkansen::DesiredState>; long unsigned int I = 0; Func = WiimoteEmu::DeserializeDesiredState(DesiredWiimoteState*, const SerializedWiimoteState&)::<lambda()>; std::size_t = long unsigned int]’
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:234:65:   required from here
+  234 |     WithVariantAlternative<DesiredExtensionState::ExtensionData>(extension, [&]<typename T>() {
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  235 |       state->extension.data.emplace<T>(Common::BitCastPtr<T>(&d[pos]));
+      |       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  236 |     });
+      |     ~~                                                           
+/home/ellie/.cache/podrace-flip/Source/Core/Common/BitUtils.h:154:16: warning: ‘void* memcpy(void*, const void*, size_t)’ writing to an object of type ‘struct WiimoteEmu::DrawsomeTablet::DataFormat’ with no trivial copy-assignment; use copy-initialization instead [-Wclass-memaccess]
+  154 |     std::memcpy(&result, m_ptr, sizeof(result));
+      |     ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/Extension/DesiredExtensionState.h:11,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.h:11:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/Extension/DrawsomeTablet.h:36:10: note: ‘struct WiimoteEmu::DrawsomeTablet::DataFormat’ declared here
+   36 |   struct DataFormat
+      |          ^~~~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp: In function ‘bool WiimoteEmu::DeserializeDesiredState(DesiredWiimoteState*, const SerializedWiimoteState&)’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:212:20: warning: writing 1 byte into a region of size 0 [-Wstringop-overflow=]
+  212 |       camera_point = CameraPoint(irext.GetPosition(), irext.size);
+      |       ~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.h:6:
+/usr/include/c++/16/array:117:55: note: at offset 4 into destination object ‘std::array<short unsigned int, 2>::_M_elems’ of size 4
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:212:20: warning: writing 1 byte into a region of size 0 [-Wstringop-overflow=]
+  212 |       camera_point = CameraPoint(irext.GetPosition(), irext.size);
+      |       ~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/array:117:55: note: at offset 10 into destination object ‘std::array<short unsigned int, 2>::_M_elems’ of size 4
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:212:20: warning: writing 1 byte into a region of size 0 [-Wstringop-overflow=]
+  212 |       camera_point = CameraPoint(irext.GetPosition(), irext.size);
+      |       ~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/array:117:55: note: at offset 16 into destination object ‘std::array<short unsigned int, 2>::_M_elems’ of size 4
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/HW/WiimoteEmu/DesiredWiimoteState.cpp:212:20: warning: writing 1 byte into a region of size 0 [-Wstringop-overflow=]
+  212 |       camera_point = CameraPoint(irext.GetPosition(), irext.size);
+      |       ~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/usr/include/c++/16/array:117:55: note: at offset 22 into destination object ‘std::array<short unsigned int, 2>::_M_elems’ of size 4
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+[1067/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteCommon/DataReport.cpp.o
+[1068/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Encryption.cpp.o
+[1069/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Dynamics.cpp.o
+[1070/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/Wiimote.cpp.o
+[1071/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/EmuSubroutines.cpp.o
+[1072/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/DrawsomeTablet.cpp.o
+[1073/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Classic.cpp.o
+[1074/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/VideoInterface.cpp.o
+[1075/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Extension.cpp.o
+[1076/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/I2CBus.cpp.o
+[1077/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Drums.cpp.o
+[1078/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/TaTaCon.cpp.o
+[1079/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Nunchuk.cpp.o
+[1080/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Guitar.cpp.o
+[1081/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Shinkansen.cpp.o
+[1082/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/UDrawTablet.cpp.o
+[1083/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Extension/Turntable.cpp.o
+[1084/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/ExtensionPort.cpp.o
+[1085/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/Speaker.cpp.o
+[1086/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/MotionPlus.cpp.o
+[1087/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/DeviceStub.cpp.o
+[1088/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Device.cpp.o
+[1089/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Crypto/AesDevice.cpp.o
+[1090/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Crypto/Sha.cpp.o
+[1091/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/DolphinDevice.cpp.o
+[1092/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteReal/WiimoteReal.cpp.o
+[1093/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/Identity.cpp.o
+[1094/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/TitleContents.cpp.o
+[1095/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/TitleInformation.cpp.o
+[1096/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteEmu/WiimoteEmu.cpp.o
+[1097/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/DI/DI.cpp.o
+[1098/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/Views.cpp.o
+[1099/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/Formats.cpp.o
+[1100/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/NandUtils.cpp.o
+[1101/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/ICMPLin.cpp.o
+[1102/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/FS/FileSystemCommon.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/IOS/FS/FileSystemCommon.cpp: In lambda function:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/IOS/FS/FileSystemCommon.cpp:252:24: warning: declaration of ‘set_metadata_result’ shadows a previous local [-Wshadow]
+  252 |       const ResultCode set_metadata_result =
+      |                        ^~~~~~~~~~~~~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/IOS/FS/FileSystemCommon.cpp:214:20: note: shadowed declaration is here
+  214 |   const ResultCode set_metadata_result = SetMetadata(0, directory_path, metadata.uid, metadata.gid,
+      |                    ^~~~~~~~~~~~~~~~~~~
+[1103/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/TitleManagement.cpp.o
+[1104/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiiSave.cpp.o
+[1105/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/ES/ES.cpp.o
+[1106/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/FS/HostBackend/File.cpp.o
+[1107/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/FS/HostBackend/Journal.cpp.o
+[1108/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/MIOS.cpp.o
+[1109/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/NWC24Config.cpp.o
+[1110/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/IOSC.cpp.o
+[1111/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/FS/FileSystemProxy.cpp.o
+[1112/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/NetKDTime.cpp.o
+[1113/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/NWC24DL.cpp.o
+[1114/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/Mail/WC24FriendList.cpp.o
+[1115/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/VFF/VFFUtil.cpp.o
+[1116/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/MACUtils.cpp.o
+[1117/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/NCD/WiiNetConfig.cpp.o
+[1118/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/NCD/Manage.cpp.o
+[1119/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/WiimoteHIDAttr.cpp.o
+[1120/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/STM/STM.cpp.o
+[1121/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/BTStub.cpp.o
+[1122/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/SDIO/SDIOSlot0.cpp.o
+[1123/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/Mail/WC24Send.cpp.o
+[1124/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/BTBase.cpp.o
+[1125/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/KD/NetKDRequest.cpp.o
+[1126/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/IP/Top.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/IOS/Network/IP/Top.cpp:61:6: warning: no previous declaration for ‘auto format_as(addrinfo)’ [-Wmissing-declarations]
+   61 | auto format_as(addrinfo hints)
+      |      ^~~~~~~~~
+[1127/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/WD/Command.cpp.o
+[1128/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/SSL.cpp.o
+[1129/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/Network/Socket.cpp.o
+[1130/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/IOS.cpp.o
+[1131/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/Microphone.cpp.o
+[1132/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Common.cpp.o
+[1133/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/FS/HostBackend/FS.cpp.o
+[1134/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/WiimoteDevice.cpp.o
+[1135/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/Skylanders/SkylanderCrypto.cpp.o
+[1136/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/Infinity.cpp.o
+[1137/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/BTEmu.cpp.o
+[1138/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/Skylanders/SkylanderFigure.cpp.o
+[1139/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Host.cpp.o
+[1140/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/WiiSpeak.cpp.o
+[1141/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/LogitechMic.cpp.o
+[1142/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Emulated/Skylanders/Skylander.cpp.o
+[1143/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/OH0/OH0Device.cpp.o
+[1144/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USB_KBD.cpp.o
+[1145/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USB_HID/HIDv5.cpp.o
+[1146/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USBV0.cpp.o
+[1147/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/OH0/OH0.cpp.o
+[1148/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USB_HID/HIDv4.cpp.o
+[1149/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USBV4.cpp.o
+[1150/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USB_VEN/VEN.cpp.o
+[1151/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/VersionInfo.cpp.o
+[1152/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USBV5.cpp.o
+[1153/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/USBScanner.cpp.o
+[1154/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/MemTools.cpp.o
+[1155/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/LibusbUtils.cpp.o
+[1156/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/NetPlayCommon.cpp.o
+[1157/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/BootLogs.cpp.o
+[1158/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/BootMemory.cpp.o
+[1159/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/BootPhase.cpp.o
+[1160/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Activity.cpp.o
+[1161/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/WFS/WFSI.cpp.o
+[1162/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/BootThrottle.cpp.o
+[1163/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/CrashNote.cpp.o
+[1164/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/BroadcastSink.cpp.o
+[1165/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/WFS/WFSSRV.cpp.o
+[1166/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Branding.cpp.o
+[1167/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/GuestMemory.cpp.o
+[1168/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/Module.cpp.o
+[1169/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/MatchTypes.cpp.o
+[1170/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/Regions.cpp.o
+[1171/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/GpuDiagnostics.cpp.o
+[1172/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Disc.cpp.o
+[1173/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/BootAudit.cpp.o
+[1174/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Bridge.cpp.o
+[1175/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/Ruleset.cpp.o
+[1176/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/GpuLost.cpp.o
+[1177/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/DiscVerify.cpp.o
+[1178/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/StrictJson.cpp.o
+[1179/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Engine/Schema.cpp.o
+[1180/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/LocalStore.cpp.o
+[1181/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Movie.cpp.o
+[1182/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Launch.cpp.o
+[1183/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Music.cpp.o
+[1184/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Policy/CharOrder.cpp.o
+[1185/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Policy/Queue.cpp.o
+[1186/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/DiscReport.cpp.o
+[1187/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/SafeJson.cpp.o
+[1188/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Session/Events.cpp.o
+[1189/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/NetPlayClient.cpp.o
+[1190/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/NetPlayServer.cpp.o
+[1191/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/ThreadPriority.cpp.o
+[1192/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Perf.cpp.o
+[1193/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Chat.cpp.o
+[1194/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/PanicDiag.cpp.o
+[1195/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/JitWarm.cpp.o
+[1196/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/BrawlGame.cpp.o
+[1197/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Status.cpp.o
+[1198/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Bundle.cpp.o
+[1199/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/BrawlStages.cpp.o
+[1200/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Generic/GenericModule.cpp.o
+[1201/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/CharOrder.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Games/Brawl/CharOrder.cpp: In lambda function:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Games/Brawl/CharOrder.cpp:464:54: warning: declaration of ‘c’ shadows a previous local [-Wshadow]
+  464 |       !std::all_of(game.begin(), game.end(), [](char c) { return c >= '0' && c <= '9'; }))
+      |                                                 ~~~~~^
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Games/Brawl/CharOrder.cpp:449:16: note: shadowed declaration is here
+  449 |   const size_t c = spec.find(':', b + 1);
+      |                ^
+[1202/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Sandbox.cpp.o
+[1203/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/CssTitle.cpp.o
+[1204/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/BrawlModule.cpp.o
+[1205/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Session/Online.cpp.o
+[1206/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Controllers.cpp.o
+[1207/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/MenuEvents.cpp.o
+[1208/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/SetBlock.cpp.o
+[1209/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/MatchBlock.cpp.o
+[1210/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Profile.cpp.o
+[1211/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/MenuText.cpp.o
+[1212/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Mod.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Mod.cpp: In lambda function:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Mod.cpp:748:67: warning: declaration of ‘w’ shadows a previous local [-Wshadow]
+  748 |         if (std::ranges::any_of(decl.words, [&](const OriginWord& w) {
+      |                                                 ~~~~~~~~~~~~~~~~~~^
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Mod.cpp:738:21: note: shadowed declaration is here
+  738 |         const auto& w = item.get<picojson::object>();
+      |                     ^
+[1213/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/GameFont.cpp.o
+[1214/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/GamePatches.cpp.o
+[1215/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/ControllerSource.cpp.o
+[1216/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Session/Session.cpp.o
+In file included from /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.h:8,
+                 from /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:4:
+In member function ‘constexpr const std::array<_Tp, _Nm>::value_type& std::array<_Tp, _Nm>::operator[](size_type) const [with _Tp = int; long unsigned int _Nm = 4]’,
+    inlined from ‘int Orca::Net::Session::LeadOf(int) const’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:311:58,
+    inlined from ‘int Orca::Net::Session::_ZNK4Orca3Net7Session10StallLimitEv.part.0() const’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:218:37:
+/usr/include/c++/16/array:221:24: warning: array subscript 4 is above array bounds of ‘std::__array_traits<int, 4>::_Type’ {aka ‘const int [4]’} [-Warray-bounds=]
+  221 |         return _M_elems[__n];
+      |                ~~~~~~~~^
+/usr/include/c++/16/array: In member function ‘int Orca::Net::Session::_ZNK4Orca3Net7Session10StallLimitEv.part.0() const’:
+/usr/include/c++/16/array:117:55: note: while referencing ‘std::array<int, 4>::_M_elems’
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+In member function ‘constexpr std::array<_Tp, _Nm>::value_type& std::array<_Tp, _Nm>::operator[](size_type) [with _Tp = Orca::Net::SeatPlan; long unsigned int _Nm = 4]’,
+    inlined from ‘void Orca::Net::Session::ApplyRoster(const std::array<Orca::Net::SeatPlan, 4>&)’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:911:30:
+/usr/include/c++/16/array:211:24: warning: array subscript 4 is above array bounds of ‘std::__array_traits<Orca::Net::SeatPlan, 4>::_Type’ {aka ‘Orca::Net::SeatPlan [4]’} [-Warray-bounds=]
+  211 |         return _M_elems[__n];
+      |                ~~~~~~~~^
+/usr/include/c++/16/array: In member function ‘void Orca::Net::Session::ApplyRoster(const std::array<Orca::Net::SeatPlan, 4>&)’:
+/usr/include/c++/16/array:117:55: note: while referencing ‘std::array<Orca::Net::SeatPlan, 4>::_M_elems’
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+In member function ‘constexpr std::array<_Tp, _Nm>::value_type& std::array<_Tp, _Nm>::operator[](size_type) [with _Tp = bool; long unsigned int _Nm = 4]’,
+    inlined from ‘void Orca::Net::Session::SetGroup(int, const std::vector<int>&)’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:350:29:
+/usr/include/c++/16/array:211:24: warning: array subscript 4 is above array bounds of ‘std::__array_traits<bool, 4>::_Type’ {aka ‘bool [4]’} [-Warray-bounds=]
+  211 |         return _M_elems[__n];
+      |                ~~~~~~~~^
+/usr/include/c++/16/array: In member function ‘void Orca::Net::Session::SetGroup(int, const std::vector<int>&)’:
+/usr/include/c++/16/array:117:55: note: while referencing ‘std::array<bool, 4>::_M_elems’
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+In member function ‘constexpr const std::array<_Tp, _Nm>::value_type& std::array<_Tp, _Nm>::operator[](size_type) const [with _Tp = int; long unsigned int _Nm = 4]’,
+    inlined from ‘int Orca::Net::Session::LeadOf(int) const’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:311:58,
+    inlined from ‘void Orca::Net::Session::TrackAdvantage()’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:1764:29,
+    inlined from ‘void Orca::Net::Session::TrackAdvantage()’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:1752:6:
+/usr/include/c++/16/array:221:24: warning: array subscript 4 is above array bounds of ‘std::__array_traits<int, 4>::_Type’ {aka ‘const int [4]’} [-Warray-bounds=]
+  221 |         return _M_elems[__n];
+      |                ~~~~~~~~^
+/usr/include/c++/16/array: In member function ‘void Orca::Net::Session::TrackAdvantage()’:
+/usr/include/c++/16/array:117:55: note: while referencing ‘std::array<int, 4>::_M_elems’
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp: In member function ‘Orca::Net::Pads Orca::Net::Session::PadsFor(int)’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:1801:15: warning: writing 8 bytes into a region of size 0 [-Wstringop-overflow=]
+ 1801 |       pads[s] = UNPLUGGED_PAD;
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:1797:8: note: at offset 32 into destination object ‘pads’ of size 32
+ 1797 |   Pads pads{};
+      |        ^~~~
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:1801:15: warning: writing 8 bytes into a region of size 0 [-Wstringop-overflow=]
+ 1801 |       pads[s] = UNPLUGGED_PAD;
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:1797:8: note: at offset 32 into destination object ‘pads’ of size 32
+ 1797 |   Pads pads{};
+      |        ^~~~
+In member function ‘constexpr const std::array<_Tp, _Nm>::value_type& std::array<_Tp, _Nm>::operator[](size_type) const [with _Tp = Orca::Net::SeatPlan; long unsigned int _Nm = 4]’,
+    inlined from ‘bool Orca::Net::Session::InPlay(int) const’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:471:21,
+    inlined from ‘void Orca::Net::Session::UnplugSeat(int)’ at /home/ellie/.cache/podrace-flip/Source/Core/Core/Orca/Session/Session.cpp:830:15:
+/usr/include/c++/16/array:221:24: warning: array subscript 4 is above array bounds of ‘std::__array_traits<Orca::Net::SeatPlan, 4>::_Type’ {aka ‘const Orca::Net::SeatPlan [4]’} [-Warray-bounds=]
+  221 |         return _M_elems[__n];
+      |                ~~~~~~~~^
+/usr/include/c++/16/array: In member function ‘void Orca::Net::Session::UnplugSeat(int)’:
+/usr/include/c++/16/array:117:55: note: while referencing ‘std::array<Orca::Net::SeatPlan, 4>::_M_elems’
+  117 |       typename __array_traits<_Tp, _Nm>::_Type        _M_elems;
+      |                                                       ^~~~~~~~
+[1217/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/OnlineSeats.cpp.o
+[1218/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Session/Keyframe.cpp.o
+[1219/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/NativeText.cpp.o
+[1220/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Session/DirectLink.cpp.o
+[1221/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/OnlineMenu.cpp.o
+[1222/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/QueueApp.cpp.o
+[1223/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/NameTags.cpp.o
+[1224/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Kit.cpp.o
+[1225/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/RankedSteps.cpp.o
+[1226/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/Rulesets.cpp.o
+[1227/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/RankedSet.cpp.o
+[1228/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/Relabel.cpp.o
+[1229/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Widgets.cpp.o
+[1230/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Rumble.cpp.o
+[1231/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/OnlineRules.cpp.o
+[1232/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Search.cpp.o
+[1233/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Probe.cpp.o
+[1234/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/Queue.cpp.o
+[1235/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/UX.cpp.o
+[1236/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/StageCursors.cpp.o
+[1237/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/OverlayKey.cpp.o
+[1238/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/OrbCombo.cpp.o
+[1239/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/Results.cpp.o
+[1240/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/SetEnd.cpp.o
+[1241/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Games/Brawl/PPlus/RankedPPlus.cpp.o
+[1242/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/YgCard.cpp.o
+[1243/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/ConditionRegister.cpp.o
+[1244/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/YgOrbDraw.cpp.o
+[1245/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/CachedInterpreter/CachedInterpreterEmitter.cpp.o
+[1246/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/Overlay.cpp.o
+[1247/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/BreakPoints.cpp.o
+[1248/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/CachedInterpreter/CachedInterpreter_Disassembler.cpp.o
+[1249/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_Branch.cpp.o
+[1250/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/CachedInterpreter/CachedInterpreterBlockCache.cpp.o
+[1251/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_Integer.cpp.o
+[1252/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/CachedInterpreter/CachedInterpreter.cpp.o
+[1253/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_Tables.cpp.o
+[1254/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_LoadStorePaired.cpp.o
+[1255/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PatchEngine.cpp.o
+[1256/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_FloatingPoint.cpp.o
+[1257/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_LoadStore.cpp.o
+[1258/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/UX/YgOrb.cpp.o
+[1259/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/NetworkCaptureLogger.cpp.o
+[1260/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/JitCommon/JitAsmCommon.cpp.o
+[1261/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/JitCommon/DivUtils.cpp.o
+[1262/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Expression.cpp.o
+[1263/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_Paired.cpp.o
+[1264/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter_SystemRegisters.cpp.o
+[1265/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Interpreter/Interpreter.cpp.o
+[1266/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/JitCommon/ConstantPropagation.cpp.o
+[1267/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/SignatureDB/DSYSignatureDB.cpp.o
+[1268/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/JitCommon/JitBase.cpp.o
+[1269/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/PPCTables.cpp.o
+[1270/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/SignatureDB/CSVSignatureDB.cpp.o
+[1271/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/PowerPC.cpp.o
+[1272/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/PPCCache.cpp.o
+[1273/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/JitInterface.cpp.o
+[1274/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/SignatureDB/SignatureDB.cpp.o
+[1275/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/JitCommon/JitCache.cpp.o
+[1276/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/SignatureDB/MEGASignatureDB.cpp.o
+[1277/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/PPCAnalyst.cpp.o
+[1278/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/Cow.cpp.o
+[1279/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/PPCSymbolDB.cpp.o
+[1280/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/SoloRun.cpp.o
+[1281/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/RamWatch.cpp.o
+[1282/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/Loopback.cpp.o
+[1283/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/GDBStub.cpp.o
+[1284/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/InputGate.cpp.o
+[1285/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/Diag.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Rollback/Diag.cpp: In function ‘void Rollback::Diag::{anonymous}::SamplePages(Core::System&, int)’:
+/home/ellie/.cache/podrace-flip/Source/Core/Core/Rollback/Diag.cpp:154:30: warning: comparison of integer expressions of different signedness: ‘std::deque<Rollback::Diag::{anonymous}::PageDiff::Copy>::size_type’ {aka ‘long unsigned int’} and ‘const std::array<int, 3>::value_type’ {aka ‘const int’} [-Wsign-compare]
+  154 |   if (s_pages.history.size() >= GAPS.back())
+      |       ~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~
+[1286/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/MMU.cpp.o
+[1287/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/UndoLog.cpp.o
+[1288/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/LinkReplay.cpp.o
+[1289/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/SessionPort.cpp.o
+[1290/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/TimePlayed.cpp.o
+[1291/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/SysConf.cpp.o
+[1292/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/Rollback.cpp.o
+[1293/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/USBUtils.cpp.o
+[1294/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPEmitter.cpp.o
+[1295/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/LinkMatch.cpp.o
+[1296/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/WC24PatchEngine.cpp.o
+[1297/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitBranch.cpp.o
+[1298/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/TitleDatabase.cpp.o
+[1299/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitArithmetic.cpp.o
+[1300/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitCCUtil.cpp.o
+[1301/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitLoadStore.cpp.o
+[1302/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitExtOps.cpp.o
+[1303/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitMisc.cpp.o
+[1304/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Orca/Session/YouGameRoom.cpp.o
+[1305/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitMultiplier.cpp.o
+[1306/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/WiiRoot.cpp.o
+[1307/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/Harness.cpp.o
+[1308/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitTables.cpp.o
+[1309/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/System.cpp.o
+[1310/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitUtil.cpp.o
+[1311/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/WiiUtils.cpp.o
+[1312/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/ReplayStream.cpp.o
+[1313/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/DSP/Jit/x64/DSPJitRegCache.cpp.o
+[1314/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit64_Tables.cpp.o
+[1315/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_Branch.cpp.o
+[1316/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/State.cpp.o
+[1317/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64Common/ConstantPool.cpp.o
+[1318/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_LoadStorePaired.cpp.o
+[1319/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_LoadStore.cpp.o
+[1320/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_LoadStoreFloating.cpp.o
+[1321/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_Paired.cpp.o
+[1322/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_FloatingPoint.cpp.o
+[1323/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/RegCache/FPURegCache.cpp.o
+[1324/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64Common/FarCodeCache.cpp.o
+[1325/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_SystemRegisters.cpp.o
+[1326/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/RegCache/GPRRegCache.cpp.o
+[1327/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit.cpp.o
+[1328/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/JitAsm.cpp.o
+[1329/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/Jit_Integer.cpp.o
+[1330/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64Common/BlockCache.cpp.o
+[1331/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64Common/TrampolineCache.cpp.o
+[1332/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64/RegCache/JitRegCache.cpp.o
+[1333/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/EXI_DeviceMic.cpp.o
+[1334/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/BBA/IPC.cpp.o
+[1335/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/EXI/BBA/TAP_Unix.cpp.o
+[1336/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/RealtekFirmwareLoader.cpp.o
+[1337/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64Common/EmuCodeBlock.cpp.o
+[1338/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/MemoryWatcher.cpp.o
+[1339/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/AutoUpdate.cpp.o
+[1340/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteReal/IOhidapi.cpp.o
+[1341/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/LibusbDevice.cpp.o
+[1342/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/SI/SI_DeviceGBAEmu.cpp.o
+[1343/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/WiimoteReal/IOLinux.cpp.o
+[1344/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/PowerPC/Jit64Common/Jit64AsmCommon.cpp.o
+[1345/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/BTReal.cpp.o
+[1346/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/IOS/USB/Bluetooth/LibUSBBluetoothAdapter.cpp.o
+[1347/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/CommandLineParse.cpp.o
+[1348/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/HW/GBACore.cpp.o
+[1349/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/DiscordPresence.cpp.o
+[1350/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/ResourcePack/Manifest.cpp.o
+[1351/1367] Building CXX object Source/Core/DolphinNoGUI/CMakeFiles/dolphin-nogui.dir/Embed.cpp.o
+[1352/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/ResourcePack/ResourcePack.cpp.o
+[1353/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/X11Utils.cpp.o
+[1354/1367] Building CXX object Source/Core/DolphinNoGUI/CMakeFiles/dolphin-nogui.dir/PlatformFBDev.cpp.o
+[1355/1367] Building CXX object Source/Core/DolphinNoGUI/CMakeFiles/dolphin-nogui.dir/PlatformHeadless.cpp.o
+[1356/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/GameFileCache.cpp.o
+[1357/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/UICommon.cpp.o
+[1358/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/ResourcePack/Manager.cpp.o
+[1359/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/NetPlayIndex.cpp.o
+[1360/1367] Building CXX object Source/Core/DolphinNoGUI/CMakeFiles/dolphin-nogui.dir/PlatformX11.cpp.o
+[1361/1367] Building CXX object Source/Core/Core/CMakeFiles/core.dir/Rollback/OnlineMatch.cpp.o
+[1362/1367] Building CXX object Source/Core/UICommon/CMakeFiles/uicommon.dir/GameFile.cpp.o
+[1363/1367] Building CXX object Source/Core/DolphinNoGUI/CMakeFiles/dolphin-nogui.dir/Platform.cpp.o
+/home/ellie/.cache/podrace-flip/Source/Core/DolphinNoGUI/Platform.cpp: In lambda function:
+/home/ellie/.cache/podrace-flip/Source/Core/DolphinNoGUI/Platform.cpp:665:47: warning: declaration of ‘line’ shadows a previous local [-Wshadow]
+  665 |           IsEmbedded() ? +[](std::string_view line) { Embed::Out(std::string(line)); } : nullptr);
+      |                              ~~~~~~~~~~~~~~~~~^~~~
+/home/ellie/.cache/podrace-flip/Source/Core/DolphinNoGUI/Platform.cpp:314:27: note: shadowed declaration is here
+  314 |   for (const std::string& line : Embed::TakeCommands())
+      |                           ^~~~
+[1364/1367] Linking CXX static library Source/Core/Core/libcore.a
+[1365/1367] Linking CXX static library Source/Core/UICommon/libuicommon.a
+[1366/1367] Building CXX object Source/Core/DolphinNoGUI/CMakeFiles/dolphin-nogui.dir/MainNoGUI.cpp.o
+[1367/1367] Linking CXX executable Binaries/dolphin-emu-nogui

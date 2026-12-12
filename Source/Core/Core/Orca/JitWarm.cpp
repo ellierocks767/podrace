@@ -68,6 +68,7 @@ constexpr std::string_view MATCH_SCENE = "scMelee";
 // per frame boundary (loading frames are cheap to emulate). Blocks whose words weren't in RAM yet
 // are retried every SWEEP_EVERY frames with LATE_BUDGET_US, since that happens during play.
 constexpr int WARM_FRAMES = 600;
+constexpr int BOOT_WARM_FRAMES = 1200;
 constexpr int SWEEP_EVERY = 30;
 constexpr int BUDGET_US = 8000;
 constexpr int LATE_BUDGET_US = 1000;
@@ -89,7 +90,9 @@ constexpr std::size_t LATER_MATCH_BLOCKS = 8'000;
 // words are unchanged STABLE_AFTER frames after compiling, so code rewritten without an
 // invalidation is never compiled ahead.
 constexpr int RECORD_FRAMES = 600;
+constexpr int BOOT_RECORD_FRAMES = 2400;
 static_assert(WARM_FRAMES <= RECORD_FRAMES);
+static_assert(BOOT_WARM_FRAMES <= BOOT_RECORD_FRAMES);
 constexpr int STABLE_AFTER = 60;
 
 template <typename T>
@@ -248,6 +251,7 @@ private:
 
   bool m_checked = false;
   bool m_enabled = false;
+  bool m_boot_mode = false;
   int m_budget_us = BUDGET_US;
   int m_test_slow_us = 0;     // ORCA_TEST_JITWARM_SLOW_US: adds this much to each compile
   bool m_log_frames = false;  // ORCA_JITWARM_LOG=1: a line per boundary that compiled
@@ -313,7 +317,8 @@ bool State::Enabled()
   if (m_checked)
     return m_enabled;
   m_checked = true;
-  m_enabled = SessionActive() && ScenesReadable() && GetEnv("ORCA_JITWARM") != "0";
+  m_boot_mode = !ScenesReadable() && ActiveProfile() != nullptr;
+  m_enabled = SessionActive() && (ScenesReadable() || m_boot_mode) && GetEnv("ORCA_JITWARM") != "0";
   if (const std::string budget = GetEnv("ORCA_JITWARM_BUDGET_US"); !budget.empty())
     m_budget_us = std::clamp(std::atoi(budget.c_str()), 0, 100'000);
   if (const std::string slow = GetEnv("ORCA_TEST_JITWARM_SLOW_US"); !slow.empty())
@@ -748,7 +753,7 @@ void State::Warm(const Core::CPUThreadGuard& guard)
 
 void State::OnBoundary(const Core::CPUThreadGuard& guard)
 {
-  if (!ScenesReadable() || !Enabled())
+  if (!Enabled())
     return;
   if (!m_load_started)
   {
@@ -775,66 +780,98 @@ void State::OnBoundary(const Core::CPUThreadGuard& guard)
   }
 
   ++m_boundaries;
-  if (m_log_frames && m_in_match && m_match_frame < RECORD_FRAMES)
+  const int warm_frames = m_boot_mode ? BOOT_WARM_FRAMES : WARM_FRAMES;
+  const int record_frames = m_boot_mode ? BOOT_RECORD_FRAMES : RECORD_FRAMES;
+  if (m_log_frames && m_in_match && m_match_frame < record_frames)
     LogGame(m_match_frame);
-  const std::optional<bool> in_match = InMatch(guard);
-  if (!in_match)
-    return;
-  if (!m_in_match)
+
+  if (m_boot_mode)
   {
-    if (!*in_match)
+    if (!m_in_match)
     {
-      m_seen_other_scene = true;
-      if (m_log_presence && m_boundaries % 30 == 0)
-        LogPresence(guard);
-      return;
-    }
-    if (!m_seen_other_scene)
-      return;  // joined a match already running: its code compiles as it runs
-    StartMatch();
-    // Grow the JIT's tables now, behind the loading image, not inside a compile during play.
-    if (auto* jit = static_cast<JitBase*>(guard.GetSystem().GetJitInterface().GetCore()))
-    {
-      const auto start = std::chrono::steady_clock::now();
-      jit->ReserveForBlocks(m_matches == 1 ? std::max(m_known.size(), FIRST_MATCH_BLOCKS) :
-                                             LATER_MATCH_BLOCKS);
-      if (m_log_frames)
+      if (m_matches > 0)
+        return;
+      bool ready = false;
       {
-        NOTICE_LOG_FMT(
-            ROLLBACK, "JIT warm-up: frame 0: the JIT's tables made room in {:.2f} ms",
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-                .count());
+        std::lock_guard lock(m_mutex);
+        ready = m_ready.has_value();
+      }
+      if (!ready)
+        return;
+      StartMatch();
+      if (auto* jit = static_cast<JitBase*>(guard.GetSystem().GetJitInterface().GetCore()))
+      {
+        jit->ReserveForBlocks(std::max(m_known.size(), FIRST_MATCH_BLOCKS));
       }
     }
-  }
-  else if (!*in_match)
-  {
-    EndMatch();
-    m_seen_other_scene = true;
-    return;
+    else
+    {
+      ++m_match_frame;
+    }
   }
   else
   {
-    ++m_match_frame;
+    const std::optional<bool> in_match = InMatch(guard);
+    if (!in_match)
+      return;
+    if (!m_in_match)
+    {
+      if (!*in_match)
+      {
+        m_seen_other_scene = true;
+        if (m_log_presence && m_boundaries % 30 == 0)
+          LogPresence(guard);
+        return;
+      }
+      if (!m_seen_other_scene)
+        return;  // joined a match already running: its code compiles as it runs
+      StartMatch();
+      // Grow the JIT's tables now, behind the loading image, not inside a compile during play.
+      if (auto* jit = static_cast<JitBase*>(guard.GetSystem().GetJitInterface().GetCore()))
+      {
+        const auto start = std::chrono::steady_clock::now();
+        jit->ReserveForBlocks(m_matches == 1 ? std::max(m_known.size(), FIRST_MATCH_BLOCKS) :
+                                               LATER_MATCH_BLOCKS);
+        if (m_log_frames)
+        {
+          NOTICE_LOG_FMT(
+              ROLLBACK, "JIT warm-up: frame 0: the JIT's tables made room in {:.2f} ms",
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                  .count());
+        }
+      }
+    }
+    else if (!*in_match)
+    {
+      EndMatch();
+      m_seen_other_scene = true;
+      return;
+    }
+    else
+    {
+      ++m_match_frame;
+    }
   }
 
   if (m_recording)
   {
     CheckStable(m_match_frame - STABLE_AFTER);
-    if (m_match_frame >= RECORD_FRAMES)
+    if (m_match_frame >= record_frames)
       FinishRecording();
   }
   m_logged_frame = false;
   if (m_warming)
   {
-    if (m_match_frame >= WARM_FRAMES)
+    if (m_match_frame >= warm_frames)
       StopWarm();
     else
       Warm(guard);
   }
+  if (m_boot_mode && !m_recording && !m_warming)
+    m_in_match = false;
   // In this mode every boundary of a match's first frames gets a line, so each frame can be placed
   // in time (Tools/orca/match-start.mjs --from-frame).
-  if (m_log_frames && m_in_match && m_match_frame < RECORD_FRAMES && !m_logged_frame)
+  if (m_log_frames && m_in_match && m_match_frame < record_frames && !m_logged_frame)
     NOTICE_LOG_FMT(ROLLBACK, "JIT warm-up: frame {}: nothing to warm", m_match_frame);
 }
 }  // namespace
@@ -992,7 +1029,7 @@ std::vector<Block> Merge(std::vector<Block> known, const std::vector<bool>& seen
 void OnBlockFinalized(const JitBlock& block)
 {
   // Recording can still be armed from a previous boot in this process.
-  if (ScenesReadable())
+  if (ScenesReadable() || ActiveProfile() != nullptr)
     GetState().OnBlockFinalized(block);
 }
 

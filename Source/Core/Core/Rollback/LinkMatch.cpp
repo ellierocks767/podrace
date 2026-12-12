@@ -26,12 +26,15 @@
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
+#include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/DirectLink.h"
+#include "Core/Orca/Session/Events.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/RamWatch.h"
+#include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/System.h"
 
@@ -48,6 +51,10 @@ constexpr std::string_view PREFIX = "lk ";
 constexpr std::chrono::milliseconds FIRST_INPUT_WAIT{60'000};
 // Once playing: how long a silent peer holds the game before the match ends.
 constexpr std::chrono::milliseconds PEER_SILENCE{15'000};
+// A forward frame taking longer than two NTSC frame periods counts as a hitch (OnlineMatch.cpp).
+constexpr std::chrono::milliseconds HITCH_TIME{35};
+// How often direct-link RTT is sampled into the session's adaptive-delay rule.
+constexpr std::chrono::milliseconds RTT_SAMPLE_PERIOD{1000};
 
 struct Settings
 {
@@ -265,6 +272,13 @@ struct Match
   RamWatch watch;
   Clock::time_point linked_logged{};
   Orca::Net::LinkKind last_kind = Orca::Net::LinkKind::Relay;
+  // Local hitch detection, direct-RTT sampling, and overlay telemetry.
+  std::optional<Clock::time_point> last_return;
+  Clock::time_point last_rtt_sample{};
+  Clock::time_point stats_time{};
+  int stats_rollbacks = 0;
+  int stats_rbmax = 0;
+  bool stats_init = false;
 
   ~Match()
   {
@@ -283,6 +297,7 @@ Match& TheMatch()
 // Hands the link its signals both ways, on one thread as DirectLink asks, and reports the path.
 void Pump(Match& match)
 {
+  Orca::PrioritizeThread(Orca::LatencyThread::Room);
   const Settings& s = *TheSettings();
   while (!match.stop.load())
   {
@@ -307,8 +322,8 @@ void Pump(Match& match)
       if (stats->kind != Orca::Net::LinkKind::Relay)
       {
         const std::string detail =
-            fmt::format("{} {}{}", stats->kind == Orca::Net::LinkKind::Turn ? "relay" : "direct",
-                        stats->pair,
+            fmt::format("{} {}{}{}", stats->kind == Orca::Net::LinkKind::Turn ? "relay" : "direct",
+                        stats->pair, stats->family.empty() ? "" : " " + stats->family,
                         stats->rtt_ms >= 0 ? fmt::format(" {} ms", stats->rtt_ms) : "");
         NOTICE_LOG_FMT(ROLLBACK, "Link: up, {}", detail);
         Status("linked", detail);
@@ -336,11 +351,14 @@ void Start(Core::System& system, Match& match)
   Orca::UX::SetPerf(perf_mode == "fps"      ? Orca::UX::Perf::Fps :
                     perf_mode == "detailed" ? Orca::UX::Perf::Detailed :
                                               Orca::UX::Perf::Off);
+  Orca::Perf::Ready();
 
   Orca::Net::DirectOptions options = Orca::Net::DirectOptionsFromEnv().value_or(Orca::Net::DirectOptions{});
   options.me = s.me;
   options.room = s.room;
   options.ice = s.ice;
+  // Inputs go only over the link: no room relay behind it.
+  options.relay = false;
   if (!match.link.Start(std::move(options)))
   {
     match.ended = true;
@@ -353,6 +371,7 @@ void Start(Core::System& system, Match& match)
   Orca::Net::Config config;
   config.seats = 2;
   config.local_seat = s.seat;
+  config.direct_rtt = true;
   config.input_delay = s.delay > 0 ? s.delay : 2;
   if (s.delay > 0)
     config.fixed_delay = s.delay;
@@ -429,6 +448,20 @@ void End(Match& match, const std::string& reason, bool error)
                    match.running, reason, stats.rollbacks, stats.resimulated_frames, stats.stalls,
                    stats.checksums_matched);
   }
+  if (const auto link = match.link.Stats(TheSettings()->peer))
+  {
+    NOTICE_LOG_FMT(
+        ROLLBACK,
+        "Link: {} links built (last: {}), {} {}{}{}; this link's packets: {} sent, the "
+        "peer got {}; the peer sent {}, {} arrived; {} refused, {} over the rate",
+        link->builds, link->reason.empty() ? "-" : link->reason,
+        link->kind == Orca::Net::LinkKind::Relay ? "down" :
+        link->kind == Orca::Net::LinkKind::Turn  ? "relay" :
+                                                   "direct",
+        link->pair.empty() ? "?" : link->pair, link->family.empty() ? "" : " " + link->family,
+        link->v4_only ? ", IPv4 only" : "", link->packets_sent, link->peer_received,
+        link->peer_sent, link->packets_received, link->auth_drops + link->replays, link->floods);
+  }
   Status("ended", reason);
   match.session.reset();
   match.port.reset();
@@ -464,6 +497,60 @@ void StopRequested(Match& match)
   End(match, reason, false);
   Core::QueueHostJob([](Core::System& host_system) { Core::Stop(host_system); });
 }
+void PublishLinkStats(Match& match, int stalled_ms = 0)
+{
+  if (!match.session)
+    return;
+  const Orca::Net::Stats stats = match.session->GetStats();
+  const auto link_stats = match.link.Stats(TheSettings()->peer);
+  Orca::Events::LinkStats out;
+  out.online = match.heard_peer;
+  out.delay = stats.delay;
+  out.deepest_rollback = match.stats_rbmax;
+  out.stalls = stats.stalls;
+  out.hitches = stats.hitches;
+  out.peer_hitches = stats.peer_hitches;
+  out.confirmed_frame = stats.confirmed_frame;
+  out.stalled_ms = stalled_ms;
+  out.waiting_seat = stalled_ms > 0 ? PeerSeat() : -1;
+  if (link_stats)
+  {
+    out.transport = static_cast<int>(link_stats->kind);
+    out.link_rtt_ms = link_stats->rtt_ms;
+    out.round_trip_ms = link_stats->rtt_ms;
+  }
+  const auto now = Clock::now();
+  if (!match.stats_init)
+  {
+    match.stats_init = true;
+    match.stats_time = now;
+    match.stats_rollbacks = stats.rollbacks;
+  }
+  const double seconds = std::chrono::duration<double>(now - match.stats_time).count();
+  if (seconds > 0)
+    out.rollbacks_per_second = (stats.rollbacks - match.stats_rollbacks) / seconds;
+  if (seconds >= 1.0)
+  {
+    match.stats_time = now;
+    match.stats_rollbacks = stats.rollbacks;
+    match.stats_rbmax = 0;
+  }
+  Orca::Events::PublishLinkStats(out);
+}
+
+void PerfBoundary(const Match& match)
+{
+  Orca::Perf::Boundary boundary;
+  boundary.first_run = !Rollback::IsResimulating();
+  boundary.excluded = !match.started || match.ended || !match.heard_peer ||
+                      Core::GetIsThrottlerTempDisabled();
+  boundary.held = LastFrameHeldMs() > 0;
+  boundary.held_frames = LastFrameHeldFrames();
+  boundary.peers = match.heard_peer ? 1 : 0;
+  if (match.session)
+    boundary.rerun_total = static_cast<u64>(match.session->GetStats().resimulated_frames);
+  Orca::Perf::OnBoundary(boundary);
+}
 }  // namespace
 
 std::optional<int> OnBoundary(Core::System& system,
@@ -481,13 +568,61 @@ std::optional<int> OnBoundary(Core::System& system,
     return std::nullopt;
   }
 
+  PerfBoundary(match);
+
+  const auto now = Clock::now();
+  if (now - match.last_rtt_sample >= RTT_SAMPLE_PERIOD)
+  {
+    match.last_rtt_sample = now;
+    if (const auto link_stats = match.link.Stats(TheSettings()->peer);
+        link_stats && link_stats->kind != Orca::Net::LinkKind::Relay && link_stats->rtt_ms >= 0)
+    {
+      match.session->OnRoundTrip(link_stats->rtt_ms);
+    }
+  }
+  if (match.last_return && now - *match.last_return > HITCH_TIME)
+  {
+    const auto held = std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(LastFrameHeldMs()));
+    if (now - *match.last_return - held > HITCH_TIME)
+      match.session->OnLocalHitch();
+    else
+      match.session->OnLoadHitch();
+  }
+
   const int seat = TheSettings()->seat;
+  const int running_before = match.running;
   bool gave_up = false;
-  const Orca::Net::Step step = StepSession(
+  bool stall_shown = false;
+  const auto step_start = now;
+  auto stall_published = step_start;
+  std::chrono::nanoseconds waited{};
+  std::optional<Orca::Perf::StepScope> perf_scope;
+  perf_scope.emplace();
+  const Orca::Net::Step step = StepSessionWithWait(
       *match.session, *match.port, match.running, [&] { return local_pad(seat); },
-      [&] { return s_stop_requested || Core::GetState(system) == Core::State::Stopping; },
-      std::chrono::microseconds{1000}, match.heard_peer ? PEER_SILENCE : FIRST_INPUT_WAIT,
-      &gave_up);
+      [&] {
+        const auto poll_time = Clock::now();
+        if (poll_time - stall_published > std::chrono::milliseconds(10))
+        {
+          stall_published = poll_time;
+          stall_shown = true;
+          const int stalled_ms = static_cast<int>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(poll_time - step_start)
+                  .count());
+          PublishLinkStats(match, stalled_ms);
+          Orca::Events::NotifyStall(stalled_ms);
+        }
+        return s_stop_requested || Core::GetState(system) == Core::State::Stopping;
+      },
+      std::chrono::microseconds{1000},
+      [&](std::chrono::microseconds wait) { match.link.WaitForPacket(wait); },
+      match.heard_peer ? PEER_SILENCE : FIRST_INPUT_WAIT, &gave_up, &waited);
+  perf_scope.reset();
+  Orca::Perf::AddWait(waited);
+  match.last_return = Clock::now();
+  if (stall_shown)
+    PublishLinkStats(match, 0);
 
   if (step.kind == Orca::Net::StepKind::Ended && s_stop_requested)
   {
@@ -511,7 +646,15 @@ std::optional<int> OnBoundary(Core::System& system,
     }
     for (const std::string& note : match.session->TakeDelayNotes())
       NOTICE_LOG_FMT(ROLLBACK, "Link: {}", note);
+    if (step.kind == Orca::Net::StepKind::Rollback)
+    {
+      const int depth = running_before - step.frame + 1;
+      Orca::Perf::NoteRollback(depth);
+      match.stats_rbmax = std::max(match.stats_rbmax, depth);
+    }
     match.running = step.frame;
+    if (step.kind == Orca::Net::StepKind::Run && !match.session->Resimulating())
+      PublishLinkStats(match, 0);
     if (step.kind == Orca::Net::StepKind::Run)
       match.watch.Sample(system, step.frame);
     Record(match);

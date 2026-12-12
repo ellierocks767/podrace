@@ -21,6 +21,10 @@ namespace MMIO
 {
 class Mapping;
 }
+namespace Rollback
+{
+class UndoLog;
+}
 
 namespace DSP
 {
@@ -88,6 +92,14 @@ public:
 
   void DoState(PointerWrap& p);
 
+  // GameCube ARAM copy-on-write snapshots (UndoLog over 4 KB pages). No-ops on Wii, where ARAM is
+  // MEM2 and tracked by Rollback::Cow.
+  bool CanSnapshotARAM() const;
+  u64 SnapshotARAM();
+  bool RestoreARAM(u64 id);
+  void DropARAMSnapshot(u64 id);
+  void ResetARAMSnapshots();
+
   // TODO: Maybe rethink this? The timing is unpredictable.
   void GenerateDSPInterruptFromDSPEmu(DSPInterruptType type, int cycles_into_future = 0);
 
@@ -109,6 +121,7 @@ private:
   static void GlobalCompleteARAM(Core::System& system, u64 userdata, s64 cyclesLate);
   void UpdateInterrupts();
   void Do_ARAM_DMA();
+  void TouchARAMRange(u32 offset, u32 length);
 
   // UARAMCount
   union UARAMCount
@@ -182,6 +195,7 @@ private:
   int m_dsp_slice = 0;
 
   std::unique_ptr<DSPEmulator> m_dsp_emulator;
+  std::unique_ptr<Rollback::UndoLog> m_aram_undo_log;
 
   bool m_is_lle = false;
 

@@ -39,6 +39,8 @@
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/Orca/Music.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/Rollback/Rollback.h"
+#include "Core/Rollback/UndoLog.h"
 #include "Core/System.h"
 
 namespace DSP
@@ -79,8 +81,13 @@ constexpr int DSP_MAIL_SLICE = 72;
 
 void DSPManager::DoState(PointerWrap& p)
 {
-  if (!m_aram.wii_mode)
+  const bool skip_aram = !m_aram.wii_mode && Rollback::InRingSnapshotWithAram();
+  if (!m_aram.wii_mode && !skip_aram)
+  {
     p.DoArray(m_aram.ptr, m_aram.size);
+    if (p.IsReadMode())
+      ResetARAMSnapshots();
+  }
   p.Do(m_dsp_control);
   p.Do(m_audio_dma);
   p.Do(m_aram_dma);
@@ -90,6 +97,70 @@ void DSPManager::DoState(PointerWrap& p)
   p.Do(m_dsp_slice);
 
   m_dsp_emulator->DoState(p);
+}
+
+bool DSPManager::CanSnapshotARAM() const
+{
+  return !m_aram.wii_mode && m_aram.ptr != nullptr && m_aram.size >= 4096 &&
+         (m_aram.size % 4096) == 0;
+}
+
+u64 DSPManager::SnapshotARAM()
+{
+  if (!CanSnapshotARAM())
+    return 0;
+  if (!m_aram_undo_log)
+  {
+    m_aram_undo_log = std::make_unique<Rollback::UndoLog>(4096, m_aram.size / 4096);
+    m_aram_undo_log->Reserve(64);
+  }
+  return m_aram_undo_log->Open();
+}
+
+bool DSPManager::RestoreARAM(u64 id)
+{
+  if (!m_aram_undo_log || !m_aram.ptr || !m_aram_undo_log->Has(id))
+    return false;
+  m_aram_undo_log->ForEachPreImage(id, [this](std::size_t page, const u8* pre_image) {
+    std::memcpy(m_aram.ptr + page * 4096, pre_image, 4096);
+  });
+  return m_aram_undo_log->RewindTo(id);
+}
+
+void DSPManager::DropARAMSnapshot(u64 id)
+{
+  if (m_aram_undo_log && id != 0)
+    m_aram_undo_log->Drop(id);
+}
+
+void DSPManager::ResetARAMSnapshots()
+{
+  m_aram_undo_log.reset();
+}
+
+void DSPManager::TouchARAMRange(u32 offset, u32 length)
+{
+  if (m_aram.wii_mode || !m_aram_undo_log || m_aram_undo_log->Newest() == 0 || length == 0 ||
+      !m_aram.ptr)
+  {
+    return;
+  }
+  const auto record_span = [this](u32 start, u32 len) {
+    const std::size_t first_page = start / 4096;
+    const std::size_t last_page = (start + len - 1) / 4096;
+    for (std::size_t page = first_page; page <= last_page; ++page)
+      m_aram_undo_log->Record(page, m_aram.ptr + page * 4096);
+  };
+  if (length >= m_aram.size)
+  {
+    record_span(0, m_aram.size);
+    return;
+  }
+  const u32 start = offset & m_aram.mask;
+  const u32 first_len = std::min(length, m_aram.size - start);
+  record_span(start, first_len);
+  if (first_len < length)
+    record_span(0, length - first_len);
 }
 
 void DSPManager::GlobalCompleteARAM(Core::System& system, u64 userdata, s64 cyclesLate)
@@ -119,6 +190,7 @@ void DSPManager::Init(bool hle)
 
 void DSPManager::Reinit(bool hle)
 {
+  ResetARAMSnapshots();
   m_dsp_emulator = CreateDSPEmulator(m_system, hle);
   m_is_lle = m_dsp_emulator->IsLLE();
 
@@ -152,6 +224,7 @@ void DSPManager::Reinit(bool hle)
 
 void DSPManager::Shutdown()
 {
+  ResetARAMSnapshots();
   if (!m_aram.wii_mode)
   {
     Common::FreeMemoryPages(m_aram.ptr, m_aram.size);
@@ -543,6 +616,15 @@ void DSPManager::Do_ARAM_DMA()
 
     if (m_aram_dma.ARAddr < m_aram.size)
     {
+      if (!m_aram.wii_mode && m_aram_dma.Cnt.count > 0)
+      {
+        TouchARAMRange(m_aram_dma.ARAddr, m_aram_dma.Cnt.count);
+        if ((m_aram_info.Hex & 0xf) == 4 && m_aram_dma.ARAddr < 0x400000)
+        {
+          const u32 mirror_len = std::min<u32>(m_aram_dma.Cnt.count, 0x400000u - m_aram_dma.ARAddr);
+          TouchARAMRange(m_aram_dma.ARAddr + 0x400000u, mirror_len);
+        }
+      }
       while (m_aram_dma.Cnt.count)
       {
         if ((m_aram_info.Hex & 0xf) == 3)
@@ -618,6 +700,8 @@ u8 DSPManager::ReadARAM(u32 address) const
 void DSPManager::WriteARAM(u8 value, u32 address)
 {
   // TODO: verify this on Wii
+  if (!m_aram.wii_mode)
+    TouchARAMRange(address & m_aram.mask, 1);
   m_aram.ptr[address & m_aram.mask] = value;
 }
 

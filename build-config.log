@@ -1,0 +1,525 @@
+CMake Warning (deprecated) at CMakeLists.txt:6 (cmake_policy):
+  The OLD behavior for policy CMP0080 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Using GCC 16.2.1
+-- Detected architecture: x86_64
+-- X11 support enabled
+-- Wayland support enabled
+-- Using static wayland-protocols from Externals
+-- Wayland keyboard and mouse input enabled
+-- EGL OpenGL interface enabled
+--  Found avcodec: /usr/include /usr/lib/libavcodec.so
+--  Found avdevice: /usr/include /usr/lib/libavdevice.so
+--  Found avfilter: /usr/include /usr/lib/libavfilter.so
+--  Found avformat: /usr/include /usr/lib/libavformat.so
+--  Found avutil: /usr/include /usr/lib/libavutil.so
+--  Found swresample: /usr/include /usr/lib/libswresample.so
+--  Found swscale: /usr/include /usr/lib/libswscale.so
+-- libav/ffmpeg found, enabling AVI frame dumps
+-- libudev found, enabling hardware database
+-- libevdev/libudev found, enabling evdev controller backend
+-- Using named pipes as controller inputs
+-- Watching game memory for changes
+-- Enabling analytics collection (subject to end-user opt-in)
+-- Enabling automatic update support
+-- Using system FMT
+-- Using system glslang
+-- Using system Iconv
+-- Using system pugixml
+-- Using system ENET
+-- Using system xxhash
+-- Using system BZip2
+-- Using system LibLZMA
+-- Using system ZSTD
+-- Using system ZLIB
+-- Using system minizip-ng
+-- Using system LZO
+-- Using system lz4
+-- Using system SPNG
+-- Using static FreeSurround from Externals
+-- Using ed25519 from Externals
+-- Could NOT find CUBEB (missing: CUBEB_INCLUDE_DIR CUBEB_LIBRARY) 
+-- No system CUBEB was found.  Using static CUBEB from Externals.
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR - Success
+-- Checking for module 'speexdsp'
+--   Found speexdsp, version 1.2.1
+-- Looking for include file pulse/pulseaudio.h
+-- Looking for include file pulse/pulseaudio.h - found
+-- Looking for include file alsa/asoundlib.h
+-- Looking for include file alsa/asoundlib.h - found
+-- Looking for include file jack/jack.h
+-- Looking for include file jack/jack.h - found
+-- Looking for include file sndio.h
+-- Looking for include file sndio.h - found
+-- Looking for include file AudioUnit/AudioUnit.h
+-- Looking for include file AudioUnit/AudioUnit.h - not found
+-- Looking for include file audioclient.h
+-- Looking for include file audioclient.h - not found
+-- Looking for include files windows.h, mmsystem.h
+-- Looking for include files windows.h, mmsystem.h - not found
+-- Looking for include file SLES/OpenSLES.h
+-- Looking for include file SLES/OpenSLES.h - not found
+-- Looking for include file sys/soundcard.h
+-- Looking for include file sys/soundcard.h - found
+-- Looking for include file android/log.h
+-- Looking for include file android/log.h - not found
+-- Looking for include file sys/audioio.h
+-- Looking for include file sys/audioio.h - not found
+-- Looking for include file kai.h
+-- Looking for include file kai.h - not found
+-- Checking for module 'libusb-1.0'
+--   Found libusb-1.0, version 1.0.30
+-- Found libusb-1.0: /usr/include/libusb-1.0, /usr/lib/libusb-1.0.so
+-- Using system LibUSB
+-- Using system SDL3
+-- Found SFML 3.1 in /usr/include
+-- Using system SFML
+-- Found MINIUPNPC: /usr/include/miniupnpc (found suitable version "2.3.3", minimum required is "1.6")
+-- Using system MINIUPNPC
+-- Could NOT find MBEDTLS (missing: MBEDTLS_INCLUDE_DIR MBEDTLS_LIBRARY MBEDX509_LIBRARY MBEDCRYPTO_LIBRARY) (Required is at least version "2.28")
+-- No system MBEDTLS was found.  Using static MBEDTLS from Externals.
+-- Found Python3: /usr/bin/python3.14 (found version "3.14.10") found components: Interpreter
+-- Performing Test C_COMPILER_SUPPORTS_WFORMAT_SIGNEDNESS
+-- Performing Test C_COMPILER_SUPPORTS_WFORMAT_SIGNEDNESS - Success
+-- Using static CURL from Externals
+-- Using CMake version 4.5.1
+-- curl version=[8.15.0-DEV]
+-- CMake platform flags: UNIX GCC
+-- Picky compiler options: -Werror-implicit-function-declaration -W -Wall -pedantic -Wbad-function-cast -Wconversion -Wmissing-declarations -Wmissing-prototypes -Wnested-externs -Wno-long-long -Wno-multichar -Wpointer-arith -Wshadow -Wsign-compare -Wundef -Wunused -Wwrite-strings -Waddress -Wattributes -Wcast-align -Wcast-qual -Wdeclaration-after-statement -Wdiv-by-zero -Wempty-body -Wendif-labels -Wfloat-equal -Wformat-security -Wignored-qualifiers -Wmissing-field-initializers -Wmissing-noreturn -Wno-format-nonliteral -Wno-sign-conversion -Wno-system-headers -Wold-style-definition -Wredundant-decls -Wstrict-prototypes -Wtype-limits -Wunreachable-code -Wunused-parameter -Wvla -Wclobbered -Wmissing-parameter-type -Wold-style-declaration -Wpragmas -Wstrict-aliasing=3 -ftree-vrp -Wjump-misses-init -Wdouble-promotion -Wformat=2 -Wtrampolines -Warray-bounds=2 -Wduplicated-cond -Wnull-dereference -fdelete-null-pointer-checks -Wshift-negative-value -Wshift-overflow=2 -Wunused-const-variable -Walloc-zero -Wduplicated-branches -Wformat-truncation=2 -Wimplicit-fallthrough -Wrestrict -Warith-conversion -Wenum-conversion -Warray-compare -Wenum-int-mismatch -Wxor-used-as-pow -Wleading-whitespace=spaces -Wtrailing-whitespace=any -Wunterminated-string-initialization
+-- Found Perl: /usr/bin/perl (found version "5.44.0")
+-- Looking for connect in socket
+-- Looking for connect in socket - not found
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID - Success
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_ADDR
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_ADDR - Success
+-- Performing Test USE_UNIX_SOCKETS
+-- Performing Test USE_UNIX_SOCKETS - Success
+-- Found CA bundle: /etc/ssl/certs/ca-certificates.crt
+-- Found CA path: /etc/ssl/certs
+-- Looking for sys/eventfd.h
+-- Looking for sys/eventfd.h - found
+-- Looking for sys/filio.h
+-- Looking for sys/filio.h - not found
+-- Looking for sys/ioctl.h
+-- Looking for sys/ioctl.h - found
+-- Looking for sys/param.h
+-- Looking for sys/param.h - found
+-- Looking for sys/poll.h
+-- Looking for sys/poll.h - found
+-- Looking for sys/resource.h
+-- Looking for sys/resource.h - found
+-- Looking for 3 include files sys/socket.h, ..., sys/select.h
+-- Looking for 3 include files sys/socket.h, ..., sys/select.h - found
+-- Looking for sys/sockio.h
+-- Looking for sys/sockio.h - not found
+-- Looking for 4 include files sys/socket.h, ..., sys/types.h
+-- Looking for 4 include files sys/socket.h, ..., sys/types.h - found
+-- Looking for sys/un.h
+-- Looking for sys/un.h - found
+-- Looking for 5 include files sys/socket.h, ..., sys/utime.h
+-- Looking for 5 include files sys/socket.h, ..., sys/utime.h - not found
+-- Looking for 5 include files sys/socket.h, ..., arpa/inet.h
+-- Looking for 5 include files sys/socket.h, ..., arpa/inet.h - found
+-- Looking for dirent.h
+-- Looking for dirent.h - found
+-- Looking for fcntl.h
+-- Looking for fcntl.h - found
+-- Looking for 6 include files sys/socket.h, ..., ifaddrs.h
+-- Looking for 6 include files sys/socket.h, ..., ifaddrs.h - found
+-- Looking for io.h
+-- Looking for io.h - not found
+-- Looking for 7 include files sys/socket.h, ..., libgen.h
+-- Looking for 7 include files sys/socket.h, ..., libgen.h - found
+-- Looking for linux/tcp.h
+-- Looking for linux/tcp.h - found
+-- Looking for locale.h
+-- Looking for locale.h - found
+-- Looking for 8 include files sys/socket.h, ..., net/if.h
+-- Looking for 8 include files sys/socket.h, ..., net/if.h - found
+-- Looking for 9 include files sys/socket.h, ..., netdb.h
+-- Looking for 9 include files sys/socket.h, ..., netdb.h - found
+-- Looking for 10 include files sys/socket.h, ..., netinet/in.h
+-- Looking for 10 include files sys/socket.h, ..., netinet/in.h - found
+-- Looking for netinet/in6.h
+-- Looking for netinet/in6.h - not found
+-- Looking for 11 include files sys/socket.h, ..., netinet/tcp.h
+-- Looking for 11 include files sys/socket.h, ..., netinet/tcp.h - found
+-- Looking for 12 include files sys/socket.h, ..., netinet/udp.h
+-- Looking for 12 include files sys/socket.h, ..., netinet/udp.h - found
+-- Looking for poll.h
+-- Looking for poll.h - found
+-- Looking for pwd.h
+-- Looking for pwd.h - found
+-- Looking for stdatomic.h
+-- Looking for stdatomic.h - found
+-- Looking for stdbool.h
+-- Looking for stdbool.h - found
+-- Looking for stdint.h
+-- Looking for stdint.h - found
+-- Looking for strings.h
+-- Looking for strings.h - found
+-- Looking for stropts.h
+-- Looking for stropts.h - not found
+-- Looking for termio.h
+-- Looking for termio.h - not found
+-- Looking for termios.h
+-- Looking for termios.h - found
+-- Looking for 13 include files sys/socket.h, ..., unistd.h
+-- Looking for 13 include files sys/socket.h, ..., unistd.h - found
+-- Looking for utime.h
+-- Looking for utime.h - found
+-- Looking for stddef.h
+-- Looking for stddef.h - found
+-- Check size of size_t
+-- Check size of size_t - done
+-- Check size of ssize_t
+-- Check size of ssize_t - done
+-- Check size of long long
+-- Check size of long long - done
+-- Check size of long
+-- Check size of long - done
+-- Check size of int
+-- Check size of int - done
+-- Check size of __int64
+-- Check size of __int64 - failed
+-- Check size of time_t
+-- Check size of time_t - done
+-- Check size of suseconds_t
+-- Check size of suseconds_t - done
+-- Looking for accept4
+-- Looking for accept4 - found
+-- Looking for fnmatch
+-- Looking for fnmatch - found
+-- Looking for basename
+-- Looking for basename - found
+-- Looking for opendir
+-- Looking for opendir - found
+-- Looking for poll
+-- Looking for poll - found
+-- Looking for socket
+-- Looking for socket - found
+-- Looking for socketpair
+-- Looking for socketpair - found
+-- Looking for recv
+-- Looking for recv - found
+-- Looking for send
+-- Looking for send - found
+-- Looking for sendmsg
+-- Looking for sendmsg - found
+-- Looking for sendmmsg
+-- Looking for sendmmsg - found
+-- Looking for select
+-- Looking for select - found
+-- Looking for strdup
+-- Looking for strdup - found
+-- Looking for memrchr
+-- Looking for memrchr - found
+-- Looking for alarm
+-- Looking for alarm - found
+-- Looking for fcntl
+-- Looking for fcntl - found
+-- Looking for getppid
+-- Looking for getppid - found
+-- Looking for utimes
+-- Looking for utimes - found
+-- Looking for gettimeofday
+-- Looking for gettimeofday - found
+-- Looking for closesocket
+-- Looking for closesocket - not found
+-- Looking for sigsetjmp
+-- Looking for sigsetjmp - found
+-- Looking for getpass_r
+-- Looking for getpass_r - not found
+-- Looking for getpwuid
+-- Looking for getpwuid - found
+-- Looking for getpwuid_r
+-- Looking for getpwuid_r - found
+-- Looking for geteuid
+-- Looking for geteuid - found
+-- Looking for utime
+-- Looking for utime - found
+-- Looking for gmtime_r
+-- Looking for gmtime_r - found
+-- Looking for gethostbyname_r
+-- Looking for gethostbyname_r - found
+-- Looking for gethostname
+-- Looking for gethostname - found
+-- Looking for signal
+-- Looking for signal - found
+-- Looking for strerror_r
+-- Looking for strerror_r - found
+-- Looking for sigaction
+-- Looking for sigaction - found
+-- Looking for siginterrupt
+-- Looking for siginterrupt - found
+-- Looking for getaddrinfo
+-- Looking for getaddrinfo - found
+-- Looking for getifaddrs
+-- Looking for getifaddrs - found
+-- Looking for freeaddrinfo
+-- Looking for freeaddrinfo - found
+-- Looking for pipe
+-- Looking for pipe - found
+-- Looking for pipe2
+-- Looking for pipe2 - found
+-- Looking for eventfd
+-- Looking for eventfd - found
+-- Looking for ftruncate
+-- Looking for ftruncate - found
+-- Looking for getpeername
+-- Looking for getpeername - found
+-- Looking for getsockname
+-- Looking for getsockname - found
+-- Looking for if_nametoindex
+-- Looking for if_nametoindex - found
+-- Looking for getrlimit
+-- Looking for getrlimit - found
+-- Looking for setlocale
+-- Looking for setlocale - found
+-- Looking for setrlimit
+-- Looking for setrlimit - found
+-- Looking for realpath
+-- Looking for realpath - found
+-- Looking for sched_yield
+-- Looking for sched_yield - found
+-- Looking for strcasecmp
+-- Looking for strcasecmp - found
+-- Looking for stricmp
+-- Looking for stricmp - not found
+-- Looking for strcmpi
+-- Looking for strcmpi - not found
+-- Looking for setmode
+-- Looking for setmode - not found
+-- Looking for snprintf
+-- Looking for snprintf - found
+-- Looking for inet_ntop
+-- Looking for inet_ntop - found
+-- Looking for inet_pton
+-- Looking for inet_pton - found
+-- Looking for fsetxattr
+-- Looking for fsetxattr - found
+-- Performing Test HAVE_FSETXATTR_5
+-- Performing Test HAVE_FSETXATTR_5 - Success
+-- Performing Test HAVE_FSETXATTR_6
+-- Performing Test HAVE_FSETXATTR_6 - Failed
+-- Check size of sa_family_t
+-- Check size of sa_family_t - done
+-- Performing Test HAVE_FCNTL_O_NONBLOCK
+-- Performing Test HAVE_FCNTL_O_NONBLOCK - Success
+-- Performing Test HAVE_IOCTLSOCKET
+-- Performing Test HAVE_IOCTLSOCKET - Failed
+-- Performing Test HAVE_IOCTLSOCKET_CAMEL
+-- Performing Test HAVE_IOCTLSOCKET_CAMEL - Failed
+-- Performing Test HAVE_IOCTLSOCKET_CAMEL_FIONBIO
+-- Performing Test HAVE_IOCTLSOCKET_CAMEL_FIONBIO - Failed
+-- Performing Test HAVE_IOCTLSOCKET_FIONBIO
+-- Performing Test HAVE_IOCTLSOCKET_FIONBIO - Failed
+-- Performing Test HAVE_IOCTL_FIONBIO
+-- Performing Test HAVE_IOCTL_FIONBIO - Success
+-- Performing Test HAVE_IOCTL_SIOCGIFADDR
+-- Performing Test HAVE_IOCTL_SIOCGIFADDR - Success
+-- Performing Test HAVE_SETSOCKOPT_SO_NONBLOCK
+-- Performing Test HAVE_SETSOCKOPT_SO_NONBLOCK - Failed
+-- Performing Test HAVE_GETHOSTBYNAME_R_3
+-- Performing Test HAVE_GETHOSTBYNAME_R_3 - Failed
+-- Performing Test HAVE_GETHOSTBYNAME_R_5
+-- Performing Test HAVE_GETHOSTBYNAME_R_5 - Failed
+-- Performing Test HAVE_GETHOSTBYNAME_R_6
+-- Performing Test HAVE_GETHOSTBYNAME_R_6 - Success
+-- Performing Test HAVE_BOOL_T
+-- Performing Test HAVE_BOOL_T - Success
+-- Performing Test STDC_HEADERS
+-- Performing Test STDC_HEADERS - Success
+-- Performing Test HAVE_ATOMIC
+-- Performing Test HAVE_ATOMIC - Success
+-- Performing Test HAVE_GETHOSTBYNAME_R_3_REENTRANT
+-- Performing Test HAVE_GETHOSTBYNAME_R_3_REENTRANT - Failed
+-- Performing Test HAVE_GETHOSTBYNAME_R_5_REENTRANT
+-- Performing Test HAVE_GETHOSTBYNAME_R_5_REENTRANT - Failed
+-- Performing Test HAVE_GETHOSTBYNAME_R_6_REENTRANT
+-- Performing Test HAVE_GETHOSTBYNAME_R_6_REENTRANT - Success
+-- Performing Test HAVE_FILE_OFFSET_BITS
+-- Performing Test HAVE_FILE_OFFSET_BITS - Success
+-- Check size of off_t
+-- Check size of off_t - done
+-- Looking for fseeko
+-- Looking for fseeko - found
+-- Check size of curl_off_t
+-- Check size of curl_off_t - done
+-- Check size of curl_socket_t
+-- Check size of curl_socket_t - done
+-- Performing Test HAVE_WRITABLE_ARGV
+-- Performing Test HAVE_WRITABLE_ARGV - Success
+-- Performing Test HAVE_TIME_T_UNSIGNED
+-- Performing Test HAVE_TIME_T_UNSIGNED - Failed
+-- Performing Test HAVE_GLIBC_STRERROR_R
+-- Performing Test HAVE_GLIBC_STRERROR_R - Success
+-- Performing Test HAVE_POSIX_STRERROR_R
+-- Performing Test HAVE_POSIX_STRERROR_R - Failed
+-- Performing Test HAVE_CLOCK_GETTIME_MONOTONIC
+-- Performing Test HAVE_CLOCK_GETTIME_MONOTONIC - Success
+-- Check size of struct sockaddr_storage
+-- Check size of struct sockaddr_storage - done
+-- Performing Test HAVE_MSG_NOSIGNAL
+-- Performing Test HAVE_MSG_NOSIGNAL - Success
+-- Performing Test HAVE_STRUCT_TIMEVAL
+-- Performing Test HAVE_STRUCT_TIMEVAL - Success
+-- Performing Test HAVE_H_ERRNO
+-- Performing Test HAVE_H_ERRNO - Success
+-- Performing Test HAVE_CLOCK_GETTIME_MONOTONIC_RAW
+-- Performing Test HAVE_CLOCK_GETTIME_MONOTONIC_RAW - Success
+-- Protocols: http https ws wss
+-- Features: alt-svc AsynchDNS HTTPS-proxy IPv6 Largefile NTLM SSL threadsafe UnixSockets
+-- Enabled SSL backends: mbedTLS
+-- Found HIDAPI: /usr/lib/libhidapi-hidraw.so
+-- Using system HIDAPI
+-- Using static DiscordRPC from Externals
+-- Could NOT find LIBMGBA (missing: LIBMGBA_INCLUDE_DIR LIBMGBA_LIBRARY) (Required is at least version "0.11")
+-- No system LIBMGBA was found.  Using static LIBMGBA from Externals.
+-- Looking for strlcpy
+-- Looking for strlcpy - found
+-- Looking for strndup
+-- Looking for strndup - found
+-- Looking for vasprintf
+-- Looking for vasprintf - found
+-- Looking for freelocale
+-- Looking for freelocale - found
+-- Looking for newlocale
+-- Looking for newlocale - found
+-- Looking for snprintf_l
+-- Looking for snprintf_l - not found
+-- Looking for uselocale
+-- Looking for uselocale - found
+-- Looking for popcount32
+-- Looking for popcount32 - not found
+-- Looking for futimens
+-- Looking for futimens - found
+-- Looking for futimes
+-- Looking for futimes - found
+-- Looking for localtime_r
+-- Looking for localtime_r - found
+-- Looking for include file xlocale.h
+-- Looking for include file xlocale.h - not found
+-- Looking for include file pthread.h
+-- Looking for include file pthread.h - found
+-- Performing Test HAVE_PTHREAD
+-- Performing Test HAVE_PTHREAD - Success
+-- Looking for pthread_create
+-- Looking for pthread_create - found
+-- Looking for include file pthread_np.h
+-- Looking for include file pthread_np.h - not found
+-- Looking for pthread_setname_np
+-- Looking for pthread_setname_np - found
+-- Looking for pthread_set_name_np
+-- Looking for pthread_set_name_np - not found
+-- Looking for crc32
+-- Looking for crc32 - not found
+-- Found SYSTEMD: /usr/lib/libsystemd.so
+-- libsystemd found, enabling traversal server watchdog support
+-- Found Git: /usr/bin/git (found version "2.56.1")
+-- Checking for one of the modules 'gtest'
+-- Using system GTEST
+-- Performing Test FLAG_C_HAVE_WALL
+-- Performing Test FLAG_C_HAVE_WALL - Success
+-- Performing Test FLAG_CXX_HAVE_WALL
+-- Performing Test FLAG_CXX_HAVE_WALL - Success
+-- Performing Test FLAG_C_TYPE_LIMITS
+-- Performing Test FLAG_C_TYPE_LIMITS - Success
+-- Performing Test FLAG_CXX_TYPE_LIMITS
+-- Performing Test FLAG_CXX_TYPE_LIMITS - Success
+-- Performing Test FLAG_C_SIGN_COMPARE
+-- Performing Test FLAG_C_SIGN_COMPARE - Success
+-- Performing Test FLAG_CXX_SIGN_COMPARE
+-- Performing Test FLAG_CXX_SIGN_COMPARE - Success
+-- Performing Test FLAG_C_IGNORED_QUALIFIERS
+-- Performing Test FLAG_C_IGNORED_QUALIFIERS - Success
+-- Performing Test FLAG_CXX_IGNORED_QUALIFIERS
+-- Performing Test FLAG_CXX_IGNORED_QUALIFIERS - Success
+-- Performing Test FLAG_C_UNINITIALIZED
+-- Performing Test FLAG_C_UNINITIALIZED - Success
+-- Performing Test FLAG_CXX_UNINITIALIZED
+-- Performing Test FLAG_CXX_UNINITIALIZED - Success
+-- Performing Test FLAG_C_LOGICAL_OP
+-- Performing Test FLAG_C_LOGICAL_OP - Success
+-- Performing Test FLAG_CXX_LOGICAL_OP
+-- Performing Test FLAG_CXX_LOGICAL_OP - Success
+-- Performing Test FLAG_C_SHADOW
+-- Performing Test FLAG_C_SHADOW - Success
+-- Performing Test FLAG_CXX_SHADOW
+-- Performing Test FLAG_CXX_SHADOW - Success
+-- Performing Test FLAG_C_SHADOW_FIELD_IN_CONSTRUCTOR
+-- Performing Test FLAG_C_SHADOW_FIELD_IN_CONSTRUCTOR - Failed
+-- Performing Test FLAG_CXX_SHADOW_FIELD_IN_CONSTRUCTOR
+-- Performing Test FLAG_CXX_SHADOW_FIELD_IN_CONSTRUCTOR - Failed
+-- Performing Test FLAG_C_INIT_SELF
+-- Performing Test FLAG_C_INIT_SELF - Success
+-- Performing Test FLAG_CXX_INIT_SELF
+-- Performing Test FLAG_CXX_INIT_SELF - Success
+-- Performing Test FLAG_C_MISSING_DECLARATIONS
+-- Performing Test FLAG_C_MISSING_DECLARATIONS - Success
+-- Performing Test FLAG_CXX_MISSING_DECLARATIONS
+-- Performing Test FLAG_CXX_MISSING_DECLARATIONS - Success
+-- Performing Test FLAG_C_MISSING_VARIABLE_DECLARATIONS
+-- Performing Test FLAG_C_MISSING_VARIABLE_DECLARATIONS - Success
+-- Performing Test FLAG_CXX_MISSING_VARIABLE_DECLARATIONS
+-- Performing Test FLAG_CXX_MISSING_VARIABLE_DECLARATIONS - Failed
+-- Performing Test FLAG_C_IMPLICIT_FALLTHROUGH
+-- Performing Test FLAG_C_IMPLICIT_FALLTHROUGH - Success
+-- Performing Test FLAG_CXX_IMPLICIT_FALLTHROUGH
+-- Performing Test FLAG_CXX_IMPLICIT_FALLTHROUGH - Success
+-- Performing Test HAS_STRINGOP_TRUNCATION_WARNING
+-- Performing Test HAS_STRINGOP_TRUNCATION_WARNING - Success
+-- Performing Test FLAG_C_NO_STRINGOP_TRUNCATION
+-- Performing Test FLAG_C_NO_STRINGOP_TRUNCATION - Success
+-- Performing Test FLAG_CXX_NO_STRINGOP_TRUNCATION
+-- Performing Test FLAG_CXX_NO_STRINGOP_TRUNCATION - Success
+-- Performing Test HAS_FORMAT_WARNING
+-- Performing Test HAS_FORMAT_WARNING - Success
+-- Performing Test FLAG_C_FORMAT_WARNING_TO_ERROR
+-- Performing Test FLAG_C_FORMAT_WARNING_TO_ERROR - Success
+-- Performing Test FLAG_CXX_FORMAT_WARNING_TO_ERROR
+-- Performing Test FLAG_CXX_FORMAT_WARNING_TO_ERROR - Success
+-- Performing Test HAS_TRIGRAPHS_WARNING
+-- Performing Test HAS_TRIGRAPHS_WARNING - Success
+-- Performing Test FLAG_C_NO_TRIGRAPHS_WARNING
+-- Performing Test FLAG_C_NO_TRIGRAPHS_WARNING - Success
+-- Performing Test FLAG_CXX_NO_TRIGRAPHS_WARNING
+-- Performing Test FLAG_CXX_NO_TRIGRAPHS_WARNING - Success
+-- Looking for elf_aux_info
+-- Looking for elf_aux_info - not found
+-- Cubeb found, enabling Cubeb sound backend
+-- Found ALSA: /usr/lib/libasound.so (found version "1.2.16.1")
+-- ALSA found, enabling ALSA sound backend
+-- PulseAudio found, enabling PulseAudio sound backend
+-- Performing Test HAVE_FFI_CALL
+-- Performing Test HAVE_FFI_CALL - Success
+-- Found FFI: /usr/lib/libffi.so
+-- Looking for histedit.h
+-- Looking for histedit.h - found
+-- Found LibEdit: /usr/include (found version "2.11")
+-- Found ZLIB: /usr/lib/libz.so (found version "1.3.1")
+-- Found LibXml2: /usr/lib/libxml2.so (found version "2.15.4")
+-- Found CURL: /usr/lib/libcurl.so (found version "8.23.0")
+-- LLVM found, enabling LLVM support in disassembler
+-- Orca flat bundles: no key (set ORCA_BUNDLE_PUBLIC_KEY): every bundle is refused
+-- Found BlueZ: /usr/lib/libbluetooth.so
+-- BlueZ found, enabling bluetooth support
+-- Checking for module 'xext'
+--   Found xext, version 1.3.7
+-- Configuring done (9.5s)
+-- Generating done (0.3s)
+-- Build files have been written to: /home/ellie/.cache/podrace-flip/build

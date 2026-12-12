@@ -1475,9 +1475,12 @@ void Session::RaiseToLink()
   m_delay_from_link = true;
   ++m_stats.delay_raises;
   m_stats.delay = m_delay;
-  NoteDelay(from, fmt::format("the link (round trips to the relay: median {} ms here, {} ms "
-                              "there) needs {}",
-                              m_stats.rtt_median, m_stats.peer_rtt_median, *link));
+  NoteDelay(from, m_config.direct_rtt ?
+                      fmt::format("the link (median round trip {} ms) needs {}", m_stats.rtt_median,
+                                  *link) :
+                      fmt::format("the link (round trips to the relay: median {} ms here, {} ms "
+                                  "there) needs {}",
+                                  m_stats.rtt_median, m_stats.peer_rtt_median, *link));
 }
 
 void Session::NoteDelay(int from, std::string why)
@@ -1542,39 +1545,48 @@ double Session::FramesFromMs(double ms) const
 
 int Session::RoundTripFrames(int seat) const
 {
-  // Round trip from this machine to `seat` via the relay: our typical one plus theirs (ours twice
-  // while only one is known; six frames while neither is).
+  // Round trip from this machine to `seat`: direct RTT when measured peer-to-peer, else via the
+  // relay (our typical one plus theirs; ours twice while only one is known; six frames while
+  // neither is).
   const std::optional<int> theirs = m_peer_rtt[LeadOf(seat)];
   if (!m_typical_rtt && !theirs)
     return 6;
   const int mine = m_typical_rtt ? *m_typical_rtt : *theirs;
+  if (m_config.direct_rtt)
+    return static_cast<int>(std::ceil(FramesFromMs(mine)));
   const int other = theirs ? *theirs : mine;
   return static_cast<int>(std::ceil(FramesFromMs(mine + other)));
 }
 
 std::optional<int> Session::LatencyDelay(double margin_ms) const
 {
-  // Input delay covers only what the rollback window alone would stall on. One way through the
-  // relay is half our typical round trip plus half the slowest player's. A sample taken d frames
-  // ahead arrives one way later and runs at the next boundary, with LATENCY_SLACK_FRAMES for
-  // jitter; the other side runs up to max_rollback frames on a guess before stalling. The epsilon
-  // keeps an exact multiple of the frame time from rounding up; margin_ms applies the hysteresis.
-  // Until our median and every other player's are in, the link is unknown (nullopt). Two frames
-  // cover a round trip of about 240 ms between the two players.
+  // Input delay covers only what the rollback window alone would stall on. With a direct link,
+  // one-way transit is half our measured peer-to-peer round trip; through a relay, half our
+  // typical round trip plus half the slowest player's. A sample taken d frames ahead arrives one
+  // way later and runs at the next boundary, with LATENCY_SLACK_FRAMES for jitter; the other side
+  // runs up to max_rollback frames on a guess before stalling.
   if (!m_typical_rtt)
     return std::nullopt;
-  std::optional<int> peer;
-  for (int s = 0; s < m_config.seats; ++s)
+  double one_way = 0;
+  if (m_config.direct_rtt)
   {
-    if (!InPlay(s) || LeadOf(s) != s)
-      continue;
-    if (!m_peer_rtt[s])
-      return std::nullopt;
-    peer = std::max(peer.value_or(0), *m_peer_rtt[s]);
+    one_way = *m_typical_rtt / 2.0 + margin_ms;
   }
-  if (!peer)
-    return std::nullopt;
-  const double one_way = (*m_typical_rtt + *peer) / 2.0 + margin_ms;
+  else
+  {
+    std::optional<int> peer;
+    for (int s = 0; s < m_config.seats; ++s)
+    {
+      if (!InPlay(s) || LeadOf(s) != s)
+        continue;
+      if (!m_peer_rtt[s])
+        return std::nullopt;
+      peer = std::max(peer.value_or(0), *m_peer_rtt[s]);
+    }
+    if (!peer)
+      return std::nullopt;
+    one_way = (*m_typical_rtt + *peer) / 2.0 + margin_ms;
+  }
   const int frames = static_cast<int>(std::ceil(FramesFromMs(one_way) - 1e-6));
   const int wanted = frames + LATENCY_SLACK_FRAMES - m_config.max_rollback;
   return std::clamp(wanted, m_config.input_delay, m_config.max_delay);

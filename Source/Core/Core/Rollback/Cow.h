@@ -44,6 +44,9 @@ struct Area
   u8* alias;
   u32 physical_address;
   u32 size;
+  // Included in Checksum() (MEM1 and MEM2). Auxiliary regions such as GameCube FakeVMEM are
+  // tracked copy-on-write without changing the RAM checksum.
+  bool in_checksum = true;
 };
 
 // One host mapping of guest physical memory. Non-writeable views are ignored: Dolphin's own fault
@@ -68,6 +71,8 @@ bool ArmForSystem(Core::System& system, const void* owner);
 // Stops tracking if `owner` holds it: RAM is writable again and every log is dropped.
 void Disarm(const void* owner);
 bool IsArmedFor(const void* owner);
+// Whether the armed tracker covers GameCube FakeVMEM (0x7E000000).
+bool TracksFakeVMem();
 
 // Takes a snapshot and opens an empty undo log for it. Returns its id (never 0).
 u64 Snapshot();
@@ -76,6 +81,12 @@ bool Has(u64 id);
 // Newer snapshots are dropped and `id` becomes the newest, with an empty log. False if `id` is
 // not held.
 bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>& changed);
+// Same as Restore, but calls `on_diff(physical, live, pre_image, length)` BEFORE copying
+// `pre_image` over `live`, so callers can inspect sub-page differences (e.g. 32-byte code lines).
+bool RestoreWithDiff(
+    u64 id,
+    const std::function<void(u32 physical_address, const u8* live, const u8* pre_image, u32 length)>&
+        on_diff);
 // Forgets snapshot `id`; its saved pages merge into the next older snapshot's log.
 void Drop(u64 id);
 // RamChecksum (Rollback.h) of RAM as it was at snapshot `id`, rebuilt from live RAM and the logs.

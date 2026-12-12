@@ -33,6 +33,7 @@ namespace
 // per changed block).
 constexpr std::size_t RESTORE_BLOCK = 4096;
 constexpr u32 MEM2_PHYSICAL = 0x10000000u;
+constexpr u32 FAKE_VMEM_PHYSICAL = 0x7E000000u;
 constexpr std::size_t MAX_VIEWS = 64;
 // The widest single host store (AVX-512, arm64 DC ZVA).
 constexpr std::size_t MAX_ACCESS = 64;
@@ -50,8 +51,12 @@ int EnvHeat(const char* name, int fallback)
   const char* value = std::getenv(name);
   return value && *value ? std::clamp(std::atoi(value), 0, 255) : fallback;
 }
-const u8 HEAT_AFTER_FAULT = static_cast<u8>(EnvHeat("YG_COW_FAULT_HEAT", 64));
-const u8 HEAT_WHILE_CHANGING = static_cast<u8>(EnvHeat("YG_COW_HEAT", 255));
+// On 4 KB x86 pages, decay transient pages faster so post-load copy spikes cool down quickly;
+// keep 16 KB Apple Silicon defaults where faults are relatively more expensive.
+const u8 HEAT_AFTER_FAULT = static_cast<u8>(
+    EnvHeat("YG_COW_FAULT_HEAT", PageSize() <= 4096 ? 16 : 64));
+const u8 HEAT_WHILE_CHANGING = static_cast<u8>(
+    EnvHeat("YG_COW_HEAT", PageSize() <= 4096 ? 64 : 255));
 
 struct ViewInfo
 {
@@ -364,10 +369,15 @@ bool ArmForSystem(Core::System& system, const void* owner)
     return false;
   if (memory.GetEXRAM())
   {
-    u8* alias = memory.GetRollbackAlias(true);
+    u8* alias = memory.GetRollbackAlias(Memory::MemoryManager::RollbackRegion::Mem2);
     if (!alias)
       return false;
-    areas.push_back(Area{alias, MEM2_PHYSICAL, memory.GetExRamSize()});
+    areas.push_back(Area{alias, MEM2_PHYSICAL, memory.GetExRamSize(), true});
+  }
+  if (memory.GetFakeVMEM())
+  {
+    if (u8* alias = memory.GetRollbackAlias(Memory::MemoryManager::RollbackRegion::FakeVMem))
+      areas.push_back(Area{alias, FAKE_VMEM_PHYSICAL, memory.GetFakeVMemSize(), false});
   }
   std::vector<View> views;
   for (const auto& view : memory.GetGuestRamViews())
@@ -392,6 +402,17 @@ bool IsArmedFor(const void* owner)
   return t.owner && t.owner == owner;
 }
 
+bool TracksFakeVMem()
+{
+  Tracker& t = T();
+  std::lock_guard lock(t.lock);
+  if (!t.owner)
+    return false;
+  return std::any_of(t.areas.begin(), t.areas.end(), [](const Area& area) {
+    return area.physical_address == FAKE_VMEM_PHYSICAL;
+  });
+}
+
 u64 Snapshot()
 {
   Tracker& t = T();
@@ -412,7 +433,10 @@ bool Has(u64 id)
   return t.log && t.log->Has(id);
 }
 
-bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>& changed)
+bool RestoreWithDiff(
+    u64 id,
+    const std::function<void(u32 physical_address, const u8* live, const u8* pre_image, u32 length)>&
+        on_diff)
 {
   Tracker& t = T();
   std::lock_guard lock(t.lock);
@@ -426,8 +450,12 @@ bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>
     {
       if (std::memcmp(live + offset, pre_image + offset, RESTORE_BLOCK) == 0)
         continue;
+      if (on_diff)
+      {
+        on_diff(physical + static_cast<u32>(offset), live + offset, pre_image + offset,
+                static_cast<u32>(RESTORE_BLOCK));
+      }
       std::memcpy(live + offset, pre_image + offset, RESTORE_BLOCK);
-      changed(physical + static_cast<u32>(offset), static_cast<u32>(RESTORE_BLOCK));
     }
   });
   t.log->RewindTo(id);
@@ -435,6 +463,15 @@ bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>
   SettleOpenPages(t, false);
   CopyHotPages(t);
   return true;
+}
+
+bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>& changed)
+{
+  return RestoreWithDiff(
+      id, [&changed](u32 physical, const u8*, const u8*, u32 length) {
+        if (changed)
+          changed(physical, length);
+      });
 }
 
 void Drop(u64 id)
@@ -459,6 +496,8 @@ std::optional<u64> Checksum(u64 id)
   XXH3_64bits_reset(state);
   for (std::size_t a = 0; a < t.areas.size(); ++a)
   {
+    if (!t.areas[a].in_checksum)
+      continue;
     const std::size_t first = t.area_first_page[a];
     const std::size_t count = t.areas[a].size / t.page_size;
     std::size_t run = 0;  // live pages not yet hashed

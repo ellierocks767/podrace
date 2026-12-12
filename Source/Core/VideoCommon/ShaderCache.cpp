@@ -1030,55 +1030,49 @@ void ShaderCache::LoadPipelineUIDCache()
   constexpr size_t CACHE_HEADER_SIZE = sizeof(u32) + sizeof(u32);
   std::string filename =
       File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".uidcache";
-  if (m_gx_pipeline_uid_cache_file.Open(filename, "rb+"))
-  {
-    // If an existing case exists, validate the version before reading entries.
-    u32 existing_magic;
-    u32 existing_version;
-    bool uid_file_valid = false;
-    if (m_gx_pipeline_uid_cache_file.ReadBytes(&existing_magic, sizeof(existing_magic)) &&
-        m_gx_pipeline_uid_cache_file.ReadBytes(&existing_version, sizeof(existing_version)) &&
-        existing_magic == CACHE_FILE_MAGIC && existing_version == GX_PIPELINE_UID_VERSION)
+  const auto load = [this](File::IOFile& file) {
+    u32 magic;
+    u32 version;
+    if (!file.ReadBytes(&magic, sizeof(magic)) || !file.ReadBytes(&version, sizeof(version)) ||
+        magic != CACHE_FILE_MAGIC || version != GX_PIPELINE_UID_VERSION)
     {
-      // Ensure the expected size matches the actual size of the file. If it doesn't, it means
-      // the cache file may be corrupted, and we should not proceed with loading potentially
-      // garbage or invalid UIDs.
-      const u64 file_size = m_gx_pipeline_uid_cache_file.GetSize();
-      const size_t uid_count =
-          static_cast<size_t>(file_size - CACHE_HEADER_SIZE) / sizeof(SerializedGXPipelineUid);
-      const size_t expected_size = uid_count * sizeof(SerializedGXPipelineUid) + CACHE_HEADER_SIZE;
-      uid_file_valid = file_size == expected_size;
-      if (uid_file_valid)
-      {
-        for (size_t i = 0; i < uid_count; i++)
-        {
-          SerializedGXPipelineUid serialized_uid;
-          if (m_gx_pipeline_uid_cache_file.ReadBytes(&serialized_uid, sizeof(serialized_uid)))
-          {
-            // This just adds the pipeline to the map, it is compiled later.
-            AddSerializedGXPipelineUID(serialized_uid);
-          }
-          else
-          {
-            uid_file_valid = false;
-            break;
-          }
-        }
-      }
-
-      // We open the file for reading and writing, so we must seek to the end before writing.
-      if (uid_file_valid)
-        uid_file_valid = m_gx_pipeline_uid_cache_file.Seek(expected_size, File::SeekOrigin::Begin);
+      return false;
     }
 
-    // If the file is invalid, close it. We re-open and truncate it below.
-    if (!uid_file_valid)
-      m_gx_pipeline_uid_cache_file.Close();
+    const u64 size = file.GetSize();
+    if (size < CACHE_HEADER_SIZE || (size - CACHE_HEADER_SIZE) % sizeof(SerializedGXPipelineUid))
+      return false;
+
+    const u64 count = (size - CACHE_HEADER_SIZE) / sizeof(SerializedGXPipelineUid);
+    for (u64 i = 0; i < count; ++i)
+    {
+      SerializedGXPipelineUid uid;
+      if (!file.ReadBytes(&uid, sizeof(uid)))
+        return false;
+      AddSerializedGXPipelineUID(uid);
+    }
+    return true;
+  };
+
+  if (m_gx_pipeline_uid_cache_file.Open(filename, "rb+") &&
+      !(load(m_gx_pipeline_uid_cache_file) &&
+        m_gx_pipeline_uid_cache_file.Seek(0, File::SeekOrigin::End)))
+  {
+    m_gx_pipeline_uid_cache_file.Close();
   }
 
-  // If the file is not open, it means it was either corrupted or didn't exist.
   if (!m_gx_pipeline_uid_cache_file.IsOpen())
   {
+    if (Orca::SessionActive())
+    {
+      const std::string seed_path =
+          File::GetSysDirectory() + "Orca/ShaderUIDs/" + SConfig::GetInstance().GetGameID() +
+          ".uidcache";
+      File::IOFile seed(seed_path, "rb");
+      if (seed)
+        load(seed);
+    }
+
     if (m_gx_pipeline_uid_cache_file.Open(filename, "wb"))
     {
       // Write the version identifier.
@@ -1111,20 +1105,28 @@ void ShaderCache::LoadEFBCopyUIDCache()
   const std::string filename =
       File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".efbcopy.uidcache";
   std::vector<TCShaderUid> uids;
-  {
-    File::IOFile in(filename, "rb");
+  const auto load = [&uids](const std::string& path) {
+    File::IOFile in(path, "rb");
     u32 header[3] = {};
-    if (in && in.ReadArray(header, 3) && header[0] == EFB_COPY_UID_MAGIC &&
-        header[1] == EFB_COPY_UID_VERSION && header[2] == sizeof(UidData))
+    if (!in || !in.ReadArray(header, 3) || header[0] != EFB_COPY_UID_MAGIC ||
+        header[1] != EFB_COPY_UID_VERSION || header[2] != sizeof(UidData))
     {
-      TCShaderUid uid;
-      while (in.ReadBytes(uid.GetUidData(), sizeof(UidData)))
-      {
-        // Skip invalid entries from a damaged file.
-        if (static_cast<u32>(uid.GetUidData()->dst_format) <= static_cast<u32>(EFBCopyFormat::XFB))
-          uids.push_back(uid);
-      }
+      return false;
     }
+
+    TCShaderUid uid;
+    while (in.ReadBytes(uid.GetUidData(), sizeof(UidData)))
+    {
+      // Skip invalid entries from a damaged file.
+      if (static_cast<u32>(uid.GetUidData()->dst_format) <= static_cast<u32>(EFBCopyFormat::XFB))
+        uids.push_back(uid);
+    }
+    return true;
+  };
+  if (!load(filename) && Orca::SessionActive())
+  {
+    load(File::GetSysDirectory() + "Orca/ShaderUIDs/" + SConfig::GetInstance().GetGameID() +
+         ".efbcopy.uidcache");
   }
   // Compile them before the first frame. A bad entry only costs a wasted compile.
   for (const TCShaderUid& uid : uids)
