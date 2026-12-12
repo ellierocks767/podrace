@@ -34,8 +34,25 @@ if [ -z "$before" ]; then
   exit 0
 fi
 
-changed=$(git diff --name-only "$prev" "$ref" |
-  { grep -v -E "$not_co_op" || true; git diff --name-only "$prev" "$ref" -- Launcher/podrace/src/game.rs; })
+game=Launcher/podrace/src/game.rs
+game_source() {
+  # This fixture runs a shell script. Ignore its platform annotation, keeping
+  # the rest of the file in the co-op check.
+  git show "$1:$game" | perl -0777 -pe '
+    s/^    \/\/ The fake emulator is a shell script\.\n    #\[cfg\(unix\)\]\n(?=    #\[test\]\n    fn game_start_passes_ux_env_and_forwards_signalling_without_logging_it\(\))//m;
+  '
+}
+
+changed=$(
+  git diff --name-only "$prev" "$ref" | { grep -v -E "$not_co_op" || true; }
+  if [ -n "$(git diff --name-only "$prev" "$ref" -- "$game")" ]; then
+    if ! old_game=$(game_source "$prev") ||
+       ! new_game=$(game_source "$ref") ||
+       [ "$old_game" != "$new_game" ]; then
+      echo "$game"
+    fi
+  fi
+)
 
 if [ "$now" -lt "$before" ]; then
   echo "LINK_COMPAT went down from $before ($prev) to $now ($ref)." >&2
