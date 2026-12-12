@@ -1262,6 +1262,7 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   }
 
   ReceivePackets();
+  ReceiveInputHints();
   if (!m_error.empty())
     return {StepKind::Ended, m_frame};
   // A stall ends when the input it waited on arrives, even if a rollback comes first; its length is
@@ -2288,8 +2289,18 @@ Pads Session::PadsFor(int frame)
     }
     // Prediction: the last input known before this frame.
     const auto after = inputs.upper_bound(frame);
-    if (after != inputs.begin())
-      pads[s] = std::prev(after)->second;
+    const auto known = after == inputs.begin() ? inputs.end() : std::prev(after);
+    if (known != inputs.end())
+      pads[s] = known->second;
+    if (m_input_hints.empty())
+      continue;
+    const auto after_hint = m_input_hints.upper_bound(frame);
+    if (after_hint != m_input_hints.begin())
+    {
+      const auto hint = std::prev(after_hint);
+      if (known == inputs.end() || hint->first > known->first)
+        pads[s] = hint->second;
+    }
   }
   for (const auto& [seat, prefix] : m_departed)
     if (const Pad* pad = DepartedPad(seat, frame))
@@ -2335,6 +2346,37 @@ int Session::ConfirmedFrame() const
   }
   // No seat has inputs still to come: everything that ran is confirmed.
   return confirmed >= NEVER ? m_frame : confirmed;
+}
+
+void Session::ReceiveInputHints()
+{
+  const auto hints = m_transport.TakeInputHints();
+  if ((hints.empty() && m_input_hints.empty()) || !m_error.empty() ||
+      m_config.seats != 2 || m_config.allow_park || !m_config.fixed_delay)
+    return;
+
+  const int peer = 1 - m_config.local_seat;
+  const int first = std::max({LogEnd(), m_received[peer] + 1, m_frame - m_config.max_rollback});
+  m_input_hints.erase(m_input_hints.begin(), m_input_hints.lower_bound(first));
+  int changed = m_frame;
+  for (const auto& [seat, frame, pad] : hints)
+  {
+    if (seat != peer || frame < first || frame > m_frame + m_config.max_delay + m_config.max_rollback ||
+        !Plugged(peer, frame) || m_remote[peer].contains(frame) || IsUnplugged(pad))
+      continue;
+    if (m_input_hints.try_emplace(frame, pad).second)
+      changed = std::min(changed, frame);
+  }
+
+  // Hints can revise frames we guessed at, but never extend the confirmed input range.
+  for (auto it = m_used.lower_bound(changed); it != m_used.end() && it->first < m_frame; ++it)
+  {
+    if (it->second[peer] != PadsFor(it->first)[peer])
+    {
+      m_dirty = std::min(m_dirty, it->first);
+      break;
+    }
+  }
 }
 
 void Session::ReceivePackets()

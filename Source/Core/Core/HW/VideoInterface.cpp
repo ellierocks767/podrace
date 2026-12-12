@@ -29,6 +29,7 @@
 #include "Core/HW/SI/SI.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/Movie.h"
+#include "Core/Rollback/LinkMatch.h"
 #include "Core/System.h"
 
 #include "DiscIO/Enums.h"
@@ -904,6 +905,7 @@ void VideoInterfaceManager::EndField(FieldType field, u64 ticks)
 // Run when: When a frame is scanned (progressive/interlace)
 void VideoInterfaceManager::Update(u64 ticks)
 {
+  Rollback::LinkMatch::PollEarlyInput();
   constexpr u32 odd_field_begin = 0;
   // Even-field begins where the odd-field ends.
   const u32 even_field_begin = GetHalfLinesPerOddField();

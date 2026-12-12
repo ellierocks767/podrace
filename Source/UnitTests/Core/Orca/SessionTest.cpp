@@ -2009,6 +2009,55 @@ TEST(OrcaSession, HostilePeerTelemetryIsBounded)
   EXPECT_LE(stats.waits, frames / 30 + 1);
 }
 
+TEST(OrcaSession, EarlyInputHintsOnlyChangePrediction)
+{
+  struct Link final : Transport
+  {
+    void Send(const Packet&) override {}
+    std::vector<Packet> Receive() override { return std::exchange(packets, {}); }
+    std::vector<InputHint> TakeInputHints() override { return std::exchange(hints, {}); }
+    bool Connected() const override { return true; }
+
+    std::vector<Packet> packets;
+    std::vector<InputHint> hints;
+  };
+
+  FakeGame game;
+  Link link;
+  Config config;
+  config.fixed_delay = 2;
+  config.time_sync = false;
+  Session session(config, game, link);
+  const Pad first{1};
+  const Pad second{2};
+  const Pad confirmed{3};
+  link.hints.push_back({1, 0, first});
+  ASSERT_EQ(session.OnBoundary(-1, {}).kind, StepKind::Run);
+  EXPECT_EQ(game.m_ran_pads.at(0)[1], first);
+  ASSERT_EQ(session.OnBoundary(game.Run(), {}).kind, StepKind::Run);
+  EXPECT_EQ(game.m_ran_pads.at(1)[1], first);
+
+  link.hints.push_back({1, 1, second});
+  ASSERT_EQ(session.OnBoundary(game.Run(), {}).kind, StepKind::Rollback);
+  EXPECT_EQ(game.m_ran_pads.at(1)[1], second);
+  EXPECT_EQ(session.FinalFrame(), 0);
+  ASSERT_EQ(session.OnBoundary(game.Run(), {}).kind, StepKind::Run);
+  EXPECT_LT(session.GetStats().confirmed_frame, 0);
+
+  Packet packet;
+  packet.seat = 1;
+  packet.first_frame = 0;
+  packet.current_frame = 3;
+  packet.pads = {first, confirmed, confirmed};
+  link.packets.push_back(packet);
+  ASSERT_EQ(session.OnBoundary(game.Run(), {}).kind, StepKind::Rollback);
+  EXPECT_EQ(game.m_ran_pads.at(1)[1], confirmed);
+  ASSERT_EQ(session.OnBoundary(game.Run(), {}).kind, StepKind::Run);
+  EXPECT_EQ(game.m_ran_pads.at(2)[1], confirmed);
+  ASSERT_EQ(session.OnBoundary(game.Run(), {}).kind, StepKind::Run);
+  EXPECT_GE(session.FinalFrame(), 1);
+}
+
 TEST(OrcaSession, DepthOneRollbacksLoadTheCorrectedState)
 {
   // Every remote input arrives a frame late and differs from the guess. Each depth-1 rollback must

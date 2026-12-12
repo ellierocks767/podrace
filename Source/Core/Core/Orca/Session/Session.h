@@ -206,6 +206,13 @@ struct Packet
   std::optional<Pad> park_wake_pad;
 };
 
+struct InputHint
+{
+  int seat;
+  int frame;
+  Pad pad;
+};
+
 class Transport
 {
 public:
@@ -219,6 +226,7 @@ public:
   }
   // Packets received since the last call, in arrival order.
   virtual std::vector<Packet> Receive() = 0;
+  virtual std::vector<InputHint> TakeInputHints() { return {}; }
   virtual bool Connected() const = 0;
 };
 
@@ -517,6 +525,7 @@ private:
   void ReceiveCoPrefixReplies(const Packet& packet);
   void PrepareCoPrefixReplies(const Packet& packet);
   void ReceivePackets();
+  void ReceiveInputHints();
   void ReceiveOne(const Packet& packet, bool input_only = false);
   bool ApplyGroups(const Packet& packet);
   void AddCoPads(Packet* packet) const;
@@ -596,6 +605,7 @@ private:
   std::map<int, DepartedInputs> m_co_prefix_replies;
   std::array<std::map<int, Pad>, MAX_SEATS> m_remote;
   // Highest frame of each seat's input received contiguously.
+  std::map<int, Pad> m_input_hints;  // Other seat in an experimental two-player link.
   std::array<int, MAX_SEATS> m_received{-1, -1, -1, -1};
   // The remote pads each frame actually ran with.
   std::map<int, Pads> m_used;

@@ -875,6 +875,15 @@ GCPadStatus Input(int chan)
   return pad_state.status;
 }
 
+std::optional<GCPadStatus> PeekInput(int chan)
+{
+  std::lock_guard lock(s_read_mutex);
+  const auto& state = s_port_states[chan];
+  if (state.is_new_connection || state.controller_type == ControllerType::None)
+    return std::nullopt;
+  return state.status;
+}
+
 // Get ControllerType from first byte in input payload.
 static ControllerType IdentifyControllerType(u8 data)
 {

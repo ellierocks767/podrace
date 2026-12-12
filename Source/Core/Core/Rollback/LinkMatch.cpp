@@ -15,6 +15,7 @@
 #include <array>
 #include <map>
 #include <span>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -32,6 +33,7 @@
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/DropOut.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
+#include "Core/Orca/Games/Lsw1/PadClamp.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/DirectLink.h"
@@ -39,12 +41,14 @@
 #include "Core/Orca/Session/PadCodec.h"
 #include "Core/Orca/Session/YouGameRoom.h"
 #include "Core/Orca/UX/Overlay.h"
+#include "Core/Rollback/Harness.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/Rollback/SessionPort.h"
 #include "Core/Rollback/SoloRun.h"
 #include "Core/System.h"
+#include "InputCommon/GCAdapter.h"
 
 namespace Rollback::LinkMatch
 {
@@ -111,6 +115,8 @@ struct Settings
   int delay = 2;
   // ORCA_LINK_SPECTATE=1: seat 0 plays both ports and seat 1 watches.
   bool spectate = false;
+  bool early_input = false;
+  int test_early_lead_ms = 0;
   Orca::Net::IceConfig ice;
 };
 
@@ -147,6 +153,9 @@ std::optional<Settings> SettingsFromEnv()
   if (const std::string delay = Orca::GetEnv("ORCA_LINK_DELAY"); !delay.empty())
     s.delay = std::clamp(std::atoi(delay.c_str()), 0, 6);
   s.spectate = Orca::GetEnv("ORCA_LINK_SPECTATE") == "1";
+  s.early_input = Orca::GetEnv("ORCA_LINK_EARLY_INPUT") == "1";
+  const auto lead = Orca::GetEnv("ORCA_TEST_EARLY_LEAD_MS");
+  s.test_early_lead_ms = std::clamp(std::atoi(lead.c_str()), 0, 16);
   if (const std::string stun = Orca::GetEnv("ORCA_LINK_STUN"); !stun.empty())
   {
     if (!ParseHostPort(stun, &s.ice.stun_host, &s.ice.stun_port))
@@ -270,10 +279,30 @@ void ReadStdin()
 
 // ---- The link ----
 
+constexpr char INPUT_HINT_TAG = 'H';
+constexpr size_t INPUT_HINT_BYTES = 1 + sizeof(u32) + Orca::Net::Pad{}.size();
+void PutLE(std::string& out, u64 value, int bytes);
+u64 GetLE(const std::string& in, size_t at, int bytes);
+
+thread_local bool s_poll_early_input = false;
+
 class LinkTransport final : public Orca::Net::Transport
 {
 public:
-  explicit LinkTransport(DirectLink& link) : m_link(link) {}
+  LinkTransport(DirectLink& link, bool early_input) : m_link(link), m_early_input(early_input) {}
+
+  void SendHint(int frame, const Orca::Net::Pad& pad)
+  {
+    std::string payload(1, INPUT_HINT_TAG);
+    PutLE(payload, frame, 4);
+    payload.append(reinterpret_cast<const char*>(pad.data()), pad.size());
+    m_link.Send(payload, PeerSeat());
+  }
+
+  std::vector<Orca::Net::InputHint> TakeInputHints() override
+  {
+    return std::exchange(m_input_hints, {});
+  }
 
   void Send(const Orca::Net::Packet& packet) override
   {
@@ -287,6 +316,19 @@ public:
     std::vector<Orca::Net::Packet> packets;
     for (const DirectLink::Received& received : m_link.Receive())
     {
+      if (m_early_input && received.slot == PeerSeat() &&
+          received.payload.size() == INPUT_HINT_BYTES && received.payload[0] == INPUT_HINT_TAG)
+      {
+        const auto frame = GetLE(received.payload, 1, 4);
+        if (frame <= INT_MAX)
+        {
+          Orca::Net::Pad pad{};
+          std::copy_n(received.payload.data() + 5, pad.size(), pad.begin());
+          if (!(pad[0] & (Orca::Net::PAD_SYNCED_RESET >> 8)))
+            m_input_hints.push_back({received.slot, static_cast<int>(frame), pad});
+        }
+        continue;
+      }
       Orca::Net::Packet packet;
       // Only the other player's own inputs: a packet must carry the seat its link was made for.
       if (Orca::Net::DecodePacket(received.payload, &packet) && packet.seat == received.slot &&
@@ -306,6 +348,8 @@ public:
 private:
   DirectLink& m_link;
   StallSendGate m_gate;
+  bool m_early_input;
+  std::vector<Orca::Net::InputHint> m_input_hints;
   std::optional<Clock::time_point> m_last_received;
 };
 
@@ -318,6 +362,11 @@ struct Match
   std::thread pump;
   std::atomic<bool> stop{false};
   bool started = false;
+  bool early_input = false;
+  int hint_target = -1;
+  int hints_sent = 0;
+  Orca::Net::Pad last_local_sample{};
+  Clock::time_point next_hint_poll{};
   bool brought_up = false;
   bool ended = false;
   bool heard_peer = false;
@@ -510,7 +559,9 @@ void Start(Core::System& system, Match& match)
   match.park_enabled = profile && profile->game_id == Orca::UX::Lsw1::GAME_ID &&
                        (park_env == "1" || park_env == "on" || park_env == "true");
   config.allow_park = match.park_enabled;
-  match.transport = std::make_unique<LinkTransport>(match.link);
+  match.early_input = s.early_input && s.delay > 0 && !match.park_enabled && profile &&
+                      profile->game_id == Orca::UX::Lsw1::GAME_ID;
+  match.transport = std::make_unique<LinkTransport>(match.link, match.early_input);
   match.port = std::make_unique<RingPort>(system, config.max_rollback, false);
   match.session = std::make_unique<Orca::Net::Session>(config, *match.port, *match.transport);
   OpenRecordAndWatch(match);
@@ -560,6 +611,7 @@ void End(Match& match, const std::string& reason, bool error)
   if (match.ended)
     return;
   match.ended = true;
+  s_poll_early_input = false;
   Record(match);
   if (match.session)
     match.watch.Write(match.session->FinalFrame());
@@ -625,6 +677,34 @@ void Prestart()
 {
   if (Enabled())
     BringUp(TheMatch());
+}
+
+void PollEarlyInput()
+{
+  if (!s_poll_early_input)
+    return;
+
+  Match& match = TheMatch();
+  const auto now = Clock::now();
+  if (now < match.next_hint_poll)
+    return;
+  match.next_hint_poll = now + std::chrono::milliseconds(1);
+  const Settings& settings = *TheSettings();
+  std::optional<GCPadStatus> sampled;
+  if (settings.test_early_lead_ms > 0)
+    sampled = Harness::InputOverride(settings.seat);
+  else if (UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr))
+    sampled = GCAdapter::PeekInput(0);
+  if (!sampled)
+    return;
+
+  const Orca::Net::Pad pad = Orca::Lsw1::CanonicalPad(Orca::Net::EncodePad(*sampled));
+  if (pad == match.last_local_sample || Orca::Net::IsUnplugged(pad))
+    return;
+  match.transport->SendHint(match.hint_target, pad);
+  ++match.hints_sent;
+  // Send at most the first change for this frame. Its confirmed input can still differ.
+  s_poll_early_input = false;
 }
 
 int LocalSeat()
@@ -1109,6 +1189,7 @@ std::optional<int> OnBoundary(Core::System& system,
   }
 
   PerfBoundary(match);
+  s_poll_early_input = false;
 
   if (TheSettings()->spectate)
   {
@@ -1193,7 +1274,11 @@ std::optional<int> OnBoundary(Core::System& system,
   std::optional<Orca::Perf::StepScope> perf_scope;
   perf_scope.emplace();
   const Orca::Net::Step step = StepSessionWithWait(
-      *match.session, *match.port, match.running, [&] { return local_pad(seat); },
+      *match.session, *match.port, match.running,
+      [&] {
+        match.last_local_sample = local_pad(seat);
+        return match.last_local_sample;
+      },
       [&] {
         const auto poll_time = Clock::now();
         if (match.park_enabled && match.session->LocalSeatParked())
@@ -1306,7 +1391,19 @@ std::optional<int> OnBoundary(Core::System& system,
       }
     }
     if (step.kind == Orca::Net::StepKind::Run && !match.session->Resimulating())
+    {
       PublishLinkStats(match, 0);
+      if (match.early_input && match.heard_peer &&
+          !(match.last_local_sample[0] & (Orca::Net::PAD_SYNCED_RESET >> 8)))
+      {
+        match.hint_target = match.session->CurrentFrame() + TheSettings()->delay;
+        match.next_hint_poll = Clock::now() +
+            (TheSettings()->test_early_lead_ms > 0 ?
+                 std::chrono::microseconds{16683 - 1000 * TheSettings()->test_early_lead_ms} :
+                 std::chrono::microseconds{1000});
+        s_poll_early_input = true;
+      }
+    }
     if (step.kind == Orca::Net::StepKind::Run)
       match.watch.Sample(system, step.frame);
     Record(match);
@@ -1320,6 +1417,8 @@ std::optional<int> OnBoundary(Core::System& system,
                      "checksums matched, round trip median {} ms",
                      step.frame, stats.rollbacks, stats.resimulated_frames, stats.deepest_rollback,
                      stats.stalls, stats.checksums_matched, stats.rtt_median);
+      if (match.early_input)
+        NOTICE_LOG_FMT(ROLLBACK, "Link: sent {} early input hints", match.hints_sent);
     }
   }
   if (step.kind == Orca::Net::StepKind::Rollback)

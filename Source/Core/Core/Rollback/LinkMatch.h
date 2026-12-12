@@ -32,6 +32,7 @@ class System;
 //   ORCA_LINK_SPECTATE=1     spectator mode: seat 0 plays ports 1 and 2 as a solo run does, with
 //                            no input delay or rollback, and seat 1 watches its final pads a few
 //                            frames behind (LinkMatch.cpp, "Spectator mode")
+//   ORCA_LINK_EARLY_INPUT=1  experimental GameCube adapter hints in fixed-delay LSW1 co-op
 //   ORCA_LINK_RECORD=<file>  the run's final pads and checksums, for a replay (LinkReplay.h)
 //   ORCA_LINK_WATCH=<hex address>:<size>,...  with ORCA_LINK_WATCH_OUT=<file>: RAM logged as each
 //                            frame becomes final, a line whenever it changes ("<frame> <hex>"),
@@ -53,6 +54,9 @@ bool Enabled();
 // Open the direct link now, before the game boots, so ICE and STUN overlap the boot. The session
 // still starts at the first frame boundary. No effect unless Enabled().
 void Prestart();
+
+// Observe local adapter changes between authoritative polls, on the CPU thread.
+void PollEarlyInput();
 
 // At each frame boundary, on the CPU thread, like OnlineMatch::OnBoundary. Returns the frame a
 // rollback landed on.

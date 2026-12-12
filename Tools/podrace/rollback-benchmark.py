@@ -70,6 +70,9 @@ def run(args):
         "YG_FRAMETIME": str(args.measure_from),
         "YG_SNAPTIME": "1",
     }
+    if args.early_lead_ms:
+        settings["ORCA_LINK_EARLY_INPUT"] = "1"
+        settings["ORCA_TEST_EARLY_LEAD_MS"] = str(args.early_lead_ms)
     processes = []
     threads = []
     linking = set()
@@ -225,7 +228,9 @@ def run(args):
                 "diagnostics": [
                     line.partition("N[ROLLBACK]: ")[2]
                     for line in stderr
-                    if "N[ROLLBACK]: Diag " in line or "N[ROLLBACK]: Link: frame " in line
+                    if "N[ROLLBACK]: Diag " in line
+                    or "N[ROLLBACK]: Link: frame " in line
+                    or ("N[ROLLBACK]: Link: sent " in line and "early input hints" in line)
                 ],
             }
         )
@@ -253,6 +258,14 @@ def main():
     parser.add_argument("--jitter-ms", type=int, default=10)
     parser.add_argument("--loss", type=int, choices=range(101), metavar="0–100", default=3)
     parser.add_argument("--input-delay", type=int, default=2)
+    parser.add_argument(
+        "--early-lead-ms",
+        type=int,
+        choices=range(17),
+        metavar="0–16",
+        default=0,
+        help="simulate an early controller change this many ms before its next poll",
+    )
     parser.add_argument("--frames", type=int, default=3900)
     parser.add_argument("--measure-from", type=int, default=1800)
     parser.add_argument("--timeout", type=float, default=100)
@@ -262,6 +275,8 @@ def main():
         parser.error("require 0 <= --measure-from < --frames and a positive timeout")
     if min(args.hold_ms, args.jitter_ms) < 0 or not 0 <= args.input_delay <= 6:
         parser.error("require nonnegative packet delays and input delay in 0–6 frames")
+    if args.early_lead_ms and not args.input_delay:
+        parser.error("early input hints require fixed input delay")
     try:
         summary = run(args)
     except (OSError, RuntimeError, ValueError) as error:
