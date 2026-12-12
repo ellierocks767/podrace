@@ -649,6 +649,8 @@ mod tests {
         assert_eq!(env(&on, "ORCA_DIRECT_ICE_LOG"), Some(Some("1".into())));
     }
 
+    // The fake emulator is a shell script.
+    #[cfg(unix)]
     #[test]
     fn game_start_passes_ux_env_and_forwards_signalling_without_logging_it() {
         use std::os::unix::fs::PermissionsExt;
