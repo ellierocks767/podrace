@@ -1,7 +1,10 @@
 # Podrace release builds: the Linux and Windows zips (launcher, emulator, Podrace Dolphin, room server)
 # and the Windows installer (.msi, the zip's folder installed per user: Tools/podrace/podrace.wxs).
 #
-# A push to main builds both and publishes them as a beta (a prerelease), the next version up
+# On main, check non-merge commits since the last reachable podrace-v* tag, including
+# prereleases. Publish for feat, fix, perf or security outside the ci, build, test, docs
+# and release-tooling scopes. Breaking changes and chore(release) always qualify.
+# Main still builds both packages to warm caches. A beta (prerelease) gets the next version
 # (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. Launchers with Beta
 # releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
 # everyone else updates to. A pushed podrace-vX.Y.Z tag does the same with its own version, as a
@@ -41,6 +44,7 @@ jobs:
   prepare:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
+      decision: ${{ steps.gate.outputs.decision }}
       version: ${{ steps.version.outputs.version }}
       emulator_from: ${{ steps.emulator.outputs.from }}
       windows_vm: ${{ steps.runner.outputs.vm }}
@@ -48,9 +52,19 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # The release gate needs all ancestors and tags.
           submodules: false
           persist-credentials: false
+
+      - name: Check for releasable commits
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: gate
+        run: |
+          decision=$(Tools/podrace/release-gate.py)
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+          if [ "$decision" = skip ]; then
+            echo "Skipping release. No releasable commits since the last podrace-v* tag." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Version
         id: version
@@ -453,7 +467,7 @@ jobs:
   # The release goes out as soon as Linux is built, and Windows' packages join it when theirs
   # finish. Launchers wait for their own package (update.rs), so Windows ones don't see it until then.
   release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || needs.prepare.outputs.decision == 'release')
     needs: [prepare, linux]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
@@ -473,14 +487,13 @@ jobs:
           # Main's builds are betas (prereleases), for launchers with Beta releases on; one becomes
           # the stable release with Tools/podrace/promote-release.sh. A pushed tag is stable at once.
           case "$GITHUB_REF" in
-            refs/tags/*) channel=--latest ;;
-            *) channel="--prerelease --latest=false" ;;
+            refs/tags/*) channel=(--latest) ;;
+            *) channel=(--prerelease --latest=false) ;;
           esac
           gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            $channel --title "Podrace $VERSION" --generate-notes
+            "${channel[@]}" --title "Podrace $VERSION" --generate-notes
 
   release-windows:
-    if: github.event_name == 'push'
     needs: [prepare, release, windows]
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:

@@ -10,11 +10,10 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
   it's done and checked. Ellie runs several agents in parallel threads, so stay on your own branch
   and worktree. Set that worktree up as in [Start on the change](#start-on-the-change). A new
   worktree is not a reason to clone Externals again or to compile Dolphin before the edit.
-- **Every merge to `main` is a release.** The release workflow builds it, tags it with the next
-  version and publishes it as the Latest release, which every launcher updates to, Ellie's own
-  install included. So merge only finished, checked work. Don't bump `Launcher/Cargo.toml`'s
-  version or push tags for routine changes; raise the version only to start a new minor or major
-  series.
+- **Every merge to `main` builds.** When `Tools/podrace/release-gate.py` finds a releasable
+  commit since the last tag, the workflow tags and publishes a beta. Merge only finished,
+  checked work. Don't bump `Launcher/Cargo.toml`'s version or push tags for routine changes.
+  Use a `chore(release):` commit to raise the version for a new minor or major series.
 - **Bump `LINK_COMPAT` for co-op changes.** If your change alters what the games run in co-op (the
   emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`), bump `LINK_COMPAT` in
   `Launcher/proto/src/lib.rs` in the same pull request, or the release build fails. Check with
