@@ -1,5 +1,4 @@
-# Podrace PR checks: what a merge to main must pass before it ships, since every merge publishes
-# the next release to the beta channel (podrace-release.yml).
+# Podrace PR checks run before a merge to main can ship on the beta channel (podrace-release.yml).
 #
 # - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
 # - launcher: the launcher, room server and protocol tests.

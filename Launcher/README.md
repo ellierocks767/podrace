@@ -245,15 +245,17 @@ release zip. [LSW1.md](../LSW1.md) covers how the rollback works for this game.
 
 ### Releases
 
-Every push to `main` is a beta release. `.github/workflows/podrace-release.yml` builds the Linux and
-Windows zips and the Windows installer (`Tools/podrace/podrace.wxs`, WiX 5), tags the commit with the
+Every push to `main` builds the Linux and Windows zips and the Windows installer
+(`Tools/podrace/podrace.wxs`, WiX 5) to keep compiler caches warm. When
+`Tools/podrace/release-gate.py` finds a releasable commit since the last tag,
+`.github/workflows/podrace-release.yml` tags the commit with the
 next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
 one) and publishes it as a prerelease, which launchers with *Beta releases* on update to
 (`podrace/src/update.rs`). `Tools/podrace/promote-release.sh [VERSION]` makes a beta with both
 platforms' packages the stable (Latest) release, which every other launcher updates to. A pushed
 `podrace-vX.Y.Z` tag is published as stable directly.
-To start a new series, raise the version in `Launcher/Cargo.toml` (say to `0.2.0`);
-the next build takes it. The package names and `SHA256SUMS` are what the updater looks for.
+To start a new series, raise the version in `Launcher/Cargo.toml` in a
+`chore(release):` commit. The package names and `SHA256SUMS` are what the updater looks for.
 
 A release whose emulator sources haven't changed since the last one (only `Launcher/`,
 `Tools/podrace/`, `Data/Sys` or docs did) doesn't build the emulator: both platforms copy the last
