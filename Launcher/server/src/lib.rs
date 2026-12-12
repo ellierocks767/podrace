@@ -64,7 +64,12 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
             .code_names
             .into_iter()
             .take(MAX_CODE_NAMES)
-            .map(|n| n.trim().chars().take(MAX_CODE_NAME_CHARS).collect::<String>())
+            .map(|n| {
+                n.trim()
+                    .chars()
+                    .take(MAX_CODE_NAME_CHARS)
+                    .collect::<String>()
+            })
             .filter(|n| !n.is_empty())
             .collect()
     } else {
@@ -443,7 +448,10 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 delay: delay.min(6),
                 run: random_string(b"0123456789abcdef", 16),
                 swapped,
-                fast_loads: room.settings.as_ref().is_some_and(|settings| settings.fast_loads),
+                fast_loads: room
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.fast_loads),
             };
             room.ready = [false, false];
             room.running = true;

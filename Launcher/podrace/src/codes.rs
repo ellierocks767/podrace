@@ -442,7 +442,10 @@ mod tests {
             .iter()
             .map(|c| c.words().unwrap().len() * 8)
             .sum();
-        assert!(total_bytes <= 1800, "bundled codes grew to {total_bytes} bytes");
+        assert!(
+            total_bytes <= 1800,
+            "bundled codes grew to {total_bytes} bytes"
+        );
     }
 
     fn saved_nocuts(lines: &str) -> Codes {

@@ -150,7 +150,9 @@ pub fn reset_binding(user: &Path) -> Option<String> {
                 .split('|')
                 .map(|k| {
                     let k = k.trim();
-                    k.strip_prefix("@(").and_then(|k| k.strip_suffix(')')).unwrap_or(k)
+                    k.strip_prefix("@(")
+                        .and_then(|k| k.strip_suffix(')'))
+                        .unwrap_or(k)
                 })
                 .collect::<Vec<_>>()
                 .join("|")
@@ -172,7 +174,11 @@ mod tests {
         assert_eq!(reset_binding(&user).as_deref(), Some("Ctrl+Shift+R"));
 
         // A player's own binding stays.
-        std::fs::write(config.join("Hotkeys.ini"), "[Hotkeys]\nGeneral/Reset = `R` | @(Ctrl+F)\n").unwrap();
+        std::fs::write(
+            config.join("Hotkeys.ini"),
+            "[Hotkeys]\nGeneral/Reset = `R` | @(Ctrl+F)\n",
+        )
+        .unwrap();
         ensure_defaults(&user).unwrap();
         assert_eq!(reset_binding(&user).as_deref(), Some("R|Ctrl+F"));
         std::fs::remove_dir_all(&user).unwrap();

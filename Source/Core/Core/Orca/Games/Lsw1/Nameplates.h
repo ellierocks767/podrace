@@ -25,23 +25,19 @@ class GuestMemory;
 
 // Co-op nameplates for LEGO Star Wars (GameCube NTSC-U GL5E4F), so anyone watching a stream can
 // tell the players apart. While the game shows its HUD, each joined (dropped-in)
-// player's name floats over their character, with the game's down arrow to their head. Both are
-// drawn as the game draws its own text: its lettering (Podrace Menu, from LEGO_FONT_06) in a thick
-// black outline, no backdrop, tinted toward the seat colour (P1 blue, P2 green, as in the
-// launcher) the way Text3D tints its white letters. A player the game can't see gets the game's
-// portrait bubble, a round icon in a P1/P2 ring, as does one in plain view for a while after a
-// respawn or a character swap. In a run where both players have names on, GL5E4F.nobubble.patches
-// skips that draw, and the name stands in for it: centred where the bubble would be, or over the
-// head. Otherwise the game shows its bubble (PODRACE_BUBBLE=1) and those players get no name.
-// Both games of a run must agree, as the RAM checksum covers the code, so the launchers decide it
-// together when the run starts.
+// player's name floats over their character's head, drawn as the game draws its own text: its
+// lettering (Podrace Menu, from LEGO_FONT_06) in a thick black outline, no backdrop, tinted toward
+// the seat colour (P1 blue, P2 green, as in the launcher) the way Text3D tints its white letters.
+// The game's own portrait bubble (a round icon in a P1/P2 ring) stays as shipped, over a player it
+// can't see or for a while after a respawn or a character swap; the name then sits just above it.
+// Names grow and shrink with the bubble, which the game sizes by how wide a fixed world length
+// looks where it stands (BubbleScale).
 // Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in play
 // only happens in camera pans and cuts.
 //
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
 // ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off, and holding Z for
-// one second toggles them for the current run. Without the game's bubble, a player it would mark
-// still gets "P1"/"P2" in its place, blinking as the bubble did.
+// one second toggles them for the current run; the game's bubble marks players either way.
 //
 // Timing: the names are read at the start of the game's flip (fn_80036D50, an HLE start hook,
 // HLE.cpp), and the presenter latches them when it shows the next XFB copy, so each picture gets
@@ -64,15 +60,15 @@ class GuestMemory;
 //   character data +0x38  the scale those extents are multiplied by
 //   lbl_801B1778  the clip matrix NuCameraTransformClip multiplies world points by
 //   NuVecMtxTransformH (src/numath/nuvec.c) does that multiply and divides by w
-//   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble would be up, FindContext
-//     (fn_80102BE0) would draw it at (+0x90, +0x198 + 0.1, +0x98)
+//   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble is up, FindContext
+//     (fn_80102BE0) draws it at (+0x90, +0x198 + 0.1, +0x98)
 //   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
 //   lbl_8040A6BC  DrawStats' slide-in, 0 while intros and cutscenes keep the hearts off screen
 //   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
 //     (*(*0x80409410 + 0x1A8) + 4) have 0x2 set and 0x4000 clear
 //
 // Nothing here writes guest memory: the sample only reads, and the draw is host-side, so it cannot
-// desync a run. The one game change, skipping the bubble, is GL5E4F.nobubble.patches.
+// desync a run.
 namespace Orca::UX::Lsw1
 {
 inline constexpr std::string_view GAME_ID = "GL5E4F";
@@ -97,8 +93,8 @@ struct Clip
 };
 
 // Picture position, origin top-left, both axes 0..1 of the presented picture. On camera, the
-// player's head (or where the centre of the game's bubble over them would be). Off camera, the
-// point on the inset edge toward them.
+// player's head, or the centre of the game's bubble over them. Off camera, the point on the inset
+// edge toward them.
 struct Spot
 {
   float u = 0;
@@ -111,11 +107,12 @@ struct Plate
   int port = 0;
   std::string name;
   Spot spot;
-  // The game can't see this player: `spot` is where it would centre its portrait bubble.
-  bool hidden = false;
-  // In plain view, but the game would show its bubble anyway: its timer after a respawn or a
-  // character swap, blinking under two seconds left.
-  bool flagged = false;
+  // The game's bubble is over this player (out of its sight, or its timer after a respawn or a
+  // character swap): its radius as a share of the picture height, and `spot` is its centre. 0
+  // without one.
+  float bubble = 0;
+  // The name's size against its usual one, following the bubble's (BubbleScale).
+  float scale = 1;
   // Follows the game's hearts sliding in, 0..1.
   float fade = 1.0f;
 };
@@ -143,14 +140,14 @@ struct Held
 // pulled along to `deadzone` behind it, so a moving name keeps pace. Returns the position to draw.
 std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
 
+// How big the game's bubble at `point` is against its measured size (1), or 0 when the camera
+// can't tell. FindContext queues it with Text3D (fn_800D5680) at 2 * lbl_804094D8 (0.32) with
+// flags 0x87; fn_800D5EC8 sets its scale to the NDC x span of that many world units along the
+// camera's right axis times 0.525, and fn_800D6028 draws it at that scale at depth 1 in view
+// space. So it grows and shrinks with that span: nearer the camera, bigger.
+float BubbleScale(Vec3 point, const Mtx& clip);
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
-// With names off (ORCA_NAMEPLATES=off) or held away with Z and the game's bubble skipped, a
-// player it would mark (hidden or flagged) still needs something in its place: keep only those,
-// named "P1"/"P2".
-void MarkersOnly(std::vector<Plate>* plates);
-// With the game's bubble shown (RunShowsGameBubble, UX/GamePatches.h), it marks hidden and flagged players itself: drop their plates.
-void LeaveToBubble(std::vector<Plate>* plates);
 // Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
 // level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.
 bool FpsHudVisible(GuestMemory& memory);

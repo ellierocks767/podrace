@@ -19,7 +19,6 @@
 #include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/UX/GameFont.h"
-#include "Core/Orca/UX/GamePatches.h"
 #include "Core/Orca/UX/Overlay.h"
 
 namespace Orca::UX::Lsw1
@@ -77,11 +76,18 @@ constexpr u32 kBubbleX = 0x90;
 constexpr u32 kBubbleZ = 0x98;
 constexpr u32 kBubbleY = 0x198;
 constexpr float kBubbleLift = 0.1f;
-// In its last two seconds a respawn blinks: shown while fmod(timer, 0.4) >= 0.2 (NuFmod,
-// 0x8010305C, lbl_801A99B8/D0/D4).
-constexpr float kRespawnSteady = 2.0f;
-constexpr float kRespawnBlink = 0.4f;
-constexpr float kRespawnBlinkOn = 0.2f;
+// The bubble's radius as a share of the picture height, measured off a 918-pixel capture, and the
+// world length FindContext sizes it by (2 * lbl_804094D8) with fn_800D5EC8's factor (lbl_804094A0).
+constexpr float kBubbleRadius = 0.04f;
+constexpr float kBubbleWorld = 0.32f;
+constexpr float kBubbleFactor = 0.525f;
+// The NDC x span of kBubbleWorld that gives the measured radius: fn_800D6028 draws the ring at
+// depth 1 in view space, where the picture's half-height is lbl_8040B094 = 224 / (1145 * 0.5)
+// (fn_800D9784), taking its model as a unit circle.
+constexpr float kUsualSpan = kBubbleRadius * 2 * (224.0f / (1145.0f * 0.5f)) / kBubbleFactor;
+// How far names follow it, so a stray camera can't make them unreadable or huge.
+constexpr float kScaleMin = 0.6f;
+constexpr float kScaleMax = 1.6f;
 // GameCube MEM1.
 constexpr u32 kMem1 = 0x80000000;
 constexpr u32 kMem1End = 0x81800000;
@@ -155,9 +161,9 @@ bool MenuUp(GuestMemory& memory)
   return !id || *id != -1;
 }
 
-// Why the game would draw its bubble over this player (GL5E4F.patches skips the draw): they are
-// out of its sight, or its timer runs (a respawn or a character swap, the player in plain view),
-// blinking under two seconds left.
+// Why the game draws its bubble over this player: they are out of its sight, or its timer runs (a
+// respawn or a character swap, the player in plain view). Under two seconds left the bubble
+// blinks (NuFmod, 0x8010305C); the name stays above it throughout rather than bobbing with it.
 enum class BubbleFor
 {
   None,
@@ -177,9 +183,7 @@ BubbleFor BubbleReason(GuestMemory& memory, u32 object)
   if (!InMem1(state) || !Word(memory, state + kRespawn))
     return BubbleFor::None;
   const float t = F32(memory, state + kRespawn);
-  const bool shown =
-      t > 0 && (t >= kRespawnSteady || std::fmod(t, kRespawnBlink) >= kRespawnBlinkOn);
-  return shown ? BubbleFor::Timer : BubbleFor::None;
+  return Finite(t) && t > 0 ? BubbleFor::Timer : BubbleFor::None;
 }
 
 // Where the game would centre its bubble.
@@ -303,12 +307,11 @@ const Names& LauncherNames()
 ImFont* g_menu_font = nullptr;  // Owned by the on-screen UI's ImGui atlas.
 
 // Where each port's name was last drawn (video thread only). A held spot is dropped when its port
-// has no name, is hidden from the camera or comes back into view, or the picture changes size or
-// place.
+// has no name, gets the game's bubble or loses it, or the picture changes size or place.
 struct HeldPort
 {
   Held held;
-  bool hidden = false;
+  bool bubble = false;
 };
 std::array<HeldPort, kPorts> g_held;
 ImVec4 g_held_picture;
@@ -421,6 +424,23 @@ std::array<float, 2> Steady(Held* held, float x, float y, float deadzone)
   return {held->x, held->y};
 }
 
+float BubbleScale(Vec3 point, const Mtx& clip)
+{
+  // The camera's right axis: the clip matrix's x column is it times the projection's x scale.
+  const float rx = clip[0], ry = clip[4], rz = clip[8];
+  const float len = std::sqrt(rx * rx + ry * ry + rz * rz);
+  if (!Finite(len) || len < 1.0e-6f)
+    return 0;
+  const Vec3 side{point.x + rx / len * kBubbleWorld, point.y + ry / len * kBubbleWorld,
+                  point.z + rz / len * kBubbleWorld};
+  const Clip a = Transform(point, clip);
+  const Clip b = Transform(side, clip);
+  if (!(a.w > 1.0e-4f) || !(b.w > 1.0e-4f))
+    return 0;
+  const float scale = std::fabs(b.x / b.w - a.x / a.w) / kUsualSpan;
+  return Finite(scale) ? scale : 0;
+}
+
 std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
 {
   if (!HudShown(memory) || MenuUp(memory))
@@ -444,31 +464,24 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
       continue;
     Plate plate{port, Shown(names[port], port), Place(Transform(head, clip))};
     plate.fade = fade;
-    const BubbleFor reason = BubbleReason(memory, object);
+    const float scale = BubbleScale(head, clip);
+    if (scale > 0)
+      plate.scale = std::clamp(scale, kScaleMin, kScaleMax);
     Vec3 bubble;
-    if (reason == BubbleFor::Hidden && Bubble(memory, object, &bubble))
+    if (BubbleReason(memory, object) != BubbleFor::None && Bubble(memory, object, &bubble))
     {
-      plate.spot = Place(Transform(bubble, clip));
-      plate.hidden = true;
+      const float size = BubbleScale(bubble, clip);
+      if (size > 0)
+      {
+        plate.spot = Place(Transform(bubble, clip));
+        plate.bubble = std::min(kBubbleRadius * size, 0.5f);
+      }
     }
-    plate.flagged = reason == BubbleFor::Timer;
     // In play the game keeps both players on camera; off it is a pan or a cut, so no name.
     if (!plate.spot.off_screen)
       plates.push_back(std::move(plate));
   }
   return plates;
-}
-
-void MarkersOnly(std::vector<Plate>* plates)
-{
-  std::erase_if(*plates, [](const Plate& plate) { return !plate.hidden && !plate.flagged; });
-  for (Plate& plate : *plates)
-    plate.name = Shown("", plate.port);
-}
-
-void LeaveToBubble(std::vector<Plate>* plates)
-{
-  std::erase_if(*plates, [](const Plate& plate) { return plate.hidden || plate.flagged; });
 }
 
 
@@ -514,13 +527,10 @@ void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address)
   // The launcher's "Player names" setting.
   static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
   std::vector<Plate> plates;
-  if (return_address == SWAP_FLIP_RETURN)
+  if (return_address == SWAP_FLIP_RETURN && !off &&
+      !g_nameplates_hidden.load(std::memory_order_relaxed))
   {
     plates = FromGame(memory, LauncherNames());
-    if (RunShowsGameBubble())
-      LeaveToBubble(&plates);
-    if (off || g_nameplates_hidden.load(std::memory_order_relaxed))
-      MarkersOnly(&plates);
   }
   std::lock_guard lock(g_lock);
   g_plates = std::move(plates);
@@ -548,8 +558,8 @@ void Sample(const Core::CPUThreadGuard& guard)
   // Hidden now, not from the next picture on.
   if (g_nameplates_hidden.load(std::memory_order_relaxed))
   {
-    MarkersOnly(&g_plates);
-    MarkersOnly(&g_shown);
+    g_plates.clear();
+    g_shown.clear();
   }
   g_room_timer_hud_visible = fps_hud;
 }
@@ -646,19 +656,12 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
   if (!(unit > 0))
     return;
 
-  const float px = 3.6f * unit;     // letter height
-  const float gap = 0.4f * unit;    // between the head and the arrow's point
-  const char* const arrow = "\xE2\x86\x93";  // the game's own down arrow (U+2193, byte 0x23)
-
   struct Laid
   {
     const Plate* plate;
     ImFont* font;
+    float px;         // letter height
     ImVec2 min, max;  // the name's letters
-    ImVec2 at;        // the head, or the centre of the game's bubble
-    // The whole stack, name and arrow point, for keeping two apart.
-    float left, right, bottom;
-    bool lifted;  // moved above the other's stack; its arrow would point into it
   };
   const ImVec4 picture(x, y, w, h);
   if (picture.x != g_held_picture.x || picture.y != g_held_picture.y ||
@@ -670,33 +673,33 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
   std::array<bool, kPorts> seen{};
   // A game pixel of the 480-line picture, in this target's pixels.
   const float deadzone = std::max(1.0f, h / 480.0f);
-  ImFont* const arrow_font = FontForName(arrow);
-  const ImVec2 arrow_size = arrow_font->CalcTextSizeA(px, FLT_MAX, 0, arrow);
 
   std::vector<Laid> laid;
   for (const Plate& plate : plates)
   {
+    if (plate.name.empty())
+      continue;
+    const float scale = std::clamp(plate.scale, kScaleMin, kScaleMax);
+    const float px = 3.6f * unit * scale;
     ImFont* const font = FontForName(plate.name);
     const ImVec2 size = font->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str());
     ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
+    const bool bubble = plate.bubble > 0;
     if (plate.port >= 0 && plate.port < kPorts)
     {
       HeldPort& port = g_held[plate.port];
       seen[plate.port] = true;
-      if (port.hidden != plate.hidden)
-        port = {{}, plate.hidden};
+      if (port.bubble != bubble)
+        port = {{}, bubble};
       const auto [hx, hy] = Steady(&port.held, at.x, at.y, deadzone);
       at = ImVec2(hx, hy);
     }
-    Laid l{&plate, font, {}, {}, at, 0, 0, 0, false};
-    // Above the head with the arrow down to it, or centred where the game's bubble would be.
-    const float bottom = plate.hidden ? at.y + size.y / 2 : at.y - gap - arrow_size.y;
+    // Just over the head, or over the top of the game's bubble.
+    const float gap = 0.4f * unit * scale;
+    const float bottom = at.y - (bubble ? plate.bubble * h : 0) - gap;
+    Laid l{&plate, font, px, {}, {}};
     l.min = ImVec2(at.x - size.x / 2, bottom - size.y);
     l.max = ImVec2(l.min.x + size.x, bottom);
-    const float half = std::max(size.x / 2, plate.hidden ? 0.0f : arrow_size.x / 2);
-    l.left = at.x - half;
-    l.right = at.x + half;
-    l.bottom = plate.hidden ? bottom : at.y - gap;
     laid.push_back(l);
   }
 
@@ -706,52 +709,31 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
       g_held[port] = {};
   }
 
-  // Two players close together: lift the higher name above the other's whole stack (its name
-  // and arrow). The lifted name keeps no arrow, which would point down
-  // into the other name; it reads as the second name over that spot.
+  // Two players close together: lift the higher name clear above the other.
   if (laid.size() == 2)
   {
     Laid& a = laid[0];
     Laid& b = laid[1];
-    const bool overlap = a.left < b.right && b.left < a.right && a.min.y < b.bottom &&
-                         b.min.y < a.bottom;
-    if (overlap)
+    if (a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y)
     {
       Laid* upper = a.min.y <= b.min.y ? &a : &b;
       const Laid* lower = upper == &a ? &b : &a;
       const float lift = upper->max.y - lower->min.y + 0.3f * unit;
-      if (lift > 0)
-      {
-        upper->min.y -= lift;
-        upper->max.y -= lift;
-      }
-      upper->lifted = true;
+      upper->min.y -= lift;
+      upper->max.y -= lift;
     }
   }
 
   const float margin = 0.8f * unit;
   for (const Laid& l : laid)
   {
-    const int port = l.plate->port;
     const float fade = std::clamp(l.plate->fade, 0.0f, 1.0f);
-    const ImU32 letters = SeatLetters(port, fade);
-    // ImGui draws text at whole pixels.
-    const ImVec2 at(std::round(l.at.x), std::round(l.at.y));
-
-    if (l.plate->name.empty())
-      continue;
-
-    // Keep the name on the picture.
+    // Keep the name on the picture; ImGui draws text at whole pixels.
     const float nw = l.max.x - l.min.x, nh = l.max.y - l.min.y;
     const ImVec2 name_at(std::round(std::clamp(l.min.x, x + margin, x + w - margin - nw)),
                          std::round(std::clamp(l.min.y, y + margin, y + h - margin - nh)));
-    if (!l.plate->hidden && !l.lifted)
-    {
-      GameText(dl, arrow_font, px,
-               ImVec2(std::round(at.x - arrow_size.x / 2), name_at.y + nh), letters, fade,
-               arrow);
-    }
-    GameText(dl, l.font, px, name_at, letters, fade, l.plate->name.c_str());
+    GameText(dl, l.font, l.px, name_at, SeatLetters(l.plate->port, fade), fade,
+             l.plate->name.c_str());
   }
 }
 

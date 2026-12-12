@@ -310,7 +310,8 @@ impl App {
             banner_frame(ACCENT).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(
-                    egui::Label::new(RichText::new("Share your shaders?").strong().color(TEXT)).wrap(),
+                    egui::Label::new(RichText::new("Share your shaders?").strong().color(TEXT))
+                        .wrap(),
                 );
                 ui.add(
                     egui::Label::new(
@@ -548,7 +549,10 @@ impl App {
     fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
         let mut open_codes = false;
-        let options_before = self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads));
+        let options_before = self
+            .lobby
+            .as_ref()
+            .map(|lobby| (lobby.spectator, lobby.fast_loads));
         let mut send = Vec::new();
         let dolphin_open = self.dolphin_open(ui.ctx());
         let peer_problem = {
@@ -951,7 +955,12 @@ impl App {
         if open_codes {
             self.page = Page::Codes;
         }
-        if self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads)) != options_before {
+        if self
+            .lobby
+            .as_ref()
+            .map(|lobby| (lobby.spectator, lobby.fast_loads))
+            != options_before
+        {
             self.sync_host_room_settings();
         }
     }
@@ -1585,8 +1594,12 @@ impl App {
                         match replay_card(ui, replay, can_watch, can_delete, confirming) {
                             ReplayAction::None => {}
                             ReplayAction::Watch(title) => play = Some((index, title)),
-                            ReplayAction::Folder => open_folder = Some(replay.folder().to_path_buf()),
-                            ReplayAction::ConfirmDelete => confirm = Some(Some(replay.path.clone())),
+                            ReplayAction::Folder => {
+                                open_folder = Some(replay.folder().to_path_buf())
+                            }
+                            ReplayAction::ConfirmDelete => {
+                                confirm = Some(Some(replay.path.clone()))
+                            }
                             ReplayAction::Keep => confirm = Some(None),
                             ReplayAction::Delete => delete = Some(replay.path.clone()),
                         }
@@ -2142,11 +2155,9 @@ fn solo_card_view(
                          player can join on the adapter's port 2."
                             .to_string()
                     }
-                    None => {
-                        "Run the game with no added input delay. A second player can join on \
+                    None => "Run the game with no added input delay. A second player can join on \
                          the adapter's port 2."
-                            .to_string()
-                    }
+                        .to_string(),
                 };
                 ui.add(egui::Label::new(RichText::new(text).color(WEAK)).wrap());
                 if running_status.is_none() {
@@ -2570,7 +2581,9 @@ fn room_run_options(
                     "The host plays Player 1 and Player 2 (port 2 from a GameCube adapter) and the \
                      guest watches, a few frames behind, with no rollback.",
                 );
-            ui.label(RichText::new("The host plays both slots while the guest watches.").color(WEAK));
+            ui.label(
+                RichText::new("The host plays both slots while the guest watches.").color(WEAK),
+            );
         });
     }
     ui.horizontal_wrapped(|ui| {
@@ -2865,7 +2878,13 @@ fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
     let p = ui.painter();
     let center = rect.center();
-    let fill = |color: Color32| if taken { color.gamma_multiply(0.16) } else { Color32::TRANSPARENT };
+    let fill = |color: Color32| {
+        if taken {
+            color.gamma_multiply(0.16)
+        } else {
+            Color32::TRANSPARENT
+        }
+    };
     let ring = |color: Color32| if taken { color } else { EDGE_HOVER };
     let digit = |color: Color32| if taken { color } else { FAINT };
     match ports {
@@ -2898,7 +2917,11 @@ fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
             }
         }
         Ports::Watching => {
-            p.circle_stroke(center, 27.0, Stroke::new(2.0, if taken { WEAK } else { EDGE_HOVER }));
+            p.circle_stroke(
+                center,
+                27.0,
+                Stroke::new(2.0, if taken { WEAK } else { EDGE_HOVER }),
+            );
             // An eye: two arcs and a pupil.
             let color = if taken { WEAK } else { FAINT };
             let arc = |sign: f32| {
@@ -3058,7 +3081,14 @@ mod tests {
                 }
                 egui::epaint::Shape::Vec(v) => {
                     for s in v {
-                        visit(s, label_rect, caveat_rect, caveat_rows, dual_label_rect, dual_note_rect);
+                        visit(
+                            s,
+                            label_rect,
+                            caveat_rect,
+                            caveat_rows,
+                            dual_label_rect,
+                            dual_note_rect,
+                        );
                     }
                 }
                 _ => {}
@@ -3091,7 +3121,10 @@ mod tests {
             "caveat overflowed card right edge: {caveat:?}"
         );
         assert!(caveat_rows >= 2, "caveat should wrap onto multiple lines");
-        assert!(dual_note.left() > dual_label.right(), "dual core note should sit in column 2");
+        assert!(
+            dual_note.left() > dual_label.right(),
+            "dual core note should sit in column 2"
+        );
         assert!(
             dual_note.right() <= 820.0 - 40.0 - 20.0 + 1.0,
             "dual core note overflowed card right edge: {dual_note:?}"
@@ -3184,17 +3217,25 @@ mod tests {
             .expect("host spectator checkbox")
             .1;
         assert!(dropout.top() >= spectator.bottom());
-        assert!(host_texts.iter().any(|(t, _)| t == "The host plays both slots while the guest watches."));
+        assert!(host_texts
+            .iter()
+            .any(|(t, _)| t == "The host plays both slots while the guest watches."));
         assert!(host_texts.iter().any(|(t, _)| t == "Room timer"));
-        assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 3.9"));
+        assert!(host_texts
+            .iter()
+            .any(|(t, _)| t == "Gecko codes: Nocuts Noships 3.9"));
         assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
 
         let spectating = run_case(true, true);
-        assert!(spectating.iter().any(|(t, _)| t == "Spectator mode has no rollback."));
+        assert!(spectating
+            .iter()
+            .any(|(t, _)| t == "Spectator mode has no rollback."));
 
         let guest_texts = run_case(false, false);
         assert!(guest_texts.iter().any(|(t, _)| t == "Spectator mode"));
-        assert!(guest_texts.iter().any(|(t, _)| t == "Pauses rollback after a player drops out for 3 seconds."));
+        assert!(guest_texts
+            .iter()
+            .any(|(t, _)| t == "Pauses rollback after a player drops out for 3 seconds."));
         assert!(guest_texts.iter().any(|(t, _)| t == "Room timer"));
         assert!(guest_texts
             .iter()
@@ -3311,7 +3352,10 @@ mod tests {
                 ReplayRow::Resets(indices) => indices.into_iter().map(|i| i + 100).collect(),
             })
             .collect();
-        assert_eq!(rows, vec![vec![100, 101], vec![102], vec![3], vec![4], vec![105]]);
+        assert_eq!(
+            rows,
+            vec![vec![100, 101], vec![102], vec![3], vec![4], vec![105]]
+        );
     }
 
     #[test]
@@ -3385,8 +3429,8 @@ mod tests {
         height: u32,
         mut draw: impl FnMut(&mut egui::Ui),
     ) -> image::RgbaImage {
-        use std::collections::HashMap;
         use egui::epaint::{ImageData, Primitive, TextureId};
+        use std::collections::HashMap;
 
         let ctx = egui::Context::default();
         style(&ctx);
@@ -3430,11 +3474,8 @@ mod tests {
             shapes = out.shapes;
         }
         let clipped = ctx.tessellate(shapes, 1.0);
-        let mut fb = image::RgbaImage::from_pixel(
-            width,
-            height,
-            image::Rgba([BG.r(), BG.g(), BG.b(), 255]),
-        );
+        let mut fb =
+            image::RgbaImage::from_pixel(width, height, image::Rgba([BG.r(), BG.g(), BG.b(), 255]));
         let mul = |a: u8, b: u8| ((a as u32 * b as u32 + 127) / 255) as u8;
         let sample = |tex: &(usize, usize, Vec<Color32>), u: f32, v: f32| -> Color32 {
             let (tw, th, ref px) = *tex;
@@ -3707,8 +3748,24 @@ mod tests {
                         (Ports::One(0), Ports::One(1))
                     };
                     ui.columns(2, |cols| {
-                        player_card(&mut cols[0], host, 0, "ellie", editable, ("Not ready", false), Some("2:synced"));
-                        player_card(&mut cols[1], guest, 1, "partner", !editable, ("Ready", true), Some("2:synced"));
+                        player_card(
+                            &mut cols[0],
+                            host,
+                            0,
+                            "ellie",
+                            editable,
+                            ("Not ready", false),
+                            Some("2:synced"),
+                        );
+                        player_card(
+                            &mut cols[1],
+                            guest,
+                            1,
+                            "partner",
+                            !editable,
+                            ("Ready", true),
+                            Some("2:synced"),
+                        );
                     });
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -3738,14 +3795,19 @@ mod tests {
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let _ = ui.add_enabled_ui(false, |ui| {
-                                        ui.add_sized([180.0, 44.0], big_button("Start the run", true))
+                                        ui.add_sized(
+                                            [180.0, 44.0],
+                                            big_button("Start the run", true),
+                                        )
                                     });
                                 });
                             } else {
                                 ui.add_space(12.0);
                                 ui.label(
-                                    RichText::new("The host starts the run when you're both ready.")
-                                        .color(WEAK),
+                                    RichText::new(
+                                        "The host starts the run when you're both ready.",
+                                    )
+                                    .color(WEAK),
                                 );
                             }
                         });
@@ -3841,7 +3903,8 @@ mod tests {
                             let _ = resets_card(ui, &group, true);
                             ui.indent("resets", |ui| {
                                 for &index in &indices {
-                                    let _ = replay_card(ui, &sample_replays[index], true, true, false);
+                                    let _ =
+                                        replay_card(ui, &sample_replays[index], true, true, false);
                                 }
                             });
                         }
