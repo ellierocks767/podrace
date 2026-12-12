@@ -241,10 +241,10 @@ jobs:
           restore-keys: podrace-windows-cargo-
 
       - name: Version
-        shell: bash
         run: |
-          v=$(Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}")
-          echo "VERSION=$v" >> "$GITHUB_ENV"
+          $version = & "$env:ProgramFiles\Git\bin\bash.exe" Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Rust
         run: |
