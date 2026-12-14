@@ -9,7 +9,6 @@
 //! saves or inputs.
 
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,6 +24,7 @@ struct Kind {
     record: usize,
     /// The format the server files it under.
     format: &'static str,
+    valid_record: fn(&[u8]) -> bool,
 }
 
 /// "PUID", GX_PIPELINE_UID_VERSION 9; records are sizeof(SerializedGXPipelineUid).
@@ -33,6 +33,7 @@ const PIPELINES: Kind = Kind {
     header: &[0x50, 0x55, 0x49, 0x44, 9, 0, 0, 0],
     record: 566,
     format: "9",
+    valid_record: valid_pipeline,
 };
 /// "ECPY", EFB_COPY_UID_VERSION 1, sizeof(TextureConversionShaderGen::UidData) 5.
 const EFB_COPIES: Kind = Kind {
@@ -40,6 +41,7 @@ const EFB_COPIES: Kind = Kind {
     header: &[0x45, 0x43, 0x50, 0x59, 1, 0, 0, 0, 5, 0, 0, 0],
     record: 5,
     format: "1:5",
+    valid_record: |_| true,
 };
 const KINDS: [&Kind; 2] = [&PIPELINES, &EFB_COPIES];
 
@@ -54,8 +56,26 @@ impl Kind {
     /// The whole records of a cache file of this kind, or None for another kind or version.
     fn records<'a>(&self, bytes: &'a [u8]) -> Option<Vec<&'a [u8]>> {
         let body = bytes.strip_prefix(self.header)?;
-        Some(body.chunks_exact(self.record).collect())
+        Some(
+            body.chunks_exact(self.record)
+                .filter(|record| (self.valid_record)(record))
+                .collect(),
+        )
     }
+}
+
+// SerializedGXPipelineUid starts with PortableVertexDeclaration in format 9:
+// a four-byte stride followed by 15 AttributeFormats of 16 bytes each.
+fn valid_pipeline(record: &[u8]) -> bool {
+    record[4..244].chunks_exact(16).all(|attribute| {
+        let enabled = attribute[12];
+        let integer = attribute[13];
+        let component_type = u32::from_le_bytes(attribute[..4].try_into().unwrap());
+        let components = u32::from_le_bytes(attribute[4..8].try_into().unwrap());
+        enabled <= 1
+            && integer <= 1
+            && (enabled == 0 || (component_type <= 7 && (1..=4).contains(&components)))
+    })
 }
 
 fn base_url() -> String {
@@ -138,12 +158,8 @@ pub fn fetch(data: &Path) {
 pub fn merge(data: &Path, user: &Path) {
     for kind in KINDS {
         let shared = dir(data).join(kind.file());
-        let Ok(bytes) = std::fs::read(&shared) else {
-            continue;
-        };
-        let Some(records) = kind.records(&bytes) else {
-            continue;
-        };
+        let bytes = std::fs::read(&shared).unwrap_or_default();
+        let records = kind.records(&bytes).unwrap_or_default();
         let cache = user.join("Cache").join(kind.file());
         if let Err(e) = merge_into(kind, &cache, &records) {
             eprintln!(
@@ -154,58 +170,36 @@ pub fn merge(data: &Path, user: &Path) {
     }
 }
 
-/// Appends the `records` the cache at `path` lacks. A cache of another version is left alone, and
-/// a torn last record (the game closed mid-write) is cut off first, as the game would read it.
+/// Merges valid records and repairs malformed records or a torn tail in the local cache.
 fn merge_into(kind: &Kind, path: &Path, records: &[&[u8]]) -> std::io::Result<usize> {
-    if records.is_empty() {
-        return Ok(0);
-    }
     let existing = match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let (keep, have): (usize, HashSet<&[u8]>) = match &existing {
-        Some(bytes) => {
-            let Some(have) = kind.records(bytes) else {
-                return Ok(0);
-            };
-            (
-                kind.header.len() + have.len() * kind.record,
-                have.into_iter().collect(),
-            )
-        }
-        None => (0, HashSet::new()),
+    let local = match &existing {
+        Some(bytes) => match kind.records(bytes) {
+            Some(records) => records,
+            None => return Ok(0),
+        },
+        None => Vec::new(),
     };
-    let mut seen = HashSet::new();
-    let new: Vec<&[u8]> = records
-        .iter()
-        .copied()
-        .filter(|r| !have.contains(r) && seen.insert(*r))
-        .collect();
-    let torn = existing.as_ref().is_some_and(|b| b.len() != keep);
-    if new.is_empty() && !torn {
+    let mut seen: HashSet<&[u8]> = local.iter().copied().collect();
+    let new: Vec<_> = records.iter().copied().filter(|r| seen.insert(r)).collect();
+    let keep = kind.header.len() + local.len() * kind.record;
+    let needs_repair = existing.as_ref().is_some_and(|bytes| bytes.len() != keep);
+    if new.is_empty() && !needs_repair {
         return Ok(0);
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut out = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(path)?;
-    if existing.is_some() {
-        out.set_len(keep as u64)?;
-        use std::io::Seek;
-        out.seek(std::io::SeekFrom::End(0))?;
-    } else {
-        out.write_all(kind.header)?;
+    let mut out = Vec::with_capacity(keep + new.len() * kind.record);
+    out.extend_from_slice(kind.header);
+    for record in local.into_iter().chain(new.iter().copied()) {
+        out.extend_from_slice(record);
     }
-    for r in &new {
-        out.write_all(r)?;
-    }
-    out.flush()?;
+    write_atomic(path, &out)?;
     Ok(new.len())
 }
 
@@ -291,7 +285,9 @@ mod tests {
     fn cache(kind: &Kind, seeds: &[u8]) -> Vec<u8> {
         let mut out = kind.header.to_vec();
         for &s in seeds {
-            out.extend(std::iter::repeat_n(s, kind.record));
+            let mut record = vec![0; kind.record];
+            record[kind.record - 1] = s;
+            out.extend(record);
         }
         out
     }
@@ -342,6 +338,20 @@ mod tests {
         std::fs::write(&path, &other).unwrap();
         assert_eq!(merge_into(&PIPELINES, &path, &shared).unwrap(), 0);
         assert_eq!(std::fs::read(&path).unwrap(), other);
+    }
+
+    #[test]
+    fn malformed_pipeline_records_are_filtered_and_removed_from_local_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PIPELINES.file());
+        let mut damaged = cache(&PIPELINES, &[1, 2, 3]);
+        let start = PIPELINES.header.len() + PIPELINES.record;
+        damaged[start + 4 + 12] = 1; // Enabled position with zero components.
+        assert_eq!(PIPELINES.records(&damaged).unwrap().len(), 2);
+        std::fs::write(&path, damaged).unwrap();
+
+        assert_eq!(merge_into(&PIPELINES, &path, &[]).unwrap(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), cache(&PIPELINES, &[1, 3]));
     }
 
     #[test]
