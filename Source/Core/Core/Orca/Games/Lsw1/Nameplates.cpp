@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string_view>
+#include <utility>
 
 #include <imgui.h>
 
@@ -78,13 +79,24 @@ constexpr u32 kMessageCulled = 0x8E;
 constexpr u16 kRingFlags = 0x87;
 constexpr std::array<u16, kPorts> kRingModels{0xC9, 0xC8};
 constexpr u32 kPanelHalfHeight = 0x8040B094;
-// A typical ring radius in picture heights, used to set the base letter size.
-constexpr float kUsualRadius = 0.035f;
+// DrawGameMessages looks up the model in the level's special table. The display-special
+// path (0x800119C8) uses its model-space bounding box at +0x80/+0x90.
+constexpr u32 kPanelSpecials = 0x76C;
+constexpr u32 kSpecialStride = 0x10;
+constexpr u32 kSpecialDisplay = 0x08;
+constexpr u32 kBoundsMaxY = 0x94;
+constexpr u32 kPlayerState = 0xEEC;
+constexpr u32 kPortraitTimer = 0x6F8;
+constexpr u32 kPortraitX = 0x90;
+constexpr u32 kPortraitY = 0x198;
+constexpr u32 kPortraitZ = 0x98;
+constexpr float kPortraitLift = 0.1f;
+constexpr float kTypicalRingTop = 0.04f;
 constexpr float kBubbleWorld = 0.32f;
 constexpr float kBubbleFactor = 0.525f;
-constexpr float kUsualSpan = 0.04f * 2 * (224.0f / (1145.0f * 0.5f)) / kBubbleFactor;
-constexpr float kScaleMin = 0.6f;
-constexpr float kScaleMax = 1.6f;
+constexpr float kUsualModelScale = 0.08f * (224.0f / (1145.0f * 0.5f));
+constexpr float kScaleMin = 0.75f;
+constexpr float kScaleMax = 1.25f;
 // GameCube MEM1.
 constexpr u32 kMem1 = 0x80000000;
 constexpr u32 kMem1End = 0x81800000;
@@ -96,6 +108,7 @@ std::mutex g_lock;
 // Read at the last flip, and latched for the picture on screen.
 std::vector<Plate> g_plates;
 std::vector<Plate> g_shown;
+std::optional<Mtx> g_text_clip;
 std::atomic<bool> g_nameplates_hidden = false;
 std::optional<std::chrono::steady_clock::time_point> g_z_pressed_at;
 bool g_z_hold_handled = false;
@@ -161,18 +174,12 @@ bool MenuUp(GuestMemory& memory)
 struct PortraitRing
 {
   Spot centre;
-  float radius;
+  float model_scale;
 };
 
 std::array<std::optional<PortraitRing>, kPorts> PortraitRings(GuestMemory& memory)
 {
   std::array<std::optional<PortraitRing>, kPorts> rings{};
-  if (!Word(memory, kPanelHalfHeight))
-    return rings;
-  const float half_height = F32(memory, kPanelHalfHeight);
-  if (!Finite(half_height) || half_height <= 0)
-    return rings;
-
   for (u32 i = 0; i < kMessageCount; ++i)
   {
     const u32 at = kGameMessages + i * kMessageStride;
@@ -192,14 +199,57 @@ std::array<std::optional<PortraitRing>, kPorts> PortraitRings(GuestMemory& memor
 
     const float x = F32(memory, at + kMessageProjected);
     const float y = F32(memory, at + kMessageProjected + 4);
-    const float radius = F32(memory, at + kMessageScale) / (2 * half_height);
-    if (!Finite(x) || !Finite(y) || !Finite(radius) || radius <= 0 || radius > 0.5f)
-      continue;
+    const float scale = F32(memory, at + kMessageScale);
     const Spot centre = Place({x, y, 0, 1});
-    if (!centre.off_screen)
-      rings[seat - kRingModels.begin()] = PortraitRing{centre, radius};
+    if (Finite(scale) && scale > 0 && !centre.off_screen)
+      rings[seat - kRingModels.begin()] = PortraitRing{centre, scale};
   }
   return rings;
+}
+
+float RingTop(GuestMemory& memory, int port, float model_scale)
+{
+  if (!Word(memory, kLevel) || !Word(memory, kPanelHalfHeight))
+    return 0;
+  const float half_height = F32(memory, kPanelHalfHeight);
+  const u32 level = memory.Read32(kLevel);
+  const u32 display_ptr = level + kPanelSpecials + kSpecialStride * kRingModels[port] +
+                          kSpecialDisplay;
+  if (!InMem1(level) || !InMem1(display_ptr) || !Word(memory, display_ptr) ||
+      !Finite(half_height) || half_height <= 0)
+  {
+    return 0;
+  }
+  const u32 display = memory.Read32(display_ptr);
+  if (!InMem1(display) || !InMem1(display + kBoundsMaxY) || !Word(memory, display + kBoundsMaxY))
+    return 0;
+  const float top = F32(memory, display + kBoundsMaxY) * model_scale / (2 * half_height);
+  return Finite(top) && top > 0 && top < 0.5f ? top : 0;
+}
+
+std::optional<PortraitRing> BlinkingRing(GuestMemory& memory, u32 object, const Mtx& clip)
+{
+  if (!Word(memory, object + kPlayerState))
+    return std::nullopt;
+  const u32 state = memory.Read32(object + kPlayerState);
+  if (!InMem1(state) || !InMem1(state + kPortraitTimer) || !Word(memory, state + kPortraitTimer))
+    return std::nullopt;
+  // FindContext uses a two-second timer after a swap or respawn and only queues the ring for
+  // the second half of each 0.4-second cycle. Keep its anchor during the dark half.
+  const float timer = F32(memory, state + kPortraitTimer);
+  if (!(timer > 0 && timer < 2.0f && std::fmod(timer, 0.4f) < 0.2f) ||
+      !Word(memory, object + kPortraitY) || !Word(memory, object + kPortraitX) ||
+      !Word(memory, object + kPortraitZ))
+  {
+    return std::nullopt;
+  }
+  const Vec3 world{F32(memory, object + kPortraitX),
+                   F32(memory, object + kPortraitY) + kPortraitLift,
+                   F32(memory, object + kPortraitZ)};
+  const Spot centre = Place(Transform(world, clip));
+  if (centre.off_screen)
+    return std::nullopt;
+  return PortraitRing{centre, BubbleScale(world, clip) * kUsualModelScale};
 }
 
 bool HudShown(GuestMemory& memory)
@@ -438,11 +488,12 @@ float BubbleScale(Vec3 point, const Mtx& clip)
   const Clip b = Transform(side, clip);
   if (!(a.w > 1.0e-4f) || !(b.w > 1.0e-4f))
     return 0;
-  const float scale = std::fabs(b.x / b.w - a.x / a.w) / kUsualSpan;
+  const float scale = std::fabs(b.x / b.w - a.x / a.w) * kBubbleFactor / kUsualModelScale;
   return Finite(scale) ? scale : 0;
 }
 
-std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
+std::vector<Plate> FromGame(GuestMemory& memory, const Names& names,
+                            const std::optional<Mtx>& text_clip)
 {
   if (!HudShown(memory) || MenuUp(memory))
     return {};
@@ -466,18 +517,22 @@ std::vector<Plate> FromGame(GuestMemory& memory, const Names& names)
       continue;
     Plate plate{port, Shown(names[port], port), Place(Transform(head, clip))};
     plate.fade = fade;
-    if (const auto& ring = rings[port])
+    auto ring = rings[port];
+    if (!ring && text_clip)
+      ring = BlinkingRing(memory, object, *text_clip);
+    if (ring)
     {
-      plate.spot = ring->centre;
-      plate.bubble = ring->radius;
-      plate.scale = ring->radius / kUsualRadius;
+      const float top = RingTop(memory, port, ring->model_scale);
+      if (top > 0)
+      {
+        plate.spot = ring->centre;
+        plate.bubble = top;
+        plate.scale = top / kTypicalRingTop;
+      }
     }
-    else
-    {
-      const float scale = BubbleScale(head, clip);
-      if (scale > 0)
-        plate.scale = std::clamp(scale, kScaleMin, kScaleMax);
-    }
+    if (plate.bubble == 0)
+      plate.scale = BubbleScale(head, clip);
+    plate.scale = std::clamp(plate.scale, kScaleMin, kScaleMax);
     // In play the game keeps both players on camera; off it is a pan or a cut, so no name.
     if (!plate.spot.off_screen)
       plates.push_back(std::move(plate));
@@ -512,9 +567,23 @@ bool FpsHudVisible(GuestMemory& memory)
   return (flags & kHudOn) != 0 && (flags & kHudOff) == 0;
 }
 
-bool WantsFlipHook()
+bool WantsNameplateHooks()
 {
   return Lsw1();
+}
+
+void OnTextProjection(const Core::CPUThreadGuard& guard)
+{
+  if (!Lsw1())
+    return;
+  GuardMemory memory(guard);
+  if (!Word(memory, TEXT_PROJECTION) || memory.Read32(TEXT_PROJECTION) != 0x9421FFC0)
+    return;
+
+  Mtx clip{};
+  const bool valid = ReadClip(memory, &clip);
+  std::lock_guard lock(g_lock);
+  g_text_clip = valid ? std::optional{clip} : std::nullopt;
 }
 
 void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address)
@@ -527,11 +596,16 @@ void OnFlip(const Core::CPUThreadGuard& guard, u32 return_address)
     return;
   // The launcher's "Player names" setting.
   static const bool off = Orca::GetEnv("ORCA_NAMEPLATES") == "off";
+  std::optional<Mtx> text_clip;
+  {
+    std::lock_guard lock(g_lock);
+    text_clip = std::exchange(g_text_clip, std::nullopt);
+  }
   std::vector<Plate> plates;
   if (return_address == SWAP_FLIP_RETURN && !off &&
       !g_nameplates_hidden.load(std::memory_order_relaxed))
   {
-    plates = FromGame(memory, LauncherNames());
+    plates = FromGame(memory, LauncherNames(), text_clip);
   }
   std::lock_guard lock(g_lock);
   g_plates = std::move(plates);
@@ -570,6 +644,7 @@ void Clear()
   std::lock_guard lock(g_lock);
   g_plates.clear();
   g_shown.clear();
+  g_text_clip.reset();
   g_nameplates_hidden = false;
   g_z_pressed_at.reset();
   g_z_hold_handled = false;
@@ -612,12 +687,33 @@ void ClearFont()
 
 namespace
 {
+float OutlineWidth(float px)
+{
+  return std::max(1.0f, std::round(px * 0.055f));
+}
+
+// ImGui's text size includes line spacing. Use the bottom of the rendered glyphs for the gap.
+float InkBottom(ImFont* font, float px, std::string_view text)
+{
+  ImFontBaked* const baked = font->GetFontBaked(px);
+  float bottom = 0;
+  for (std::size_t i = 0; i < text.size();)
+  {
+    const char32_t code = GameFont::NextCodePoint(text, &i);
+    const auto* glyph = baked->FindGlyph(
+        code <= IM_UNICODE_CODEPOINT_MAX ? static_cast<ImWchar>(code) : IM_UNICODE_CODEPOINT_INVALID);
+    if (glyph && glyph->Visible)
+      bottom = std::max(bottom, glyph->Y1);
+  }
+  return bottom * px / baked->Size + OutlineWidth(px);
+}
+
 // Lettering as the game draws it (LEGO_FONT_06): light letters inside a black outline about a
 // twelfth of the capital height thick, on no backdrop.
 void GameText(ImDrawList* dl, ImFont* font, float px, ImVec2 at, ImU32 letters, float fade,
               const char* text)
 {
-  const float stroke = std::max(1.0f, std::round(px * 0.055f));
+  const float stroke = OutlineWidth(px);
   const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
   for (const float r : {stroke, std::max(1.0f, std::round(stroke / 2))})
   {
@@ -682,7 +778,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
       continue;
     const bool bubble = plate.bubble > 0;
     const float scale = plate.scale;
-    const float px = 3.6f * unit * scale;
+    const float px = 3.2f * unit * scale;
     ImFont* const font = FontForName(plate.name);
     const ImVec2 size = font->CalcTextSizeA(px, FLT_MAX, 0, plate.name.c_str());
     ImVec2 at(x + plate.spot.u * w, y + plate.spot.v * h);
@@ -702,7 +798,8 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     const float gap = (bubble ? 0.2f : 0.4f * scale) * unit;
     const float bottom = at.y - (bubble ? plate.bubble * h : 0) - gap;
     Laid l{&plate, font, px, {}, {}};
-    l.min = ImVec2(at.x - size.x / 2, bottom - size.y);
+    const float ink_bottom = bubble ? InkBottom(font, px, plate.name) : size.y;
+    l.min = ImVec2(at.x - size.x / 2, bottom - ink_bottom);
     l.max = ImVec2(l.min.x + size.x, bottom);
     laid.push_back(l);
   }
@@ -713,7 +810,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
       g_held[port] = {};
   }
 
-  // Two players close together: lift the higher name clear above the other.
+  // Give a ring-anchored name priority when two names overlap.
   if (laid.size() == 2)
   {
     Laid& a = laid[0];
@@ -721,6 +818,8 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
     if (a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y)
     {
       Laid* upper = a.min.y <= b.min.y ? &a : &b;
+      if ((a.plate->bubble > 0) != (b.plate->bubble > 0))
+        upper = a.plate->bubble > 0 ? &b : &a;
       const Laid* lower = upper == &a ? &b : &a;
       const float lift = upper->max.y - lower->min.y + 0.3f * unit;
       upper->min.y -= lift;

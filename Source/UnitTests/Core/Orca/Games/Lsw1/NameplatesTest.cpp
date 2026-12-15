@@ -231,28 +231,35 @@ TEST(Lsw1Nameplates, NameFollowsTheRingsDrawData)
   constexpr u32 ring = 0x803FD4E0 + 3 * 0x9C;
   memory.Fill(ring, 0x9C);
   memory.PutF(0x8040B094, 0.4f);  // Panel half-height.
+  constexpr u32 display = 0x80602000;
+  memory.Put32(kLevelData + 0x76C + 0x10 * 0xC8 + 8, display);
+  memory.PutF(display + 0x94, 0.375f);  // Top of the ring mesh in model space.
   memory.Write16(ring + 0x7C, 0x87);
   memory.Write16(ring + 0x86, 0xC8);  // P2 ring.
   memory.Write8(ring + 0x8B, 1);
   memory.PutF(ring + 0x48, 0.5f);
   memory.PutF(ring + 0x4C, 0.4f);
-  memory.PutF(ring + 0x60, 0.014f);
+  memory.PutF(ring + 0x60, 0.08f);
 
   auto plates = FromGame(memory, kNames);
   ASSERT_EQ(plates.size(), 2u);
   EXPECT_EQ(plates[0].bubble, 0.0f);
   EXPECT_FLOAT_EQ(plates[1].spot.u, 0.75f);
   EXPECT_FLOAT_EQ(plates[1].spot.v, 0.3f);
-  EXPECT_FLOAT_EQ(plates[1].bubble, 0.0175f);
+  EXPECT_FLOAT_EQ(plates[1].bubble, 0.0375f);
   const float small_scale = plates[1].scale;
 
-  // Doubling the drawn ring doubles clearance above its centre and the letter size,
-  // even when both characters and the world camera are stationary.
-  memory.PutF(ring + 0x60, 0.028f);
+  // A bigger ring raises the anchor and grows the text, with an independent font cap.
+  memory.PutF(ring + 0x60, 0.1f);
   plates = FromGame(memory, kNames);
   ASSERT_EQ(plates.size(), 2u);
-  EXPECT_FLOAT_EQ(plates[1].bubble, 0.035f);
-  EXPECT_FLOAT_EQ(plates[1].scale, 2 * small_scale);
+  EXPECT_FLOAT_EQ(plates[1].bubble, 0.046875f);
+  EXPECT_GT(plates[1].scale, small_scale);
+  memory.PutF(ring + 0x60, 0.16f);
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_FLOAT_EQ(plates[1].bubble, 0.075f);
+  EXPECT_FLOAT_EQ(plates[1].scale, 1.25f);
 
   memory.Write8(ring + 0x8E, 1);  // Culled by the game's HUD projection.
   plates = FromGame(memory, kNames);
@@ -263,6 +270,25 @@ TEST(Lsw1Nameplates, NameFollowsTheRingsDrawData)
   memory.Write8(ring + 0x8E, 0);
   memory.Write8(ring + 0x8B, 0);  // Inactive slot can still contain an old ring.
   EXPECT_EQ(FromGame(memory, kNames)[1].bubble, 0.0f);
+  // The swap timer blinks the ring off, but its anchor still follows the player.
+  constexpr u32 player_state = 0x80500100;
+  memory.Put32(kP1 + 0xEEC, player_state);
+  memory.PutF(player_state + 0x6F8, 1.3f);
+  memory.PutF(kP1 + 0x90, 0.5f);
+  memory.PutF(kP1 + 0x198, 0.3f);
+  memory.PutF(kP1 + 0x98, 0);
+  Mtx text_clip = Identity();
+  text_clip[12] = 0.10f;  // Camera used by Text3D differs from the camera at the flip.
+  plates = FromGame(memory, kNames, text_clip);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_FLOAT_EQ(plates[1].spot.u, 0.8f);
+  EXPECT_FLOAT_EQ(plates[1].spot.v, 0.3f);
+  EXPECT_GT(plates[1].bubble, 0.0f);
+  EXPECT_LE(plates[1].scale, 1.25f);
+  memory.PutF(kP1 + 0x90, 0.4f);
+  EXPECT_FLOAT_EQ(FromGame(memory, kNames, text_clip)[1].spot.u, 0.75f);
+  memory.PutF(player_state + 0x6F8, 0);
+  EXPECT_EQ(FromGame(memory, kNames, text_clip)[1].bubble, 0.0f);
 }
 
 TEST(Lsw1Nameplates, NamesFollowTheBubblesSize)
