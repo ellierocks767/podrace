@@ -90,6 +90,11 @@ void OrcaFrameBoundary(const Core::CPUThreadGuard& guard)
 {
   Rollback::OnFrameBoundary(guard);
 }
+void OrcaLsw1TextProjection(const Core::CPUThreadGuard& guard)
+{
+  Orca::UX::Lsw1::OnTextProjection(guard);
+}
+
 // Start hook at LSW1's flip: reads the player names this frame's picture shows.
 void OrcaLsw1Flip(const Core::CPUThreadGuard& guard)
 {

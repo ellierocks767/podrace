@@ -30,7 +30,7 @@ class GuestMemory;
 // the seat colour (P1 blue, P2 green, as in the launcher) the way Text3D tints its white letters.
 // The game's own portrait bubble (a round icon in a P1/P2 ring) stays as shipped, over a player it
 // can't see or for a while after a respawn or a character swap; the name then sits just above it.
-// Names above a bubble use the centre and scale from the game's own draw data.
+// Names above a bubble use the game's projected centre, draw scale and ring model bounds.
 // Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in play
 // only happens in camera pans and cuts.
 //
@@ -107,8 +107,8 @@ struct Plate
   std::string name;
   Spot spot;
   // The game's bubble is over this player (out of its sight, or its timer after a respawn or a
-  // character swap): its radius as a share of the picture height, and `spot` is its centre. 0
-  // without one.
+  // character swap). This is the distance from its centre to its top as a share of picture
+  // height, or 0 without a bubble. When positive, `spot` holds the centre.
   float bubble = 0;
   // The name's size against its usual one, following the camera or the drawn ring.
   float scale = 1;
@@ -146,7 +146,8 @@ std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
 // space. So it grows and shrinks with that span: nearer the camera, bigger.
 float BubbleScale(Vec3 point, const Mtx& clip);
 // The plates for this frame: one per joined port on camera, while the HUD is up and no menu is.
-std::vector<Plate> FromGame(GuestMemory& memory, const Names& names);
+std::vector<Plate> FromGame(GuestMemory& memory, const Names& names,
+                            const std::optional<Mtx>& text_clip = std::nullopt);
 // Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
 // level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.
 bool FpsHudVisible(GuestMemory& memory);
@@ -157,8 +158,10 @@ inline constexpr u32 FLIP_WORD = 0x9421FFF0;
 // Where the frame swap (NuRndrFootPrints) returns to after its flip (bl at 0x80025AD4). The disc
 // loader's loading screens (0x80009DDC, 0x80009E3C) and the FMV player (0x80048B9C) flip too.
 inline constexpr u32 SWAP_FLIP_RETURN = 0x80025AD8;
-// Whether this session's game is LSW1, so HLE installs the flip hook.
-bool WantsFlipHook();
+// fn_800D5EC8 projects the game's Text3D messages before the panel restores the world camera.
+inline constexpr u32 TEXT_PROJECTION = 0x800D5EC8;
+bool WantsNameplateHooks();
+void OnTextProjection(const Core::CPUThreadGuard& guard);
 // The flip hook, given the return address: reads this frame's names at the swap's flip (CPU
 // thread, re-runs included, so a rollback's corrected picture gets its own). Loading screens and
 // FMV show none.
