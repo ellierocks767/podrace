@@ -30,8 +30,7 @@ class GuestMemory;
 // the seat colour (P1 blue, P2 green, as in the launcher) the way Text3D tints its white letters.
 // The game's own portrait bubble (a round icon in a P1/P2 ring) stays as shipped, over a player it
 // can't see or for a while after a respawn or a character swap; the name then sits just above it.
-// Names grow and shrink with the bubble, which the game sizes by how wide a fixed world length
-// looks where it stands (BubbleScale).
+// Names above a bubble use the centre and scale from the game's own draw data.
 // Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in play
 // only happens in camera pans and cuts.
 //
@@ -60,8 +59,8 @@ class GuestMemory;
 //   character data +0x38  the scale those extents are multiplied by
 //   lbl_801B1778  the clip matrix NuCameraTransformClip multiplies world points by
 //   NuVecMtxTransformH (src/numath/nuvec.c) does that multiply and divides by w
-//   +0xF28 bit 0x40 (or a respawn timer): the game's own portrait bubble is up, FindContext
-//     (fn_80102BE0) draws it at (+0x90, +0x198 + 0.1, +0x98)
+//   lbl_803FD4E0  Text3D message table. FindContext queues the ring models, then the HUD
+//     projects and scales them before drawing.
 //   GetMenuID (fn_800B2ED4): gMenuStack[gMenuDepth] +0x14, -1 with no menu up
 //   lbl_8040A6BC  DrawStats' slide-in, 0 while intros and cutscenes keep the hearts off screen
 //   HUD shown, DrawStats' own test: lbl_80408F00 == lbl_801A53CC, and the level's flags
@@ -111,7 +110,7 @@ struct Plate
   // character swap): its radius as a share of the picture height, and `spot` is its centre. 0
   // without one.
   float bubble = 0;
-  // The name's size against its usual one, following the bubble's (BubbleScale).
+  // The name's size against its usual one, following the camera or the drawn ring.
   float scale = 1;
   // Follows the game's hearts sliding in, 0..1.
   float fade = 1.0f;

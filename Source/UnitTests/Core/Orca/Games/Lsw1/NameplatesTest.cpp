@@ -221,39 +221,47 @@ TEST(Lsw1Nameplates, HiddenWhileAMenuIsUp)
   EXPECT_TRUE(FromGame(memory, kNames).empty());
 }
 
-TEST(Lsw1Nameplates, NameGoesOverTheGamesBubble)
+TEST(Lsw1Nameplates, NameFollowsTheRingsDrawData)
 {
   FakeMemory memory;
   Scene(memory);
   Player(memory, 0, kP0, 0, -1, 0, true);
   Player(memory, 1, kP1, 0, -1, 0, true);
-  // The bubble's point: (+0x90, +0x198 + 0.1, +0x98).
-  memory.PutF(kP1 + 0x90, 0.5f);
-  memory.PutF(kP1 + 0x198, 0.3f);
-  memory.PutF(kP1 + 0x98, 0);
-  EXPECT_EQ(FromGame(memory, kNames)[1].bubble, 0.0f);
-  // Hidden from the camera long enough: the name sits on the bubble's centre, to go over it.
-  memory.Put32(kP1 + 0xF28, 0x40);
-  std::vector<Plate> plates = FromGame(memory, kNames);
+
+  constexpr u32 ring = 0x803FD4E0 + 3 * 0x9C;
+  memory.Fill(ring, 0x9C);
+  memory.PutF(0x8040B094, 0.4f);  // Panel half-height.
+  memory.Write16(ring + 0x7C, 0x87);
+  memory.Write16(ring + 0x86, 0xC8);  // P2 ring.
+  memory.Write8(ring + 0x8B, 1);
+  memory.PutF(ring + 0x48, 0.5f);
+  memory.PutF(ring + 0x4C, 0.4f);
+  memory.PutF(ring + 0x60, 0.014f);
+
+  auto plates = FromGame(memory, kNames);
   ASSERT_EQ(plates.size(), 2u);
   EXPECT_EQ(plates[0].bubble, 0.0f);
-  EXPECT_GT(plates[1].bubble, 0.0f);
-  EXPECT_NEAR(plates[1].spot.u, 0.75f, 1e-3f);
-  EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f);
-  // The game's timer (a respawn or a swap) puts it over a player in plain view too, through its
-  // blink.
-  memory.Put32(kP1 + 0xF28, 0);
-  constexpr u32 kState = 0x80500100;
-  memory.Fill(kState, 0x700);
-  memory.Put32(kP1 + 0xEEC, kState);
-  for (const float t : {2.5f, 1.5f, 1.3f})
-  {
-    memory.PutF(kState + 0x6F8, t);
-    plates = FromGame(memory, kNames);
-    EXPECT_GT(plates[1].bubble, 0.0f) << t;
-    EXPECT_NEAR(plates[1].spot.v, 0.3f, 1e-3f) << t;
-  }
-  memory.PutF(kState + 0x6F8, 0);
+  EXPECT_FLOAT_EQ(plates[1].spot.u, 0.75f);
+  EXPECT_FLOAT_EQ(plates[1].spot.v, 0.3f);
+  EXPECT_FLOAT_EQ(plates[1].bubble, 0.0175f);
+  const float small_scale = plates[1].scale;
+
+  // Doubling the drawn ring doubles clearance above its centre and the letter size,
+  // even when both characters and the world camera are stationary.
+  memory.PutF(ring + 0x60, 0.028f);
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_FLOAT_EQ(plates[1].bubble, 0.035f);
+  EXPECT_FLOAT_EQ(plates[1].scale, 2 * small_scale);
+
+  memory.Write8(ring + 0x8E, 1);  // Culled by the game's HUD projection.
+  plates = FromGame(memory, kNames);
+  ASSERT_EQ(plates.size(), 2u);
+  EXPECT_EQ(plates[1].bubble, 0.0f);
+  EXPECT_FLOAT_EQ(plates[1].spot.v, 0.5f);
+
+  memory.Write8(ring + 0x8E, 0);
+  memory.Write8(ring + 0x8B, 0);  // Inactive slot can still contain an old ring.
   EXPECT_EQ(FromGame(memory, kNames)[1].bubble, 0.0f);
 }
 
