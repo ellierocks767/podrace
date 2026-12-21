@@ -9,6 +9,9 @@ static HRESULT(WINAPI *create_device)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWOR
                                       D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
 static HRESULT(WINAPI *reset_device)(IDirect3DDevice9 *, D3DPRESENT_PARAMETERS *);
 
+static HRESULT(WINAPI *present_device)(IDirect3DDevice9 *, const RECT *, const RECT *, HWND,
+                                        const RGNDATA *);
+
 static BOOL replace(void **slot, void *hook, void **original) {
     if (*slot == hook)
         return TRUE;
@@ -22,11 +25,32 @@ static BOOL replace(void **slot, void *hook, void **original) {
 }
 
 static HWND window;
+static BOOL use_window, borderless, trace;
+static UINT width, height;
+
 static void configure(D3DPRESENT_PARAMETERS *display) {
+    if (width && height) {
+        display->BackBufferWidth = width;
+        display->BackBufferHeight = height;
+        display->FullScreen_RefreshRateInHz = 0;
+    }
+    if (!use_window && !borderless)
+        return;
     display->Windowed = TRUE;
     display->FullScreen_RefreshRateInHz = 0;
     display->BackBufferFormat = D3DFMT_UNKNOWN;
     display->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    // Wine may leave an exclusive mode at the top left of a larger desktop.
+    // Keep the requested render size and let D3D scale it to the monitor.
+    if (borderless) {
+        MONITORINFO info = {.cbSize = sizeof(info)};
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info);
+        RECT r = info.rcMonitor;
+        SetWindowLongW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        return;
+    }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT bounds = {0, 0, display->BackBufferWidth, display->BackBufferHeight};
     AdjustWindowRect(&bounds, style, FALSE);
@@ -35,18 +59,63 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
                  bounds.bottom - bounds.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 }
 
+static HRESULT WINAPI fit_frame(IDirect3DDevice9 *device, const RECT *source, const RECT *dest,
+                                HWND target, const RGNDATA *dirty) {
+    RECT client;
+    if (!dest && !source && !target && GetClientRect(window, &client)) {
+        LONG w = client.right, h = client.bottom;
+        if (w > 0 && h > 0) {
+            LONG scaled_w = min(w, MulDiv(h, width, height));
+            LONG scaled_h = min(h, MulDiv(w, height, width));
+            client.left = (w - scaled_w) / 2;
+            client.top = (h - scaled_h) / 2;
+            client.right = client.left + scaled_w;
+            client.bottom = client.top + scaled_h;
+            dest = &client;
+        }
+    }
+    return present_device(device, source, dest, target, dirty);
+}
+
+static void log_display(IDirect3DDevice9 *device) {
+    if (!trace)
+        return;
+    IDirect3DSurface9 *buffer;
+    if (SUCCEEDED(device->lpVtbl->GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &buffer))) {
+        D3DSURFACE_DESC desc;
+        if (SUCCEEDED(buffer->lpVtbl->GetDesc(buffer, &desc)))
+            fprintf(stderr, "Podrace PC: back buffer %ux%u\n", desc.Width, desc.Height);
+        buffer->lpVtbl->Release(buffer);
+    }
+}
+
 static HRESULT WINAPI reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
     configure(display);
-    return reset_device(device, display);
+    HRESULT result = reset_device(device, display);
+    if (SUCCEEDED(result))
+        log_display(device);
+    return result;
 }
 
 static HRESULT WINAPI create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                              DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     window = display->hDeviceWindow ? display->hDeviceWindow : focus;
+    D3DPRESENT_PARAMETERS original = *display;
     configure(display);
     HRESULT result = create_device(api, adapter, type, focus, flags, display, out);
-    if (SUCCEEDED(result))
+    if (FAILED(result) && width && !use_window) {
+        fprintf(stderr, "Podrace PC: fullscreen %ux%u failed, trying game default\n", width, height);
+        width = height = 0;
+        borderless = FALSE;
+        *display = original;
+        result = create_device(api, adapter, type, focus, flags, display, out);
+    }
+    if (SUCCEEDED(result)) {
+        log_display(*out);
+        if (borderless)
+            replace((void **)&(*out)->lpVtbl->Present, fit_frame, (void **)&present_device);
         replace((void **)&(*out)->lpVtbl->Reset, reset, (void **)&reset_device);
+    }
     return result;
 }
 
@@ -57,7 +126,7 @@ static IDirect3D9 *WINAPI direct3d(UINT version) {
     return api;
 }
 
-static BOOL windowed(void) {
+static BOOL hook_display(void) {
     BYTE *base = (BYTE *)GetModuleHandleW(NULL);
     IMAGE_NT_HEADERS *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     IMAGE_IMPORT_DESCRIPTOR *imports =
@@ -76,7 +145,6 @@ static BOOL windowed(void) {
 }
 
 static LONGLONG ticks, deadline;
-static BOOL trace;
 
 static LONGLONG now(void) {
     LARGE_INTEGER time;
@@ -127,7 +195,15 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     const BYTE expected[] = {0xe8, 0x9f, 0x9b, 0x06, 0x00};
     if (memcmp(site, expected, sizeof(expected)))
         return FALSE;
-    if (GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) && !windowed())
+    use_window = GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) != 0;
+    char size[16];
+    DWORD length = GetEnvironmentVariableA("PODRACE_PC_RESOLUTION", size, sizeof(size));
+    if (length && (length >= sizeof(size) || sscanf(size, "%4ux%4u", &width, &height) != 2 ||
+                   width < 640 || width > 3840 || height < 480 || height > 2160))
+        return FALSE;
+    borderless = width && !use_window &&
+                 GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+    if ((use_window || width) && !hook_display())
         return FALSE;
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
