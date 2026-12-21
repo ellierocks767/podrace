@@ -6,10 +6,8 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
 
 ## Shipping changes
 
-- **Work and merge:** work on a branch, open a pull request against `main`, and squash-merge it once
-  it's done and checked. Ellie runs several agents in parallel threads, so stay on your own branch
-  and worktree. Set that worktree up as in [Start on the change](#start-on-the-change). A new
-  worktree is not a reason to clone Externals again or to compile Dolphin before the edit.
+- **Work and merge:** work on your own branch and worktree (other agents run in parallel), open a
+  pull request against `main`, and squash-merge it once it's done and checked.
 - **Every merge to `main` builds.** When `Tools/podrace/release-gate.py` finds a releasable
   commit since the last tag, the workflow tags and publishes a beta. Merge only finished,
   checked work. Don't bump `Launcher/Cargo.toml`'s version or push tags for routine changes.
@@ -22,28 +20,22 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
 
 ## Start on the change
 
-The submodules are already checked out on this machine. Link them instead of cloning them
-again. Reading the code comes first. A cold `ninja tests` is the whole core library, and the
-tests on `main` already pass, so it does not tell you what to change.
+Read the code first. A cold build compiles the whole core library, so make the edit before you
+build anything.
 
 - **Link the submodules, don't clone them.** T3 runs
   `Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin Externals/mGBA/mgba`
-  when it creates a worktree. Run it yourself only if `Externals/fmt/fmt` is missing. It skips
-  the GUI, the bundled ffmpeg, and mGBA, which unit tests do not link. Don't shallow-clone from
-  GitHub when this script can link a local checkout.
+  when it creates a worktree, linking this machine's checkouts and skipping what unit tests don't
+  need. Run it yourself only if `Externals/fmt/fmt` is missing.
 - **Configure once, and only if `build/` is missing,** with `Tools/podrace/configure-build.sh`.
-  Don't pass a bare `-DCMAKE_CXX_COMPILER_LAUNCHER=ccache`: a new absolute path is a cache
-  miss, which is why this machine's ccache has been recompiling Dolphin. The first build
-  with this script still compiles. The next worktree reuses those objects. Don't run cmake again.
-- **One build, one filter, after the edit.** Unit tests are a single binary, `tests`. The
-  `OrcaSessionTest` names are object libraries and do not produce a program.
-  `ninja -C build tests`, then `./build/Binaries/Tests/tests --gtest_filter='Suite.*'`.
-  Don't build `dolphin-emu` for a core change. Don't start a second ninja while one is
-  running, don't rebuild between edits that are not saved, and don't rerun a filter that
-  just passed.
-- **A benchmark is for a change whose result is a number.** Don't run a loopback, a
-  sync test, or a second full suite to decide where to edit, and don't rebuild the
-  emulator for one until the edit is in.
+  Don't run cmake yourself: a bare `-DCMAKE_CXX_COMPILER_LAUNCHER=ccache` misses the shared cache
+  and recompiles Dolphin.
+- **One build, one filter, after the edit.** `ninja -C build tests`, then
+  `./build/Binaries/Tests/tests --gtest_filter='Suite.*'`. `tests` is the only test program; the
+  `OrcaSessionTest` targets are object libraries. Don't build `dolphin-emu` for a core change,
+  start a second ninja while one is running, or rerun a filter that just passed.
+- **Benchmarks, loopbacks and sync tests** are for a finished change whose result is a number, not
+  for deciding where to edit.
 - **Launcher-only changes** stay in `Launcher/`: `cargo test -p podrace --lib` once.
   Don't configure the emulator for those.
 - **Long runs go in the background.** Start a build, pair, loopback or soak that may pass
