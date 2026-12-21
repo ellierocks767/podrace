@@ -34,6 +34,33 @@ static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
 static double arrived;
+// Round trip to the partner, the lowest sample in each half second so the
+// time a packet waits for the other side's next send drops out. -1 until known.
+static volatile LONG ping_ms = -1;
+static DWORD ping_window_start, ping_window_min;
+
+// The network thread's clock in whole milliseconds. QueryPerformanceCounter, not
+// GetTickCount, whose 15.6 ms steps would swamp a LAN round trip. Never 0, which
+// means "no echo yet" in a packet. Only this side reads its own stamps back.
+static DWORD clock_ms(void) {
+    return (DWORD)pacing_now_ms() + 1;
+}
+
+static void record_ping(DWORD now, DWORD sample) {
+    if (!ping_window_start || sample < ping_window_min)
+        ping_window_min = sample;
+    if (!ping_window_start)
+        ping_window_start = now;
+    if (now - ping_window_start >= 500) {
+        InterlockedExchange(&ping_ms, (LONG)ping_window_min);
+        ping_window_start = now;
+        ping_window_min = sample;
+    }
+}
+
+int link_ping_ms(void) {
+    return (int)InterlockedCompareExchange(&ping_ms, 0, 0);
+}
 
 static void finish(const char *error) {
     if (error) {
@@ -257,6 +284,8 @@ static void begin_reconnect(DWORD now) {
     last_reprobe = now;
     reconnecting = TRUE;
     local.flags |= PKT_FLAG_RECONNECT;
+    InterlockedExchange(&ping_ms, -1);
+    ping_window_start = 0;
     if (local.delay) {
         line("lk {\"status\":\"connecting\",\"detail\":\"Reconnecting to peer\"}\n");
         if (trace) {
@@ -380,6 +409,8 @@ static int receive(DWORD now) {
         send_packet(&addr);
     if (!endpoint.sin_port)
         local.echo = 0; // Don't echo this address's timestamp on other paths.
+    else if (p->path_id == local.path_id && p->echo && now - p->echo < timeout_ms)
+        record_ping(now, now - p->echo);
     if (p->last > peer.last)
         arrived = pacing_now_ms();
     peer = *p;
@@ -398,14 +429,14 @@ static DWORD WINAPI network(void *unused) {
         finish("Could not start UDP link");
         return 1;
     }
-    DWORD seen = GetTickCount(), sent = 0;
+    DWORD seen = clock_ms(), sent = 0;
     EnterCriticalSection(&lock);
     probe_start = seen;
     last_reprobe = seen;
     LeaveCriticalSection(&lock);
     for (;;) {
         DWORD event = WaitForMultipleObjects(2, events, FALSE, 40);
-        DWORD now = GetTickCount();
+        DWORD now = clock_ms();
         EnterCriticalSection(&lock);
         if (event == WAIT_OBJECT_0 + 1) {
             WSANETWORKEVENTS pending;

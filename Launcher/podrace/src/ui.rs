@@ -1907,6 +1907,10 @@ impl App {
                                     "The developers' LEGO Options debug menu, listed in Extras, \
                                      and pausing in cutscenes, for practice. In a room the host picks it.",
                                 );
+                                ui.checkbox(&mut self.settings.pc_show_ping, "Show ping").on_hover_text(
+                                    "During a linked run, the game shows the round trip to your partner \
+                                     in the bottom-right corner, where its frame counter would go.",
+                                );
                             });
                         });
                         ui.horizontal(|ui| {

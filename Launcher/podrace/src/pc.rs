@@ -193,6 +193,8 @@ pub struct LinkPlan {
     pub delay: u8,
     /// RoomSettings::baby_menu: the host's choice, the same on both seats.
     pub baby_menu: bool,
+    /// Settings::pc_show_ping: this player's own choice.
+    pub show_ping: bool,
 }
 
 /// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
@@ -234,13 +236,14 @@ impl LinkedGame {
     }
 }
 
-const LINK_VARS: [&str; 6] = [
+const LINK_VARS: [&str; 7] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
     "PODRACE_PC_ME",
     "PODRACE_PC_PEER",
     "PODRACE_PC_DELAY",
+    "PODRACE_PC_SHOW_PING",
 ];
 
 /// The PC runner executable: `$PODRACE_PC_RUNNER`, or `podrace-pc.exe` beside the launcher.
@@ -360,6 +363,9 @@ fn configure_env(
             .env("PODRACE_PC_ME", &plan.me)
             .env("PODRACE_PC_PEER", &plan.peer)
             .env("PODRACE_PC_DELAY", plan.delay.to_string());
+        if plan.show_ping {
+            command.env("PODRACE_PC_SHOW_PING", "1");
+        }
     }
 }
 
@@ -638,11 +644,11 @@ mod tests {
             &fake_runner,
             format!(
                 "#!/bin/sh\n\
-                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s BABY=%s\\n' \\\n\
+                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s BABY=%s PING=%s\\n' \\\n\
                    \"$PODRACE_PC_LINK\" \"$PODRACE_PC_SEAT\" \"$PODRACE_PC_RUN\" \\\n\
                    \"$PODRACE_PC_ME\" \"$PODRACE_PC_PEER\" \"$PODRACE_PC_DELAY\" \\\n\
                    \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\" \\\n\
-                   \"$PODRACE_PC_BABY_MENU\"\n\
+                   \"$PODRACE_PC_BABY_MENU\" \"$PODRACE_PC_SHOW_PING\"\n\
                  printf 'lk {{\"status\":\"connecting\",\"detail\":\"udp\"}}\\n'\n\
                  printf 'lk {{\"signal\":{{\"addr\":\"198.51.100.1:5000\",\"secret\":\"top-secret\"}}}}\\n'\n\
                  printf 'lk {{\"status\":\"playing\"}}\\n'\n\
@@ -666,6 +672,7 @@ mod tests {
             peer: "peer-2222".into(),
             delay: 3,
             baby_menu: true,
+            show_ping: true,
         };
         let mut command = Command::new(&fake_runner);
         configure_env(
@@ -720,7 +727,7 @@ mod tests {
         let expected_in = players.map(crate::pc_input::Player::encode).concat();
         assert!(
             log_text.contains(&format!(
-                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1280x720 IN={expected_in} BABY=1\n"
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1280x720 IN={expected_in} BABY=1 PING=1\n"
             )),
             "unexpected log:\n{log_text}"
         );

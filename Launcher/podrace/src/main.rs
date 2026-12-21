@@ -1552,6 +1552,7 @@ impl App {
             baby_menu: lobby.room_settings_sync
                 && peer.player.room_settings
                 && lobby.room_settings.baby_menu,
+            show_ping: self.settings.pc_show_ping,
         };
         self.settings.save(&self.dirs);
         self.run_generation += 1;

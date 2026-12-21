@@ -77,6 +77,9 @@ pub struct Settings {
     /// The PC game's Baby menu for practice: solo, and as the host's room setting
     /// (RoomSettings::baby_menu).
     pub pc_baby_menu: bool,
+    /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
+    /// (PODRACE_PC_SHOW_PING). Each player's own choice.
+    pub pc_show_ping: bool,
     /// The Play page shows the PC version's tab, not YG Dolphin's.
     pub play_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
@@ -126,6 +129,7 @@ impl Default for Settings {
             pc_game: None,
             pc_windowed: false,
             pc_baby_menu: false,
+            pc_show_ping: true,
             play_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,

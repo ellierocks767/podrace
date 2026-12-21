@@ -14,3 +14,4 @@ unsigned link_confirmed(void);
 double link_sample_ms(unsigned frame);
 BOOL link_verifying(void);
 void link_fallback(void);
+int link_ping_ms(void);
