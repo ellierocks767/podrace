@@ -169,6 +169,9 @@ static struct {
 } sync_state;
 
 static PaceSchedule pace_sched;
+static unsigned test_hitch_every;
+static unsigned test_hitch_ms;
+static unsigned test_hitch_frames;
 
 static void publish_clock(const VblankFit *fit) {
     AcquireSRWLockExclusive(&vblank_lock);
@@ -377,6 +380,30 @@ void pacing_init(BOOL trace) {
     trace_enabled = trace;
     ensure_clock();
     lead_reset(&sync_state.lead);
+    char hitch[32] = {0};
+    unsigned every = 0, ms = 0;
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_HITCH", hitch, sizeof(hitch)) &&
+        sscanf(hitch, "%u:%u", &every, &ms) == 2 && every > 0 && ms > 0 && ms <= 500) {
+        test_hitch_every = every;
+        test_hitch_ms = ms;
+        if (trace_enabled)
+            fprintf(stderr, "Podrace PC: pacer: test hitch %u ms every %u frames\n", ms, every);
+    }
+}
+
+void pacing_test_hitch(void) {
+    if (!test_hitch_every)
+        return;
+    if (++test_hitch_frames % test_hitch_every == 0)
+        Sleep(test_hitch_ms);
+}
+
+BOOL pacing_catching_up(void) {
+    return pace_sched.catching_up ? TRUE : FALSE;
+}
+
+void pacing_shift_clock(double delta_ms) {
+    pace_shift_deadline(&pace_sched, delta_ms);
 }
 
 void pacing_shutdown(void) {
@@ -417,17 +444,25 @@ void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync) {
 void pacing_wait(void) {
     init_pace_timer();
     double now = pacing_now_ms();
-    double base = (!pace_sched.has_deadline || now > pace_sched.deadline) ? now : pace_sched.deadline;
-    double shift = vsync_steer(base, PACE_STEP_MS);
+    BOOL behind = pace_sched.has_deadline && now > pace_sched.deadline &&
+                  now - pace_sched.deadline <= PACE_CATCHUP_MAX_MS;
+    double base = (!pace_sched.has_deadline || now - pace_sched.deadline > PACE_CATCHUP_MAX_MS)
+                      ? now
+                      : pace_sched.deadline;
+    double shift = behind ? 0.0 : vsync_steer(base, PACE_STEP_MS);
     double target = pace_plan_target(&pace_sched, now, PACE_STEP_MS, shift);
     if (target > now) {
         sleep_until_ms(target);
         now = pacing_now_ms();
-        // If the OS preempted us far past the target, do not carry a backlog.
-        if (now > target + 0.5 * PACE_STEP_MS)
+        if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
             pace_sched.deadline = now + PACE_STEP_MS;
+            pace_sched.catching_up = false;
+        } else {
+            pace_sched.catching_up = (now >= pace_sched.deadline);
+        }
     }
-    vsync_step_start(now);
+    if (!pace_sched.catching_up)
+        vsync_step_start(now);
 }
 
 BOOL vsync_before_present(double now_ms) {

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "link.h"
 #include "lockstep.h"
+#include "pacing.h"
 #include "stun.h"
 
 enum { MAX_CANDIDATES = 32, TIMEOUT_MS = 30000 };
@@ -318,19 +319,29 @@ void link_frame(WORD pads[2]) {
     WORD mask = scripted(frame, pads[seat]);
     uint32_t hash = state_hash(frame);
     EnterCriticalSection(&lock);
-    while (!local.delay || !peer.delay) {
-        LeaveCriticalSection(&lock);
-        WaitForSingleObject(changed, INFINITE);
-        EnterCriticalSection(&lock);
+    // Time spent waiting for the partner shifts the pacer's clock rather than creating
+    // catch-up debt, matching Cantina's PollGgpoUntil.
+    if (!local.delay || !peer.delay) {
+        double wait_start = pacing_now_ms();
+        while (!local.delay || !peer.delay) {
+            LeaveCriticalSection(&lock);
+            WaitForSingleObject(changed, INFINITE);
+            EnterCriticalSection(&lock);
+        }
+        pacing_shift_clock(pacing_now_ms() - wait_start);
     }
     local.last = frame;
     local.input[frame % HISTORY] = mask;
     local.hash[frame % HISTORY] = hash;
     SetEvent(transmit);
-    while (!ready(&peer, frame)) {
-        LeaveCriticalSection(&lock);
-        WaitForSingleObject(changed, INFINITE);
-        EnterCriticalSection(&lock);
+    if (!ready(&peer, frame)) {
+        double wait_start = pacing_now_ms();
+        while (!ready(&peer, frame)) {
+            LeaveCriticalSection(&lock);
+            WaitForSingleObject(changed, INFINITE);
+            EnterCriticalSection(&lock);
+        }
+        pacing_shift_clock(pacing_now_ms() - wait_start);
     }
     pads[seat] = delayed(&local, frame);
     pads[1 - seat] = delayed(&peer, frame);

@@ -78,6 +78,7 @@ static struct {
     double last_present_ms;
     BOOL has_window_start;
     unsigned window_frames;
+    unsigned catchup_skipped;
     double window_start_ms;
     Metric gpu_wait;
     Metric present_call;
@@ -87,6 +88,7 @@ static struct {
 
 static void stats_reset_window(double now_ms) {
     stats.window_frames = 0;
+    stats.catchup_skipped = 0;
     stats.window_start_ms = now_ms;
     metric_reset(&stats.gpu_wait);
     metric_reset(&stats.present_call);
@@ -99,6 +101,7 @@ static void stats_invalidate(void) {
     stats.has_sample = FALSE;
     stats.has_window_start = FALSE;
     stats.window_frames = 0;
+    stats.catchup_skipped = 0;
 }
 
 void present_note_sample(void) {
@@ -280,11 +283,11 @@ static void report_latency(double now_ms) {
     fprintf(stderr,
             "Podrace PC: latency summary (%.2f fps): GPU wait %.3f ms mean (max %.3f, %u), "
             "Present %.3f ms mean (max %.3f), present-to-present %.3f ms mean (max %.3f, jitter %.3f), "
-            "sample-to-present %.3f ms mean (max %.3f, %u)\n",
+            "sample-to-present %.3f ms mean (max %.3f, %u), catch-up %u\n",
             fps, stats.gpu_wait.mean, stats.gpu_wait.max_val, stats.gpu_wait.count,
             stats.present_call.mean, stats.present_call.max_val, stats.interval.mean,
             stats.interval.max_val, metric_stddev(&stats.interval), stats.sample_to_present.mean,
-            stats.sample_to_present.max_val, stats.sample_to_present.count);
+            stats.sample_to_present.max_val, stats.sample_to_present.count, stats.catchup_skipped);
     vsync_report();
     fflush(stderr);
     stats_reset_window(now_ms);
@@ -308,6 +311,20 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
     double present_start = pacing_now_ms();
+    // Hitch catch-up: the next step is already due, so skip presenting this intermediate
+    // frame. Everything around Present in 0x51f160 (render target restore, frame counter,
+    // and 0x4f9d50 input latch reset) still runs identically.
+    if (is_main && pacing_catching_up()) {
+        stats.has_sample = FALSE;
+        ++stats.catchup_skipped;
+        if (!stats.has_window_start) {
+            stats.has_window_start = TRUE;
+            stats_reset_window(present_start);
+        } else if (cfg_trace && ++stats.window_frames == 120) {
+            report_latency(present_start);
+        }
+        return S_OK;
+    }
     if (is_main && !vsync_before_present(present_start))
         return S_OK;
 

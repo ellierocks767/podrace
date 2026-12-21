@@ -16,6 +16,7 @@ enum {
 };
 
 #define PACE_STEP_MS (1000.0 / 60.0)
+#define PACE_CATCHUP_MAX_MS 100.0
 #define LEAD_MIN_MARGIN_MS 0.75
 #define LEAD_MAX_MARGIN_MS 4.0
 #define LEAD_INITIAL_MARGIN_MS 1.0
@@ -228,23 +229,32 @@ static inline double lead_value(const LeadEstimate *est, double cap) {
     return total < cap ? total : cap;
 }
 
-// Pure deadline scheduling: returns the target wakeup time (ms) for this frame
-// and writes the next frame's unsteered deadline to `*next_deadline`.
-// A stall (now > deadline) resets the base to `now` so no backlog ever builds up.
+// Pure deadline scheduling with bounded hitch catch-up (ported from Cantina PaceAlone):
+// - On the first frame or after a stall longer than PACE_CATCHUP_MAX_MS (load, movie),
+//   reset the schedule to `now` so no unbounded backlog ever builds up.
+// - After a hitch up to PACE_CATCHUP_MAX_MS (0.1 s), keep the schedule so owed steps run
+//   back to back, setting `catching_up` while another step is already due so intermediate
+//   frames draw without presenting and only the caught-up frame is shown.
 typedef struct {
     bool has_deadline;
     double deadline;
+    bool catching_up;
 } PaceSchedule;
 
 static inline double pace_plan_target(PaceSchedule *sched, double now, double period, double steer_ms) {
-    double base = (!sched->has_deadline || now > sched->deadline) ? now : sched->deadline;
-    double target = base + steer_ms;
+    if (!sched->has_deadline || now - sched->deadline > PACE_CATCHUP_MAX_MS)
+        sched->deadline = now;
     sched->has_deadline = true;
-    // Next frame's deadline follows `target` (or `now` if we don't wait) so we
-    // keep exact average cadence without drifting or accumulating a backlog.
-    double start = now > target ? now : target;
-    sched->deadline = start + period;
+    double target = sched->deadline + steer_ms;
+    double next_deadline = target + period;
+    sched->deadline = next_deadline;
+    sched->catching_up = (now >= next_deadline);
     return target;
+}
+
+static inline void pace_shift_deadline(PaceSchedule *sched, double delta_ms) {
+    if (sched->has_deadline && delta_ms > 0.0)
+        sched->deadline += delta_ms;
 }
 
 #ifdef _WIN32
@@ -256,6 +266,9 @@ double pacing_now_ms(void);
 LONGLONG pacing_now_ticks(void);
 LONGLONG pacing_ticks_per_sec(void);
 void pacing_wait(void);
+BOOL pacing_catching_up(void);
+void pacing_shift_clock(double delta_ms);
+void pacing_test_hitch(void);
 
 void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync);
 BOOL vsync_before_present(double now_ms);
