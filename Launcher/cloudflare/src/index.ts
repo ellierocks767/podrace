@@ -355,6 +355,15 @@ export class Rooms extends DurableObject<Env> {
           if (meWs) send(meWs, { t: "error", message: "Both players must be in the room and ready." });
           return;
         }
+        const hostPlayer = member(seats[0]!).player;
+        const guestPlayer = member(seats[1]!).player;
+        if (hostPlayer && guestPlayer && !sameGame(hostPlayer, guestPlayer)) {
+          const message = isPc(hostPlayer) !== isPc(guestPlayer)
+            ? "Both players must run the same game (GameCube vs PC)."
+            : "Both players must run the same game.";
+          if (meWs) send(meWs, { t: "error", message });
+          return;
+        }
         const settings = await this.ctx.storage.get<RoomSettings>(settingsKey(me.code));
         const start: ServerMsg = {
           t: "start",
@@ -441,6 +450,16 @@ export class Rooms extends DurableObject<Env> {
       this.rooms.delete(code);
     }
   }
+}
+
+function isPc(player: PlayerInfo): boolean {
+  return player.game !== null && player.game.startsWith("pc-");
+}
+
+function sameGame(a: PlayerInfo, b: PlayerInfo): boolean {
+  if (a.game !== null && b.game !== null) return a.game === b.game;
+  if (a.game === null && b.game === null) return true;
+  return !isPc(a) && !isPc(b);
 }
 
 function awayKey(code: string, seat: number): string {

@@ -439,6 +439,18 @@ fn on_message(s: &mut State, code: &str, seat: u8, msg: ClientMsg) {
                 }
                 return;
             }
+            let (Some(host), Some(guest)) = (&room.seats[0], &room.seats[1]) else {
+                return;
+            };
+            if !host.player.same_game(&guest.player) {
+                let message = if host.player.is_pc() != guest.player.is_pc() {
+                    "Both players must run the same game (GameCube vs PC).".into()
+                } else {
+                    "Both players must run the same game.".into()
+                };
+                let _ = host.tx.send(ServerMsg::Error { message });
+                return;
+            }
             let start = ServerMsg::Start {
                 // 0 is adaptive.
                 delay: delay.min(6),
@@ -537,5 +549,138 @@ fn free_seat(s: &mut State, code: &str, seat: u8) {
         let _ = member.tx.send(ServerMsg::PeerLeft);
     } else if room.away[other].is_none() {
         s.rooms.remove(code);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(name: &str, game: Option<&str>) -> PlayerInfo {
+        PlayerInfo {
+            name: name.into(),
+            version: "0.7.0".into(),
+            game: game.map(str::to_string),
+            revision: None,
+            codes: None,
+            link: Some(podrace_proto::LINK_COMPAT),
+            player_ports: false,
+            room_settings: false,
+        }
+    }
+
+    fn setup_ready_room(
+        host_game: Option<&str>,
+        guest_game: Option<&str>,
+    ) -> (
+        State,
+        String,
+        mpsc::UnboundedReceiver<ServerMsg>,
+        mpsc::UnboundedReceiver<ServerMsg>,
+    ) {
+        let mut s = State::default();
+        let (htx, mut hrx) = mpsc::unbounded_channel();
+        let (gtx, mut grx) = mpsc::unbounded_channel();
+        let (code, _, _) = join(&mut s, None, player("Host", host_game), htx, 1).unwrap();
+        let _ = join(
+            &mut s,
+            Some(code.clone()),
+            player("Guest", guest_game),
+            gtx,
+            2,
+        )
+        .unwrap();
+        on_message(
+            &mut s,
+            &code,
+            0,
+            ClientMsg::Ready {
+                ready: true,
+                swapped: false,
+            },
+        );
+        on_message(
+            &mut s,
+            &code,
+            1,
+            ClientMsg::Ready {
+                ready: true,
+                swapped: false,
+            },
+        );
+        while hrx.try_recv().is_ok() {}
+        while grx.try_recv().is_ok() {}
+        (s, code, hrx, grx)
+    }
+
+    #[test]
+    fn refuses_start_when_games_differ() {
+        for (host, guest, expected) in [
+            (
+                Some("GL5E4F"),
+                Some(podrace_proto::PC_JP_1_0),
+                "GameCube vs PC",
+            ),
+            (
+                Some(podrace_proto::PC_JP_1_0),
+                Some("GL5E4F"),
+                "GameCube vs PC",
+            ),
+            (Some(podrace_proto::PC_JP_1_0), None, "GameCube vs PC"),
+            (None, Some(podrace_proto::PC_JP_1_0), "GameCube vs PC"),
+            (Some("GL5E4F"), Some("GL5P4F"), "same game"),
+        ] {
+            let (mut s, code, mut hrx, mut grx) = setup_ready_room(host, guest);
+            on_message(
+                &mut s,
+                &code,
+                0,
+                ClientMsg::Start {
+                    delay: 2,
+                    swapped: false,
+                },
+            );
+            match hrx.try_recv().unwrap() {
+                ServerMsg::Error { message } => {
+                    assert!(message.contains(expected), "got: {message}");
+                }
+                other => panic!("expected Error, got {other:?}"),
+            }
+            assert!(grx.try_recv().is_err(), "guest must not receive Start");
+            assert!(!s.rooms[&code].running);
+        }
+    }
+
+    #[test]
+    fn allows_start_for_matching_pc_and_legacy_gamecube() {
+        for (host, guest) in [
+            (
+                Some(podrace_proto::PC_JP_1_0),
+                Some(podrace_proto::PC_JP_1_0),
+            ),
+            (Some("GL5E4F"), Some("GL5E4F")),
+            (Some("GL5E4F"), None),
+            (None, Some("GL5E4F")),
+        ] {
+            let (mut s, code, mut hrx, mut grx) = setup_ready_room(host, guest);
+            on_message(
+                &mut s,
+                &code,
+                0,
+                ClientMsg::Start {
+                    delay: 3,
+                    swapped: false,
+                },
+            );
+            assert!(matches!(
+                hrx.try_recv().unwrap(),
+                ServerMsg::Start { delay: 3, .. }
+            ));
+            assert!(matches!(
+                grx.try_recv().unwrap(),
+                ServerMsg::Start { delay: 3, .. }
+            ));
+            assert!(s.rooms[&code].running);
+        }
     }
 }
