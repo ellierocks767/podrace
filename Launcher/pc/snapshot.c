@@ -49,7 +49,7 @@ static Range terrain[4];
 // Undo pages are numbered through the arena first, then through the globals, which are cut into
 // blocks of up to a page. Nothing tracks writes to the globals, so a save compares them.
 static Range *blocks;
-static BYTE *block_shadow;
+static BYTE *block_shadow, *block_before;
 static unsigned block_count;
 static unsigned *seen, stamp;
 
@@ -125,12 +125,14 @@ static BOOL layout(void) {
     blocks = NULL;
     block_count = cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
     free(block_shadow);
+    free(block_before);
     free(seen);
     blocks = malloc(block_count * sizeof(*blocks));
     block_shadow = malloc(block_count * PAGE);
+    block_before = malloc(block_count * PAGE);
     seen = calloc(length / PAGE + block_count, sizeof(*seen));
     stamp = 0;
-    if (!blocks || !block_shadow || !seen)
+    if (!blocks || !block_shadow || !block_before || !seen)
         return FALSE;
     cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
     for (unsigned i = 0; i < block_count; ++i)
@@ -249,6 +251,39 @@ void snapshot_load(unsigned frame, int *flag) {
     *flag = ring[frame % SLOTS].flag;
     loading += clock_ticks() - start;
     ++loads;
+}
+
+// Resetting the Direct3D device releases the bloom surfaces and render textures and makes new
+// ones, and the globals hold their pointers. Put the new pointers in every kept frame too, or a
+// rollback would bring back freed ones. The arena holds none.
+void snapshot_device_reset(BOOL done) {
+    if (!latest)
+        return;
+    if (!done) {
+        for (unsigned b = 0; b < block_count; ++b)
+            memcpy(block_before + b * PAGE, blocks[b].base, blocks[b].size);
+        return;
+    }
+    for (unsigned b = 0; b < block_count; ++b) {
+        DWORD *before = (DWORD *)(block_before + b * PAGE), *live = (DWORD *)blocks[b].base;
+        if (same(blocks[b].base, block_before + b * PAGE, blocks[b].size))
+            continue;
+        for (unsigned word = 0; word < blocks[b].size / 4; ++word) {
+            if (live[word] == before[word])
+                continue;
+            DWORD *kept = (DWORD *)(block_shadow + b * PAGE) + word;
+            if (*kept == before[word])
+                *kept = live[word];
+            for (unsigned f = latest >= SLOTS ? latest - SLOTS + 1 : 1; f < latest; ++f) {
+                Snapshot *s = &ring[f % SLOTS];
+                for (unsigned i = 0; s->frame == f && i < s->count; ++i) {
+                    kept = (DWORD *)s->pages[i].data + word;
+                    if (s->pages[i].page == length / PAGE + b && *kept == before[word])
+                        *kept = live[word];
+                }
+            }
+        }
+    }
 }
 
 void snapshot_report(unsigned replayed, LONGLONG elapsed) {

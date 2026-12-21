@@ -152,10 +152,11 @@ static int present(int a, int b) {
     return result;
 }
 
+// Takes a call or a tail jump.
 static BOOL redirect(BYTE *site, DWORD target, void *hook) {
     DWORD displacement, protection;
     memcpy(&displacement, site + 1, 4);
-    if (*site != 0xe8 || (DWORD)(site + 5) + displacement != target ||
+    if ((*site != 0xe8 && *site != 0xe9) || (DWORD)(site + 5) + displacement != target ||
         !VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &protection))
         return FALSE;
     displacement = (DWORD)hook - (DWORD)(site + 5);
@@ -163,6 +164,14 @@ static BOOL redirect(BYTE *site, DWORD target, void *hook) {
     VirtualProtect(site, 5, protection, &protection);
     FlushInstructionCache(GetCurrentProcess(), site, 5);
     return TRUE;
+}
+
+// The game resets a lost device here, such as after leaving fullscreen and coming back.
+static int __attribute__((fastcall)) reset_device(void *device) {
+    snapshot_device_reset(FALSE);
+    int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
+    snapshot_device_reset(TRUE);
+    return result;
 }
 
 // WM_ACTIVATE normally suppresses drawing and the swap in the background.
@@ -312,7 +321,11 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if (!replay_init(linked))
         return FALSE;
     if (linked && (!n || !effects_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
+                   !redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
+                   !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
+                   !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
+                   !redirect((BYTE *)0x52175f, 0x53a210, reset_device)))
         return FALSE;
     if ((linked || replay_playing()) &&
         (!keep_active() || !redirect((BYTE *)0x458859, 0x457220, update) ||

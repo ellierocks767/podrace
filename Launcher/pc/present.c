@@ -419,6 +419,23 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     return result;
 }
 
+// Testing only: PODRACE_PC_TEST_LOSE=every reports the device lost every that many linked frames,
+// as Windows does while the game is out of fullscreen, then has the game reset it.
+static unsigned test_lose;
+static HRESULT(WINAPI *test_level)(IDirect3DDevice9 *);
+static HRESULT WINAPI lose_level(IDirect3DDevice9 *device) {
+    static unsigned last, left;
+    if (left)
+        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
+    unsigned turn = link_current() / test_lose;
+    if (turn != last && !link_replaying()) {
+        last = turn;
+        left = 6;
+        return D3DERR_DEVICELOST;
+    }
+    return test_level(device);
+}
+
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                                     DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     main_thread_id = GetCurrentThreadId();
@@ -456,6 +473,8 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device);
         filter_install(*out);
         replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_device);
+        if (test_lose)
+            replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, lose_level, (void **)&test_level);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
     }
@@ -483,6 +502,8 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     else
         cfg_cap_latency = TRUE;
 
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_LOSE", env, sizeof(env)))
+        test_lose = strtoul(env, NULL, 10);
     if (GetEnvironmentVariableA("PODRACE_PC_VSYNC", env, sizeof(env)) && env[0] == '0' && env[1] == '\0')
         cfg_fullscreen_vsync = FALSE;
     else

@@ -383,6 +383,9 @@ def pair_local(args, root):
                 seat_env["PODRACE_PC_RECORD"] = str(args.record.resolve())
             if seat == 1 and args.unlike:
                 seat_env.update(PODRACE_PC_RESOLUTION="1280x720", PODRACE_PC_TEST_PLAIN_D3DX="1")
+            if args.lose_device:
+                # Not on the same frame, as only one player leaves the game at a time.
+                seat_env["PODRACE_PC_TEST_LOSE"] = str(args.lose_device + 7 * seat)
             if seat == 1 and args.desync_test:
                 seat_env["PODRACE_PC_TEST_DESYNC"] = "300"
             game = launch_seat(
@@ -683,6 +686,9 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--desync-test", action="store_true", help="send one wrong hash and expect both games to report it"
+    )
+    parser.add_argument(
+        "--lose-device", type=int, metavar="FRAMES", help="lose the Direct3D device this often, as alt-tab does"
     )
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")

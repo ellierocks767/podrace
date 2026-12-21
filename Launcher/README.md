@@ -137,6 +137,7 @@ normal game disables prediction and retries from the last matching snapshot if i
 still in the current room's history. Neither path transfers raw process memory to the peer.
 After a mismatch both games show `DESYNC` at the bottom right and log their full state for that
 frame, so the two logs show which value differs. `--desync-test` sends one wrong hash to check this.
+`--lose-device FRAMES` loses both Direct3D devices that often, as leaving fullscreen does on Windows.
 `--unlike` runs Player 2 in widescreen with D3DX's plain maths, standing in for a different PC.
 Lockstep keeps the level running but cannot repair persistent differences outside that history.
 
