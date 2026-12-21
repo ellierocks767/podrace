@@ -357,12 +357,12 @@ release zip. [LSW1.md](../LSW1.md) covers how the rollback works for this game.
 
 ### Releases
 
-Every push to `main` builds the Linux and Windows zips and the Windows installer
-(`Tools/podrace/podrace.wxs`, WiX 5) to keep compiler caches warm. When
+Every push to `main` that changes more than docs builds the Linux and Windows zips and the Windows
+installer (`Tools/podrace/podrace.wxs`, WiX 5) to keep compiler caches warm. When
 `Tools/podrace/release-gate.py` finds a releasable commit since the last tag,
 `.github/workflows/podrace-release.yml` tags the commit with the
 next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
-one) and publishes it as a prerelease, which launchers with *Beta releases* on update to
+one) and publishes both platforms together as a prerelease, which launchers with *Beta releases* on update to
 (`podrace/src/update.rs`). `Tools/podrace/promote-release.sh [VERSION]` makes a beta with both
 platforms' packages the stable (Latest) release, which every other launcher updates to. A pushed
 `podrace-vX.Y.Z` tag is published as stable directly.
@@ -384,7 +384,7 @@ otherwise (`Tools/podrace/check-link-compat.sh`, which you can run before mergin
 Pull requests to `main` run `.github/workflows/podrace-checks.yml` before they can merge: the
 `LINK_COMPAT` check, the launcher's tests, and, when the emulator's sources changed, a Linux build of
 the emulator and its unit tests with the release's switches. The sync tests need the game's disc, so
-they run locally (`LSW1.md`).
+they run locally (`LSW1.md`). A pull request that only changes docs runs just the `LINK_COMPAT` check.
 
 ## License
 
