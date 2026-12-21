@@ -13,6 +13,7 @@ mod game;
 mod net;
 mod pc;
 mod pc_input;
+mod pc_replays;
 mod pc_saves;
 mod replays;
 mod room_timer;
@@ -47,6 +48,7 @@ pub enum Event {
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
     ReplaysListed(u64, Vec<replays::Replay>),
+    PcReplaysListed(u64, Vec<pc_replays::PcReplay>),
     /// The GameCube adapter's state, read off the UI thread.
     Adapter(adapter::Status),
     /// A change to the adapter's rate finished.
@@ -55,6 +57,12 @@ pub enum Event {
     PcStarted(Result<std::process::Child, String>),
     /// A linked PC game finished starting off the UI thread, or why it couldn't.
     PcLinkStarted(u64, Result<pc::LinkedGame, String>),
+    /// A PC replay finished starting off the UI thread, or why it couldn't.
+    PcReplayStarted(Result<pc::ReplayGame, String>),
+    /// Status or mismatch report from a running PC replay.
+    PcReplayStatus(String, String),
+    /// A running PC replay exited.
+    PcReplayExited(Option<i32>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -228,6 +236,20 @@ struct Playback {
     detail: String,
 }
 
+/// A saved PC replay playing in the PC game.
+struct PcPlayback {
+    /// None while Wine prefix setup and process launch finish off the UI thread.
+    game: Option<pc::ReplayGame>,
+    path: std::path::PathBuf,
+    title: String,
+    total_frames: u32,
+    stopping: bool,
+    status: String,
+    detail: String,
+    /// The first frame hash mismatch reported by playback, if any.
+    mismatch: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Play,
@@ -270,6 +292,11 @@ struct App {
     replays_loading: bool,
     replays_generation: u64,
     playback: Option<Playback>,
+    /// Saved PC replays, newest first, once the PC Replays tab has read them.
+    pc_replays: Option<Vec<pc_replays::PcReplay>>,
+    pc_replays_loading: bool,
+    pc_replays_generation: u64,
+    pc_playback: Option<PcPlayback>,
     solo: Option<Solo>,
     /// Skip disc timing for solo runs (off by default, not saved).
     solo_fast_loads: bool,
@@ -357,6 +384,10 @@ impl App {
             replays_loading: false,
             replays_generation: 0,
             playback: None,
+            pc_replays: None,
+            pc_replays_loading: false,
+            pc_replays_generation: 0,
+            pc_playback: None,
             solo: None,
             solo_fast_loads: false,
             confirm_delete: None,
@@ -383,6 +414,7 @@ impl App {
         self.run.is_some()
             || self.solo.is_some()
             || self.playback.is_some()
+            || self.pc_playback.is_some()
             || self.dolphin.is_some()
             || self.pc_starting
             || self.pc_game.is_some()
@@ -474,7 +506,7 @@ impl App {
             self.error = Some("Close your solo run first.".into());
             return;
         }
-        if self.playback.is_some() {
+        if self.playback.is_some() || self.pc_playback.is_some() {
             self.error = Some("Close the replay first.".into());
             return;
         }
@@ -650,7 +682,7 @@ impl App {
             self.error = Some("Leave your current room first.".into());
             return;
         }
-        if self.playback.is_some() {
+        if self.playback.is_some() || self.pc_playback.is_some() {
             self.error = Some("Close the replay first.".into());
             return;
         }
@@ -782,6 +814,36 @@ impl App {
         let mine = self.player_for(mode);
         let sync = self.lobby.as_ref().is_some_and(|l| l.room_settings_sync);
         compatible_players(&mine, peer, sync)
+    }
+
+    fn load_pc_replays(&mut self) {
+        if self.pc_replays.is_some() || self.pc_replays_loading {
+            return;
+        }
+        self.pc_replays_loading = true;
+        let generation = self.pc_replays_generation;
+        let root = pc_replays::root(&self.dirs.data);
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let list = pc_replays::list(&root);
+            if events.send(Event::PcReplaysListed(generation, list)).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    fn invalidate_pc_replays(&mut self) {
+        self.pc_replays = None;
+        self.pc_replays_generation += 1;
+    }
+
+    fn finish_pc_replay(&mut self, path: std::path::PathBuf) {
+        if let Err(error) = pc_replays::finish(&path) {
+            self.log
+                .push(format!("Couldn't finalize the PC replay: {error}"));
+        }
+        self.invalidate_pc_replays();
     }
 
     fn load_replays(&mut self) {
@@ -920,6 +982,10 @@ impl App {
                 Err(why) => {
                     if self.run.as_ref().is_some_and(|r| r.generation == generation) {
                         if let Some(run) = self.run.take() {
+                            if let Some(path) = run.replay {
+                                let _ = pc_replays::delete(&path);
+                                self.invalidate_pc_replays();
+                            }
                             if !run.peer_ended {
                                 if let Some(lobby) = &self.lobby {
                                     lobby.room.send(ClientMsg::Ended {
@@ -931,6 +997,79 @@ impl App {
                         self.pending_signals.clear();
                         self.error = Some(why);
                     }
+                }
+            }
+            Event::PcReplayStarted(started) => match started {
+                Ok(game) => {
+                    if let Some(playback) = &mut self.pc_playback {
+                        if playback.stopping {
+                            game.stop("stopped");
+                        }
+                        playback.game = Some(game);
+                    } else {
+                        game.stop("stopped");
+                    }
+                }
+                Err(why) => {
+                    self.pc_playback = None;
+                    pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+                    self.error = Some(why);
+                }
+            }
+            Event::PcReplayStatus(status, detail) => {
+                if let Some(playback) = &mut self.pc_playback {
+                    if status == "mismatch" {
+                        if playback.mismatch.is_none() {
+                            playback.mismatch = Some(detail);
+                        }
+                    } else {
+                        playback.status = status;
+                        playback.detail = detail;
+                    }
+                }
+            }
+            Event::PcReplayExited(code) => {
+                pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+                if let Some(playback) = self.pc_playback.take() {
+                    if playback.stopping {
+                        return;
+                    }
+                    let log_path = playback
+                        .game
+                        .as_ref()
+                        .map(|g| g.log.display().to_string())
+                        .unwrap_or_else(|| self.dirs.data.join("pc-replay.log").display().to_string());
+                    if let Some(mismatch) = playback.mismatch {
+                        self.error = Some(format!(
+                            "PC replay desynced: {mismatch}. Log: {log_path}"
+                        ));
+                        return;
+                    }
+                    let reason = if playback.status == "ended" {
+                        playback.detail
+                    } else {
+                        match code {
+                            Some(0) => "closed".to_string(),
+                            Some(code) => format!("the game stopped (code {code})"),
+                            None => "the game crashed".to_string(),
+                        }
+                    };
+                    if reason == "end of the replay" {
+                        self.notice = Some(format!(
+                            "Finished watching {} — every checkpoint matched.",
+                            playback.title
+                        ));
+                    } else if !matches!(reason.as_str(), "closed" | "stopped") {
+                        self.error = Some(format!(
+                            "The PC replay stopped: {reason}. Log: {log_path}"
+                        ));
+                    }
+                }
+            }
+            Event::PcReplaysListed(generation, list) => {
+                self.pc_replays_loading = false;
+                if generation == self.pc_replays_generation {
+                    self.pc_replays = Some(list);
                 }
             }
             Event::Adapter(status) => {
@@ -1126,7 +1265,10 @@ impl App {
                 }
                 if let Some(run) = self.run.take() {
                     if let Some(path) = run.replay {
-                        self.finish_replay(path);
+                        match run.mode {
+                            RoomMode::GameCube => self.finish_replay(path),
+                            RoomMode::Pc => self.finish_pc_replay(path),
+                        }
                     }
                     if run.status != "ended" {
                         let what = match run.mode {
@@ -1656,6 +1798,36 @@ impl App {
         };
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
+        let baby_menu = lobby.room_settings_sync
+            && peer.player.room_settings
+            && lobby.room_settings.baby_menu;
+        let record = if self.settings.save_replays {
+            let meta = pc_replays::PcMeta {
+                game: podrace_proto::PC_JP_1_0.to_string(),
+                version: VERSION.to_string(),
+                link_compat: Some(podrace_proto::LINK_COMPAT),
+                started: replays::now(),
+                room: lobby.code.clone().unwrap_or_default(),
+                seat: lobby.seat,
+                me: self.settings.name.trim().to_string(),
+                partner: peer.player.name.clone(),
+                solo: false,
+                baby_menu,
+                all_effects: true,
+                delay,
+                exe_sha256: pc::JP_SHA256.to_string(),
+            };
+            match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &saves) {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    self.log
+                        .push(format!("Couldn't save a replay of this run: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let plan = pc::LinkPlan {
             seat: lobby.seat,
             run,
@@ -1663,10 +1835,9 @@ impl App {
             peer: peer.id.clone(),
             delay,
             // Both games need the host's choice; an older partner never sees it.
-            baby_menu: lobby.room_settings_sync
-                && peer.player.room_settings
-                && lobby.room_settings.baby_menu,
+            baby_menu,
             show_ping: self.settings.pc_show_ping,
+            record: record.clone(),
         };
         self.settings.save(&self.dirs);
         self.run_generation += 1;
@@ -1690,7 +1861,7 @@ impl App {
             peer_ended: false,
             watcher_left: false,
             path: String::new(),
-            replay: None,
+            replay: record,
         });
         let windowed = self.settings.pc_windowed;
         let resolution = self.settings.pc_resolution;
@@ -1811,7 +1982,7 @@ impl App {
             self.error = Some("Close your solo run to watch a replay.".into());
             return;
         }
-        if self.playback.is_some() {
+        if self.playback.is_some() || self.pc_playback.is_some() {
             return;
         }
         let Some(replay) = self
@@ -1864,6 +2035,129 @@ impl App {
             Err(e) => self.error = Some(e),
         }
     }
+
+    /// Plays a saved PC replay from its recorded saves in an isolated playback folder.
+    fn play_pc_replay(&mut self, index: usize, title: String) {
+        self.error = None;
+        self.notice = None;
+        if self.run.is_some() || self.lobby.is_some() {
+            self.error = Some("Leave the room to watch a replay.".into());
+            return;
+        }
+        if self.solo.is_some() || self.pc_starting || self.pc_game.is_some() {
+            self.error = Some("Close the game first to watch a replay.".into());
+            return;
+        }
+        if self.playback.is_some() || self.pc_playback.is_some() {
+            return;
+        }
+        let Some(path) = self
+            .pc_replays
+            .as_ref()
+            .and_then(|list| list.get(index))
+            .map(|r| r.path.clone())
+        else {
+            return;
+        };
+        let install = match self.pc_install().cloned() {
+            Some(Ok(install)) => install,
+            Some(Err(why)) => {
+                self.error = Some(why.to_string());
+                return;
+            }
+            None => {
+                self.error = Some(
+                    "Choose your PC game folder on the Play → GGPO tab before watching PC replays."
+                        .into(),
+                );
+                return;
+            }
+        };
+        let prefix = pc::prefix(&self.dirs.data);
+        if let Some(why) = pc::blocker(&prefix, &install) {
+            self.error = Some(why);
+            return;
+        }
+        let opened = match pc_replays::open_for_playback(&path) {
+            Ok(data) => data,
+            Err(why) => {
+                self.error = Some(why.to_string());
+                return;
+            }
+        };
+        let plan = pc::ReplayPlan {
+            path: opened.path.clone(),
+            baby_menu: opened.meta.baby_menu,
+        };
+        self.pc_playback = Some(PcPlayback {
+            game: None,
+            path: opened.path,
+            title,
+            total_frames: opened.frames,
+            stopping: false,
+            status: "starting".into(),
+            detail: String::new(),
+            mismatch: None,
+        });
+        let playback_dir = pc_saves::playback_dir(&self.dirs.data);
+        let log = self.dirs.data.join("pc-replay.log");
+        let windowed = self.settings.pc_windowed;
+        let resolution = self.settings.pc_resolution;
+        let saves = opened.saves;
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let started = pc::launch_replay(
+                &install,
+                &playback_dir,
+                &saves,
+                &prefix,
+                &log,
+                windowed,
+                resolution,
+                &plan,
+                events.clone(),
+                wake.clone(),
+            );
+            let _ = events.send(Event::PcReplayStarted(started));
+            wake();
+        });
+    }
+
+    fn stop_pc_replay(&mut self) {
+        if let Some(playback) = &mut self.pc_playback {
+            playback.stopping = true;
+            if let Some(game) = &playback.game {
+                game.stop("stopped");
+            }
+        }
+    }
+
+    fn import_pc_replay(&mut self, src: &std::path::Path) {
+        self.error = None;
+        match pc_replays::import(src, &pc_replays::root(&self.dirs.data)) {
+            Ok(dst) => {
+                let name = dst
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("the replay");
+                self.notice = Some(format!("Imported {name}."));
+                self.invalidate_pc_replays();
+                self.load_pc_replays();
+            }
+            Err(why) => self.error = Some(format!("Couldn't import replay: {why}")),
+        }
+    }
+
+    fn export_pc_replay(&mut self, src: &std::path::Path, dst: &std::path::Path) {
+        self.error = None;
+        match pc_replays::export(src, dst) {
+            Ok(()) => {
+                self.notice = Some(format!("Exported replay to {}.", dst.display()));
+            }
+            Err(e) => self.error = Some(format!("Couldn't export replay: {e}")),
+        }
+    }
 }
 
 impl App {
@@ -1890,7 +2184,7 @@ impl App {
         if self.solo.is_some() || self.lobby.is_some() {
             return;
         }
-        if self.playback.is_some() {
+        if self.playback.is_some() || self.pc_playback.is_some() {
             self.error = Some("Close the replay first.".into());
             return;
         }

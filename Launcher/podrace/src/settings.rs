@@ -82,6 +82,8 @@ pub struct Settings {
     pub pc_show_ping: bool,
     /// The Play page shows the PC version's tab, not YG Dolphin's.
     pub play_pc: bool,
+    /// The Replays page shows the PC tab, not GameCube's.
+    pub replays_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
     pub pc_resolution: Option<(u16, u16)>,
 }
@@ -131,6 +133,7 @@ impl Default for Settings {
             pc_baby_menu: false,
             pc_show_ping: true,
             play_pc: false,
+            replays_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
         }

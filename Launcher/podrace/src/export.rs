@@ -14,7 +14,7 @@ const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const CONFIG_FILES: [&str; 2] = ["Dolphin.ini", "GFX.ini"];
 
 /// PC runner logs stored under the launcher's data directory.
-const PC_LOG_FILES: [&str; 2] = ["pc-run.log", "pc-game.log"];
+const PC_LOG_FILES: [&str; 3] = ["pc-run.log", "pc-game.log", "pc-replay.log"];
 
 /// The settings as they'd be shared: the TURN login left out.
 fn redacted(settings: &Settings) -> String {

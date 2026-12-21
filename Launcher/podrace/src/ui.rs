@@ -10,8 +10,8 @@ use crate::art;
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
-    adapter, controls, describe_path, disc, game, open_path, open_url, pc, replays, update, App,
-    Page, RoomMode, VERSION,
+    adapter, controls, describe_path, disc, game, open_path, open_url, pc, pc_replays, replays,
+    update, App, Page, RoomMode, VERSION,
 };
 
 /// The gold of the game's studs and menus.
@@ -163,6 +163,12 @@ impl eframe::App for App {
         if let Some(playback) = &self.playback {
             playback.game.kill();
         }
+        if let Some(playback) = &mut self.pc_playback {
+            playback.stopping = true;
+            if let Some(game) = &playback.game {
+                game.stop("closed");
+            }
+        }
         if let Some(solo) = &self.solo {
             solo.game.kill();
         }
@@ -197,7 +203,7 @@ impl App {
             (
                 Page::Replays,
                 "Replays",
-                self.playback.is_some().then(|| "playing".to_string()),
+                (self.playback.is_some() || self.pc_playback.is_some()).then(|| "playing".to_string()),
             ),
             (Page::Settings, "Settings", None),
             (Page::Controls, "Controls", None),
@@ -686,7 +692,7 @@ impl App {
                 ui.add_space(8.0);
 
                 self.banners(ui);
-                if !in_run && !is_pc {
+                if !in_run {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut self.settings.save_replays, "Save replays")
                             .on_hover_text("Save each run as a single replay file.");
@@ -1631,6 +1637,57 @@ impl App {
     }
 
     fn replays_page(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 40,
+                right: 40,
+                top: 22,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(1040.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (pc, label, hover, playing) in [
+                        (
+                            false,
+                            "YG Dolphin",
+                            "Saved runs from the GameCube release, played through Podrace Dolphin.",
+                            self.playback.is_some(),
+                        ),
+                        (
+                            true,
+                            "GGPO (PC)",
+                            "Saved co-op runs from the Japanese PC release.",
+                            self.pc_playback.is_some(),
+                        ),
+                    ] {
+                        let badge = playing.then_some("playing");
+                        if tab_item(ui, label, self.settings.replays_pc == pc, badge)
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            self.settings.replays_pc = pc;
+                            self.confirm_delete = None;
+                        }
+                    }
+                });
+                let tabs = ui.min_rect();
+                ui.painter().hline(
+                    tabs.left()..=tabs.left() + ui.max_rect().width(),
+                    tabs.bottom() + 0.5,
+                    Stroke::new(1.0, EDGE),
+                );
+            });
+        ui.add_space(-22.0);
+        if self.settings.replays_pc {
+            self.pc_replays_view(ui);
+        } else {
+            self.gc_replays_view(ui);
+        }
+    }
+
+    fn gc_replays_view(&mut self, ui: &mut egui::Ui) {
         self.load_replays();
         let mut play: Option<(usize, String)> = None;
         let mut stop = false;
@@ -1642,7 +1699,7 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    page_header(ui, "Replays", "Watch your saved runs.");
+                    page_header(ui, "Replays", "Watch your saved GameCube runs.");
                     self.banners(ui);
                     if let Some(playback) = &self.playback {
                         card(ui, |ui| {
@@ -1688,8 +1745,10 @@ impl App {
                         }
                         refresh = ui.button("Refresh").clicked();
                     });
-                    let can_watch =
-                        self.lobby.is_none() && self.solo.is_none() && self.playback.is_none();
+                    let can_watch = self.lobby.is_none()
+                        && self.solo.is_none()
+                        && self.playback.is_none()
+                        && self.pc_playback.is_none();
                     let list = self.replays.as_deref().unwrap_or(&[]);
                     if self.replays.is_none() {
                         ui.spinner();
@@ -1772,6 +1831,193 @@ impl App {
         }
         if let Some((index, title)) = play {
             self.play_replay(index, title);
+        }
+    }
+
+    fn pc_replays_view(&mut self, ui: &mut egui::Ui) {
+        self.load_pc_replays();
+        let has_pc_install = matches!(self.pc_install(), Some(Ok(_)));
+        let mut play: Option<(usize, String)> = None;
+        let mut stop = false;
+        let mut refresh = false;
+        let mut do_import = false;
+        let mut export_path: Option<std::path::PathBuf> = None;
+        let mut open_folder: Option<std::path::PathBuf> = None;
+        let mut delete: Option<std::path::PathBuf> = None;
+        let mut confirm: Option<Option<std::path::PathBuf>> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                page_body(ui, |ui| {
+                    page_header(
+                        ui,
+                        "PC Replays",
+                        "Watch your saved PC co-op runs. Playback uses each replay's recorded saves and never touches yours.",
+                    );
+                    self.banners(ui);
+                    if !has_pc_install {
+                        banner_fixed(
+                            ui,
+                            "Choose your Japanese 1.0 PC game folder on the Play → GGPO tab to watch PC replays.",
+                            ACCENT,
+                        );
+                    }
+                    if let Some(playback) = &self.pc_playback {
+                        card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let stop_width = 60.0;
+                                let text_width = (ui.available_width()
+                                    - stop_width
+                                    - ui.spacing().item_spacing.x)
+                                    .max(0.0);
+                                ui.vertical(|ui| {
+                                    ui.set_width(text_width);
+                                    let title = format!("Watching {}", playback.title);
+                                    ui.label(RichText::new(title).font(display(21.0)).color(TEXT));
+                                    ui.label(
+                                        RichText::new(pc_playback_status(playback)).color(WEAK),
+                                    );
+                                });
+                                stop = ui
+                                    .add_sized(
+                                        [stop_width, ui.spacing().interact_size.y],
+                                        egui::Button::new("Stop"),
+                                    )
+                                    .clicked();
+                            });
+                            if let Some((at, total)) = pc_play_progress(&playback.detail) {
+                                let fraction =
+                                    (at as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                                ui.add(
+                                    egui::ProgressBar::new(fraction)
+                                        .fill(if playback.mismatch.is_some() {
+                                            BAD
+                                        } else {
+                                            ACCENT
+                                        })
+                                        .desired_height(8.0),
+                                );
+                            }
+                            if let Some(mismatch) = &playback.mismatch {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("State hash mismatch: {mismatch}"))
+                                            .color(BAD),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.settings.save_replays, "Save replays")
+                            .on_hover_text("Save each linked PC co-op run to watch again.");
+                        if ui.button("Import…").clicked() {
+                            do_import = true;
+                        }
+                        if ui.button("Open the replays folder").clicked() {
+                            open_folder = Some(pc_replays::root(&self.dirs.data));
+                        }
+                        refresh = ui.button("Refresh").clicked();
+                    });
+                    let can_watch = has_pc_install
+                        && self.lobby.is_none()
+                        && self.solo.is_none()
+                        && self.playback.is_none()
+                        && self.pc_playback.is_none()
+                        && !self.pc_starting
+                        && self.pc_game.is_none();
+                    let list = self.pc_replays.as_deref().unwrap_or(&[]);
+                    if self.pc_replays.is_none() {
+                        ui.spinner();
+                    } else if list.is_empty() {
+                        card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            heading(ui, "No PC replays yet");
+                            ui.label(
+                                RichText::new(
+                                    "Linked PC co-op runs you play from now on are saved here, or you can import a .podrace-pc file.",
+                                )
+                                .color(WEAK),
+                            );
+                        });
+                    }
+                    for (index, replay) in list.iter().enumerate() {
+                        let can_delete = self
+                            .pc_playback
+                            .as_ref()
+                            .is_none_or(|playback| playback.path != replay.path);
+                        let confirming =
+                            can_delete && self.confirm_delete.as_ref() == Some(&replay.path);
+                        match pc_replay_card(
+                            ui,
+                            replay,
+                            can_watch,
+                            has_pc_install,
+                            can_delete,
+                            confirming,
+                        ) {
+                            PcReplayAction::None => {}
+                            PcReplayAction::Watch(title) => play = Some((index, title)),
+                            PcReplayAction::Export => export_path = Some(replay.path.clone()),
+                            PcReplayAction::Folder => {
+                                open_folder = Some(replay.folder().to_path_buf())
+                            }
+                            PcReplayAction::ConfirmDelete => {
+                                confirm = Some(Some(replay.path.clone()))
+                            }
+                            PcReplayAction::Keep => confirm = Some(None),
+                            PcReplayAction::Delete => delete = Some(replay.path.clone()),
+                        }
+                    }
+                });
+            });
+        if stop {
+            self.stop_pc_replay();
+        }
+        if do_import {
+            if let Some(src) = rfd::FileDialog::new()
+                .set_title("Import a PC replay")
+                .add_filter("Podrace PC replay", &[pc_replays::EXTENSION])
+                .pick_file()
+            {
+                self.import_pc_replay(&src);
+            }
+        }
+        if let Some(src) = export_path {
+            let default_name = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("replay.podrace-pc");
+            if let Some(dst) = rfd::FileDialog::new()
+                .set_title("Export PC replay")
+                .set_file_name(default_name)
+                .add_filter("Podrace PC replay", &[pc_replays::EXTENSION])
+                .save_file()
+            {
+                self.export_pc_replay(&src, &dst);
+            }
+        }
+        if let Some(confirm) = confirm {
+            self.confirm_delete = confirm;
+        }
+        if let Some(path) = delete {
+            if let Err(e) = pc_replays::delete(&path) {
+                self.error = Some(format!("Couldn't delete the replay: {e}"));
+            }
+            self.confirm_delete = None;
+            refresh = true;
+        }
+        if let Some(path) = open_folder {
+            open_path(&path);
+        }
+        if refresh {
+            self.invalidate_pc_replays();
+            self.load_pc_replays();
+        }
+        if let Some((index, title)) = play {
+            self.play_pc_replay(index, title);
         }
     }
 
@@ -2808,6 +3054,156 @@ fn playback_status(playback: &crate::Playback) -> String {
         "ended" => playback.detail.clone(),
         _ => "Starting the game".to_string(),
     }
+}
+
+fn pc_play_progress(detail: &str) -> Option<(u32, u32)> {
+    let (at, total) = detail.split_once('/')?;
+    Some((at.parse().ok()?, total.parse().ok()?))
+}
+
+fn pc_playback_status(playback: &crate::PcPlayback) -> String {
+    match playback.status.as_str() {
+        "playing" => match pc_play_progress(&playback.detail) {
+            Some((at, total)) => format!(
+                "Playing in the game window ({} / {}).",
+                replays::duration(at),
+                replays::duration(total)
+            ),
+            None => format!(
+                "Playing in the game window ({}).",
+                replays::duration(playback.total_frames)
+            ),
+        },
+        "ended" => playback.detail.clone(),
+        _ => "Starting the PC game…".to_string(),
+    }
+}
+
+enum PcReplayAction {
+    None,
+    Watch(String),
+    Export,
+    Folder,
+    ConfirmDelete,
+    Keep,
+    Delete,
+}
+
+fn pc_replay_card(
+    ui: &mut egui::Ui,
+    replay: &pc_replays::PcReplay,
+    can_watch: bool,
+    has_pc_install: bool,
+    can_delete: bool,
+    confirming: bool,
+) -> PcReplayAction {
+    let mut action = PcReplayAction::None;
+    let meta = &replay.meta;
+    let compat = replay.compatibility();
+    let partner = if meta.partner.is_empty() {
+        "your partner"
+    } else {
+        &meta.partner
+    };
+    let date = replays::date(meta.started);
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let mut about = format!("{date}  ·  {}", replays::duration(replay.frames));
+        if replay.size > 0 {
+            about.push_str(&format!("  ·  {}", replays::format_size(replay.size)));
+        }
+        if !meta.version.is_empty() {
+            about.push_str(&format!("  ·  Podrace {}", meta.version));
+        }
+        if !meta.solo {
+            about.push_str(&format!("  ·  P{}", meta.seat.min(1) + 1));
+            if meta.delay == 0 {
+                about.push_str("  ·  Auto delay");
+            } else {
+                about.push_str(&format!("  ·  Delay {}", meta.delay));
+            }
+        }
+        if meta.baby_menu {
+            about.push_str("  ·  Baby menu");
+        }
+        ui.horizontal(|ui| {
+            if meta.solo {
+                heading(ui, "Solo");
+            } else {
+                heading(ui, &format!("With {partner}"));
+            }
+            if !compat.is_compatible() {
+                pill(ui, "Incompatible version", BAD);
+            }
+            if replay.truncated {
+                pill(ui, "Incomplete", ACCENT);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if confirming {
+                    if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
+                        action = PcReplayAction::Delete;
+                    }
+                    if ui.button("Keep").clicked() {
+                        action = PcReplayAction::Keep;
+                    }
+                } else if ui
+                    .add_enabled(can_delete, egui::Button::new("Delete"))
+                    .clicked()
+                {
+                    action = PcReplayAction::ConfirmDelete;
+                }
+                if ui.button("Folder").clicked() {
+                    action = PcReplayAction::Folder;
+                }
+                if ui
+                    .button("Export…")
+                    .on_hover_text("Save a copy of this .podrace-pc replay file.")
+                    .clicked()
+                {
+                    action = PcReplayAction::Export;
+                }
+                let watch_label = if compat.is_compatible() {
+                    "Watch"
+                } else {
+                    "Watch anyway"
+                };
+                let playable = can_watch && replay.can_play();
+                let watch = ui.add_enabled(playable, egui::Button::new(watch_label));
+                let watch = if !replay.can_play() {
+                    watch.on_disabled_hover_text(
+                        compat
+                            .message()
+                            .unwrap_or_else(|| "This replay cannot be played.".to_string()),
+                    )
+                } else if !has_pc_install {
+                    watch.on_disabled_hover_text(
+                        "Choose your PC game folder on the Play → GGPO tab first.",
+                    )
+                } else if !compat.is_compatible() {
+                    watch.on_hover_text(
+                        compat
+                            .message()
+                            .unwrap_or_else(|| "Recorded by a different Podrace version.".into()),
+                    )
+                } else {
+                    watch
+                };
+                if watch.clicked() {
+                    let title = if meta.solo {
+                        "your PC solo run".to_string()
+                    } else {
+                        format!("the PC run with {partner}")
+                    };
+                    action = PcReplayAction::Watch(title);
+                }
+            });
+        });
+        ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).wrap());
+        if let Some(warning) = compat.message() {
+            ui.add(egui::Label::new(RichText::new(warning).small().color(BAD)).wrap());
+        }
+    });
+    action
 }
 
 /// Text in the game's menu font, `height` points tall.
@@ -4766,5 +5162,81 @@ mod tests {
         img.save(dir.join("solo_card.png")).unwrap();
 
         eprintln!("Wrote previews to {}", dir.display());
+    }
+
+    #[test]
+    fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let incompatible = pc_replays::PcReplay {
+            path: std::path::PathBuf::from("/tmp/2026-12-07_010203.podrace-pc"),
+            meta: pc_replays::PcMeta {
+                game: podrace_proto::PC_JP_1_0.into(),
+                version: "0.7.10".into(),
+                link_compat: Some(podrace_proto::LINK_COMPAT - 1),
+                started: 1_796_606_400,
+                room: "ABCD".into(),
+                seat: 0,
+                me: "Ellie".into(),
+                partner: "Alex".into(),
+                solo: false,
+                baby_menu: true,
+                all_effects: true,
+                delay: 2,
+                exe_sha256: pc::JP_SHA256.into(),
+            },
+            frames: 60 * 95,
+            hashes: 190,
+            size: 24_576,
+            format_version: pc_replays::FORMAT_VERSION,
+            truncated: true,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 320.0))),
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    page_body(ui, |ui| {
+                        let _ = pc_replay_card(ui, &incompatible, true, true, true, false);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    texts.push((
+                        t.galley.text().to_string(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                    ));
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|(t, _)| t == "Incompatible version"));
+        assert!(texts.iter().any(|(t, _)| t == "Incomplete"));
+        assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
+        assert!(texts.iter().any(|(t, _)| t == "Export…"));
+        assert!(texts.iter().any(|(t, _)| t.contains("Made by an older version")));
+        for (text, rect) in &texts {
+            assert!(
+                rect.right() <= 760.0 - 40.0 + 1.0,
+                "PC replay card text overflowed: {text:?} {rect:?}"
+            );
+        }
     }
 }

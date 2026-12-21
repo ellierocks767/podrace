@@ -126,6 +126,12 @@ pub struct PlaybackFiles {
 
 impl PlaybackFiles {
     pub fn open(path: &Path) -> io::Result<Self> {
+        if is_pc_replay(path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "this is a PC replay, not a GameCube replay",
+            ));
+        }
         if !is_v2(path)? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -164,7 +170,7 @@ pub fn migrate(root: &Path) {
     if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
-            if path == marker {
+            if path == marker || (path.is_dir() && path.file_name().and_then(|n| n.to_str()) == Some("PC")) {
                 continue;
             }
             let keep = path.is_file()
@@ -180,6 +186,16 @@ pub fn migrate(root: &Path) {
 
 pub fn root(data: &Path) -> PathBuf {
     data.join("Replays")
+}
+
+fn is_pc_replay(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 4];
+    match file.read_exact(&mut magic) {
+        Ok(()) => Ok(&magic == crate::pc_replays::MAGIC),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn is_v2(path: &Path) -> io::Result<bool> {

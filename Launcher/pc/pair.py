@@ -373,7 +373,12 @@ def pair_local(args, root):
     rebound_ports = None
     try:
         for seat in range(2):
-            game = launch_seat(args, root, seat, run, ids[seat], ids[1 - seat], env, extra_env)
+            seat_env = dict(extra_env or {})
+            if args.record and seat == 0:
+                seat_env["PODRACE_PC_RECORD"] = str(args.record.resolve())
+            game = launch_seat(
+                args, root, seat, run, ids[seat], ids[1 - seat], env, seat_env or None
+            )
             games.append(game)
             for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
                 threading.Thread(
@@ -660,6 +665,7 @@ if __name__ == "__main__":
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
+    parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     args = parser.parse_args()
     if args.soak is not None:
         args.tour = True

@@ -198,6 +198,43 @@ pub struct LinkPlan {
     pub baby_menu: bool,
     /// Settings::pc_show_ping: this player's own choice.
     pub show_ping: bool,
+    /// The `.podrace-pc` file to record this run in, when "Save replays" is on.
+    pub record: Option<PathBuf>,
+}
+
+/// Settings for playing back a saved PC replay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayPlan {
+    pub path: PathBuf,
+    pub baby_menu: bool,
+}
+
+/// A PC replay process: streams `lk` playback status/mismatch lines on stdout and stops cleanly
+/// on stdin `lk {"stop":...}` (falling back to kill).
+pub struct ReplayGame {
+    child: Arc<Mutex<Child>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pub log: PathBuf,
+}
+
+impl ReplayGame {
+    pub fn stop(&self, reason: &str) {
+        let line = format!("lk {}\n", serde_json::json!({ "stop": reason }));
+        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+            let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+        let child = self.child.clone();
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(100));
+                if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
+                    return;
+                }
+            }
+            let _ = child.lock().unwrap().kill();
+        });
+    }
 }
 
 /// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
@@ -239,7 +276,7 @@ impl LinkedGame {
     }
 }
 
-const LINK_VARS: [&str; 7] = [
+const LINK_VARS: [&str; 9] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -247,7 +284,21 @@ const LINK_VARS: [&str; 7] = [
     "PODRACE_PC_PEER",
     "PODRACE_PC_DELAY",
     "PODRACE_PC_SHOW_PING",
+    "PODRACE_PC_RECORD",
+    "PODRACE_PC_REPLAY",
 ];
+
+fn env_path(path: &Path, wine: bool) -> OsString {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if wine {
+        if let Some(text) = abs.to_str() {
+            if text.starts_with('/') {
+                return OsString::from(format!("Z:{}", text.replace('/', "\\")));
+            }
+        }
+    }
+    abs.into_os_string()
+}
 
 /// The PC runner executable: `$PODRACE_PC_RUNNER`, or `podrace-pc.exe` beside the launcher.
 pub fn find_runner() -> Result<PathBuf, String> {
@@ -331,11 +382,13 @@ fn ensure_prefix(prefix: &Path) -> Result<(), String> {
 
 fn configure_env(
     command: &mut Command,
+    wine: bool,
     windowed: bool,
     resolution: Option<(u16, u16)>,
-    players: [crate::pc_input::Player; 2],
+    players: Option<[crate::pc_input::Player; 2]>,
     baby_menu: bool,
     link: Option<&LinkPlan>,
+    replay: Option<&ReplayPlan>,
 ) {
     if windowed {
         command.env("PODRACE_WINDOWED", "1");
@@ -343,10 +396,14 @@ fn configure_env(
         command.env_remove("PODRACE_WINDOWED");
     }
     command.env_remove("PODRACE_PC_RESOLUTION");
-    command.env(
-        "PODRACE_PC_INPUT",
-        players.map(crate::pc_input::Player::encode).concat(),
-    );
+    if let Some(players) = players {
+        command.env(
+            "PODRACE_PC_INPUT",
+            players.map(crate::pc_input::Player::encode).concat(),
+        );
+    } else {
+        command.env_remove("PODRACE_PC_INPUT");
+    }
     if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
@@ -369,6 +426,11 @@ fn configure_env(
         if plan.show_ping {
             command.env("PODRACE_PC_SHOW_PING", "1");
         }
+        if let Some(record) = &plan.record {
+            command.env("PODRACE_PC_RECORD", env_path(record, wine));
+        }
+    } else if let Some(plan) = replay {
+        command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
     }
 }
 
@@ -379,19 +441,30 @@ fn prepare_command(
     prefix: &Path,
     windowed: bool,
     resolution: Option<(u16, u16)>,
-    players: [crate::pc_input::Player; 2],
+    players: Option<[crate::pc_input::Player; 2]>,
     baby_menu: bool,
     link: Option<&LinkPlan>,
+    replay: Option<&ReplayPlan>,
 ) -> Result<Command, String> {
     let runner = find_runner()?;
     check(&install.root).map_err(|e| e.to_string())?;
-    let mut command = if needs_wine(&runner) {
+    let wine = needs_wine(&runner);
+    let mut command = if wine {
         ensure_prefix(prefix)?;
         wine_command(&runner, prefix)
     } else {
         Command::new(&runner)
     };
-    configure_env(&mut command, windowed, resolution, players, baby_menu, link);
+    configure_env(
+        &mut command,
+        wine,
+        windowed,
+        resolution,
+        players,
+        baby_menu,
+        link,
+        replay,
+    );
     command.current_dir(dir);
     Ok(command)
 }
@@ -412,8 +485,9 @@ pub fn launch(
         prefix,
         windowed,
         resolution,
-        players,
+        Some(players),
         baby_menu,
+        None,
         None,
     )?;
     if let Some(parent) = log.parent() {
@@ -461,11 +535,121 @@ pub fn launch_link(
         prefix,
         windowed,
         resolution,
-        players,
+        Some(players),
         plan.baby_menu,
         Some(plan),
+        None,
     )?;
     spawn_link(command, log, generation, events, wake)
+}
+
+/// Starts the PC game in replay playback mode from an isolated `playback_dir` holding only the
+/// replay's recorded saves, never touching the player's install or co-op saves.
+#[allow(clippy::too_many_arguments)]
+pub fn launch_replay(
+    install: &Install,
+    playback_dir: &Path,
+    saves: &crate::pc_saves::Saves,
+    prefix: &Path,
+    log: &Path,
+    windowed: bool,
+    resolution: Option<(u16, u16)>,
+    plan: &ReplayPlan,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<ReplayGame, String> {
+    crate::pc_saves::prepare(playback_dir, install, saves)?;
+    let command = prepare_command(
+        install,
+        playback_dir,
+        prefix,
+        windowed,
+        resolution,
+        None,
+        plan.baby_menu,
+        None,
+        Some(plan),
+    )?;
+    spawn_replay(command, log, events, wake)
+}
+
+fn spawn_replay(
+    mut command: Command,
+    log: &Path,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<ReplayGame, String> {
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let child = Arc::new(Mutex::new(child));
+    let log_file = Arc::new(Mutex::new(File::create(log).ok()));
+
+    {
+        let log_file = log_file.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        });
+    }
+    {
+        let child = child.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                    let _ = writeln!(file, "{line}");
+                }
+                let Some(json) = line.strip_prefix("lk ") else {
+                    continue;
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+                    continue;
+                };
+                if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
+                    let detail = value
+                        .get("detail")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let _ = events.send(Event::PcReplayStatus(status.to_string(), detail));
+                    wake();
+                }
+            }
+            let code = loop {
+                match child.lock().unwrap().try_wait() {
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                    Ok(Some(status)) => break status.code(),
+                    Err(_) => break None,
+                }
+            };
+            let _ = events.send(Event::PcReplayExited(code));
+            wake();
+        });
+    }
+    Ok(ReplayGame {
+        child,
+        stdin,
+        log: log.to_path_buf(),
+    })
 }
 
 /// Spawns the runner. Its events carry `generation` (`game::Kind::Link`) so a late exit from
@@ -626,7 +810,7 @@ mod tests {
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, true, Some((1280, 720)), players, true, None);
+        configure_env(&mut command, false, true, Some((1280, 720)), Some(players), true, None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -643,7 +827,7 @@ mod tests {
         for var in LINK_VARS {
             assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
-        configure_env(&mut command, true, None, players, false, None);
+        configure_env(&mut command, false, true, None, Some(players), false, None, None);
         assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(None));
     }
 
@@ -691,15 +875,18 @@ mod tests {
             delay: 3,
             baby_menu: true,
             show_ping: true,
+            record: None,
         };
         let mut command = Command::new(&fake_runner);
         configure_env(
             &mut command,
+            false,
             true,
             Some((1280, 720)),
-            players,
+            Some(players),
             plan.baby_menu,
             Some(&plan),
+            None,
         );
 
         let (tx, rx) = mpsc::channel();
@@ -799,5 +986,85 @@ mod tests {
         game.stop("stopped");
         let result = rx.recv_timeout(Duration::from_secs(7));
         assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link(3), None))));
+    }
+
+    #[test]
+    fn replay_env_sets_podrace_pc_replay_clears_link_and_input_and_maps_wine_paths() {
+        let mut command = Command::new("podrace-pc.exe");
+        let plan = ReplayPlan {
+            path: PathBuf::from("/tmp/example.podrace-pc"),
+            baby_menu: true,
+        };
+        configure_env(
+            &mut command,
+            true,
+            true,
+            Some((1280, 720)),
+            None,
+            plan.baby_menu,
+            None,
+            Some(&plan),
+        );
+        let env = |command: &Command, key: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(
+            env(&command, "PODRACE_PC_REPLAY"),
+            Some(Some("Z:\\tmp\\example.podrace-pc".into()))
+        );
+        assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_INPUT"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_LINK"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replay_runner_relays_progress_mismatch_and_end_events() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_runner = dir.path().join("fake-replay.sh");
+        let log = dir.path().join("pc-replay.log");
+        std::fs::write(
+            &fake_runner,
+            "#!/bin/sh\n\
+             printf 'lk {\"status\":\"playing\",\"detail\":\"60/120\"}\\n'\n\
+             printf 'lk {\"status\":\"mismatch\",\"detail\":\"Frame 90 differed (expected 11111111, got 22222222)\"}\\n'\n\
+             printf 'lk {\"status\":\"ended\",\"detail\":\"hash mismatch at frame 90\"}\\n'\n\
+             exit 5\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let _game = spawn_replay(Command::new(&fake_runner), &log, tx, Arc::new(|| {})).unwrap();
+        let mut statuses = Vec::new();
+        let mut exit_code = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while exit_code.is_none() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left).unwrap() {
+                Event::PcReplayStatus(status, detail) => statuses.push((status, detail)),
+                Event::PcReplayExited(code) => exit_code = Some(code),
+                _ => {}
+            }
+        }
+        assert_eq!(exit_code, Some(Some(5)));
+        assert_eq!(
+            statuses,
+            vec![
+                ("playing".into(), "60/120".into()),
+                (
+                    "mismatch".into(),
+                    "Frame 90 differed (expected 11111111, got 22222222)".into()
+                ),
+                ("ended".into(), "hash mismatch at frame 90".into()),
+            ]
+        );
     }
 }
