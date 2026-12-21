@@ -147,6 +147,27 @@ static BOOL baby_menu(void) {
            patch(0x45edbe, (const BYTE *)&stock_label, (const BYTE *)&label_at, 4);
 }
 
+// Stands in for the panel's sprintf of "fps: %d" (0x480acd, format 0x650818),
+// so the game draws the round trip to the partner where its FPS readout goes,
+// at the bottom right. Empty until the first half second of samples.
+static int __cdecl ping_text(char *out, const char *format, int fps) {
+    (void)format;
+    (void)fps;
+    int ping = link_ping_ms();
+    if (ping < 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    return snprintf(out, 16, "ping %d ms", ping > 9999 ? 9999 : ping);
+}
+
+// FPSDISPLAY at 0x79961c stays 0: the jump past the readout becomes two NOPs.
+// The text draw touches no game RNG or simulated state, so seats may differ.
+static BOOL show_ping(void) {
+    return redirect((BYTE *)0x480acd, 0x632291, ping_text) &&
+           patch(0x480aaf, (const BYTE[]){0x74, 0x5d}, (const BYTE[]){0x90, 0x90}, 2);
+}
+
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event != DLL_PROCESS_ATTACH)
@@ -200,6 +221,12 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
                    !redirect((BYTE *)0x451c63, 0x401010, load_now) ||
                    !redirect((BYTE *)0x45382d, 0x401010, load_now)))
         return FALSE;
+    // Only a readout: an unexpected exe still runs, without it.
+    if (linked && GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) && !show_ping() &&
+        trace) {
+        fprintf(stderr, "PC ping readout unavailable\n");
+        fflush(stderr);
+    }
     if (n && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
               !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))
         return FALSE;
