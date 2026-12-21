@@ -527,7 +527,8 @@ static void report_state(unsigned frame, uint32_t hash) {
             if (state.player[i].health)
                 fprintf(stderr, " p%u=%.3f,%.3f,%.3f", i + 1, pos[0], pos[1], pos[2]);
         }
-        fprintf(stderr, "\n");
+        fprintf(stderr, " paused=%u health=%u,%u\n", state.paused,
+                state.player[0].health & 0xffff, state.player[1].health & 0xffff);
     }
 }
 
@@ -561,7 +562,7 @@ static WORD scripted(unsigned frame, WORD mask) {
 // publishable start-of-step hash, so it can be one frame further ahead.
 // first is zero outside a reversible stretch of gameplay.
 static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested;
-static BOOL verifying, desync, retry, tour, fallback;
+static BOOL verifying, desync, retry, tour, fallback, soak;
 static int *step_flag;
 static WORD used[HISTORY][2];
 static uint32_t hashes[HISTORY];
@@ -767,6 +768,8 @@ void link_frame(WORD pads[2]) {
             depth = k ? atoi(k) : 0;
             tour = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
                    !strcmp(getenv("PODRACE_PC_TOUR"), "1");
+            soak = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
+                   !strcmp(getenv("PODRACE_PC_TOUR"), "2");
             if (depth > WINDOW)
                 finish("Invalid sync test depth");
         }
@@ -825,8 +828,9 @@ void link_step(int *flag) {
 BOOL link_settle(WORD pads[2]) {
     // Test-only doors. Ask the same outer loop as a story door to load
     // the room, with no save-file edits, intro movie or unlock requirement.
-    if (tour && !verifying && (cursor == 1650 || cursor == 3750)) {
-        *(int *)0x772438 = cursor == 1650 ? 2 : 8;
+    unsigned chapter1 = soak ? 4800 : 1650, chapter2 = soak ? 12900 : 3750;
+    if ((tour || soak) && !verifying && (cursor == chapter1 || cursor == chapter2)) {
+        *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
         *(float *)0x7732d0 = 1;
     }
     if (!first || verifying || (playing() && !retry) || (ready(&remote, cursor) && !retry))

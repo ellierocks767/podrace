@@ -79,6 +79,35 @@ def tour(seat):
     yield 4170, 0
 
 
+def soak(seat, seed, frames):
+    # Use the normal title/new game/drop-in sequence. Leave both pads
+    # neutral through room loads and pair Start presses around each pause.
+    for frame, mask in walk(seat):
+        if frame >= 1360:
+            break
+        yield frame, mask
+    rng = random.Random(2 * seed + seat)
+    for start, end in ((1360, 4750), (6600, 12850), (13000, frames)):
+        frame = start
+        pause = start + 900
+        while frame < end:
+            if frame >= pause and frame + 130 < end:
+                yield frame, 0
+                if not seat:
+                    yield frame + 10, 256
+                    yield frame + 13, 0
+                    yield frame + 70, 256
+                    yield frame + 73, 0
+                frame += 130
+                pause += 2400
+                continue
+            direction = rng.choice((0, 1, 2, 4, 8, 5, 6, 9, 10))
+            action = rng.choice((0, 0, 16, 32, 32, 64, 128))
+            yield frame, direction | action
+            frame += rng.randint(3, 8)
+        yield end, 0
+
+
 def link_data_dir(src, dst):
     if os.name == "nt":
         subprocess.run(
@@ -109,8 +138,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     shutil.copyfile(args.exe, folder / "LegoStarwars.exe")
     shutil.copyfile(args.exe.parent / "binkw32.dll", folder / "binkw32.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
-    script = tour if args.tour else walk
-    (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in script(seat)))
+    script = soak(seat, args.soak, args.frames) if args.soak is not None else (tour if args.tour else walk)(seat)
+    (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in script))
     settings = dict(
         base_env,
         PODRACE_PC_LINK="1",
@@ -121,7 +150,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_DELAY=str(args.delay),
         PODRACE_PC_SCRIPT="input.txt",
         PODRACE_PC_INPUT="00414457534a4b4c491b00252726286162636571",
-        PODRACE_PC_TOUR=str(int(args.tour)),
+        PODRACE_PC_TOUR="2" if args.soak is not None else str(int(args.tour)),
         PODRACE_PC_SYNCTEST=str(args.synctest),
         PODRACE_PC_TRACE="1",
         PODRACE_WINDOWED="1",
@@ -630,7 +659,13 @@ if __name__ == "__main__":
     parser.add_argument("--loss", type=float, default=0, help="UDP packet loss in percent")
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
+    parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     args = parser.parse_args()
+    if args.soak is not None:
+        args.tour = True
+        if args.frames is None:
+            args.frames = 20400
+        print(f"Soak seed={args.soak} frames={args.frames}", flush=True)
     if not 0 <= args.loss < 100 or args.latency < 0:
         parser.error("Expected nonnegative latency and loss below 100 percent")
     if args.frames is None:
