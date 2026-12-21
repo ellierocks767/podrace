@@ -100,6 +100,9 @@ int wmain(void) {
         startup.hStdError = has_err ? std_err : NULL;
         inherit = TRUE;
     }
+    // Wine starts its desktop process from the first program that needs one. From inside the job
+    // below, that process would die with this game and take any other game on the desktop with it.
+    GetDesktopWindow();
     PROCESS_INFORMATION child;
     WCHAR command[] = L"LegoStarwars.exe";
     HANDLE job = CreateJobObjectW(NULL, NULL);
@@ -131,6 +134,9 @@ int wmain(void) {
         GetExitCodeProcess(child.hProcess, &result);
         if ((result & 0xC0000000u) == 0xC0000000u) {
             fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
+            fflush(stderr);
+        } else if (result) {
+            fprintf(stderr, "Podrace PC: game exited with code %lu\n", result);
             fflush(stderr);
         }
     }

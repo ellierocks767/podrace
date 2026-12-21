@@ -127,6 +127,9 @@ def pump_stream(stream, seat, kind, out_queue):
             if not line:
                 out_queue.put((seat, kind, None))
                 return
+            if kind == "stderr" and not line.startswith((b"PC ", b"Podrace PC:", b"lk ")):
+                # Xlib and Wine say here why a game died before the link could report anything.
+                print(seat, line.decode(errors="replace").rstrip(), flush=True)
             out_queue.put((seat, kind, line))
     except (OSError, ValueError):
         out_queue.put((seat, kind, None))
