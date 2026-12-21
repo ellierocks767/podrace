@@ -35,6 +35,23 @@ static BOOL load_hooks(HANDLE game) {
 
 int wmain(void) {
     STARTUPINFOW startup = {.cb = sizeof(startup)};
+    // Give the GUI child the launcher's pipes explicitly. No line buffering,
+    // address logging, or second relay thread in the runner.
+    char mode[2];
+    BOOL linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 &&
+                  mode[0] == '1';
+    if (linked) {
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        HANDLE pipes[] = {startup.hStdInput, startup.hStdOutput, startup.hStdError};
+        for (unsigned i = 0; i < 3; ++i)
+            if (!SetHandleInformation(pipes[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
+                return 1;
+        puts("lk {\"status\":\"connecting\",\"detail\":\"Starting PC link\"}");
+        fflush(stdout);
+    }
     PROCESS_INFORMATION child;
     WCHAR command[] = L"LegoStarwars.exe";
     HANDLE job = CreateJobObjectW(NULL, NULL);
@@ -45,6 +62,8 @@ int wmain(void) {
         !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL,
                         NULL, &startup, &child)) {
         fprintf(stderr, "PC startup failed (%lu)\n", GetLastError());
+        if (linked)
+            puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
         return 1;
     }
 
@@ -60,5 +79,8 @@ int wmain(void) {
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     CloseHandle(job);
+    if (linked)
+        printf("lk {\"status\":\"ended\",\"detail\":\"%s\"}\n",
+               result ? "PC link failed" : "Game closed");
     return (int)result;
 }

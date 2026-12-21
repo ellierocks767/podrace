@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <bcrypt.h>
+#include <stdio.h>
+#include "link.h"
+#include "lockstep.h"
+#include "stun.h"
+
+enum { MAX_CANDIDATES = 32, TIMEOUT_MS = 30000 };
+static SOCKET sock;
+static HANDLE changed, transmit;
+static CRITICAL_SECTION lock;
+static Packet local = {.magic = 0x31435050}, peer;
+static char run[17], me[17], other[17];
+static unsigned seat, requested;
+static uint32_t token[2];
+static SOCKADDR_IN candidates[MAX_CANDIDATES], endpoint;
+static unsigned count;
+static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
+static BOOL trace;
+
+static void finish(const char *error) {
+    if (error)
+        fprintf(stderr, "Podrace PC: %s\n", error);
+    TerminateProcess(GetCurrentProcess(), error ? 2 : 0);
+}
+
+static void line(const char *text) {
+    DWORD written;
+    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, strlen(text), &written, NULL) ||
+        written != strlen(text))
+        finish("Launcher pipe closed");
+}
+
+static void offer(uint32_t address, unsigned port) {
+    char message[180];
+    snprintf(message, sizeof(message),
+             "lk {\"signal\":\"pc1 %s %s %s %08x%08x %08x %u\"}\n",
+             run, me, other, token[0], token[1], (unsigned)ntohl(address), port);
+    line(message);
+}
+
+static void candidate(const char *message) {
+    char session[17], from[17], to[17], quote, brace, extra;
+    unsigned key[2], address, port;
+    if (sscanf(message, "lk { \"signal\" : \"pc1 %16[0-9a-f] %16[0-9a-f] %16[0-9a-f] "
+                        "%8x%8x %8x %5u%c %c %c",
+               session, from, to, &key[0], &key[1], &address, &port, &quote, &brace, &extra) != 9 ||
+        quote != '"' || brace != '}' ||
+        strcmp(session, run) || strcmp(from, other) || strcmp(to, me) ||
+        !address || address >= 0xe0000000u || !port || port > 65535)
+        return;
+    SOCKADDR_IN addr = {.sin_family = AF_INET, .sin_port = htons(port)};
+    addr.sin_addr.s_addr = htonl(address);
+    EnterCriticalSection(&lock);
+    if (!count)
+        memcpy(local.token, key, sizeof(key));
+    if (count < MAX_CANDIDATES && !memcmp(local.token, key, sizeof(key))) {
+        candidates[count++] = addr;
+        SetEvent(transmit);
+    }
+    LeaveCriticalSection(&lock);
+}
+
+static DWORD WINAPI commands(void *unused) {
+    (void)unused;
+    char buffer[512], chunk[512];
+    DWORD size;
+    unsigned used = 0;
+    while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), chunk, sizeof(chunk), &size, NULL) && size) {
+        for (DWORD i = 0; i < size; ++i) {
+            if (chunk[i] != '\n') {
+                if (used < sizeof(buffer) - 1)
+                    buffer[used++] = chunk[i];
+                continue;
+            }
+            buffer[used] = 0;
+            char quote;
+            if (sscanf(buffer, "lk { \"stop\" : %c", &quote) == 1 && quote == '"')
+                finish(NULL);
+            candidate(buffer);
+            used = 0;
+        }
+    }
+    finish(NULL);
+    return 0;
+}
+
+static BOOL start_thread(LPTHREAD_START_ROUTINE entry) {
+    HANDLE thread = CreateThread(NULL, 0, entry, NULL, 0, NULL);
+    if (!thread)
+        return FALSE;
+    CloseHandle(thread);
+    return TRUE;
+}
+
+// DNS and STUN failure must not hold up a LAN game. Use the game socket so
+// the observed port is the same one that sends the punches.
+static DWORD WINAPI stun(void *unused) {
+    (void)unused;
+    ADDRINFOA hints = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *server;
+    if (!getaddrinfo("stun.cloudflare.com", "3478", &hints, &server)) {
+        for (unsigned n = 0; n < 3; ++n) {
+            sendto(sock, (char *)binding, sizeof(binding), 0, server->ai_addr, server->ai_addrlen);
+            Sleep(500 << n);
+        }
+        freeaddrinfo(server);
+    }
+    return 0;
+}
+
+static BOOL open_socket(void) {
+    WSADATA data;
+    SOCKADDR_IN addr = {.sin_family = AF_INET};
+    int length = sizeof(addr);
+    if (WSAStartup(MAKEWORD(2, 2), &data) ||
+        BCryptGenRandom(NULL, (BYTE *)token, sizeof(token), BCRYPT_USE_SYSTEM_PREFERRED_RNG) ||
+        BCryptGenRandom(NULL, binding + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        return FALSE;
+    sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == INVALID_SOCKET || bind(sock, (SOCKADDR *)&addr, length) ||
+        getsockname(sock, (SOCKADDR *)&addr, &length))
+        return FALSE;
+    ULONG size = 0;
+    if (GetIpAddrTable(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
+        MIB_IPADDRTABLE *table = malloc(size);
+        if (table && !GetIpAddrTable(table, &size, FALSE))
+            for (DWORD i = 0; i < table->dwNumEntries; ++i)
+                if (table->table[i].dwAddr)
+                    offer(table->table[i].dwAddr, ntohs(addr.sin_port));
+        free(table);
+    }
+    return start_thread(commands) && start_thread(stun);
+}
+
+static void send_packet(const SOCKADDR_IN *address) {
+    sendto(sock, (char *)&local, sizeof(local), 0, (const SOCKADDR *)address, sizeof(*address));
+}
+
+// Only the network worker touches the endpoint. Accept the observed source
+// (NAT may have rewritten it) once it proves a return path with an echo.
+static int receive(DWORD now) {
+    union { Packet packet; BYTE bytes[1024]; } data;
+    SOCKADDR_IN addr;
+    int len = sizeof(addr);
+    int n = recvfrom(sock, (char *)&data, sizeof(data), 0, (SOCKADDR *)&addr, &len);
+    if (n <= 0)
+        return 0;
+    uint32_t ip;
+    uint16_t port;
+    static BOOL mapped;
+    if (!mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
+        offer(ip, port);
+        if (trace)
+            fprintf(stderr, "PC offered server-reflexive address\n");
+        mapped = TRUE;
+    }
+    Packet *p = &data.packet;
+    if (n != sizeof(*p) || !count || !accept_packet(p, &local, &peer, token))
+        return 0;
+    if (endpoint.sin_port && (addr.sin_port != endpoint.sin_port ||
+                              addr.sin_addr.s_addr != endpoint.sin_addr.s_addr))
+        return 0;
+    local.echo = p->sent;
+    local.sent = now;
+    // Only the host nominates a path. Otherwise simultaneous replies from
+    // LAN and public addresses can leave the peers locked to different pairs.
+    if (!local.delay && (!seat || p->delay) && p->echo && now - p->echo < TIMEOUT_MS) {
+        endpoint = addr;
+        local.delay = choose_delay(requested, now - p->echo);
+        char message[128];
+        snprintf(message, sizeof(message),
+                 "lk {\"status\":\"playing\",\"detail\":\"%u frame delay, %lu ms RTT\"}\n",
+                 local.delay, now - p->echo);
+        line(message);
+    }
+    if (!p->delay || !local.delay || !peer.delay)
+        send_packet(&addr);
+    if (!local.delay)
+        local.echo = 0; // Don't echo this address's timestamp on other paths.
+    peer = *p;
+    SetEvent(changed);
+    return 1;
+}
+
+static DWORD WINAPI network(void *unused) {
+    (void)unused;
+    if (!open_socket()) {
+        finish("Could not open UDP socket");
+        return 1;
+    }
+    HANDLE events[] = {transmit, WSACreateEvent()};
+    if (!events[1] || WSAEventSelect(sock, events[1], FD_READ)) {
+        finish("Could not start UDP link");
+        return 1;
+    }
+    DWORD seen = GetTickCount(), sent = 0;
+    for (;;) {
+        DWORD event = WaitForMultipleObjects(2, events, FALSE, 40);
+        DWORD now = GetTickCount();
+        EnterCriticalSection(&lock);
+        if (event == WAIT_OBJECT_0 + 1) {
+            WSANETWORKEVENTS pending;
+            WSAEnumNetworkEvents(sock, events[1], &pending);
+            if (receive(now))
+                seen = now;
+        }
+        // Resend even if the game is blocked on input or loading a level.
+        if (event == WAIT_OBJECT_0 || now - sent >= 40) {
+            sent = local.sent = now;
+            if (endpoint.sin_port)
+                send_packet(&endpoint);
+            else
+                for (unsigned i = 0; i < count; ++i)
+                    send_packet(&candidates[i]);
+        }
+        LeaveCriticalSection(&lock);
+        if (event == WAIT_FAILED || now - seen >= TIMEOUT_MS)
+            finish("Peer timed out");
+    }
+}
+
+static BOOL identifier(const char *name, char value[17]) {
+    return GetEnvironmentVariableA(name, value, 17) == 16 &&
+           strspn(value, "0123456789abcdef") == 16;
+}
+
+BOOL link_start(void) {
+    char s[2], d[2];
+    if (!identifier("PODRACE_PC_RUN", run) || !identifier("PODRACE_PC_ME", me) ||
+        !identifier("PODRACE_PC_PEER", other) || !strcmp(me, other) ||
+        GetEnvironmentVariableA("PODRACE_PC_SEAT", s, sizeof(s)) != 1 ||
+        GetEnvironmentVariableA("PODRACE_PC_DELAY", d, sizeof(d)) != 1 ||
+        s[0] < '0' || s[0] > '1' || d[0] < '0' || d[0] > '6')
+        return FALSE;
+    seat = s[0] - '0';
+    requested = d[0] - '0';
+    memcpy(local.run, run, sizeof(local.run));
+    trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
+    InitializeCriticalSection(&lock);
+    changed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    transmit = CreateEventW(NULL, FALSE, FALSE, NULL);
+    return changed && transmit && start_thread(network);
+}
+
+// Hash only game values, never allocation addresses, device data or padding.
+// JP Action_SnapToPosition writes the world vector at player + 0x68.
+static uint32_t state_hash(unsigned frame) {
+    BYTE *level = *(BYTE **)0x7731fc;
+    int id = level ? *(int *)(level + 0x198) : -1;
+    struct {
+        uint32_t level, cutscene, menu, paused, game_seed, nu_seed;
+        struct {
+            uint32_t flags;
+            float position[3];
+        } player[2];
+    } state = {
+        .level = id,
+        .cutscene = *(DWORD *)0x32a02e8,
+        .menu = *(DWORD *)0x77b248,
+        .paused = *(DWORD *)0x78b348,
+        .game_seed = *(DWORD *)0x76b024,
+        .nu_seed = *(DWORD *)0x2c1b588,
+    };
+    _Static_assert(sizeof(state) == 14 * 4, "State hash must not include padding");
+    for (unsigned i = 0; i < 2; ++i) {
+        BYTE *player = ((BYTE **)0x78b2b4)[i];
+        if (level && player) {
+            state.player[i].flags = 0x100 | player[0x204];
+            memcpy(state.player[i].position, player + 0x68, sizeof(state.player[i].position));
+        }
+    }
+    uint32_t hash = 2166136261u;
+    for (unsigned i = 0; i < sizeof(state); ++i)
+        hash = (hash ^ ((BYTE *)&state)[i]) * 16777619u;
+    if (trace && frame % 30 == 1) {
+        fprintf(stderr, "PC state %u %08x level=%d cut=%u menu=%u rng=%x,%x",
+                frame, hash, id, state.cutscene, state.menu, state.game_seed, state.nu_seed);
+        for (unsigned i = 0; i < 2; ++i) {
+            const float *pos = state.player[i].position;
+            if (state.player[i].flags)
+                fprintf(stderr, " p%u=%.3f,%.3f,%.3f", i + 1, pos[0], pos[1], pos[2]);
+        }
+        fprintf(stderr, "\n");
+    }
+    return hash;
+}
+
+static WORD scripted(unsigned frame, WORD mask) {
+    static FILE *file;
+    static unsigned next, value, current;
+    if (frame == 1 && getenv("PODRACE_PC_SCRIPT")) {
+        file = fopen(getenv("PODRACE_PC_SCRIPT"), "r");
+        if (!file)
+            finish("Cannot open input script");
+    }
+    if (!file)
+        return mask;
+    while (next <= frame) {
+        current = value;
+        int fields = fscanf(file, "%u %x", &next, &value);
+        if (fields == EOF) {
+            next = UINT32_MAX;
+            break;
+        }
+        if (fields != 2 || value >= 512)
+            finish("Invalid input script");
+    }
+    return current;
+}
+
+void link_frame(WORD pads[2]) {
+    static unsigned frame;
+    static BOOL desync;
+    ++frame;
+    WORD mask = scripted(frame, pads[seat]);
+    uint32_t hash = state_hash(frame);
+    EnterCriticalSection(&lock);
+    while (!local.delay || !peer.delay) {
+        LeaveCriticalSection(&lock);
+        WaitForSingleObject(changed, INFINITE);
+        EnterCriticalSection(&lock);
+    }
+    local.last = frame;
+    local.input[frame % HISTORY] = mask;
+    local.hash[frame % HISTORY] = hash;
+    SetEvent(transmit);
+    while (!ready(&peer, frame)) {
+        LeaveCriticalSection(&lock);
+        WaitForSingleObject(changed, INFINITE);
+        EnterCriticalSection(&lock);
+    }
+    pads[seat] = delayed(&local, frame);
+    pads[1 - seat] = delayed(&peer, frame);
+    if (frame > peer.delay) {
+        unsigned checked = frame - peer.delay;
+        uint32_t ours = local.hash[checked % HISTORY], theirs = peer.hash[checked % HISTORY];
+        if (!desync && ours != theirs) {
+            fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", checked, ours, theirs);
+            desync = TRUE;
+        }
+        if (trace && !(checked % 60))
+            fprintf(stderr, "PC checked %u desync=%d\n", checked, desync);
+    }
+    LeaveCriticalSection(&lock);
+}

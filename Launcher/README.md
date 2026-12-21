@@ -25,8 +25,9 @@ frame-for-frame identical.
 
 ## PC version
 
-Select the Japanese 1.0 game folder on **PC version** and choose **Play locally**. On Linux,
-install Wine first. Podrace keeps its own prefix under its data directory in `pc-wine`.
+Select the Japanese 1.0 game folder on **PC version**. Choose **Play locally**, open a PC room
+or join one. On Linux, install Wine first. Podrace keeps its own prefix under its data directory
+in `pc-wine`.
 **Resolution** sets the Direct3D back buffer size. **Game default** leaves the size alone.
 On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio
 unless you turn on **Windowed**.
@@ -42,16 +43,33 @@ By default Player 1 moves with WASD, jumps and confirms with J, attacks with K, 
 Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and numpad
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
 These local controls are independent of Dolphin and the game's own binding menu.
-PC room play and rollback are still pending.
+
+In a PC room the host uses Player 1's bindings and the guest uses Player 2's. Press Start
+to join as Player 2 in the diner. Both games wait for both players' inputs. **Auto** picks
+an initial delay of 1–6 frames from the round-trip time. The link uses direct IPv4 UDP with
+STUN and hole punching. There is no relay or rollback yet. Linked games skip the opening
+movies and load assets synchronously to stay in sync.
 
 For a development build, put LLVM-MinGW on PATH and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. The same 32-bit runner and DLL work on Windows
 and Wine. Release packages include both. Set `PODRACE_PC_TRACE=1` to record the back buffer size
-when overriding the display, action changes and average frame rates in `pc-game.log`. To test pacing without a
-game or graphics device, compile
-`i686-w64-mingw32-clang -O2 pc/pacing-test.c -lwinmm -lxinput9_1_0 -o pacing-test.exe` and run it
-under Wine. It fails if 120 intervals take less than two seconds. Build and run
-`pc/input-test.c` the same way to check device decoding and action masks.
+when overriding the display, action changes, average frame rates and linked state hashes in
+`pc-game.log`. To test the packet history, STUN decoder, input and pacing without a game,
+run these commands from `Launcher/`. The pacing test requires at least two seconds for 120 intervals.
+
+```sh
+cc -O2 pc/link-test.c -o target/link-test && target/link-test
+for test in input pacing; do
+  i686-w64-mingw32-clang -O2 "pc/$test-test.c" pc/link.c -lws2_32 -liphlpapi -lbcrypt \
+    -lwinmm -lxinput9_1_0 -o "target/$test-test.exe" && wine "target/$test-test.exe"
+done
+```
+
+To check a linked pair under Wine, run
+`python3 pc/pair.py /path/to/LegoStarwars.exe target/debug` on a graphical desktop.
+It uses a temporary prefix and two separate game directories, relays the runners' signals,
+and checks both players move in Episode I's first level with matching hashes. Pass
+`--delay 3` to test a fixed delay.
 
 ## Playing a run
 

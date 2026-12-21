@@ -28,7 +28,47 @@ static HWND window;
 static BOOL use_window, borderless, trace;
 static UINT width, height;
 
+#include "link.h"
+static BOOL linked;
 #include "input.h"
+
+// JP 1.0 samples QueryPerformanceCounter at these four simulation call sites.
+// The first argument is the game's nominal step (1/60), the second a stall cap.
+// Keep real time for presentation, sound and the network.
+static float fixed_step(float nominal, float cap) {
+    (void)cap;
+    return nominal;
+}
+
+// The intro Binks poll the physical keyboard outside ReadPads and use a
+// wall clock. Take the normal missing-movie path on both seats.
+static int skip_movie(const char *name) {
+    (void)name;
+    return 0;
+}
+
+// JP posts four kinds of asset load to one named BGWorkToDo event.
+// Another copy can steal that wakeup, and the frame when a character
+// appears changes both RNG streams. All four jobs ignore the job pointer
+// and have no payload. Finish them and their callbacks on this frame.
+static void skip_worker(void) {
+}
+
+typedef void (*Load)(void);
+static void load_now(Load load, Load done, void *data, DWORD size) {
+    (void)data;
+    (void)size;
+    load();
+    if (done)
+        done();
+}
+
+// ReadPads and the in-level drop-out loop both call ReadPad once per port.
+static int linked_pad(int port) {
+    if (!port && !sampled)
+        sample_frame();
+    return ((int (*)(int))0x456590)(port);
+}
 
 static void configure(D3DPRESENT_PARAMETERS *display) {
     if (width && height) {
@@ -198,6 +238,22 @@ static BOOL redirect(BYTE *site, DWORD target, void *hook) {
     return TRUE;
 }
 
+// WM_ACTIVATE normally suppresses drawing and the swap in the background.
+// Drawing also consumes game RNG, and the swap clears the input latch.
+// Keep the active flag set. Local keyboard focus is still checked by sample().
+static BOOL keep_active(void) {
+    BYTE *site = (BYTE *)0x5283a5;
+    const BYTE expected[] = {0x0f, 0x95, 0xc0, 0xa3, 0xa0, 0x5a, 0x77, 0x00};
+    const BYTE active[] = {0xb0, 0x01, 0x90}; // setnz al -> mov al, 1; nop
+    DWORD old;
+    if (memcmp(site, expected, sizeof(expected)) ||
+        !VirtualProtect(site, sizeof(active), PAGE_EXECUTE_READWRITE, &old))
+        return FALSE;
+    memcpy(site, active, sizeof(active));
+    VirtualProtect(site, sizeof(active), old, &old);
+    return FlushInstructionCache(GetCurrentProcess(), site, sizeof(active));
+}
+
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event != DLL_PROCESS_ATTACH)
@@ -229,8 +285,23 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));
     if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
+    char mode[2];
+    linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
+    if (linked && (!n || !keep_active() || !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
+                   !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
+                   !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
+                   !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
+                   !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
+                   !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
+                   !redirect((BYTE *)0x451c63, 0x401010, load_now) ||
+                   !redirect((BYTE *)0x45382d, 0x401010, load_now) ||
+                   !redirect((BYTE *)0x453be6, 0x51f430, fixed_step) ||
+                   !redirect((BYTE *)0x454f8b, 0x51f430, fixed_step) ||
+                   !redirect((BYTE *)0x4587ff, 0x51f430, fixed_step) ||
+                   !redirect((BYTE *)0x48ebd1, 0x51f430, fixed_step)))
+        return FALSE;
     if (n && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
               !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))
         return FALSE;
-    return redirect(site, 0x51f160, present);
+    return redirect(site, 0x51f160, present) && (!linked || link_start());
 }
