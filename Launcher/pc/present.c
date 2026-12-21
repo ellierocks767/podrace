@@ -38,6 +38,13 @@ static UINT cfg_height;
 static IDirect3DQuery9 *frame_done[2];
 static BOOL frame_issued[2];
 static int frame_query;
+// A late frame costs one capped wait, not a freeze. After repeated trouble the cap
+// rests, then comes back by itself: only a lost device brings a Reset.
+#define FRAME_WAIT_MS 250.0
+#define FRAME_LATE_LIMIT 3
+#define CAP_REST_PRESENTS 600
+static unsigned frame_late;
+static unsigned cap_rest;
 
 typedef struct {
     unsigned count;
@@ -186,7 +193,7 @@ static void wait_for_frame(BOOL measure) {
             while ((result = frame_done[prev]->lpVtbl->GetData(frame_done[prev], NULL, 0, flags)) == S_FALSE) {
                 flags = 0;
                 double waited_ms = pacing_now_ms() - start;
-                if (waited_ms >= 2000.0)
+                if (waited_ms >= FRAME_WAIT_MS)
                     break;
                 if (++spins < 16)
                     YieldProcessor();
@@ -200,11 +207,19 @@ static void wait_for_frame(BOOL measure) {
     }
     if (measure && waited)
         metric_add(&stats.gpu_wait, pacing_now_ms() - start);
-    if (FAILED(result) || result == S_FALSE) {
-        if (cfg_trace)
-            fprintf(stderr, "Podrace PC: display: frame query %s (%#lx), disabling until reset\n",
-                    result == S_FALSE ? "timed out" : "failed", (unsigned long)result);
+    if (result != S_FALSE && SUCCEEDED(result)) {
+        frame_late = 0;
+        return;
+    }
+    BOOL rest = FAILED(result) || ++frame_late >= FRAME_LATE_LIMIT;
+    if (cfg_trace)
+        fprintf(stderr, "Podrace PC: display: frame query %s (%#lx)%s\n",
+                result == S_FALSE ? "timed out" : "failed", (unsigned long)result,
+                rest ? ", resting the latency cap" : "");
+    if (rest) {
         release_frame_queries();
+        frame_late = 0;
+        cap_rest = CAP_REST_PRESENTS;
     }
 }
 
@@ -336,6 +351,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     if (device != display_device)
         return result;
     if (FAILED(result)) {
+        if (frame_done[0])
+            cap_rest = CAP_REST_PRESENTS;
         release_frame_queries();
         stats_invalidate();
         return result;
@@ -365,6 +382,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         }
     }
 
+    if (cap_rest && !--cap_rest)
+        init_frame_queries(device);
     if (frame_done[0])
         wait_for_frame(is_main);
 

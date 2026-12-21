@@ -34,6 +34,7 @@ static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
 static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
+static unsigned test_desync; // Testing only: PODRACE_PC_TEST_DESYNC=frame sends a wrong hash.
 // Round trip to the partner, the lowest sample in each half second so the
 // time a packet waits for the other side's next send drops out. -1 until known.
 static volatile LONG ping_ms = -1;
@@ -71,12 +72,16 @@ static void finish(const char *error) {
     TerminateProcess(GetCurrentProcess(), error ? 2 : 0);
 }
 
-static void timeout_end(const char *detail) {
-    replay_close();
+static void status_line(const char *status, const char *detail) {
     char message[160];
-    snprintf(message, sizeof(message), "lk {\"status\":\"ended\",\"detail\":\"%s\"}\n", detail);
+    snprintf(message, sizeof(message), "lk {\"status\":\"%s\",\"detail\":\"%s\"}\n", status, detail);
     DWORD written;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, (DWORD)strlen(message), &written, NULL);
+}
+
+static void timeout_end(const char *detail) {
+    replay_close();
+    status_line("ended", detail);
     fprintf(stderr, "Podrace PC: %s\n", detail);
     fflush(stderr);
     // Exit code 3 tells runner.c that the DLL already emitted its ended status.
@@ -508,6 +513,8 @@ BOOL link_start(void) {
     }
     memcpy(local.run, run, sizeof(local.run));
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_DESYNC", t, sizeof(t)))
+        test_desync = strtoul(t, NULL, 10);
     InitializeCriticalSection(&lock);
     changed = CreateEventW(NULL, FALSE, FALSE, NULL);
     transmit = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -549,13 +556,12 @@ static uint32_t state_hash(unsigned frame) {
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < sizeof(state); ++i)
         hash = (hash ^ ((BYTE *)&state)[i]) * 16777619u;
-    if (trace)
-        states[frame % HISTORY] = state;
+    states[frame % HISTORY] = state;
     return hash;
 }
 
-static void report_state(unsigned frame, uint32_t hash) {
-    if (trace && frame % 30 == 1) {
+static void report_state(unsigned frame, uint32_t hash, BOOL always) {
+    if (always || (trace && frame % 30 == 1)) {
         GameState state = states[frame % HISTORY];
         fprintf(stderr, "PC state %u %08x level=%d cut=%u menu=%u rng=%x,%x", frame, hash,
                 (int)state.level, state.cutscene, state.menu, state.game_seed, state.nu_seed);
@@ -614,6 +620,8 @@ double link_sample_ms(unsigned frame) {
     uint32_t index = indices[frame % HISTORY][seat];
     return index ? sampled_at[index % HISTORY] : 0;
 }
+
+BOOL link_desynced(void) { return desync; }
 
 BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
 BOOL link_replaying(void) { return cursor < live; }
@@ -688,13 +696,19 @@ static unsigned publish(void) {
     while (local.confirmed < live && local.confirmed <= confirmed) {
         unsigned f = ++local.confirmed;
         local.hash[f % HISTORY] = hashes[f % HISTORY];
-        report_state(f, local.hash[f % HISTORY]);
+        if (f == test_desync)
+            local.hash[f % HISTORY] ^= 1;
+        report_state(f, local.hash[f % HISTORY], FALSE);
     }
     while (local.checked < local.confirmed && local.checked < peer.confirmed) {
         unsigned f = ++local.checked;
         uint32_t ours = local.hash[f % HISTORY], theirs = peer.hash[f % HISTORY];
         if (!desync && ours != theirs) {
             fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", f, ours, theirs);
+            // Both seats log the same frame, so the two logs show which value differs.
+            report_state(f, ours, TRUE);
+            fflush(stderr);
+            status_line("desync", "The games no longer match");
             desync = TRUE;
             mismatch = f;
         }

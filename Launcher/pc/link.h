@@ -6,6 +6,8 @@ BOOL link_start(void);
 void link_frame(WORD pads[2]);
 void link_step(int *flag);
 BOOL link_settle(WORD pads[2]);
+// The two games stopped matching. Lasts until both restart.
+BOOL link_desynced(void);
 BOOL link_predicting(void);
 BOOL link_replaying(void);
 BOOL link_retry(void);

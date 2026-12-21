@@ -211,11 +211,15 @@ static BOOL baby_menu(void) {
 
 // Stands in for the panel's sprintf of "fps: %d" (0x480acd, format 0x650818),
 // so the game draws the round trip to the partner where its FPS readout goes,
-// at the bottom right. Empty until the first half second of samples.
+// at the bottom right. Empty until the first half second of samples, or with the
+// ping setting off. A desync always shows: playing on would waste the run.
+static BOOL ping_shown;
 static int __cdecl ping_text(char *out, const char *format, int fps) {
     (void)format;
     (void)fps;
-    int ping = link_ping_ms();
+    if (link_desynced())
+        return snprintf(out, 16, "DESYNC");
+    int ping = ping_shown ? link_ping_ms() : -1;
     if (ping < 0) {
         out[0] = '\0';
         return 0;
@@ -318,8 +322,8 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
          !redirect((BYTE *)0x45382d, 0x401010, load_now)))
         return FALSE;
     // Only a readout: an unexpected exe still runs, without it.
-    if (linked && GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) && !show_ping() &&
-        trace) {
+    ping_shown = GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) != 0;
+    if (linked && !show_ping() && trace) {
         fprintf(stderr, "PC ping readout unavailable\n");
         fflush(stderr);
     }
