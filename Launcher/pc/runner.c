@@ -138,9 +138,14 @@ int wmain(void) {
     CloseHandle(child.hProcess);
     CloseHandle(job);
     if (linked) {
-        printf("lk {\"status\":\"ended\",\"detail\":\"%s\"}\n",
-               result ? "PC link failed" : "Game closed");
-        fflush(stdout);
+        if (result == 3) {
+            // The DLL already emitted its specific `ended` status line.
+            result = 2;
+        } else {
+            printf("lk {\"status\":\"ended\",\"detail\":\"%s\"}\n",
+                   result ? "PC link failed" : "Game closed");
+            fflush(stdout);
+        }
     }
     return (int)result;
 }

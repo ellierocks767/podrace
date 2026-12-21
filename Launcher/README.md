@@ -56,7 +56,10 @@ won't mix GameCube and PC players). The host uses Player 1's bindings and the gu
 2's; press Start to join as Player 2 in the diner. Both games wait for both players' inputs.
 **Auto** picks an initial delay of 1–6 frames from the round-trip time, or the host can set a
 fixed delay of 1–6 frames. The link uses direct IPv4 UDP with STUN and hole punching (no relay or
-rollback yet). On Windows, allow **`LegoStarwars.exe`** through Windows Defender Firewall when
+rollback yet). A short drop stalls both games instead of ending the run: after 1.5 s of silence
+the link reports reconnecting, re-offers local and STUN addresses, and resumes from the last
+confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
+30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Linked games
 skip the opening movies and load assets synchronously to stay in sync. Solo output goes to
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by

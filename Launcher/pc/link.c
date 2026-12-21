@@ -10,16 +10,25 @@
 #include "pacing.h"
 #include "stun.h"
 
-enum { MAX_CANDIDATES = 32, TIMEOUT_MS = 30000 };
+enum {
+    MAX_CANDIDATES = 32,
+    DEFAULT_TIMEOUT_MS = 30000,
+    MIN_TIMEOUT_MS = 3000,
+    MAX_TIMEOUT_MS = 120000,
+    RECONNECT_AFTER_MS = 1500,
+    STUN_RETRY_MS = 5000,
+};
 static SOCKET sock;
 static HANDLE changed, transmit;
 static CRITICAL_SECTION lock;
-static Packet local = {.magic = 0x31435050}, peer;
+static Packet local = {.magic = PACKET_MAGIC}, peer;
 static char run[17], me[17], other[17];
 static unsigned seat, requested;
-static uint32_t token[2];
+static uint32_t token[2], next_path_id;
 static SOCKADDR_IN candidates[MAX_CANDIDATES], endpoint;
 static unsigned count;
+static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
+static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
 
@@ -31,9 +40,20 @@ static void finish(const char *error) {
     TerminateProcess(GetCurrentProcess(), error ? 2 : 0);
 }
 
+static void timeout_end(const char *detail) {
+    char message[160];
+    snprintf(message, sizeof(message), "lk {\"status\":\"ended\",\"detail\":\"%s\"}\n", detail);
+    DWORD written;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, (DWORD)strlen(message), &written, NULL);
+    fprintf(stderr, "Podrace PC: %s\n", detail);
+    fflush(stderr);
+    // Exit code 3 tells runner.c that the DLL already emitted its ended status.
+    TerminateProcess(GetCurrentProcess(), 3);
+}
+
 static void line(const char *text) {
     DWORD written;
-    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, strlen(text), &written, NULL) ||
+    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, (DWORD)strlen(text), &written, NULL) ||
         written != strlen(text))
         finish("Launcher pipe closed");
 }
@@ -46,6 +66,26 @@ static void offer(uint32_t address, unsigned port) {
     line(message);
 }
 
+static void add_candidate(SOCKADDR_IN addr) {
+    if (!addr.sin_port || !addr.sin_addr.s_addr)
+        return;
+    uint32_t host = ntohl(addr.sin_addr.s_addr);
+    if (!host || host >= 0xe0000000u)
+        return;
+    for (unsigned i = 0; i < count; ++i) {
+        if (candidates[i].sin_addr.s_addr == addr.sin_addr.s_addr &&
+            candidates[i].sin_port == addr.sin_port)
+            return;
+    }
+    if (count < MAX_CANDIDATES) {
+        candidates[count++] = addr;
+    } else {
+        // Keep the newest candidates across repeated reconnects / address changes.
+        memmove(candidates, candidates + 1, (MAX_CANDIDATES - 1) * sizeof(candidates[0]));
+        candidates[MAX_CANDIDATES - 1] = addr;
+    }
+}
+
 static void candidate(const char *message) {
     char session[17], from[17], to[17], quote, brace, extra;
     unsigned key[2], address, port;
@@ -56,13 +96,15 @@ static void candidate(const char *message) {
         strcmp(session, run) || strcmp(from, other) || strcmp(to, me) ||
         !address || address >= 0xe0000000u || !port || port > 65535)
         return;
-    SOCKADDR_IN addr = {.sin_family = AF_INET, .sin_port = htons(port)};
+    SOCKADDR_IN addr = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
     addr.sin_addr.s_addr = htonl(address);
     EnterCriticalSection(&lock);
-    if (!count)
+    if (!has_peer_token) {
         memcpy(local.token, key, sizeof(key));
-    if (count < MAX_CANDIDATES && !memcmp(local.token, key, sizeof(key))) {
-        candidates[count++] = addr;
+        has_peer_token = TRUE;
+    }
+    if (!memcmp(local.token, key, sizeof(key))) {
+        add_candidate(addr);
         SetEvent(transmit);
     }
     LeaveCriticalSection(&lock);
@@ -102,19 +144,73 @@ static BOOL start_thread(LPTHREAD_START_ROUTINE entry) {
     return TRUE;
 }
 
+static void probe_stun_server(const char *host, const char *port, const BYTE request[20]) {
+    ADDRINFOA hints = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *server = NULL;
+    if (getaddrinfo(host, port, &hints, &server) || !server)
+        return;
+    for (unsigned n = 0; n < 2; ++n) {
+        EnterCriticalSection(&lock);
+        BOOL done = stun_mapped;
+        LeaveCriticalSection(&lock);
+        if (done)
+            break;
+        sendto(sock, (const char *)request, 20, 0, server->ai_addr, (int)server->ai_addrlen);
+        Sleep(300u << n);
+    }
+    freeaddrinfo(server);
+}
+
 // DNS and STUN failure must not hold up a LAN game. Use the game socket so
-// the observed port is the same one that sends the punches.
+// the observed port is the same one that sends the punches. Fall back from
+// Cloudflare's STUN server to Google's (as Cantina's nat.rs does).
 static DWORD WINAPI stun(void *unused) {
     (void)unused;
-    ADDRINFOA hints = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *server;
-    if (!getaddrinfo("stun.cloudflare.com", "3478", &hints, &server)) {
-        for (unsigned n = 0; n < 3; ++n) {
-            sendto(sock, (char *)binding, sizeof(binding), 0, server->ai_addr, server->ai_addrlen);
-            Sleep(500 << n);
-        }
-        freeaddrinfo(server);
-    }
+    BYTE request[20];
+    EnterCriticalSection(&lock);
+    memcpy(request, binding, sizeof(request));
+    LeaveCriticalSection(&lock);
+    probe_stun_server("stun.cloudflare.com", "3478", request);
+    EnterCriticalSection(&lock);
+    BOOL done = stun_mapped;
+    LeaveCriticalSection(&lock);
+    if (!done)
+        probe_stun_server("stun.l.google.com", "19302", request);
+    EnterCriticalSection(&lock);
+    stun_running = FALSE;
+    LeaveCriticalSection(&lock);
     return 0;
+}
+
+// Caller holds `lock`.
+static void start_stun(void) {
+    if (stun_running)
+        return;
+    if (BCryptGenRandom(NULL, binding + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        return;
+    stun_mapped = FALSE;
+    stun_running = TRUE;
+    if (!start_thread(stun))
+        stun_running = FALSE;
+}
+
+static void offer_local_addresses(void) {
+    SOCKADDR_IN bound = {0};
+    int length = sizeof(bound);
+    if (getsockname(sock, (SOCKADDR *)&bound, &length) || !bound.sin_port)
+        return;
+    ULONG size = 0;
+    if (GetIpAddrTable(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
+        MIB_IPADDRTABLE *table = malloc(size);
+        if (table && !GetIpAddrTable(table, &size, FALSE))
+            for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+                if (table->table[i].wType & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED))
+                    continue;
+                uint32_t host = ntohl(table->table[i].dwAddr);
+                if (host && host < 0xe0000000u)
+                    offer(table->table[i].dwAddr, ntohs(bound.sin_port));
+            }
+        free(table);
+    }
 }
 
 static BOOL open_socket(void) {
@@ -122,8 +218,7 @@ static BOOL open_socket(void) {
     SOCKADDR_IN addr = {.sin_family = AF_INET};
     int length = sizeof(addr);
     if (WSAStartup(MAKEWORD(2, 2), &data) ||
-        BCryptGenRandom(NULL, (BYTE *)token, sizeof(token), BCRYPT_USE_SYSTEM_PREFERRED_RNG) ||
-        BCryptGenRandom(NULL, binding + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        BCryptGenRandom(NULL, (BYTE *)token, sizeof(token), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
         return FALSE;
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCKET)
@@ -135,28 +230,44 @@ static BOOL open_socket(void) {
     WSAIoctl(sock, SIO_UDP_CONNRESET, &connreset, sizeof(connreset), NULL, 0, &ignored, NULL, NULL);
     if (bind(sock, (SOCKADDR *)&addr, length) || getsockname(sock, (SOCKADDR *)&addr, &length))
         return FALSE;
-    ULONG size = 0;
-    if (GetIpAddrTable(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
-        MIB_IPADDRTABLE *table = malloc(size);
-        if (table && !GetIpAddrTable(table, &size, FALSE))
-            for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-                if (table->table[i].wType & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED))
-                    continue;
-                uint32_t host = ntohl(table->table[i].dwAddr);
-                if (host && host < 0xe0000000u)
-                    offer(table->table[i].dwAddr, ntohs(addr.sin_port));
-            }
-        free(table);
-    }
-    return start_thread(commands) && start_thread(stun);
+    offer_local_addresses();
+    if (!start_thread(commands))
+        return FALSE;
+    EnterCriticalSection(&lock);
+    start_stun();
+    LeaveCriticalSection(&lock);
+    return TRUE;
 }
 
 static void send_packet(const SOCKADDR_IN *address) {
     sendto(sock, (char *)&local, sizeof(local), 0, (const SOCKADDR *)address, sizeof(*address));
 }
 
+// Caller holds `lock`. Drops the dead path, alerts the launcher, and re-offers
+// local and STUN addresses so a peer address change can be punched again.
+static void begin_reconnect(DWORD now) {
+    if (endpoint.sin_port)
+        add_candidate(endpoint);
+    endpoint.sin_port = 0;
+    endpoint.sin_addr.s_addr = 0;
+    probe_start = now;
+    last_reprobe = now;
+    reconnecting = TRUE;
+    local.flags |= PKT_FLAG_RECONNECT;
+    if (local.delay) {
+        line("lk {\"status\":\"connecting\",\"detail\":\"Reconnecting to peer\"}\n");
+        if (trace) {
+            fprintf(stderr, "PC link lost; reconnecting\n");
+            fflush(stderr);
+        }
+    }
+    offer_local_addresses();
+    start_stun();
+    SetEvent(transmit);
+}
+
 // Only the network worker touches the endpoint. Accept the observed source
-// (NAT may have rewritten it) once it proves a return path with an echo.
+// (NAT may have rewritten it) once it proves a return path with a fresh echo.
 static int receive(DWORD now) {
     union { Packet packet; BYTE bytes[1024]; } data;
     SOCKADDR_IN addr;
@@ -172,37 +283,95 @@ static int receive(DWORD now) {
     }
     uint32_t ip;
     uint16_t port;
-    static BOOL mapped;
-    if (!mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
+    if (!stun_mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
         offer(ip, port);
         if (trace) {
             fprintf(stderr, "PC offered server-reflexive address\n");
             fflush(stderr);
         }
-        mapped = TRUE;
+        stun_mapped = TRUE;
     }
     Packet *p = &data.packet;
-    if (n != sizeof(*p) || !count || !accept_packet(p, &local, &peer, token))
+    if (n != sizeof(*p) || !has_peer_token || !accept_packet(p, &local, &peer, token))
         return 0;
+    add_candidate(addr);
     if (endpoint.sin_port && (addr.sin_port != endpoint.sin_port ||
-                              addr.sin_addr.s_addr != endpoint.sin_addr.s_addr))
-        return 0;
+                              addr.sin_addr.s_addr != endpoint.sin_addr.s_addr)) {
+        // Ignore packets from other addresses while our path is healthy, unless
+        // the guest explicitly signals it lost our current path_id.
+        if (!seat && (p->flags & PKT_FLAG_RECONNECT) && p->path_id == local.path_id)
+            begin_reconnect(now);
+        else
+            return 0;
+    }
+    if (!seat && endpoint.sin_port && (p->flags & PKT_FLAG_RECONNECT) &&
+        p->path_id == local.path_id) {
+        begin_reconnect(now);
+    }
     local.echo = p->sent;
     local.sent = now;
+    BOOL was_playing = local.delay != 0;
     // Only the host nominates a path. Otherwise simultaneous replies from
     // LAN and public addresses can leave the peers locked to different pairs.
-    if (!local.delay && (!seat || p->delay) && p->echo && now - p->echo < TIMEOUT_MS) {
-        endpoint = addr;
-        local.delay = choose_delay(requested, now - p->echo);
-        char message[128];
-        snprintf(message, sizeof(message),
-                 "lk {\"status\":\"playing\",\"detail\":\"%u frame delay, %lu ms RTT\"}\n",
-                 local.delay, now - p->echo);
-        line(message);
+    if (!endpoint.sin_port) {
+        if (!seat) {
+            if (fresh_echo(p->echo, probe_start, now, timeout_ms)) {
+                endpoint = addr;
+                DWORD rtt = now - p->echo;
+                if (!local.delay)
+                    local.delay = choose_delay(requested, rtt);
+                local.path_id = ++next_path_id;
+                local.flags &= ~PKT_FLAG_RECONNECT;
+                reconnecting = FALSE;
+                char message[128];
+                if (was_playing)
+                    snprintf(message, sizeof(message),
+                             "lk {\"status\":\"playing\",\"detail\":\"Reconnected (%lu ms RTT)\"}\n",
+                             (unsigned long)rtt);
+                else
+                    snprintf(message, sizeof(message),
+                             "lk {\"status\":\"playing\",\"detail\":\"%u frame delay, %lu ms RTT\"}\n",
+                             local.delay, (unsigned long)rtt);
+                line(message);
+                if (trace) {
+                    fprintf(stderr, "PC link %s path=%u delay=%u rtt=%lu\n",
+                            was_playing ? "reconnected" : "connected", local.path_id, local.delay,
+                            (unsigned long)rtt);
+                    fflush(stderr);
+                }
+            }
+        } else if (p->delay && p->path_id > local.path_id) {
+            endpoint = addr;
+            DWORD rtt = (p->echo && now - p->echo < timeout_ms) ? now - p->echo : 0;
+            if (!local.delay)
+                local.delay = choose_delay(requested, rtt);
+            local.path_id = p->path_id;
+            local.flags &= ~PKT_FLAG_RECONNECT;
+            reconnecting = FALSE;
+            char message[128];
+            if (was_playing)
+                snprintf(message, sizeof(message),
+                         "lk {\"status\":\"playing\",\"detail\":\"Reconnected (%lu ms RTT)\"}\n",
+                         (unsigned long)rtt);
+            else
+                snprintf(message, sizeof(message),
+                         "lk {\"status\":\"playing\",\"detail\":\"%u frame delay, %lu ms RTT\"}\n",
+                         local.delay, (unsigned long)rtt);
+            line(message);
+            if (trace) {
+                fprintf(stderr, "PC link %s path=%u delay=%u rtt=%lu\n",
+                        was_playing ? "reconnected" : "connected", local.path_id, local.delay,
+                        (unsigned long)rtt);
+                fflush(stderr);
+            }
+        }
+    } else if (seat && p->delay && p->path_id > local.path_id) {
+        local.path_id = p->path_id;
     }
-    if (!p->delay || !local.delay || !peer.delay)
+    if (!endpoint.sin_port || !p->delay || !local.delay || !peer.delay ||
+        p->path_id != local.path_id || (p->flags & PKT_FLAG_RECONNECT))
         send_packet(&addr);
-    if (!local.delay)
+    if (!endpoint.sin_port)
         local.echo = 0; // Don't echo this address's timestamp on other paths.
     peer = *p;
     SetEvent(changed);
@@ -221,6 +390,10 @@ static DWORD WINAPI network(void *unused) {
         return 1;
     }
     DWORD seen = GetTickCount(), sent = 0;
+    EnterCriticalSection(&lock);
+    probe_start = seen;
+    last_reprobe = seen;
+    LeaveCriticalSection(&lock);
     for (;;) {
         DWORD event = WaitForMultipleObjects(2, events, FALSE, 40);
         DWORD now = GetTickCount();
@@ -236,6 +409,19 @@ static DWORD WINAPI network(void *unused) {
                     seen = now;
             }
         }
+        if (event == WAIT_FAILED || now - seen >= timeout_ms) {
+            BOOL had_link = local.delay != 0;
+            LeaveCriticalSection(&lock);
+            timeout_end(had_link ? "the other player stopped answering"
+                                 : "the other player's game didn't start");
+        }
+        if (endpoint.sin_port && !reconnecting && now - seen >= RECONNECT_AFTER_MS) {
+            begin_reconnect(now);
+        } else if (!endpoint.sin_port && now - last_reprobe >= STUN_RETRY_MS) {
+            last_reprobe = now;
+            offer_local_addresses();
+            start_stun();
+        }
         // Resend even if the game is blocked on input or loading a level.
         if (event == WAIT_OBJECT_0 || now - sent >= 40) {
             sent = local.sent = now;
@@ -246,8 +432,6 @@ static DWORD WINAPI network(void *unused) {
                     send_packet(&candidates[i]);
         }
         LeaveCriticalSection(&lock);
-        if (event == WAIT_FAILED || now - seen >= TIMEOUT_MS)
-            finish("Peer timed out");
     }
 }
 
@@ -257,7 +441,7 @@ static BOOL identifier(const char *name, char value[17]) {
 }
 
 BOOL link_start(void) {
-    char s[2], d[2];
+    char s[2], d[2], t[16];
     if (!identifier("PODRACE_PC_RUN", run) || !identifier("PODRACE_PC_ME", me) ||
         !identifier("PODRACE_PC_PEER", other) || !strcmp(me, other) ||
         GetEnvironmentVariableA("PODRACE_PC_SEAT", s, sizeof(s)) != 1 ||
@@ -266,6 +450,13 @@ BOOL link_start(void) {
         return FALSE;
     seat = s[0] - '0';
     requested = d[0] - '0';
+    DWORD tlen = GetEnvironmentVariableA("PODRACE_PC_TIMEOUT_MS", t, sizeof(t));
+    if (tlen && tlen < sizeof(t)) {
+        char *end = NULL;
+        unsigned long parsed = strtoul(t, &end, 10);
+        if (end && *end == '\0' && parsed >= MIN_TIMEOUT_MS && parsed <= MAX_TIMEOUT_MS)
+            timeout_ms = (DWORD)parsed;
+    }
     memcpy(local.run, run, sizeof(local.run));
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
     InitializeCriticalSection(&lock);
