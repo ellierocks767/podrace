@@ -76,8 +76,8 @@ u16* AddStrip(u16* index_ptr, u32 num_verts, u32 index)
 
       wind ^= true;
     }
+    return index_ptr;
   }
-  return index_ptr;
 }
 
 /**
