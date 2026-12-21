@@ -71,6 +71,8 @@ pub struct Settings {
     /// Turn on the emulator's debugging logs (game.rs debug_logs): more log categories at info
     /// level, the JIT code and JIT warm-up logs, and every ICE line of the link. Off by default.
     pub debug_logs: bool,
+    /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
+    pub pc_game: Option<PathBuf>,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -113,6 +115,7 @@ impl Default for Settings {
             dual_core: false,
             share_shaders: None,
             debug_logs: false,
+            pc_game: None,
         }
     }
 }
