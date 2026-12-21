@@ -54,7 +54,7 @@ pub enum Event {
     /// A change to the adapter's rate finished.
     AdapterApplied(adapter::Change, Result<adapter::Applied, String>),
     /// The PC game started solo, or why it couldn't.
-    PcStarted(Result<std::process::Child, String>),
+    PcStarted(Result<pc::SoloGame, String>),
     /// A linked PC game finished starting off the UI thread, or why it couldn't.
     PcLinkStarted(u64, Result<pc::LinkedGame, String>),
     /// A PC replay finished starting off the UI thread, or why it couldn't.
@@ -194,6 +194,8 @@ struct Run {
     stop_reason: Option<String>,
     /// Both games have exchanged inputs.
     playing: bool,
+    /// The two games stopped matching during this run; play carries on in lockstep.
+    desync: Option<String>,
     /// The other player's game ended first.
     peer_ended: bool,
     /// Spectator mode: the watcher stopped watching and the host plays on.
@@ -211,6 +213,46 @@ impl Run {
         if let Some(game) = &self.game {
             game.stop(reason);
         }
+    }
+
+    /// Applies a `lk` status update to this run. Returns true the first time a run desyncs.
+    fn on_status(&mut self, status: String, detail: String) -> bool {
+        if status == "desync" {
+            if self.status == "ended" {
+                return false;
+            }
+            self.playing = true;
+            if matches!(self.status.as_str(), "starting" | "preparing" | "linked") {
+                self.status = "playing".into();
+                self.detail.clear();
+            }
+            if self.desync.is_none() {
+                self.desync = Some(detail);
+                return true;
+            }
+            return false;
+        }
+        match status.as_str() {
+            "playing" => self.playing = true,
+            "linked" => self.path = detail.clone(),
+            _ => {}
+        }
+        // The link reports its path whenever it changes; once both games are
+        // playing, that doesn't change what the run is doing.
+        if !(self.playing && status == "linked") {
+            self.status = status;
+            self.detail = detail;
+        }
+        false
+    }
+}
+
+fn desync_notice(detail: &str) -> String {
+    let detail = detail.trim().trim_end_matches('.');
+    if detail.is_empty() {
+        "The games no longer match. Press Ctrl+Shift+R to restart together.".to_string()
+    } else {
+        format!("The games no longer match ({detail}). Press Ctrl+Shift+R to restart together.")
     }
 }
 
@@ -329,7 +371,7 @@ struct App {
     /// Setting up Wine and starting the PC game.
     pc_starting: bool,
     /// The PC game, while it runs.
-    pc_game: Option<std::process::Child>,
+    pc_game: Option<pc::SoloGame>,
 }
 
 impl App {
@@ -478,19 +520,37 @@ impl App {
 
     /// Whether the PC game is still running.
     fn pc_running(&mut self, ctx: &egui::Context) -> bool {
-        let exited = match self.pc_game.as_mut().map(|child| child.try_wait()) {
-            Some(Ok(None)) => {
+        let Some(game) = self.pc_game.as_mut() else {
+            return false;
+        };
+        match game.try_wait() {
+            Ok(None) => {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
                 return true;
             }
-            Some(Ok(Some(status))) => status.code(),
-            _ => None,
-        };
-        self.pc_game = None;
-        // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again.
-        if exited == Some(pc::RESET_CODE) {
-            self.start_pc();
-            ctx.request_repaint();
+            Ok(Some(status)) => {
+                let log = game.log.clone();
+                let code = status.code();
+                self.pc_game = None;
+                // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again.
+                if code == Some(pc::RESET_CODE) {
+                    self.start_pc();
+                    ctx.request_repaint();
+                } else if !status.success() {
+                    let why = match code {
+                        Some(code) => format!("the game stopped (code {code})"),
+                        None => "the game crashed".to_string(),
+                    };
+                    self.error = Some(format!(
+                        "The PC game stopped: {why}. Log: {}",
+                        log.display()
+                    ));
+                    ctx.request_repaint();
+                }
+            }
+            Err(_) => {
+                self.pc_game = None;
+            }
         }
         false
     }
@@ -1238,16 +1298,9 @@ impl App {
                     });
                 }
                 if let Some(run) = &mut self.run {
-                    match status.as_str() {
-                        "playing" => run.playing = true,
-                        "linked" => run.path = detail.clone(),
-                        _ => {}
-                    }
-                    // The link reports its path whenever it changes; once both games are
-                    // playing, that doesn't change what the run is doing.
-                    if !(run.playing && status == "linked") {
-                        run.status = status;
-                        run.detail = detail;
+                    if run.on_status(status, detail) {
+                        self.log
+                            .push(desync_notice(run.desync.as_deref().unwrap_or("")));
                     }
                 }
             }
@@ -1681,6 +1734,7 @@ impl App {
                     stopping: false,
                     stop_reason: None,
                     playing: false,
+                    desync: None,
                     peer_ended: false,
                     watcher_left: false,
                     path: String::new(),
@@ -1858,6 +1912,7 @@ impl App {
             stopping: false,
             stop_reason: None,
             playing: false,
+            desync: None,
             peer_ended: false,
             watcher_left: false,
             path: String::new(),
@@ -2495,5 +2550,70 @@ mod tests {
         let mut old_pc = pc("OldPC");
         old_pc.link = Some(LINK_COMPAT - 1);
         assert!(super::compatible_players(&pc("Host"), &old_pc, false).is_err());
+    }
+
+    #[test]
+    fn desync_keeps_run_playing_persists_across_link_updates_and_preserves_end() {
+        let mut run = super::Run {
+            generation: 1,
+            mode: super::RoomMode::Pc,
+            game: None,
+            swapped: false,
+            spectate: false,
+            status: "starting".into(),
+            detail: String::new(),
+            stopping: false,
+            stop_reason: None,
+            playing: false,
+            desync: None,
+            peer_ended: false,
+            watcher_left: false,
+            path: String::new(),
+            replay: None,
+        };
+
+        assert!(!run.on_status("playing".into(), "1 frame delay, 32 ms RTT".into()));
+        assert!(run.playing);
+        assert_eq!(run.status, "playing");
+
+        // First desync sets the notice without clobbering playing status/detail.
+        assert!(run.on_status("desync".into(), "frame 1200".into()));
+        assert!(run.playing);
+        assert_eq!(run.status, "playing");
+        assert_eq!(run.detail, "1 frame delay, 32 ms RTT");
+        assert_eq!(run.desync.as_deref(), Some("frame 1200"));
+
+        // Duplicate desync does not re-notify.
+        assert!(!run.on_status("desync".into(), "frame 1205".into()));
+        assert_eq!(run.desync.as_deref(), Some("frame 1200"));
+
+        // Subsequent linked / reconnect / playing lines keep the desync notice alive.
+        assert!(!run.on_status("linked".into(), "direct host/srflx 30 ms".into()));
+        assert_eq!(run.status, "playing");
+        assert_eq!(run.path, "direct host/srflx 30 ms");
+        assert_eq!(run.desync.as_deref(), Some("frame 1200"));
+
+        assert!(!run.on_status("connecting".into(), "Reconnecting to peer".into()));
+        assert!(run.playing);
+        assert_eq!(run.status, "connecting");
+        assert_eq!(run.desync.as_deref(), Some("frame 1200"));
+
+        assert!(!run.on_status("playing".into(), "Reconnected (28 ms RTT)".into()));
+        assert_eq!(run.status, "playing");
+        assert_eq!(run.detail, "Reconnected (28 ms RTT)");
+        assert_eq!(run.desync.as_deref(), Some("frame 1200"));
+
+        // "ended" still transitions cleanly so GameExited sees run.status == "ended".
+        assert!(!run.on_status("ended".into(), "reset".into()));
+        assert_eq!(run.status, "ended");
+        assert_eq!(run.detail, "reset");
+
+        // Late desync after ended does not overwrite "ended".
+        assert!(!run.on_status("desync".into(), "late".into()));
+        assert_eq!(run.status, "ended");
+
+        assert!(super::desync_notice("frame 1200").contains("Ctrl+Shift+R"));
+        assert!(super::desync_notice("frame 1200").contains("no longer match"));
+        assert!(super::desync_notice("").contains("Ctrl+Shift+R"));
     }
 }

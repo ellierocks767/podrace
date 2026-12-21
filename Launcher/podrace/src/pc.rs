@@ -10,14 +10,21 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 use crate::{game, Event};
+
+/// Cap per-run PC logs on disk so repeated Wine/Xlib/trace errors cannot fill the drive.
+const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
+/// Cap any single piped line so a huge line without a newline cannot exhaust memory.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+/// How long to wait after the child exits for stderr/stdout readers to finish flushing.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 /// Resolutions offered by the launcher. None keeps the game's display mode.
 pub const RESOLUTIONS: &[(u16, u16)] = &[
@@ -39,10 +46,10 @@ pub const EXE_NAME: &str = "LegoStarwars.exe";
 /// The Japanese 1.0 executable, the build lsw1-decomp maps (`pc_jp_retail`).
 pub const JP_SHA256: &str = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e3708ec0db2f0921b";
 
-/// True where the game runs through Wine.
 /// The exit code of the game's fast reset (Ctrl+Shift+R in hooks.c) when solo.
 pub const RESET_CODE: i32 = 4;
 
+/// True where the game runs through Wine.
 pub const WINE: bool = !cfg!(windows);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +180,9 @@ fn wine_command(program: &Path, prefix: &Path) -> Command {
     let mut command = Command::new(wine_program());
     command.arg(program).env("WINEPREFIX", prefix);
     if std::env::var_os("WINEDEBUG").is_none() {
-        command.env("WINEDEBUG", "-all");
+        // Keep Wine's err: channel (missing DLLs, X11/D3D failures, crashes) while silencing
+        // noisy fixme/warn/trace output.
+        command.env("WINEDEBUG", "-all,err+all");
     }
     if std::env::var_os("WINEDLLOVERRIDES").is_none() {
         // No menu entries or Mono/Gecko prompts in Podrace's prefix, and no USB driver, which
@@ -184,6 +193,165 @@ fn wine_command(program: &Path, prefix: &Path) -> Command {
         );
     }
     command
+}
+
+struct BoundedLog {
+    file: File,
+    written: usize,
+    limit: usize,
+    truncated: bool,
+}
+
+impl BoundedLog {
+    fn create(path: &Path) -> std::io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        Ok(Self::with_limit(File::create(path)?, MAX_LOG_BYTES))
+    }
+
+    fn with_limit(file: File, limit: usize) -> Self {
+        Self {
+            file,
+            written: 0,
+            limit,
+            truncated: false,
+        }
+    }
+
+    fn write_line(&mut self, line: &str) {
+        if self.truncated {
+            return;
+        }
+        let needed = line.len().saturating_add(1);
+        if self.written.saturating_add(needed) > self.limit {
+            self.truncated = true;
+            let _ = writeln!(
+                self.file,
+                "[Podrace] log limit reached ({} bytes); further output suppressed",
+                self.limit
+            );
+            let _ = self.file.flush();
+            return;
+        }
+        if writeln!(self.file, "{line}").is_ok() {
+            self.written += needed;
+        }
+    }
+
+    /// Always writes a short closing line (such as the exit code) even if the log hit its cap.
+    fn write_footer(&mut self, line: &str) {
+        let _ = writeln!(self.file, "{line}");
+        let _ = self.file.flush();
+    }
+}
+
+/// Reads one line up to `MAX_LINE_BYTES` (discarding any overflow until `\n`) and decodes UTF-8
+/// lossily so non-UTF-8 bytes from Wine, Xlib or Windows never terminate pipe reading.
+fn read_lossy_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Option<String>> {
+    buf.clear();
+    let mut saw_any = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => {
+                if !saw_any {
+                    return Ok(None);
+                }
+                break;
+            }
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        saw_any = true;
+        let (consume, done) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+        let keep = available[..consume].len().min(MAX_LINE_BYTES.saturating_sub(buf.len()));
+        buf.extend_from_slice(&available[..keep]);
+        reader.consume(consume);
+        if done {
+            break;
+        }
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
+
+fn format_exit(status: &ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        if code < 0 {
+            format!("[Podrace] process exited with code {code} (0x{:08x})", code as u32)
+        } else {
+            format!("[Podrace] process exited with code {code}")
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if let Some(sig) = status.signal() {
+                return format!("[Podrace] process terminated by signal {sig}");
+            }
+        }
+        "[Podrace] process exited without an exit code".to_string()
+    }
+}
+
+fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<BoundedLog>>>) -> Receiver<()> {
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf) {
+            // Never log signalling payloads if any ever appear on a stream.
+            if line.starts_with("lk ")
+                && serde_json::from_str::<serde_json::Value>(&line[3..])
+                    .map_or(true, |v| v.get("signal").is_some())
+            {
+                continue;
+            }
+            if let Some(file) = log_file.lock().unwrap().as_mut() {
+                file.write_line(&line);
+            }
+        }
+        let _ = done_tx.send(());
+    });
+    done_rx
+}
+
+/// A solo PC game process whose stdout/stderr and exit status go to a bounded per-run log.
+pub struct SoloGame {
+    child: Child,
+    pub log: PathBuf,
+    log_file: Arc<Mutex<Option<BoundedLog>>>,
+    pipes_done: Vec<Receiver<()>>,
+    logged_exit: bool,
+}
+
+impl SoloGame {
+    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if let Some(status) = status {
+            if !self.logged_exit {
+                let deadline = Instant::now() + DRAIN_GRACE;
+                for done in &self.pipes_done {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let _ = done.recv_timeout(left);
+                }
+                if let Some(file) = self.log_file.lock().unwrap().as_mut() {
+                    file.write_footer(&format_exit(&status));
+                }
+                self.logged_exit = true;
+            }
+        }
+        Ok(status)
+    }
 }
 
 /// Co-op link settings passed to `podrace-pc.exe` on room Start (docs/pc-release-plan.md).
@@ -357,24 +525,33 @@ pub fn blocker(prefix: &Path, install: &Install) -> Option<String> {
 }
 
 /// Makes the prefix on first use. It takes a while, so this runs off the UI thread.
-fn ensure_prefix(prefix: &Path) -> Result<(), String> {
+fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
     let marker = prefix.join(".podrace-ready");
     if marker.is_file() {
         return Ok(());
     }
     std::fs::create_dir_all(prefix)
         .map_err(|e| format!("Couldn't create {}: {e}", prefix.display()))?;
-    let status = wine_command(Path::new("wineboot"), prefix)
+    let output = wine_command(Path::new("wineboot"), prefix)
         .arg("--init")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .output()
         .map_err(|e| format!("Couldn't start Wine: {e}"))?;
-    if !status.success() {
+    if !output.status.success() {
+        if let Ok(mut file) = BoundedLog::create(log) {
+            file.write_line("[Podrace] wineboot --init failed");
+            for chunk in [&output.stdout, &output.stderr] {
+                for line in String::from_utf8_lossy(chunk).lines() {
+                    file.write_line(line);
+                }
+            }
+            file.write_footer(&format_exit(&output.status));
+        }
         return Err(format!(
-            "Wine couldn't set up {} ({status})",
-            prefix.display()
+            "Wine couldn't set up {} ({}). Log: {}",
+            prefix.display(),
+            output.status,
+            log.display()
         ));
     }
     std::fs::write(&marker, b"").map_err(|e| format!("Couldn't write {}: {e}", marker.display()))
@@ -439,6 +616,7 @@ fn prepare_command(
     install: &Install,
     dir: &Path,
     prefix: &Path,
+    log: &Path,
     windowed: bool,
     resolution: Option<(u16, u16)>,
     players: Option<[crate::pc_input::Player; 2]>,
@@ -450,7 +628,7 @@ fn prepare_command(
     check(&install.root).map_err(|e| e.to_string())?;
     let wine = needs_wine(&runner);
     let mut command = if wine {
-        ensure_prefix(prefix)?;
+        ensure_prefix(prefix, log)?;
         wine_command(&runner, prefix)
     } else {
         Command::new(&runner)
@@ -469,7 +647,8 @@ fn prepare_command(
     Ok(command)
 }
 
-/// Starts the game solo from its own folder, as its shortcut does. `log` gets Wine's output.
+/// Starts the game solo from its own folder, as its shortcut does. `log` gets bounded output and
+/// the process exit status.
 pub fn launch(
     install: &Install,
     prefix: &Path,
@@ -478,11 +657,12 @@ pub fn launch(
     resolution: Option<(u16, u16)>,
     players: [crate::pc_input::Player; 2],
     baby_menu: bool,
-) -> Result<Child, String> {
-    let mut command = prepare_command(
+) -> Result<SoloGame, String> {
+    let command = prepare_command(
         install,
         &install.root,
         prefix,
+        log,
         windowed,
         resolution,
         Some(players),
@@ -490,25 +670,39 @@ pub fn launch(
         None,
         None,
     )?;
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let out = File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
-    let err = out
-        .try_clone()
+    spawn_solo(command, log)
+}
+
+fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
+    let log_file = BoundedLog::create(log)
         .map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
+    let log_file = Arc::new(Mutex::new(Some(log_file)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command
+    let mut child = command
         .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(err)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))
+        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
+    let mut pipes_done = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        pipes_done.push(drain_pipe(stdout, log_file.clone()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        pipes_done.push(drain_pipe(stderr, log_file.clone()));
+    }
+    Ok(SoloGame {
+        child,
+        log: log.to_path_buf(),
+        log_file,
+        pipes_done,
+        logged_exit: false,
+    })
 }
 
 /// Starts the game in link mode for a room run from `run_dir` with `saves`, the host's
@@ -533,6 +727,7 @@ pub fn launch_link(
         install,
         run_dir,
         prefix,
+        log,
         windowed,
         resolution,
         Some(players),
@@ -563,6 +758,7 @@ pub fn launch_replay(
         install,
         playback_dir,
         prefix,
+        log,
         windowed,
         resolution,
         None,
@@ -579,9 +775,6 @@ fn spawn_replay(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -599,24 +792,17 @@ fn spawn_replay(
     let stderr = child.stderr.take().unwrap();
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let child = Arc::new(Mutex::new(child));
-    let log_file = Arc::new(Mutex::new(File::create(log).ok()));
+    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
 
-    {
-        let log_file = log_file.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    let _ = writeln!(file, "{line}");
-                }
-            }
-        });
-    }
+    let stderr_done = drain_pipe(stderr, log_file.clone());
     {
         let child = child.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf) {
                 if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    let _ = writeln!(file, "{line}");
+                    file.write_line(&line);
                 }
                 let Some(json) = line.strip_prefix("lk ") else {
                     continue;
@@ -634,13 +820,21 @@ fn spawn_replay(
                     wake();
                 }
             }
-            let code = loop {
-                match child.lock().unwrap().try_wait() {
+            let status = loop {
+                let waited = child.lock().unwrap().try_wait();
+                match waited {
                     Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                    Ok(Some(status)) => break status.code(),
+                    Ok(Some(status)) => break Some(status),
                     Err(_) => break None,
                 }
             };
+            let _ = stderr_done.recv_timeout(DRAIN_GRACE);
+            if let Some(status) = &status {
+                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                    file.write_footer(&format_exit(status));
+                }
+            }
+            let code = status.and_then(|s| s.code());
             let _ = events.send(Event::PcReplayExited(code));
             wake();
         });
@@ -661,9 +855,6 @@ fn spawn_link(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -681,22 +872,15 @@ fn spawn_link(
     let stderr = child.stderr.take().unwrap();
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let child = Arc::new(Mutex::new(child));
-    let log_file = Arc::new(Mutex::new(File::create(log).ok()));
+    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
 
-    {
-        let log_file = log_file.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    let _ = writeln!(file, "{line}");
-                }
-            }
-        });
-    }
+    let stderr_done = drain_pipe(stderr, log_file.clone());
     {
         let child = child.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf) {
                 let message = if let Some(json) = line.strip_prefix("lk ") {
                     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
                         continue;
@@ -712,7 +896,7 @@ fn spawn_link(
                     None
                 };
                 if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    let _ = writeln!(file, "{line}");
+                    file.write_line(&line);
                 }
                 let Some(value) = message else {
                     continue;
@@ -733,14 +917,21 @@ fn spawn_link(
             }
             // EOF can arrive before the process exits. Leave the child available to Stop while
             // waiting for it to finish.
-            let code = loop {
-                let status = child.lock().unwrap().try_wait();
-                match status {
+            let status = loop {
+                let waited = child.lock().unwrap().try_wait();
+                match waited {
                     Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                    Ok(Some(status)) => break status.code(),
+                    Ok(Some(status)) => break Some(status),
                     Err(_) => break None,
                 }
             };
+            let _ = stderr_done.recv_timeout(DRAIN_GRACE);
+            if let Some(status) = &status {
+                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                    file.write_footer(&format_exit(status));
+                }
+            }
+            let code = status.and_then(|s| s.code());
             let _ = events.send(Event::GameExited(game::Kind::Link(generation), code));
             wake();
         });
@@ -1066,5 +1257,110 @@ mod tests {
                 ("ended".into(), "hash mismatch at frame 90".into()),
             ]
         );
+    }
+
+    #[test]
+    fn bounded_log_caps_body_and_keeps_exit_footer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bounded.log");
+        let mut log = BoundedLog::with_limit(File::create(&path).unwrap(), 40);
+        log.write_line("first line");
+        log.write_line("second line");
+        log.write_line("this line pushes past the cap and must be suppressed");
+        log.write_line("also suppressed");
+        log.write_footer("[Podrace] process exited with code 42");
+        drop(log);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("first line\nsecond line\n"));
+        assert!(!text.contains("also suppressed"));
+        assert!(text.contains("log limit reached (40 bytes)"));
+        assert!(text.ends_with("[Podrace] process exited with code 42\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_runner_keeps_stderr_non_utf8_and_exit_code_in_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-crash.log");
+        // Emit invalid UTF-8 (Shift-JIS bytes) on both stdout and stderr, followed by valid lines
+        // and a non-zero exit code.
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf '\\202\\240 bad stdout\\n'; \
+             printf 'lk {\"status\":\"desync\",\"detail\":\"frame 99\"}\\n'; \
+             printf '\\202\\240 Xlib: BadWindow\\n' >&2; \
+             printf 'err:winediag:nodrv_CreateWindow no display\\n' >&2; \
+             exit 7",
+        ]);
+
+        let (tx, rx) = mpsc::channel();
+        let _game = spawn_link(command, &log, 9, tx, Arc::new(|| {})).unwrap();
+
+        let mut statuses = Vec::new();
+        let mut exited = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while exited.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left).unwrap() {
+                Event::GameStatus(game::Kind::Link(9), s, d) => statuses.push((s, d)),
+                Event::GameExited(game::Kind::Link(9), code) => exited = Some(code),
+                _ => {}
+            }
+        }
+        assert_eq!(exited, Some(Some(7)));
+        assert_eq!(statuses, vec![("desync".into(), "frame 99".into())]);
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("bad stdout"), "missing lossy stdout:\n{text}");
+        assert!(text.contains("Xlib: BadWindow"), "missing lossy stderr:\n{text}");
+        assert!(
+            text.contains("err:winediag:nodrv_CreateWindow no display"),
+            "missing stderr after non-UTF-8:\n{text}"
+        );
+        assert!(
+            text.contains("[Podrace] process exited with code 7"),
+            "missing exit code footer:\n{text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn solo_runner_captures_stderr_and_exit_code_in_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-game.log");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf 'err:d3d:device failed\\n' >&2; exit 2"]);
+
+        let mut game = spawn_solo(command, &log).unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = game.try_wait().unwrap() {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(2));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("err:d3d:device failed"), "got:\n{text}");
+        assert!(
+            text.contains("[Podrace] process exited with code 2"),
+            "got:\n{text}"
+        );
+    }
+
+    #[test]
+    fn wine_command_keeps_err_channel_by_default() {
+        if std::env::var_os("WINEDEBUG").is_some() {
+            return;
+        }
+        let command = wine_command(Path::new("podrace-pc.exe"), Path::new("/tmp/prefix"));
+        let debug = command
+            .get_envs()
+            .find(|(k, _)| *k == "WINEDEBUG")
+            .and_then(|(_, v)| v.and_then(|s| s.to_str()));
+        assert_eq!(debug, Some("-all,err+all"));
     }
 }

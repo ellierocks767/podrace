@@ -43,5 +43,24 @@ int main(void) {
     heap[0] = 9;
     snapshot_load(60, &flag);
     assert(!flag && heap[0] == 7);
+    // A device reset replaces a surface. Every kept frame that held the old one gets the new
+    // one, and a frame from before the surface existed keeps its own value.
+    DWORD *surface = (DWORD *)JP_DATA(0x2c1b5e8);
+    snapshot_reset();
+    for (unsigned f = 70; f <= 76; ++f) {
+        *rng = f;
+        *surface = f < 73 ? 0 : 0x1000;
+        surface[1] = f; // so the block is kept every frame
+        assert(snapshot_save(f, 0));
+    }
+    snapshot_device_reset(FALSE);
+    *surface = 0x2000;
+    snapshot_device_reset(TRUE);
+    snapshot_load(76, &flag);
+    assert(*surface == 0x2000 && surface[1] == 76);
+    snapshot_load(74, &flag);
+    assert(*surface == 0x2000 && surface[1] == 74 && *rng == 74);
+    snapshot_load(71, &flag);
+    assert(!*surface && surface[1] == 71);
     return 0;
 }

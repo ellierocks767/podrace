@@ -34,7 +34,7 @@ static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
 static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
-static double arrived;
+static unsigned test_desync; // Testing only: PODRACE_PC_TEST_DESYNC=frame sends a wrong hash.
 // Round trip to the partner, the lowest sample in each half second so the
 // time a packet waits for the other side's next send drops out. -1 until known.
 static volatile LONG ping_ms = -1;
@@ -72,12 +72,16 @@ static void finish(const char *error) {
     TerminateProcess(GetCurrentProcess(), error ? 2 : 0);
 }
 
-static void timeout_end(const char *detail) {
-    replay_close();
+static void status_line(const char *status, const char *detail) {
     char message[160];
-    snprintf(message, sizeof(message), "lk {\"status\":\"ended\",\"detail\":\"%s\"}\n", detail);
+    snprintf(message, sizeof(message), "lk {\"status\":\"%s\",\"detail\":\"%s\"}\n", status, detail);
     DWORD written;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, (DWORD)strlen(message), &written, NULL);
+}
+
+static void timeout_end(const char *detail) {
+    replay_close();
+    status_line("ended", detail);
     fprintf(stderr, "Podrace PC: %s\n", detail);
     fflush(stderr);
     // Exit code 3 tells runner.c that the DLL already emitted its ended status.
@@ -303,8 +307,10 @@ static void begin_reconnect(DWORD now) {
     SetEvent(transmit);
 }
 
-static unsigned initial_delay(const Packet *p, DWORD rtt) {
-    return !requested && local.rollback && p->rollback ? 1 : choose_delay(requested, rtt);
+static void set_delay(const Packet *p, DWORD rtt) {
+    BOOL rollback = local.rollback && p->rollback;
+    local.delay = !requested && rollback ? 1 : choose_delay(requested, rtt);
+    local.hold = rollback ? choose_hold(local.delay, rtt) : local.delay;
 }
 
 // Only the network worker touches the endpoint. Accept the observed source
@@ -360,7 +366,7 @@ static int receive(DWORD now) {
                 endpoint = addr;
                 DWORD rtt = now - p->echo;
                 if (!local.delay)
-                    local.delay = initial_delay(p, rtt);
+                    set_delay(p, rtt);
                 local.path_id = ++next_path_id;
                 local.flags &= ~PKT_FLAG_RECONNECT;
                 reconnecting = FALSE;
@@ -375,17 +381,24 @@ static int receive(DWORD now) {
                              local.delay, (unsigned long)rtt);
                 line(message);
                 if (trace) {
-                    fprintf(stderr, "PC link %s path=%u delay=%u rtt=%lu\n",
+                    fprintf(stderr, "PC link %s path=%u delay=%u hold=%u rtt=%lu\n",
                             was_playing ? "reconnected" : "connected", local.path_id, local.delay,
-                            (unsigned long)rtt);
+                            local.hold, (unsigned long)rtt);
                     fflush(stderr);
                 }
             }
         } else if (p->delay && p->path_id > local.path_id) {
             endpoint = addr;
             DWORD rtt = (p->echo && now - p->echo < timeout_ms) ? now - p->echo : 0;
-            if (!local.delay)
-                local.delay = initial_delay(p, rtt);
+            if (!local.delay) {
+                set_delay(p, rtt);
+                // The host timed a fresh echo. This one may be a resend that still
+                // carries it, so its age would inflate the delay for the whole run.
+                if (!requested)
+                    local.delay = p->delay;
+                if (p->hold >= local.delay)
+                    local.hold = p->hold;
+            }
             local.path_id = p->path_id;
             local.flags &= ~PKT_FLAG_RECONNECT;
             reconnecting = FALSE;
@@ -400,9 +413,9 @@ static int receive(DWORD now) {
                          local.delay, (unsigned long)rtt);
             line(message);
             if (trace) {
-                fprintf(stderr, "PC link %s path=%u delay=%u rtt=%lu\n",
+                fprintf(stderr, "PC link %s path=%u delay=%u hold=%u rtt=%lu\n",
                         was_playing ? "reconnected" : "connected", local.path_id, local.delay,
-                        (unsigned long)rtt);
+                        local.hold, (unsigned long)rtt);
                 fflush(stderr);
             }
         }
@@ -416,8 +429,6 @@ static int receive(DWORD now) {
         local.echo = 0; // Don't echo this address's timestamp on other paths.
     else if (p->path_id == local.path_id && p->echo && now - p->echo < timeout_ms)
         record_ping(now, now - p->echo);
-    if (p->last > peer.last)
-        arrived = pacing_now_ms();
     peer = *p;
     SetEvent(changed);
     return 1;
@@ -434,6 +445,8 @@ static DWORD WINAPI network(void *unused) {
         finish("Could not start UDP link");
         return 1;
     }
+    // It only copies and sends; a late pad costs the other player a frame.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     DWORD seen = clock_ms(), sent = 0;
     EnterCriticalSection(&lock);
     probe_start = seen;
@@ -507,6 +520,8 @@ BOOL link_start(void) {
     }
     memcpy(local.run, run, sizeof(local.run));
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_DESYNC", t, sizeof(t)))
+        test_desync = strtoul(t, NULL, 10);
     InitializeCriticalSection(&lock);
     changed = CreateEventW(NULL, FALSE, FALSE, NULL);
     transmit = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -548,13 +563,12 @@ static uint32_t state_hash(unsigned frame) {
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < sizeof(state); ++i)
         hash = (hash ^ ((BYTE *)&state)[i]) * 16777619u;
-    if (trace)
-        states[frame % HISTORY] = state;
+    states[frame % HISTORY] = state;
     return hash;
 }
 
-static void report_state(unsigned frame, uint32_t hash) {
-    if (trace && frame % 30 == 1) {
+static void report_state(unsigned frame, uint32_t hash, BOOL always) {
+    if (always || (trace && frame % 30 == 1)) {
         GameState state = states[frame % HISTORY];
         fprintf(stderr, "PC state %u %08x level=%d cut=%u menu=%u rng=%x,%x", frame, hash,
                 (int)state.level, state.cutscene, state.menu, state.game_seed, state.nu_seed);
@@ -605,45 +619,25 @@ static uint32_t hashes[HISTORY];
 static LONGLONG replay_start, replay_ticks;
 static Packet remote;
 static double sampled_at[HISTORY];
+// Which pad each seat consumes on a frame, worked out again on every replay.
+static uint32_t indices[HISTORY][2];
 
-// The picture being presented can be several frames behind the newest pad.
-// Include both negotiated input delay and time awaiting confirmation.
+// Include the negotiated input delay.
 double link_sample_ms(unsigned frame) {
-    return frame > local.delay ? sampled_at[(frame - local.delay) % HISTORY] : 0;
+    uint32_t index = indices[frame % HISTORY][seat];
+    return index ? sampled_at[index % HISTORY] : 0;
 }
+
+BOOL link_desynced(void) { return desync; }
 
 BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
 BOOL link_replaying(void) { return cursor < live; }
+int link_seat(void) { return seat; }
 unsigned link_current(void) { return cursor; }
-BOOL link_verifying(void) { return verifying; }
 void link_fallback(void) {
     if (!fallback)
         fprintf(stderr, "PC rollback switching to lockstep\n");
     fallback = TRUE;
-}
-
-unsigned link_confirmed(void) {
-    unsigned frame = confirmed;
-    if (frame < cursor && !link_replaying()) {
-        EnterCriticalSection(&lock);
-        // Spend only spare time before the next pad read on a fresher
-        // confirmed picture. Otherwise an arrival just after Present costs
-        // an extra refresh. Never wait on an intermediate replay or a hitch.
-        double start = sampled_at[cursor % HISTORY];
-        while (!ready(&peer, cursor) && arrived < start - 2 && !pacing_catching_up()) {
-            double remaining = start + 14 - pacing_now_ms();
-            if (remaining < 1)
-                break;
-            LeaveCriticalSection(&lock);
-            WaitForSingleObject(changed, (DWORD)remaining);
-            EnterCriticalSection(&lock);
-        }
-        while (frame < cursor && ready(&peer, frame + 1) &&
-               used[(frame + 1) % HISTORY][1 - seat] == delayed(&peer, frame + 1))
-            ++frame;
-        LeaveCriticalSection(&lock);
-    }
-    return frame;
 }
 
 static LONGLONG timestamp(void) {
@@ -661,11 +655,39 @@ static BOOL playing(void) {
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0;
 }
 
+static uint32_t partner_index(unsigned frame) { return indices[frame % HISTORY][1 - seat]; }
+
+// Both seats start a confirmed frame from the same state, so they agree on
+// its delay. A wrong prediction can't: its replay works the delay out again.
+static void choose_pads(unsigned frame) {
+    BOOL held = !playing();
+    const uint32_t *previous = indices[(frame - 1) % HISTORY];
+    uint32_t *index = indices[frame % HISTORY];
+    index[seat] = pad_index(&local, previous[seat], frame, held);
+    index[1 - seat] = pad_index(&remote, previous[1 - seat], frame, held);
+}
+
+// What the partner's pad did on a frame, once its index is ready.
+static uint16_t partner_pad(unsigned frame) {
+    return pad_at(&remote, partner_index(frame - 1), partner_index(frame));
+}
+
 static void wait_packet(void) {
     // Network waits do not create hitch catch-up debt.
     double wait_start = pacing_now_ms();
     LeaveCriticalSection(&lock);
-    WaitForSingleObject(changed, INFINITE);
+    // A partner still loading or reconnecting can take seconds. Its network thread
+    // keeps sending meanwhile, so count time here instead of waiting for a silence.
+    static double pumped;
+    DWORD result;
+    do {
+        result = WaitForSingleObject(changed, 100);
+        double now = pacing_now_ms();
+        if (now - pumped >= 100) {
+            pumped = now;
+            link_waiting();
+        }
+    } while (result == WAIT_TIMEOUT);
     EnterCriticalSection(&lock);
     pacing_shift_clock(pacing_now_ms() - wait_start);
 }
@@ -678,7 +700,7 @@ static void rewind_to(unsigned frame) {
 
 static void wait_inputs(void) {
     EnterCriticalSection(&lock);
-    while (!can_advance(&local, &peer, live, FALSE))
+    while (!can_advance(&local, &peer, partner_index(live), FALSE))
         wait_packet();
     remote = peer;
     LeaveCriticalSection(&lock);
@@ -690,13 +712,19 @@ static unsigned publish(void) {
     while (local.confirmed < live && local.confirmed <= confirmed) {
         unsigned f = ++local.confirmed;
         local.hash[f % HISTORY] = hashes[f % HISTORY];
-        report_state(f, local.hash[f % HISTORY]);
+        if (f == test_desync)
+            local.hash[f % HISTORY] ^= 1;
+        report_state(f, local.hash[f % HISTORY], FALSE);
     }
     while (local.checked < local.confirmed && local.checked < peer.confirmed) {
         unsigned f = ++local.checked;
         uint32_t ours = local.hash[f % HISTORY], theirs = peer.hash[f % HISTORY];
         if (!desync && ours != theirs) {
             fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", f, ours, theirs);
+            // Both seats log the same frame, so the two logs show which value differs.
+            report_state(f, ours, TRUE);
+            fflush(stderr);
+            status_line("desync", "The games no longer match");
             desync = TRUE;
             mismatch = f;
         }
@@ -730,8 +758,9 @@ static void advance(WORD pads[2], BOOL save) {
     }
     unsigned i = cursor % HISTORY;
     if (!verifying) {
-        used[i][seat] = delayed(&local, cursor);
-        used[i][1 - seat] = predict(&remote, cursor);
+        const uint32_t *previous = indices[(cursor - 1) % HISTORY];
+        used[i][seat] = pad_at(&local, previous[seat], indices[i][seat]);
+        used[i][1 - seat] = predict(&remote, previous[1 - seat], indices[i][1 - seat]);
     }
     memcpy(pads, used[i], sizeof(used[i]));
     effects_begin(cursor, cursor > confirmed || link_replaying());
@@ -741,15 +770,15 @@ static void advance(WORD pads[2], BOOL save) {
 
 static void resolve(WORD pads[2], BOOL allow) {
     EnterCriticalSection(&lock);
-    while (!can_advance(&local, &peer, live, allow))
+    while (!can_advance(&local, &peer, partner_index(live), allow))
         wait_packet();
     remote = peer;
     LeaveCriticalSection(&lock);
     // Only a contiguous prefix of final inputs may commit. Rebuild the
     // abandoned future from the very first incorrect prediction.
-    while (confirmed + 1 < live && ready(&remote, confirmed + 1)) {
+    while (confirmed + 1 < live && ready(&remote, partner_index(confirmed + 1))) {
         unsigned f = confirmed + 1;
-        if (used[f % HISTORY][1 - seat] != delayed(&remote, f)) {
+        if (used[f % HISTORY][1 - seat] != partner_pad(f)) {
             if (trace)
                 fprintf(stderr, "PC correction %u depth=%u\n", f, live - f);
             ++corrected;
@@ -759,7 +788,7 @@ static void resolve(WORD pads[2], BOOL allow) {
         }
         effects_commit(++confirmed);
     }
-    if (ready(&remote, live))
+    if (ready(&remote, partner_index(live)))
         confirmed = live;
     unsigned mismatch = publish();
     if (mismatch) {
@@ -781,6 +810,7 @@ void link_frame(WORD pads[2]) {
         ++replayed;
         ++cursor;
         uint32_t hash = state_hash(cursor);
+        choose_pads(cursor);
         if (verifying) {
             if (hash != hashes[cursor % HISTORY]) {
                 fprintf(stderr, "PC desync sync frame %u old=%08x replay=%08x\n", cursor,
@@ -792,6 +822,15 @@ void link_frame(WORD pads[2]) {
             hashes[cursor % HISTORY] = hash;
         }
         if (cursor < live) {
+            // An irreversible operation or a desync ended the history partway through
+            // this replay. Without snapshots a wrong prediction can't be undone.
+            if (!first && !verifying && !ready(&remote, partner_index(cursor))) {
+                EnterCriticalSection(&lock);
+                while (!can_advance(&local, &peer, partner_index(cursor), FALSE))
+                    wait_packet();
+                remote = peer;
+                LeaveCriticalSection(&lock);
+            }
             advance(pads, first != 0);
             return;
         }
@@ -821,11 +860,12 @@ void link_frame(WORD pads[2]) {
         local.observed = peer.last;
         // Avoid making one seat absorb the entire RTT after a load. Nudge
         // the faster clock toward the slower one with a one-frame deadband.
-        if (link_predicting() && peer.rollback && playing() && lead(&local, &peer) > 1)
+        if (link_predicting() && peer.rollback && lead(&local, &peer) > 1)
             pacing_shift_clock(1.0);
         local.input[live % HISTORY] = mask;
         SetEvent(transmit);
         remote = peer;
+        choose_pads(live);
         LeaveCriticalSection(&lock);
         if (trace && !(live % 60)) {
             fprintf(stderr, "PC rollback frame=%u corrected=%u tested=%u\n", live, corrected,
@@ -845,7 +885,7 @@ void link_frame(WORD pads[2]) {
 BOOL link_retry(void) {
     if (verifying)
         return TRUE;
-    if (cursor > confirmed && !ready(&remote, cursor)) {
+    if (cursor > confirmed && !ready(&remote, partner_index(cursor))) {
         // Update can retry from its start before it returns to the renderer.
         if (step_flag)
             retry = TRUE;
@@ -871,15 +911,15 @@ BOOL link_settle(WORD pads[2]) {
         *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
         *(float *)0x7732d0 = 1;
     }
-    if (!first || verifying || (playing() && !retry) || (ready(&remote, cursor) && !retry))
+    if (!first || verifying || (playing() && !retry) || (ready(&remote, partner_index(cursor)) && !retry))
         return FALSE;
     EnterCriticalSection(&lock);
-    while (!can_advance(&local, &peer, cursor, FALSE))
+    while (!can_advance(&local, &peer, partner_index(cursor), FALSE))
         wait_packet();
     remote = peer;
     LeaveCriticalSection(&lock);
     unsigned f = confirmed + 1;
-    while (f < cursor && used[f % HISTORY][1 - seat] == delayed(&remote, f)) {
+    while (f < cursor && used[f % HISTORY][1 - seat] == partner_pad(f)) {
         effects_commit(f);
         confirmed = f++;
     }

@@ -863,6 +863,12 @@ impl App {
                                 });
                             });
                         });
+                        if run.status != "ended" {
+                            if let Some(detail) = &run.desync {
+                                ui.add_space(8.0);
+                                banner_fixed(ui, &crate::desync_notice(detail), BAD);
+                            }
+                        }
                     } else {
                         if !is_pc {
                             if lobby.seat == 0 || !synced_settings {

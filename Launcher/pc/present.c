@@ -5,10 +5,23 @@
 #include "pacing.h"
 
 #include <d3d9.h>
-#include "presentation.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+static BOOL replace(void **slot, void *hook, void **original) {
+    if (*slot == hook)
+        return TRUE;
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old))
+        return FALSE;
+    *original = *slot;
+    *slot = hook;
+    VirtualProtect(slot, sizeof(void *), old, &old);
+    return TRUE;
+}
+
+#include "presentation.h"
 
 static const GUID kIID_IDirect3DDevice9Ex = {
     0xb18b10ce, 0x2649, 0x405a, {0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a},
@@ -38,6 +51,13 @@ static UINT cfg_height;
 static IDirect3DQuery9 *frame_done[2];
 static BOOL frame_issued[2];
 static int frame_query;
+// A late frame costs one capped wait, not a freeze. After repeated trouble the cap
+// rests, then comes back by itself: only a lost device brings a Reset.
+#define FRAME_WAIT_MS 250.0
+#define FRAME_LATE_LIMIT 3
+#define CAP_REST_PRESENTS 600
+static unsigned frame_late;
+static unsigned cap_rest;
 
 typedef struct {
     unsigned count;
@@ -116,18 +136,6 @@ void present_clear_sample(void) {
     stats.has_sample = FALSE;
 }
 
-static BOOL replace(void **slot, void *hook, void **original) {
-    if (*slot == hook)
-        return TRUE;
-    DWORD old;
-    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old))
-        return FALSE;
-    *original = *slot;
-    *slot = hook;
-    VirtualProtect(slot, sizeof(void *), old, &old);
-    return TRUE;
-}
-
 static void release_frame_queries(void) {
     for (int i = 0; i < 2; ++i) {
         if (frame_done[i]) {
@@ -186,7 +194,7 @@ static void wait_for_frame(BOOL measure) {
             while ((result = frame_done[prev]->lpVtbl->GetData(frame_done[prev], NULL, 0, flags)) == S_FALSE) {
                 flags = 0;
                 double waited_ms = pacing_now_ms() - start;
-                if (waited_ms >= 2000.0)
+                if (waited_ms >= FRAME_WAIT_MS)
                     break;
                 if (++spins < 16)
                     YieldProcessor();
@@ -200,11 +208,19 @@ static void wait_for_frame(BOOL measure) {
     }
     if (measure && waited)
         metric_add(&stats.gpu_wait, pacing_now_ms() - start);
-    if (FAILED(result) || result == S_FALSE) {
-        if (cfg_trace)
-            fprintf(stderr, "Podrace PC: display: frame query %s (%#lx), disabling until reset\n",
-                    result == S_FALSE ? "timed out" : "failed", (unsigned long)result);
+    if (result != S_FALSE && SUCCEEDED(result)) {
+        frame_late = 0;
+        return;
+    }
+    BOOL rest = FAILED(result) || ++frame_late >= FRAME_LATE_LIMIT;
+    if (cfg_trace)
+        fprintf(stderr, "Podrace PC: display: frame query %s (%#lx)%s\n",
+                result == S_FALSE ? "timed out" : "failed", (unsigned long)result,
+                rest ? ", resting the latency cap" : "");
+    if (rest) {
         release_frame_queries();
+        frame_late = 0;
+        cap_rest = CAP_REST_PRESENTS;
     }
 }
 
@@ -311,12 +327,12 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
-    BOOL held = is_main && link_current() && !confirmed_picture(device);
     double present_start = pacing_now_ms();
-    // Catch-up and rollback both skip presenting intermediate pictures.
+    // Catch-up and rollback both skip presenting intermediate pictures. The newest
+    // frame is shown at once, even if it still predicts the partner's pad.
     // Everything around Present in 0x51f160 (render target restore, frame counter,
     // and 0x4f9d50 input latch reset) still runs identically.
-    if (is_main && (held || pacing_catching_up())) {
+    if (is_main && (link_replaying() || pacing_catching_up())) {
         if (link_replaying())
             return S_OK;
         stats.has_sample = FALSE;
@@ -336,6 +352,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     if (device != display_device)
         return result;
     if (FAILED(result)) {
+        if (frame_done[0])
+            cap_rest = CAP_REST_PRESENTS;
         release_frame_queries();
         stats_invalidate();
         return result;
@@ -356,7 +374,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         stats.last_present_ms = presented;
         stats.has_present = TRUE;
         if (link_current()) {
-            stats.sample_ms = link_sample_ms(shown);
+            stats.sample_ms = link_sample_ms(link_current());
             stats.has_sample = stats.sample_ms > 0;
         }
         if (stats.has_sample) {
@@ -365,6 +383,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         }
     }
 
+    if (cap_rest && !--cap_rest)
+        init_frame_queries(device);
     if (frame_done[0])
         wait_for_frame(is_main);
 
@@ -378,8 +398,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
 static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
     if (device == display_device) {
-        release_pictures();
         release_frame_queries();
+        filter_forget();
         stats_invalidate();
     }
     configure(display);
@@ -399,9 +419,29 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     return result;
 }
 
+// Testing only: PODRACE_PC_TEST_LOSE=every reports the device lost every that many linked frames,
+// as Windows does while the game is out of fullscreen, then has the game reset it.
+static unsigned test_lose;
+static HRESULT(WINAPI *test_level)(IDirect3DDevice9 *);
+static HRESULT WINAPI lose_level(IDirect3DDevice9 *device) {
+    static unsigned last, left;
+    if (left)
+        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
+    unsigned turn = link_current() / test_lose;
+    if (turn != last && !link_replaying()) {
+        last = turn;
+        left = 6;
+        return D3DERR_DEVICELOST;
+    }
+    return test_level(device);
+}
+
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                                     DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     main_thread_id = GetCurrentThreadId();
+    // Queries keep their device alive, and fullscreen allows only one.
+    release_frame_queries();
+    filter_forget();
     display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
     D3DPRESENT_PARAMETERS original = *display;
     configure(display);
@@ -430,15 +470,11 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     }
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
-        if (!replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device))
-            link_fallback();
-        char depth[2];
-        if (GetEnvironmentVariableA("PODRACE_PC_SYNCTEST", depth, sizeof(depth)) == 1 &&
-            depth[0] != '0') {
-            replace((void **)&(*out)->lpVtbl->DrawPrimitive, draw, (void **)&primitive);
-            replace((void **)&(*out)->lpVtbl->DrawIndexedPrimitive, draw_indexed, (void **)&indexed);
-        }
+        replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device);
+        filter_install(*out);
         replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_device);
+        if (test_lose)
+            replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, lose_level, (void **)&test_level);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
     }
@@ -466,6 +502,8 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     else
         cfg_cap_latency = TRUE;
 
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_LOSE", env, sizeof(env)))
+        test_lose = strtoul(env, NULL, 10);
     if (GetEnvironmentVariableA("PODRACE_PC_VSYNC", env, sizeof(env)) && env[0] == '0' && env[1] == '\0')
         cfg_fullscreen_vsync = FALSE;
     else

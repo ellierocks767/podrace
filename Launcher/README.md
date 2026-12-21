@@ -103,7 +103,7 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -l
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c \
-  pc/effects.c pc/pacing.c pc/present.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
 ```
@@ -129,10 +129,16 @@ python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --tour --latency 60 --
 in the current room, each game restores eight steps back and verifies every intermediate
 hash against the original inputs before applying corrections. It runs the game's draw and
 swap code for RNG and pad state while skipping redundant GPU draws and presentation.
+Replayed frames also put off device state until the next shown frame, which
+`PODRACE_PC_STATE_FILTER=0` turns off to check a wrong picture.
 The check covers both RNG streams, room and mode flags, and each player's position, flags,
 action and health. A sync test mismatch fails the test. A confirmed peer mismatch in a
 normal game disables prediction and retries from the last matching snapshot if it is
 still in the current room's history. Neither path transfers raw process memory to the peer.
+After a mismatch both games show `DESYNC` at the bottom right and log their full state for that
+frame, so the two logs show which value differs. `--desync-test` sends one wrong hash to check this.
+`--lose-device FRAMES` loses both Direct3D devices that often, as leaving fullscreen does on Windows.
+`--unlike` runs Player 2 in widescreen with D3DX's plain maths, standing in for a different PC.
 Lockstep keeps the level running but cannot repair persistent differences outside that history.
 
 ## Playing a run

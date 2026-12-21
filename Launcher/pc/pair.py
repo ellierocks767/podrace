@@ -127,6 +127,9 @@ def pump_stream(stream, seat, kind, out_queue):
             if not line:
                 out_queue.put((seat, kind, None))
                 return
+            if kind == "stderr" and not line.startswith((b"PC ", b"Podrace PC:", b"lk ")):
+                # Xlib and Wine say here why a game died before the link could report anything.
+                print(seat, line.decode(errors="replace").rstrip(), flush=True)
             out_queue.put((seat, kind, line))
     except (OSError, ValueError):
         out_queue.put((seat, kind, None))
@@ -206,10 +209,11 @@ def stop_game(game):
 
 
 class Progress:
-    def __init__(self):
+    def __init__(self, expect_desync=False):
         self.initial = {}
         self.moved = set()
         self.tested = set()
+        self.expect_desync = expect_desync
         self.corrected = 0
         self.checked = 0
 
@@ -218,7 +222,7 @@ class Progress:
             return
         text = line.decode(errors="replace").strip()
         print(seat, text, flush=True)
-        if text.startswith("PC desync") or "desync=1" in text:
+        if not self.expect_desync and (text.startswith("PC desync") or "desync=1" in text):
             raise RuntimeError("Game state diverged")
         if text.startswith("PC checked"):
             self.checked = int(text.split()[2])
@@ -362,9 +366,10 @@ def pair_local(args, root):
     games = []
     events = queue.Queue()
     checked = [0, 0]
-    progress = [Progress(), Progress()]
+    progress = [Progress(args.desync_test), Progress(args.desync_test)]
     ended = [0, 0]
     ended_details = [[], []]
+    desynced = [0, 0]
     reconnecting_seen = [False, False]
     reconnected_seen = [False, False]
     reoffered_during_blackout = [0, 0]
@@ -376,6 +381,13 @@ def pair_local(args, root):
             seat_env = dict(extra_env or {})
             if args.record and seat == 0:
                 seat_env["PODRACE_PC_RECORD"] = str(args.record.resolve())
+            if seat == 1 and args.unlike:
+                seat_env.update(PODRACE_PC_RESOLUTION="1280x720", PODRACE_PC_TEST_PLAIN_D3DX="1")
+            if args.lose_device:
+                # Not on the same frame, as only one player leaves the game at a time.
+                seat_env["PODRACE_PC_TEST_LOSE"] = str(args.lose_device + 7 * seat)
+            if seat == 1 and args.desync_test:
+                seat_env["PODRACE_PC_TEST_DESYNC"] = "300"
             game = launch_seat(
                 args, root, seat, run, ids[seat], ids[1 - seat], env, seat_env or None
             )
@@ -449,6 +461,8 @@ def pair_local(args, root):
                     reconnecting_seen[seat] = True
                 if status == "playing" and blackout_started is not None:
                     reconnected_seen[seat] = True
+                if status == "desync":
+                    desynced[seat] += 1
                 if status == "ended":
                     ended[seat] += 1
                     ended_details[seat].append(detail)
@@ -474,6 +488,8 @@ def pair_local(args, root):
                     raise RuntimeError(
                         f"Expected both seats to re-offer signals during blackout: {reoffered_during_blackout}"
                     )
+            if desynced != [int(args.desync_test)] * 2:
+                raise RuntimeError(f"Unexpected desync reports: {desynced}")
             if args.address_change and not rebound_ports:
                 raise RuntimeError("Expected NAT address change to trigger")
     finally:
@@ -523,7 +539,8 @@ def pair_local(args, root):
             raise RuntimeError(
                 f"Seat {seat} failed to stop cleanly (rc={game.returncode}, ended={ended[seat]} {ended_details[seat]})"
             )
-    summary = f"Pair completed the walk with {min(checked)} checked frames and 0 differences"
+    outcome = "the test desync reported by both" if args.desync_test else "0 differences"
+    summary = f"Pair completed the walk with {min(checked)} checked frames and {outcome}"
     if args.blackout_secs > 0:
         summary += f" (recovered from {args.blackout_secs:.1f}s blackout"
         if rebound_ports:
@@ -662,6 +679,17 @@ if __name__ == "__main__":
     parser.add_argument("--timeout-test", action="store_true")
     parser.add_argument("--latency", type=int, default=0, help="one-way UDP delay in ms")
     parser.add_argument("--loss", type=float, default=0, help="UDP packet loss in percent")
+    parser.add_argument(
+        "--unlike",
+        action="store_true",
+        help="run P2 as another machine: widescreen, and D3DX maths for another CPU",
+    )
+    parser.add_argument(
+        "--desync-test", action="store_true", help="send one wrong hash and expect both games to report it"
+    )
+    parser.add_argument(
+        "--lose-device", type=int, metavar="FRAMES", help="lose the Direct3D device this often, as alt-tab does"
+    )
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")

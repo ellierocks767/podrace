@@ -35,6 +35,30 @@ static int skip_movie(const char *name) {
 static void skip_worker(void) {
 }
 
+// Direct3D leaves the x87 unit in 24-bit precision when it makes the device, and the
+// simulation runs in whatever it left. An overlay, a driver or another Direct3D can leave
+// something else on one machine only, and so can a call into Direct3D, DirectSound or a file read,
+// so the game gets the same state back after each.
+void pin_fpu(void) {
+    static BOOL reported;
+    const WORD wanted = 0x007f;
+    const DWORD wanted_sse = 0x1f80;
+    WORD control;
+    DWORD sse;
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    __asm__ volatile("stmxcsr %0" : "=m"(sse));
+    if ((control & 0x0f3f) == (wanted & 0x0f3f) && (sse & 0xffc0) == wanted_sse)
+        return;
+    __asm__ volatile("fldcw %0" : : "m"(wanted));
+    __asm__ volatile("ldmxcsr %0" : : "m"(wanted_sse));
+    if (!reported) {
+        reported = TRUE;
+        fprintf(stderr, "Podrace PC: floating point state was %04x/%04lx, set to %04x/%04lx\n", control,
+                sse, wanted, wanted_sse);
+        fflush(stderr);
+    }
+}
+
 typedef void (*Load)(void);
 static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)data;
@@ -44,6 +68,7 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     load();
     if (done)
         done();
+    pin_fpu();
 }
 
 // ReadPads and the in-level drop-out loop both call ReadPad once per port.
@@ -57,6 +82,7 @@ static void update(int *flag) {
     if (!linked) {
         if (!sampled)
             sample_frame();
+        pin_fpu();
         ((void (*)(int *))0x457220)(flag);
         return;
     }
@@ -64,6 +90,7 @@ static void update(int *flag) {
     if (!sampled)
         sample_frame();
     do {
+        pin_fpu();
         ((void (*)(int *))0x457220)(flag);
     } while (link_settle(frame_input));
     link_step(NULL);
@@ -104,6 +131,13 @@ static void reset_hotkey(void) {
     TerminateProcess(GetCurrentProcess(), 4);
 }
 
+// PeekMessage also tells Windows the window still responds.
+void link_waiting(void) {
+    MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    reset_hotkey();
+}
+
 static int present(int a, int b) {
     if ((!linked || !link_replaying()) && !replay_playing()) {
         reset_hotkey();
@@ -114,13 +148,15 @@ static int present(int a, int b) {
     present_clear_sample();
     if ((!linked || !link_replaying()) && !replay_fast())
         pacing_wait();
+    pin_fpu();
     return result;
 }
 
+// Takes a call or a tail jump.
 static BOOL redirect(BYTE *site, DWORD target, void *hook) {
     DWORD displacement, protection;
     memcpy(&displacement, site + 1, 4);
-    if (*site != 0xe8 || (DWORD)(site + 5) + displacement != target ||
+    if ((*site != 0xe8 && *site != 0xe9) || (DWORD)(site + 5) + displacement != target ||
         !VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &protection))
         return FALSE;
     displacement = (DWORD)hook - (DWORD)(site + 5);
@@ -128,6 +164,14 @@ static BOOL redirect(BYTE *site, DWORD target, void *hook) {
     VirtualProtect(site, 5, protection, &protection);
     FlushInstructionCache(GetCurrentProcess(), site, 5);
     return TRUE;
+}
+
+// The game resets a lost device here, such as after leaving fullscreen and coming back.
+static int __attribute__((fastcall)) reset_device(void *device) {
+    snapshot_device_reset(FALSE);
+    int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
+    snapshot_device_reset(TRUE);
+    return result;
 }
 
 // WM_ACTIVATE normally suppresses drawing and the swap in the background.
@@ -180,11 +224,15 @@ static BOOL baby_menu(void) {
 
 // Stands in for the panel's sprintf of "fps: %d" (0x480acd, format 0x650818),
 // so the game draws the round trip to the partner where its FPS readout goes,
-// at the bottom right. Empty until the first half second of samples.
+// at the bottom right. Empty until the first half second of samples, or with the
+// ping setting off. A desync always shows: playing on would waste the run.
+static BOOL ping_shown;
 static int __cdecl ping_text(char *out, const char *format, int fps) {
     (void)format;
     (void)fps;
-    int ping = link_ping_ms();
+    if (link_desynced())
+        return snprintf(out, 16, "DESYNC");
+    int ping = ping_shown ? link_ping_ms() : -1;
     if (ping < 0) {
         out[0] = '\0';
         return 0;
@@ -214,6 +262,12 @@ static BOOL all_effects(void) {
                                 0xc7, 0x05, 0xc4, 0x58, 0x28, 0x03, 0xc8, 0xff, 0x77, 0x00, // card = NVIDIA NEW
                                 0x33, 0xc0, 0xc3},                                          // return 0
                  23);
+}
+
+// For the pair test: D3DX picks SSE code by CPU, and its reciprocal estimates differ between
+// AMD and Intel. One seat on the plain x87 code shows the simulation never sees that maths.
+static BOOL plain_d3dx(void) {
+    return patch(0x54a59d, (const BYTE[]){0x0f, 0x84}, (const BYTE[]){0x90, 0xe9}, 2);
 }
 
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
@@ -260,12 +314,18 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     }
     if (GetEnvironmentVariableW(L"PODRACE_PC_BABY_MENU", NULL, 0) && !baby_menu())
         return FALSE;
+    if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
+        return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
     if (!replay_init(linked))
         return FALSE;
     if (linked && (!n || !effects_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
+                   !redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
+                   !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
+                   !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
+                   !redirect((BYTE *)0x52175f, 0x53a210, reset_device)))
         return FALSE;
     if ((linked || replay_playing()) &&
         (!keep_active() || !redirect((BYTE *)0x458859, 0x457220, update) ||
@@ -279,8 +339,8 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
          !redirect((BYTE *)0x45382d, 0x401010, load_now)))
         return FALSE;
     // Only a readout: an unexpected exe still runs, without it.
-    if (linked && GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) && !show_ping() &&
-        trace) {
+    ping_shown = GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) != 0;
+    if (linked && !show_ping() && trace) {
         fprintf(stderr, "PC ping readout unavailable\n");
         fflush(stderr);
     }

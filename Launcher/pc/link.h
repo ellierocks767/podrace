@@ -6,14 +6,17 @@ BOOL link_start(void);
 void link_frame(WORD pads[2]);
 void link_step(int *flag);
 BOOL link_settle(WORD pads[2]);
+// The two games stopped matching. Lasts until both restart.
+BOOL link_desynced(void);
 BOOL link_predicting(void);
 BOOL link_replaying(void);
 BOOL link_retry(void);
 unsigned link_current(void);
-unsigned link_confirmed(void);
 double link_sample_ms(unsigned frame);
-BOOL link_verifying(void);
 void link_fallback(void);
 int link_ping_ms(void);
+int link_seat(void);
 // Ends the run for a fast restart, telling the launcher "reset".
 void link_reset(void);
+// hooks.c runs this on the game's thread while it waits for the partner.
+void link_waiting(void);

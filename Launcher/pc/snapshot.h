@@ -8,4 +8,5 @@ void snapshot_reset(void);
 BOOL snapshot_has(unsigned frame);
 BOOL snapshot_save(unsigned frame, int flag);
 void snapshot_load(unsigned frame, int *flag);
+void snapshot_device_reset(BOOL done);
 void snapshot_report(unsigned replayed, LONGLONG elapsed);
