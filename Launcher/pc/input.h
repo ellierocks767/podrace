@@ -64,11 +64,18 @@ static WORD actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
 
 // A press and release can both arrive between two 30 Hz menu frames.
 static BYTE pressed[256];
+// Keys down at the last sample, and those whose key-down message was still queued then.
+static BYTE held[256], unseen[256];
 static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
     if (code == HC_ACTION && removed == PM_REMOVE) {
         const MSG *msg = (const MSG *)data;
-        if (msg->message == WM_KEYDOWN && msg->wParam < 256 && !(msg->lParam & (1 << 30)))
-            pressed[msg->wParam] = 0x80;
+        if (msg->message == WM_KEYDOWN && msg->wParam < 256 && !(msg->lParam & (1 << 30))) {
+            // The last sample already reported this press; a second frame would stretch a tap.
+            if (unseen[msg->wParam])
+                unseen[msg->wParam] = 0;
+            else
+                pressed[msg->wParam] = 0x80;
+        }
     }
     return CallNextHookEx(NULL, code, removed, data);
 }
@@ -99,9 +106,12 @@ static void sample(void) {
         // GetKeyboardState only knows the messages pumped so far. Ask for the
         // keys as they are now; the hook still catches taps between frames.
         if (focused && !b->device)
-            for (int i = 0; i < ACTIONS; ++i)
-                keys[b->code[i]] =
-                    GetAsyncKeyState(b->code[i]) & 0x8000 ? 0x80 : pressed[b->code[i]];
+            for (int i = 0; i < ACTIONS; ++i) {
+                BYTE key = b->code[i], down = GetAsyncKeyState(key) & 0x8000 ? 0x80 : 0;
+                keys[key] = down | pressed[key];
+                unseen[key] = down && !held[key] && !pressed[key];
+                held[key] = down;
+            }
         // Windows can take milliseconds to look for a pad that isn't there.
         DWORD now = GetTickCount();
         if (focused && b->device && (connected[p] || !tried[p] || now - tried[p] >= 1000)) {
@@ -168,6 +178,7 @@ static void sample_frame(void) {
         sample();
     if (linked)
         link_frame(frame_input);
+    pin_fpu();
     sampled = TRUE;
 }
 

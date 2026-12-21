@@ -5,10 +5,23 @@
 #include "pacing.h"
 
 #include <d3d9.h>
-#include "presentation.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+static BOOL replace(void **slot, void *hook, void **original) {
+    if (*slot == hook)
+        return TRUE;
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old))
+        return FALSE;
+    *original = *slot;
+    *slot = hook;
+    VirtualProtect(slot, sizeof(void *), old, &old);
+    return TRUE;
+}
+
+#include "presentation.h"
 
 static const GUID kIID_IDirect3DDevice9Ex = {
     0xb18b10ce, 0x2649, 0x405a, {0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a},
@@ -121,18 +134,6 @@ void present_note_sample(void) {
 
 void present_clear_sample(void) {
     stats.has_sample = FALSE;
-}
-
-static BOOL replace(void **slot, void *hook, void **original) {
-    if (*slot == hook)
-        return TRUE;
-    DWORD old;
-    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old))
-        return FALSE;
-    *original = *slot;
-    *slot = hook;
-    VirtualProtect(slot, sizeof(void *), old, &old);
-    return TRUE;
 }
 
 static void release_frame_queries(void) {
@@ -398,6 +399,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
     if (device == display_device) {
         release_frame_queries();
+        filter_forget();
         stats_invalidate();
     }
     configure(display);
@@ -420,6 +422,9 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                                     DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     main_thread_id = GetCurrentThreadId();
+    // Queries keep their device alive, and fullscreen allows only one.
+    release_frame_queries();
+    filter_forget();
     display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
     D3DPRESENT_PARAMETERS original = *display;
     configure(display);
@@ -449,10 +454,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
         replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device);
-        if (GetEnvironmentVariableW(L"PODRACE_PC_LINK", NULL, 0)) {
-            replace((void **)&(*out)->lpVtbl->DrawPrimitive, draw, (void **)&primitive);
-            replace((void **)&(*out)->lpVtbl->DrawIndexedPrimitive, draw_indexed, (void **)&indexed);
-        }
+        filter_install(*out);
         replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_device);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);

@@ -35,6 +35,7 @@ static void play(const Sound *s) {
         Play start = (Play)(s->looping ? 0x4e72a0 : 0x4e71c0);
         start(s->source, s->sample, s->volume);
     }
+    pin_fpu();
 }
 
 void effects_commit(unsigned frame) {

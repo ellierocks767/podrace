@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "snapshot.h"
 #include "link.h"
+#include <emmintrin.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -31,20 +32,26 @@ enum { PAGE = 4096, SLOTS = 2 * WINDOW + 1 };
 typedef struct {
     unsigned frame, count, capacity;
     int flag;
-    BYTE *globals;
     struct Undo {
-        unsigned offset;
+        unsigned page;
         BYTE data[PAGE];
     } *pages;
 } Snapshot;
 static Snapshot ring[SLOTS];
-static unsigned latest, bytes, saves, loads;
+static unsigned latest, saves, loads;
 static LONGLONG saving, loading, total;
 static BYTE *arena, *shadow;
 static void **dirty;
 static unsigned length;
 static BOOL watch_failed;
 static Range terrain[4];
+
+// Undo pages are numbered through the arena first, then through the globals, which are cut into
+// blocks of up to a page. Nothing tracks writes to the globals, so a save compares them.
+static Range *blocks;
+static BYTE *block_shadow;
+static unsigned block_count;
+static unsigned *seen, stamp;
 
 static LONGLONG clock_ticks(void) {
     LARGE_INTEGER t;
@@ -77,29 +84,31 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
 
 void snapshot_reset(void) { latest = 0; }
 
-static void copy_ranges(const Range *ranges, unsigned count, BYTE **buffer, BOOL restore) {
-    for (unsigned i = 0; i < count; ++i) {
-        Range r = ranges[i];
-        if (!r.size)
-            continue;
-        if (restore)
-            memcpy(r.base, *buffer, r.size);
-        else
-            memcpy(*buffer, r.base, r.size);
-        *buffer += r.size;
+static BOOL same(const BYTE *a, const BYTE *b, unsigned size) {
+    unsigned i = 0;
+    for (; i + 64 <= size; i += 64) {
+        __m128i d = _mm_setzero_si128();
+        for (unsigned j = 0; j < 64; j += 16)
+            d = _mm_or_si128(d, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(a + i + j)),
+                                              _mm_loadu_si128((const __m128i *)(b + i + j))));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(d, _mm_setzero_si128())) != 0xffff)
+            return FALSE;
     }
+    return !memcmp(a + i, b + i, size - i);
 }
 
-static void globals(Snapshot *s, BOOL restore) {
-    BYTE *cursor = s->globals;
-    copy_ranges(image, ARRAYSIZE(image), &cursor, restore);
-    copy_ranges(terrain, ARRAYSIZE(terrain), &cursor, restore);
+static unsigned cut(const Range *ranges, unsigned count, unsigned n) {
+    for (unsigned i = 0; i < count; ++i) {
+        for (unsigned at = 0; at < ranges[i].size; at += PAGE, ++n) {
+            unsigned left = ranges[i].size - at;
+            if (blocks)
+                blocks[n] = (Range){ranges[i].base + at, left < PAGE ? left : PAGE};
+        }
+    }
+    return n;
 }
 
 static BOOL layout(void) {
-    bytes = 0;
-    for (unsigned i = 0; i < ARRAYSIZE(image); ++i)
-        bytes += image[i].size;
     // NuMemAlloc links its out-of-arena blocks at 3015028. Only the
     // collision workspaces belong to gameplay. Their lifetime is one room.
     memset(terrain, 0, sizeof(terrain));
@@ -110,74 +119,84 @@ static BOOL layout(void) {
             if (n == ARRAYSIZE(terrain))
                 return FALSE;
             terrain[n++] = (Range){data, p[4]};
-            bytes += p[4];
         }
     }
-    for (unsigned i = 0; i < SLOTS; ++i) {
-        BYTE *buffer = realloc(ring[i].globals, bytes);
-        if (!buffer)
-            return FALSE;
-        ring[i].globals = buffer;
-    }
+    free(blocks);
+    blocks = NULL;
+    block_count = cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
+    free(block_shadow);
+    free(seen);
+    blocks = malloc(block_count * sizeof(*blocks));
+    block_shadow = malloc(block_count * PAGE);
+    seen = calloc(length / PAGE + block_count, sizeof(*seen));
+    stamp = 0;
+    if (!blocks || !block_shadow || !seen)
+        return FALSE;
+    cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
+    for (unsigned i = 0; i < block_count; ++i)
+        memcpy(block_shadow + i * PAGE, blocks[i].base, blocks[i].size);
     return TRUE;
 }
 
-// The shadow is the heap at the last save. Keep one undo list per step,
-// in the same direction as Cantina's Image ring. No scan of the 80 MiB
-// arena. The second window keeps the last agreed frame available while
-// the confirmed hashes make the return trip.
-static int changes(BOOL restore) {
-    ULONG_PTR count = length / PAGE;
+// The arena pages written since the last call, in dirty[]. Once this fails the watch can't be
+// trusted again, and only a whole copy of the shadow restores the arena.
+static BOOL written(ULONG_PTR *count) {
     DWORD granularity;
+    *count = length / PAGE;
     if (watch_failed ||
-        GetWriteWatch(WRITE_WATCH_FLAG_RESET, arena, length, dirty, &count, &granularity) ||
-        granularity != PAGE) {
+        GetWriteWatch(WRITE_WATCH_FLAG_RESET, arena, length, dirty, count, &granularity) ||
+        granularity != PAGE)
         watch_failed = TRUE;
-        if (restore)
-            memcpy(arena, shadow, length);
-        return -1;
-    }
-    Snapshot *s = &ring[latest % SLOTS];
-    s->count = 0;
-    if (!restore && latest && count > s->capacity) {
-        struct Undo *pages = realloc(s->pages, (count + 32) * sizeof(*pages));
-        if (!pages) {
-            // The watch was already reset. Restore from the whole shadow.
-            watch_failed = TRUE;
-            return -1;
-        }
-        s->capacity = count + 32;
-        s->pages = pages;
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        BYTE *live = dirty[i], *before = shadow + (live - arena);
-        if (restore) {
-            memcpy(live, before, PAGE);
-        } else {
-            if (latest) {
-                struct Undo *page = &s->pages[s->count++];
-                page->offset = live - arena;
-                memcpy(page->data, before, PAGE);
-            }
-            memcpy(before, live, PAGE);
-        }
-    }
-    return s->count;
+    return !watch_failed;
 }
 
+static void keep(Snapshot *s, unsigned page, const BYTE *before, unsigned size) {
+    struct Undo *undo = &s->pages[s->count++];
+    undo->page = page;
+    memcpy(undo->data, before, size);
+}
+
+// The shadow is the arena and the globals at the last save. Keep one undo list per step, in the
+// same direction as Cantina's Image ring. No scan of the 80 MiB arena. The second window keeps
+// the last agreed frame available while the confirmed hashes make the return trip.
 BOOL snapshot_save(unsigned frame, int flag) {
     LONGLONG start = clock_ticks();
     if (!latest && !layout())
         return FALSE;
-    int pages = changes(FALSE);
-    if (pages < 0)
+    ULONG_PTR count;
+    if (!written(&count))
         return FALSE;
-    Snapshot *s = &ring[frame % SLOTS];
+    Snapshot *s = &ring[latest % SLOTS];
+    s->count = 0;
+    if (latest && count + block_count > s->capacity) {
+        // Room for every global block, so nothing can fail once the shadow starts changing.
+        struct Undo *pages = realloc(s->pages, (count + 32 + block_count) * sizeof(*pages));
+        if (!pages) {
+            // The watch was already reset. Restore from the whole shadow.
+            watch_failed = TRUE;
+            return FALSE;
+        }
+        s->capacity = count + 32 + block_count;
+        s->pages = pages;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        BYTE *live = dirty[i], *before = shadow + (live - arena);
+        if (latest)
+            keep(s, (live - arena) / PAGE, before, PAGE);
+        memcpy(before, live, PAGE);
+    }
+    for (unsigned i = 0; latest && i < block_count; ++i) {
+        BYTE *before = block_shadow + i * PAGE;
+        if (same(blocks[i].base, before, blocks[i].size))
+            continue;
+        keep(s, length / PAGE + i, before, blocks[i].size);
+        memcpy(before, blocks[i].base, blocks[i].size);
+    }
+    total += (LONGLONG)s->count * PAGE;
+    s = &ring[frame % SLOTS];
     s->frame = latest = frame;
     s->flag = flag;
-    globals(s, FALSE);
     saving += clock_ticks() - start;
-    total += bytes + pages * PAGE;
     ++saves;
     return TRUE;
 }
@@ -188,21 +207,46 @@ BOOL snapshot_has(unsigned frame) {
 
 void snapshot_load(unsigned frame, int *flag) {
     LONGLONG start = clock_ticks();
-    Snapshot *s = &ring[frame % SLOTS];
-    if (changes(TRUE) < 0)
-        link_fallback();
-    while (latest > frame) {
-        Snapshot *undo = &ring[--latest % SLOTS];
+    ULONG_PTR count;
+    BOOL watched = written(&count);
+    unsigned arena_pages = length / PAGE;
+    // The oldest undo of a page is the one that holds it as it was at `frame`.
+    ++stamp;
+    for (unsigned f = frame; f < latest; ++f) {
+        Snapshot *undo = &ring[f % SLOTS];
         for (unsigned i = 0; i < undo->count; ++i) {
-            struct Undo *page = &undo->pages[i];
-            memcpy(shadow + page->offset, page->data, PAGE);
-            memcpy(arena + page->offset, page->data, PAGE);
+            struct Undo *u = &undo->pages[i];
+            if (seen[u->page] == stamp)
+                continue;
+            seen[u->page] = stamp;
+            if (u->page < arena_pages) {
+                memcpy(shadow + u->page * PAGE, u->data, PAGE);
+                memcpy(arena + u->page * PAGE, u->data, PAGE);
+            } else {
+                unsigned b = u->page - arena_pages;
+                memcpy(block_shadow + b * PAGE, u->data, blocks[b].size);
+                memcpy(blocks[b].base, u->data, blocks[b].size);
+            }
         }
     }
-    if (ResetWriteWatch(arena, length))
+    latest = frame;
+    // What changed only since the last save is still in the shadow.
+    if (watched) {
+        for (unsigned i = 0; i < count; ++i) {
+            BYTE *live = dirty[i];
+            if (seen[(live - arena) / PAGE] != stamp)
+                memcpy(live, shadow + (live - arena), PAGE);
+        }
+    } else {
+        memcpy(arena, shadow, length);
+    }
+    for (unsigned i = 0; i < block_count; ++i)
+        if (seen[arena_pages + i] != stamp &&
+            !same(blocks[i].base, block_shadow + i * PAGE, blocks[i].size))
+            memcpy(blocks[i].base, block_shadow + i * PAGE, blocks[i].size);
+    if (ResetWriteWatch(arena, length) || !watched)
         link_fallback();
-    globals(s, TRUE);
-    *flag = s->flag;
+    *flag = ring[frame % SLOTS].flag;
     loading += clock_ticks() - start;
     ++loads;
 }

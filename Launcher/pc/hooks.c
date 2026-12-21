@@ -35,28 +35,11 @@ static int skip_movie(const char *name) {
 static void skip_worker(void) {
 }
 
-typedef void (*Load)(void);
-static void load_now(Load load, Load done, void *data, DWORD size) {
-    (void)data;
-    (void)size;
-    if (linked && link_retry())
-        return;
-    load();
-    if (done)
-        done();
-}
-
-// ReadPads and the in-level drop-out loop both call ReadPad once per port.
-static int linked_pad(int port) {
-    if (!port && !sampled)
-        sample_frame();
-    return ((int (*)(int))0x456590)(port);
-}
-
 // Direct3D leaves the x87 unit in 24-bit precision when it makes the device, and the
 // simulation runs in whatever it left. An overlay, a driver or another Direct3D can leave
-// something else on one machine only, so both seats start every step from the same state.
-static void pin_fpu(void) {
+// something else on one machine only, and so can a call into Direct3D, DirectSound or a file read,
+// so the game gets the same state back after each.
+void pin_fpu(void) {
     static BOOL reported;
     const WORD wanted = 0x007f;
     const DWORD wanted_sse = 0x1f80;
@@ -76,11 +59,30 @@ static void pin_fpu(void) {
     }
 }
 
-static void update(int *flag) {
+typedef void (*Load)(void);
+static void load_now(Load load, Load done, void *data, DWORD size) {
+    (void)data;
+    (void)size;
+    if (linked && link_retry())
+        return;
+    load();
+    if (done)
+        done();
     pin_fpu();
+}
+
+// ReadPads and the in-level drop-out loop both call ReadPad once per port.
+static int linked_pad(int port) {
+    if (!port && !sampled)
+        sample_frame();
+    return ((int (*)(int))0x456590)(port);
+}
+
+static void update(int *flag) {
     if (!linked) {
         if (!sampled)
             sample_frame();
+        pin_fpu();
         ((void (*)(int *))0x457220)(flag);
         return;
     }
@@ -88,6 +90,7 @@ static void update(int *flag) {
     if (!sampled)
         sample_frame();
     do {
+        pin_fpu();
         ((void (*)(int *))0x457220)(flag);
     } while (link_settle(frame_input));
     link_step(NULL);
@@ -145,6 +148,7 @@ static int present(int a, int b) {
     present_clear_sample();
     if ((!linked || !link_replaying()) && !replay_fast())
         pacing_wait();
+    pin_fpu();
     return result;
 }
 

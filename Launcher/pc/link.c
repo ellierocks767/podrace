@@ -390,8 +390,15 @@ static int receive(DWORD now) {
         } else if (p->delay && p->path_id > local.path_id) {
             endpoint = addr;
             DWORD rtt = (p->echo && now - p->echo < timeout_ms) ? now - p->echo : 0;
-            if (!local.delay)
+            if (!local.delay) {
                 set_delay(p, rtt);
+                // The host timed a fresh echo. This one may be a resend that still
+                // carries it, so its age would inflate the delay for the whole run.
+                if (!requested)
+                    local.delay = p->delay;
+                if (p->hold >= local.delay)
+                    local.hold = p->hold;
+            }
             local.path_id = p->path_id;
             local.flags &= ~PKT_FLAG_RECONNECT;
             reconnecting = FALSE;
@@ -657,7 +664,7 @@ static void choose_pads(unsigned frame) {
     const uint32_t *previous = indices[(frame - 1) % HISTORY];
     uint32_t *index = indices[frame % HISTORY];
     index[seat] = pad_index(&local, previous[seat], frame, held);
-    index[1 - seat] = pad_index(&peer, previous[1 - seat], frame, held);
+    index[1 - seat] = pad_index(&remote, previous[1 - seat], frame, held);
 }
 
 // What the partner's pad did on a frame, once its index is ready.
@@ -669,9 +676,18 @@ static void wait_packet(void) {
     // Network waits do not create hitch catch-up debt.
     double wait_start = pacing_now_ms();
     LeaveCriticalSection(&lock);
-    // A partner still loading or reconnecting can take seconds.
-    while (WaitForSingleObject(changed, 250) == WAIT_TIMEOUT)
-        link_waiting();
+    // A partner still loading or reconnecting can take seconds. Its network thread
+    // keeps sending meanwhile, so count time here instead of waiting for a silence.
+    static double pumped;
+    DWORD result;
+    do {
+        result = WaitForSingleObject(changed, 100);
+        double now = pacing_now_ms();
+        if (now - pumped >= 100) {
+            pumped = now;
+            link_waiting();
+        }
+    } while (result == WAIT_TIMEOUT);
     EnterCriticalSection(&lock);
     pacing_shift_clock(pacing_now_ms() - wait_start);
 }
@@ -806,6 +822,15 @@ void link_frame(WORD pads[2]) {
             hashes[cursor % HISTORY] = hash;
         }
         if (cursor < live) {
+            // An irreversible operation or a desync ended the history partway through
+            // this replay. Without snapshots a wrong prediction can't be undone.
+            if (!first && !verifying && !ready(&remote, partner_index(cursor))) {
+                EnterCriticalSection(&lock);
+                while (!can_advance(&local, &peer, partner_index(cursor), FALSE))
+                    wait_packet();
+                remote = peer;
+                LeaveCriticalSection(&lock);
+            }
             advance(pads, first != 0);
             return;
         }
