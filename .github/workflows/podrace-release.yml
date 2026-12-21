@@ -123,8 +123,29 @@ jobs:
         if: github.event_name == 'push'
         run: Tools/podrace/check-link-compat.sh
 
-  linux:
+  pc:
     needs: [prepare]
+    runs-on: blacksmith-4vcpu-ubuntu-2204
+    timeout-minutes: 10
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          persist-credentials: false
+      - name: Build the 32-bit game runner and hooks for both packages
+        run: |
+          toolchain=llvm-mingw-20261117-msvcrt-ubuntu-22.04-x86_64
+          curl -fsSL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$toolchain.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
+          echo "4966284839f53d1f11dfbb73f0c30f8a390e6114355b727d858043c1232b649c  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/$toolchain/bin:$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-pc
+          path: ${{ runner.temp }}/pc
+          if-no-files-found: error
+
+  linux:
+    needs: [prepare, pc]
     runs-on: blacksmith-4vcpu-ubuntu-2204 # glibc 2.35: the oldest the zip runs on
     timeout-minutes: 150
     steps:
@@ -133,6 +154,11 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: podrace-pc
+          path: ${{ runner.temp }}/pc
 
       - name: Version
         run: Tools/podrace/release-version.sh "${{ needs.prepare.outputs.version }}"
@@ -214,7 +240,7 @@ jobs:
         run: |
           export CCACHE_DIR="$HOME/.cache/ccache"
           if command -v ccache >/dev/null; then ccache --zero-stats; fi
-          Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          PODRACE_PC_DIR="$RUNNER_TEMP/pc" Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
           if command -v ccache >/dev/null; then ccache --show-stats; fi
           cd "$RUNNER_TEMP/out" && sha256sum podrace-*-linux-x64.zip podrace-*-linux-x64-update.zip > SHA256SUMS-linux
 
@@ -228,7 +254,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: [prepare]
+    needs: [prepare, pc]
     # windows-2025 has Visual Studio 2026, which pch.h requires; Blacksmith's Windows image only has the 2022 Build Tools.
     runs-on: ${{ fromJSON(needs.prepare.outputs.windows_runs_on) }}
     timeout-minutes: 180
@@ -255,6 +281,11 @@ jobs:
             Launcher/target
           key: podrace-windows-cargo-${{ github.sha }}
           restore-keys: podrace-windows-cargo-
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: podrace-pc
+          path: ${{ runner.temp }}/pc
 
       - name: Version
         run: |
@@ -400,6 +431,7 @@ jobs:
           if (-not (Test-Path "$pkg\Qt6Widgets.dll") -or -not (Test-Path "$pkg\QtPlugins\platforms\qwindows.dll")) { throw 'Qt not deployed beside Dolphin.exe' }
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
+          Copy-Item "$env:RUNNER_TEMP\pc\podrace-pc.exe", "$env:RUNNER_TEMP\pc\podrace-pc.dll" $pkg
           Copy-Item 'Launcher\target\release\podrace.exe' "$pkg\podrace.exe"
           Copy-Item 'Launcher\target\release\podrace-server.exe' "$pkg\podrace-server.exe"
           # Source Sys, not build output: no generated or test files.

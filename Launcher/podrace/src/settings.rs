@@ -73,6 +73,7 @@ pub struct Settings {
     pub debug_logs: bool,
     /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
     pub pc_game: Option<PathBuf>,
+    pub pc_windowed: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -116,6 +117,7 @@ impl Default for Settings {
             share_shaders: None,
             debug_logs: false,
             pc_game: None,
+            pc_windowed: false,
         }
     }
 }

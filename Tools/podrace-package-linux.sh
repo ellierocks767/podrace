@@ -120,6 +120,11 @@ PKG="$STAGE/podrace"
 rm -rf "$STAGE"
 mkdir -p "$PKG"
 install -m 755 "$TARGET/podrace" "$PKG/podrace"
+if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
+  install -m 644 "$PODRACE_PC_DIR"/podrace-pc.{exe,dll} "$PKG/"
+else
+  "$ROOT/Launcher/pc/build.sh" "$PKG"
+fi
 install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
 # Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
 cp -R "$ROOT/Data/Sys" "$PKG/Sys"
