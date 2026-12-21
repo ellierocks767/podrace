@@ -146,7 +146,6 @@ impl eframe::App for App {
                 Page::Replays => self.replays_page(ui),
                 Page::Settings => self.settings_page(ui),
                 Page::Controls => self.controls_page(ui),
-                Page::Pc => self.pc_page(ui),
             });
         if self.settings != self.saved {
             self.settings.save(&self.dirs);
@@ -181,8 +180,15 @@ impl App {
         });
         ui.add_space(22.0);
         let active = self.codes.active().len();
+        let play = if self.pc_starting || self.pc_game.is_some() || self.run.is_some() {
+            Some("playing".to_string())
+        } else if self.lobby.is_some() {
+            Some("in room".to_string())
+        } else {
+            None
+        };
         let pages = [
-            (Page::Play, "Play", None),
+            (Page::Play, "Play", play),
             (
                 Page::Codes,
                 "Gecko codes",
@@ -195,20 +201,6 @@ impl App {
             ),
             (Page::Settings, "Settings", None),
             (Page::Controls, "Controls", None),
-            (
-                Page::Pc,
-                "PC version",
-                if self.pc_starting
-                    || self.pc_game.is_some()
-                    || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc)
-                {
-                    Some("playing".to_string())
-                } else if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
-                    Some("in room".to_string())
-                } else {
-                    None
-                },
-            ),
         ];
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, label, badge) in pages {
@@ -363,11 +355,43 @@ impl App {
     }
 
     fn play_page(&mut self, ui: &mut egui::Ui) {
-        if self
-            .lobby
-            .as_ref()
-            .is_some_and(|l| l.mode == RoomMode::GameCube)
-        {
+        let room = self.lobby.as_ref().map(|l| l.mode);
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 40,
+                right: 40,
+                top: 22,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(1040.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (pc, label, hover) in [
+                        (false, "YG Dolphin", "The GameCube release, played through Podrace Dolphin."),
+                        (true, "GGPO", "The Japanese PC release, linked with GGPO rollback."),
+                    ] {
+                        let mode = if pc { RoomMode::Pc } else { RoomMode::GameCube };
+                        let badge = (room == Some(mode)).then_some("in room");
+                        if tab_item(ui, label, self.settings.play_pc == pc, badge)
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            self.settings.play_pc = pc;
+                        }
+                    }
+                });
+                let tabs = ui.min_rect();
+                ui.painter().hline(
+                    tabs.left()..=tabs.left() + ui.max_rect().width(),
+                    tabs.bottom() + 0.5,
+                    Stroke::new(1.0, EDGE),
+                );
+            });
+        ui.add_space(-22.0);
+        if self.settings.play_pc {
+            self.pc_page(ui);
+        } else if room == Some(RoomMode::GameCube) {
             self.lobby_view(ui);
         } else {
             self.home_view(ui);
@@ -410,7 +434,7 @@ impl App {
                 });
             });
         if go_pc {
-            self.page = Page::Pc;
+            self.settings.play_pc = true;
         }
     }
 
@@ -1771,10 +1795,11 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    page_header(
-                        ui,
-                        "PC version",
-                        "The Japanese PC release, the one without SecuROM. Open a room for co-op, or play locally.",
+                    ui.label(
+                        RichText::new(
+                            "The Japanese PC release, the one without SecuROM. Open a room for co-op, or play locally.",
+                        )
+                        .color(WEAK),
                     );
                     self.banners(ui);
                     if in_gc_room {
@@ -1932,7 +1957,7 @@ impl App {
             self.start_pc();
         }
         if go_play {
-            self.page = Page::Play;
+            self.settings.play_pc = false;
         }
         if go_settings {
             self.page = Page::Settings;
@@ -3560,6 +3585,49 @@ fn nav_item(ui: &mut egui::Ui, label: &str, selected: bool, badge: Option<&str>)
         );
         p.rect_filled(pill, 10, ACCENT.gamma_multiply(0.14));
         p.galley(pill.center() - galley.size() / 2.0, galley, ACCENT);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One of the Play page's tabs: its label, underlined while it's open.
+fn tab_item(ui: &mut egui::Ui, label: &str, selected: bool, badge: Option<&str>) -> egui::Response {
+    let font = FontId::proportional(16.5);
+    let text = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
+    let badge = badge.map(|b| {
+        ui.painter()
+            .layout_no_wrap(b.to_string(), FontId::proportional(12.0), ACCENT)
+    });
+    let badge_w = badge.as_ref().map_or(0.0, |g| g.size().x + 14.0 + 8.0);
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(text.size().x + badge_w + 28.0, 40.0),
+        Sense::click(),
+    );
+    let p = ui.painter();
+    let hovered = response.hovered();
+    if hovered && !selected {
+        p.rect_filled(rect.shrink2(Vec2::new(0.0, 4.0)), 7, SURFACE.gamma_multiply(0.6));
+    }
+    let color = if selected || hovered { TEXT } else { WEAK };
+    let text_pos = Pos2::new(rect.left() + 14.0, rect.center().y - text.size().y / 2.0);
+    p.galley_with_override_text_color(text_pos, text.clone(), color);
+    if let Some(badge) = badge {
+        let size = Vec2::new((badge.size().x + 14.0).max(22.0), 20.0);
+        let pill = Rect::from_min_size(
+            Pos2::new(text_pos.x + text.size().x + 8.0, rect.center().y - size.y / 2.0),
+            size,
+        );
+        p.rect_filled(pill, 10, ACCENT.gamma_multiply(0.14));
+        p.galley(pill.center() - badge.size() / 2.0, badge, ACCENT);
+    }
+    if selected {
+        p.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left() + 8.0, rect.bottom() - 3.0),
+                Pos2::new(rect.right() - 8.0, rect.bottom()),
+            ),
+            2,
+            ACCENT,
+        );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

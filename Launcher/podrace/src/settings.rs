@@ -77,6 +77,8 @@ pub struct Settings {
     /// The PC game's Baby menu for practice: solo, and as the host's room setting
     /// (RoomSettings::baby_menu).
     pub pc_baby_menu: bool,
+    /// The Play page shows the PC version's tab, not YG Dolphin's.
+    pub play_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
     pub pc_resolution: Option<(u16, u16)>,
 }
@@ -124,6 +126,7 @@ impl Default for Settings {
             pc_game: None,
             pc_windowed: false,
             pc_baby_menu: false,
+            play_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
         }
