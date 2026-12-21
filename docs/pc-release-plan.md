@@ -102,7 +102,7 @@ Exit: the pair script passes at k = 8 with simulated 60 ms latency and 1% loss.
 - [ ] Native Windows: both seats on one Windows PC, then Windows against Wine.
 - [ ] A real WAN run between two networks.
 - [ ] Reconnect after a short drop.
-- [ ] Release packaging: both release zips carry the PC runner and DLL, and the guide covers the
+- [x] Release packaging: both release zips carry the PC runner and DLL, and the guide covers the
   PC page.
 
 ### PC 1.0

@@ -83,6 +83,30 @@ jobs:
         working-directory: Launcher
         run: cargo test --workspace --locked
 
+  pc:
+    runs-on: blacksmith-4vcpu-ubuntu-2204
+    timeout-minutes: 10
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Cross-build PC runner and DLL and run unit tests
+        run: |
+          toolchain=llvm-mingw-20261117-msvcrt-ubuntu-22.04-x86_64
+          curl -fsSL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$toolchain.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
+          echo "4966284839f53d1f11dfbb73f0c30f8a390e6114355b727d858043c1232b649c  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/$toolchain/bin:$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
+          test -s "$RUNNER_TEMP/pc/podrace-pc.exe"
+          test -s "$RUNNER_TEMP/pc/podrace-pc.dll"
+          cc -O2 -Wall -Wextra -Werror Launcher/pc/link-test.c -o "$RUNNER_TEMP/link-test"
+          "$RUNNER_TEMP/link-test"
+          cc -O2 -Wall -Wextra -Werror Launcher/pc/pacing-test.c -lm -o "$RUNNER_TEMP/pacing-test"
+          "$RUNNER_TEMP/pacing-test"
+
   emulator:
     needs: [compat]
     if: needs.compat.outputs.emulator != ''

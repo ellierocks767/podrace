@@ -5,52 +5,100 @@
 #include <stdio.h>
 
 static BOOL load_hooks(HANDLE game) {
-    WCHAR path[MAX_PATH];
-    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (!n || n == MAX_PATH)
+    WCHAR path[4096];
+    DWORD n = GetModuleFileNameW(NULL, path, (DWORD)(sizeof(path) / sizeof(path[0])));
+    if (!n || n >= (DWORD)(sizeof(path) / sizeof(path[0]))) {
+        fprintf(stderr, "Podrace PC: could not locate runner path (%lu)\n", GetLastError());
+        fflush(stderr);
         return FALSE;
+    }
     WCHAR *name = wcsrchr(path, L'\\');
-    if (!name || wcscpy_s(name + 1, MAX_PATH - (name + 1 - path), L"podrace-pc.dll"))
+    WCHAR *slash = wcsrchr(path, L'/');
+    if (slash && (!name || slash > name))
+        name = slash;
+    if (!name ||
+        wcscpy_s(name + 1, (sizeof(path) / sizeof(path[0])) - (size_t)(name + 1 - path),
+                 L"podrace-pc.dll")) {
+        fprintf(stderr, "Podrace PC: runner path too long for podrace-pc.dll\n");
+        fflush(stderr);
         return FALSE;
+    }
 
     SIZE_T size = (wcslen(path) + 1) * sizeof(WCHAR);
     void *buffer = VirtualAllocEx(game, NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!buffer)
+    if (!buffer) {
+        fprintf(stderr, "Podrace PC: VirtualAllocEx failed (%lu)\n", GetLastError());
+        fflush(stderr);
         return FALSE;
+    }
     DWORD module = 0;
     if (WriteProcessMemory(game, buffer, path, size, NULL)) {
         HANDLE loader = CreateRemoteThread(game, NULL, 0,
                                            (LPTHREAD_START_ROUTINE)(void *)GetProcAddress(
-                                               GetModuleHandleW(L"kernel32"), "LoadLibraryW"),
+                                               GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"),
                                            buffer, 0, NULL);
         if (loader) {
             if (WaitForSingleObject(loader, INFINITE) == WAIT_OBJECT_0)
                 GetExitCodeThread(loader, &module);
             CloseHandle(loader);
+        } else {
+            fprintf(stderr, "Podrace PC: CreateRemoteThread failed (%lu)\n", GetLastError());
+            fflush(stderr);
         }
+    } else {
+        fprintf(stderr, "Podrace PC: WriteProcessMemory failed (%lu)\n", GetLastError());
+        fflush(stderr);
     }
     VirtualFreeEx(game, buffer, 0, MEM_RELEASE);
+    if (!module) {
+        fprintf(stderr, "Podrace PC: LoadLibraryW failed for %ls\n", path);
+        fflush(stderr);
+    }
     return module != 0;
 }
 
 int wmain(void) {
     STARTUPINFOW startup = {.cb = sizeof(startup)};
-    // Give the GUI child the launcher's pipes explicitly. No line buffering,
-    // address logging, or second relay thread in the runner.
+    // Give the GUI child the launcher's handles explicitly so both linked `lk`
+    // pipes and solo log redirection work on native Windows as well as Wine.
     char mode[2];
     BOOL linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 &&
                   mode[0] == '1';
+    HANDLE std_in = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE std_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE std_err = GetStdHandle(STD_ERROR_HANDLE);
+    BOOL has_in = std_in && std_in != INVALID_HANDLE_VALUE;
+    BOOL has_out = std_out && std_out != INVALID_HANDLE_VALUE;
+    BOOL has_err = std_err && std_err != INVALID_HANDLE_VALUE;
+    BOOL inherit = FALSE;
     if (linked) {
+        if (!has_in || !has_out ||
+            !SetHandleInformation(std_in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ||
+            !SetHandleInformation(std_out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ||
+            (has_err && !SetHandleInformation(std_err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))) {
+            fprintf(stderr, "Podrace PC: link stdio handles unavailable (%lu)\n", GetLastError());
+            fflush(stderr);
+            return 1;
+        }
         startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-        HANDLE pipes[] = {startup.hStdInput, startup.hStdOutput, startup.hStdError};
-        for (unsigned i = 0; i < 3; ++i)
-            if (!SetHandleInformation(pipes[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
-                return 1;
+        startup.hStdInput = std_in;
+        startup.hStdOutput = std_out;
+        startup.hStdError = has_err ? std_err : std_out;
+        inherit = TRUE;
         puts("lk {\"status\":\"connecting\",\"detail\":\"Starting PC link\"}");
         fflush(stdout);
+    } else if (has_in || has_out || has_err) {
+        if (has_in)
+            SetHandleInformation(std_in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        if (has_out)
+            SetHandleInformation(std_out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        if (has_err)
+            SetHandleInformation(std_err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = has_in ? std_in : NULL;
+        startup.hStdOutput = has_out ? std_out : NULL;
+        startup.hStdError = has_err ? std_err : NULL;
+        inherit = TRUE;
     }
     PROCESS_INFORMATION child;
     WCHAR command[] = L"LegoStarwars.exe";
@@ -59,11 +107,16 @@ int wmain(void) {
     policy.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job ||
         !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)) ||
-        !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL,
-                        NULL, &startup, &child)) {
+        !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, inherit, CREATE_SUSPENDED,
+                        NULL, NULL, &startup, &child)) {
         fprintf(stderr, "PC startup failed (%lu)\n", GetLastError());
-        if (linked)
+        fflush(stderr);
+        if (job)
+            CloseHandle(job);
+        if (linked) {
             puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
+            fflush(stdout);
+        }
         return 1;
     }
 
@@ -71,16 +124,23 @@ int wmain(void) {
     if (!AssignProcessToJobObject(job, child.hProcess) || !load_hooks(child.hProcess) ||
         ResumeThread(child.hThread) == (DWORD)-1) {
         fprintf(stderr, "Could not initialize Podrace PC hooks (%lu)\n", GetLastError());
+        fflush(stderr);
         TerminateProcess(child.hProcess, result);
     } else {
         WaitForSingleObject(child.hProcess, INFINITE);
         GetExitCodeProcess(child.hProcess, &result);
+        if ((result & 0xC0000000u) == 0xC0000000u) {
+            fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
+            fflush(stderr);
+        }
     }
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     CloseHandle(job);
-    if (linked)
+    if (linked) {
         printf("lk {\"status\":\"ended\",\"detail\":\"%s\"}\n",
                result ? "PC link failed" : "Game closed");
+        fflush(stdout);
+    }
     return (int)result;
 }

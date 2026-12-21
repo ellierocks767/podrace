@@ -5,6 +5,8 @@
 #   podrace/podrace-dolphin the same emulator with Dolphin's window, for its options (Settings)
 #   podrace/lib/, plugins/  the Qt libraries and plugins that window needs (qt.conf points at them)
 #   podrace/podrace-server  the room server, for a group that hosts its own
+#   podrace/podrace-pc.exe  the 32-bit PC game runner (runs natively on Windows, via Wine on Linux)
+#   podrace/podrace-pc.dll  the 32-bit PC hooks and link DLL loaded by podrace-pc.exe
 #   podrace/Sys/            the emulator's data, read from beside it
 #   podrace/README.md, COPYING, LICENSES/, THIRD_PARTY/, SOURCE.txt
 #   podrace/emulator.sha256 the emulator part's files and their SHA-256s (below)
@@ -125,6 +127,8 @@ if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
 else
   "$ROOT/Launcher/pc/build.sh" "$PKG"
 fi
+[ -s "$PKG/podrace-pc.exe" ] && [ -s "$PKG/podrace-pc.dll" ] ||
+  fail "missing podrace-pc.exe or podrace-pc.dll in $PKG"
 install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
 # Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
 cp -R "$ROOT/Data/Sys" "$PKG/Sys"

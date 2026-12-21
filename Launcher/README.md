@@ -25,16 +25,23 @@ frame-for-frame identical.
 
 ## PC version
 
-Select the Japanese 1.0 game folder on **PC version**. Choose **Play locally**, open a PC room
-or join one. On Linux, install Wine first. Podrace keeps its own prefix under its data directory
-in `pc-wine`.
-**Resolution** sets the Direct3D back buffer size. **Game default** leaves the size alone.
-On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio
-unless you turn on **Windowed**.
-If fullscreen device creation fails at the chosen size, Podrace retries with the game default.
-The launcher saves these settings separately from Dolphin's graphics settings.
-**Windowed** asks the game to create a windowed Direct3D 9 device. The frame limit is 60 fps
-in either mode. The game can run slower, including during movies and menus.
+Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Video Game*
+(`LegoStarwars.exe`, the one PC build without SecuROM) for solo play and online co-op. Release
+zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
+beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
+
+Select the Japanese 1.0 game folder (or `LegoStarwars.exe` itself) on **PC version**. Podrace
+checks the executable's SHA-256 and never modifies files inside the game folder. Choose **Play
+locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
+under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
+sets it up automatically on the first start.
+
+**Resolution** sets the Direct3D 9 back buffer size (**Game default** leaves the size alone).
+On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio unless
+you turn on **Windowed**; on Windows, non-windowed uses exclusive fullscreen and retries with the
+game default if device creation fails. **Windowed** asks the game to create a windowed Direct3D 9
+device. The launcher saves these settings separately from Dolphin's graphics settings. The frame
+limit is 60 fps in either mode (the game can still run slower during movies and menus).
 
 In **PC controls**, choose Keyboard or an XInput controller slot for each player.
 Expand a player's bindings to change individual actions. Keyboard and controller bindings
@@ -44,25 +51,30 @@ Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and 
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
 These local controls are independent of Dolphin and the game's own binding menu.
 
-In a PC room the host uses Player 1's bindings and the guest uses Player 2's. Press Start
-to join as Player 2 in the diner. Both games wait for both players' inputs. **Auto** picks
-an initial delay of 1–6 frames from the round-trip time. The link uses direct IPv4 UDP with
-STUN and hole punching. There is no relay or rollback yet. Linked games skip the opening
-movies and load assets synchronously to stay in sync.
+In a PC room both players must select the Japanese 1.0 PC install on **PC version** (a room
+won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
+2's; press Start to join as Player 2 in the diner. Both games wait for both players' inputs.
+**Auto** picks an initial delay of 1–6 frames from the round-trip time, or the host can set a
+fixed delay of 1–6 frames. The link uses direct IPv4 UDP with STUN and hole punching (no relay or
+rollback yet). On Windows, allow **`LegoStarwars.exe`** through Windows Defender Firewall when
+prompted on the first online run so UDP packets from your partner aren't blocked. Linked games
+skip the opening movies and load assets synchronously to stay in sync. Solo output goes to
+`pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by
+*Settings → Emulator → Export logs…*.
 
-For a development build, put LLVM-MinGW on PATH and run `pc/build.sh target/debug` from
-`Launcher/` after building the launcher. The same 32-bit runner and DLL work on Windows
-and Wine. Release packages include both. Set `PODRACE_PC_TRACE=1` to record the back buffer size
-when overriding the display, action changes, average frame rates and linked state hashes in
-`pc-game.log`. To test the packet history, STUN decoder, input and pacing without a game,
-run these commands from `Launcher/`. The pacing test requires at least two seconds for 120 intervals.
+For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
+`Launcher/` after building the launcher. Set `PODRACE_PC_TRACE=1` to record display, pacing,
+input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. To test the packet
+history, STUN decoder, input, and pacing without a game, run these commands from `Launcher/`:
 
 ```sh
-cc -O2 pc/link-test.c -o target/link-test && target/link-test
-for test in input pacing; do
-  i686-w64-mingw32-clang -O2 "pc/$test-test.c" pc/link.c -lws2_32 -liphlpapi -lbcrypt \
-    -lwinmm -lxinput9_1_0 -o "target/$test-test.exe" && wine "target/$test-test.exe"
-done
+cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
+cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
+  -o target/pacing-test.exe && wine target/pacing-test.exe
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/pacing.c pc/present.c \
+  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
+  -o target/input-test.exe && wine target/input-test.exe
 ```
 
 To check a linked pair under Wine, run
