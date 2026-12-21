@@ -45,13 +45,13 @@ The first playable online PC co-op. Lockstep with input delay, no rollback yet.
 - [x] Rooms for PC: the PC page can open and join rooms, ready up and start, with the lobby,
   chat and the game check above. The launcher runs the PC game in link mode and relays its
   signals and status (launcher side, #174).
-- [ ] The game link: a UDP link in `podrace-pc.dll`, set up through the signals above (each side
+- [x] The game link: a UDP link in `podrace-pc.dll`, set up through the signals above (each side
   offers its local and server-reflexive addresses and the run id, then punches through). Both
   games advance one frame only with both players' input for it, at the pad read (`ReadPads`,
   0x456830). Each player's local bindings fill their own seat's pad (game side).
-- [ ] Desync check: both games hash the game state at intervals and log the first frame that
+- [x] Desync check: both games hash the game state at intervals and log the first frame that
   differs.
-- [ ] A local pair: a script that runs two linked games under Wine on one machine and checks
+- [x] A local pair: a script that runs two linked games under Wine on one machine and checks
   that they agree for a scripted walk.
 
 Exit: two launchers on star play the first level of Episode I linked through a local room server,
@@ -89,11 +89,11 @@ frame intervals hold 16.7 ms without drift, and a solo run looks and plays the s
 
 ### PC-2: rollback
 
-- [ ] Save and restore the game's state: the image's writable sections and the game's heap,
+- [x] Save and restore the game's state: the image's writable sections and the game's heap,
   excluding process-local state (CRT, Direct3D, DirectInput, audio handles).
-- [ ] GGPO-style rollback on the pad read, with side effects (sound, disk) held back on predicted
+- [x] GGPO-style rollback on the pad read, with side effects (sound, disk) held back on predicted
   frames.
-- [ ] Sync test: re-simulate every frame k steps back and compare hashes, in the hub and two levels.
+- [x] Sync test: re-simulate every frame k steps back and compare hashes, in the hub and two levels.
 
 Exit: the pair script passes at k = 8 with simulated 60 ms latency and 1% loss.
 

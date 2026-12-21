@@ -8,11 +8,13 @@ run one side with --seat 0 --relay-listen 0.0.0.0:PORT and the other with
 """
 
 import argparse
+import collections
 import hashlib
 import json
 import math
 import os
 import queue
+import random
 import re
 import secrets
 import shutil
@@ -53,6 +55,59 @@ def walk(seat):
     yield 6810, 0
 
 
+def tour(seat):
+    # Enter the diner and drop in, then take the test doors to the first
+    # playable rooms of Negotiations and Invasion of Naboo.
+    for f, mask in walk(seat):
+        if f >= 1360:
+            break
+        yield f, mask
+    yield 1360 + seat * 5, 2
+    yield 1445 + seat * 5, 4
+    yield 1490 + seat * 5, 20
+    yield 1495 + seat * 5, 4
+    yield 1550, 0
+    for start in (3200, 3500, 3800):
+        for i in range(6):
+            frame = start + 42 * i + seat * 5
+            direction = (2, 4, 1, 8)[i % 4]
+            yield frame, direction
+            yield frame + 12, direction | (16 if i % 2 else 32)
+            yield frame + 16, direction
+            yield frame + 38, 0
+    yield 4060, 2
+    yield 4170, 0
+
+
+def soak(seat, seed, frames):
+    # Use the normal title/new game/drop-in sequence. Leave both pads
+    # neutral through room loads and pair Start presses around each pause.
+    for frame, mask in walk(seat):
+        if frame >= 1360:
+            break
+        yield frame, mask
+    rng = random.Random(2 * seed + seat)
+    for start, end in ((1360, 4750), (6600, 12850), (13000, frames)):
+        frame = start
+        pause = start + 900
+        while frame < end:
+            if frame >= pause and frame + 130 < end:
+                yield frame, 0
+                if not seat:
+                    yield frame + 10, 256
+                    yield frame + 13, 0
+                    yield frame + 70, 256
+                    yield frame + 73, 0
+                frame += 130
+                pause += 2400
+                continue
+            direction = rng.choice((0, 1, 2, 4, 8, 5, 6, 9, 10))
+            action = rng.choice((0, 0, 16, 32, 32, 64, 128))
+            yield frame, direction | action
+            frame += rng.randint(3, 8)
+        yield end, 0
+
+
 def link_data_dir(src, dst):
     if os.name == "nt":
         subprocess.run(
@@ -73,7 +128,7 @@ def pump_stream(stream, seat, kind, out_queue):
                 out_queue.put((seat, kind, None))
                 return
             out_queue.put((seat, kind, line))
-    except Exception:
+    except (OSError, ValueError):
         out_queue.put((seat, kind, None))
 
 
@@ -83,7 +138,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     shutil.copyfile(args.exe, folder / "LegoStarwars.exe")
     shutil.copyfile(args.exe.parent / "binkw32.dll", folder / "binkw32.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
-    (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in walk(seat)))
+    script = soak(seat, args.soak, args.frames) if args.soak is not None else (tour if args.tour else walk)(seat)
+    (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in script))
     settings = dict(
         base_env,
         PODRACE_PC_LINK="1",
@@ -94,6 +150,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_DELAY=str(args.delay),
         PODRACE_PC_SCRIPT="input.txt",
         PODRACE_PC_INPUT="00414457534a4b4c491b00252726286162636571",
+        PODRACE_PC_TOUR="2" if args.soak is not None else str(int(args.tour)),
+        PODRACE_PC_SYNCTEST=str(args.synctest),
         PODRACE_PC_TRACE="1",
         PODRACE_WINDOWED="1",
         PODRACE_PC_RESOLUTION="640x480",
@@ -147,31 +205,58 @@ def stop_game(game):
         game.wait()
 
 
-def check_progress(seat, line, checked, initial, moved):
-    if not line.startswith((b"PC ", b"Podrace PC:", b"lk ")) or b"actions" in line:
-        return
-    text = line.decode(errors="replace").strip()
-    print(seat, text, flush=True)
-    if text.startswith("PC desync") or "desync=1" in text:
-        raise RuntimeError("Game state diverged")
-    if text.startswith("PC checked"):
-        checked[seat] = int(text.split()[2])
-    if "level=2 cut=0" in text:
-        pos = [
-            tuple(map(float, xyz.split(",")))
-            for xyz in re.findall(r"p[12]=([-.,0-9]+)", text)
-        ]
-        if len(pos) == 2:
-            if initial[seat] is None:
-                initial[seat] = pos
-            if all(math.dist(a, b) > 1 for a, b in zip(initial[seat], pos)):
-                moved[seat] = True
+class Progress:
+    def __init__(self):
+        self.initial = {}
+        self.moved = set()
+        self.tested = set()
+        self.corrected = 0
+        self.checked = 0
+
+    def update(self, seat, line):
+        if not line.startswith((b"PC ", b"Podrace PC:", b"lk ")) or b"actions" in line:
+            return
+        text = line.decode(errors="replace").strip()
+        print(seat, text, flush=True)
+        if text.startswith("PC desync") or "desync=1" in text:
+            raise RuntimeError("Game state diverged")
+        if text.startswith("PC checked"):
+            self.checked = int(text.split()[2])
+        if text.startswith("PC rollback switching"):
+            raise RuntimeError("Unexpected fallback to lockstep")
+        if text.startswith("PC rollback frame="):
+            self.corrected = int(re.search(r"corrected=(\d+)", text)[1])
+        if text.startswith("PC sync "):
+            self.tested.add(int(re.search(r"level=(\d+)", text)[1]))
+        match = re.search(r"level=(\d+) cut=0", text)
+        if match:
+            level = int(match[1])
+            pos = [
+                tuple(map(float, xyz.split(",")))
+                for xyz in re.findall(r"p[12]=([-.,0-9]+)", text)
+            ]
+            if len(pos) == 2:
+                first = self.initial.setdefault(level, pos)
+                if all(math.dist(a, b) > 1 for a, b in zip(first, pos)):
+                    self.moved.add(level)
+
+    def verify(self, args):
+        levels = {123, 2, 8} if args.tour else {2}
+        if args.frames < (4200 if args.tour else 6780):
+            return
+        if not levels <= self.moved:
+            raise RuntimeError(f"Both players must move in {levels}, got {self.moved}")
+        if args.synctest and not levels <= self.tested:
+            raise RuntimeError(f"Missing sync test coverage in {levels}, got {self.tested}")
 
 
 class NatProxy:
     """Two-socket loopback NAT proxy for simulating link blackouts and peer port rebinds."""
 
-    def __init__(self):
+    def __init__(self, args):
+        self.latency = args.latency / 1000
+        self.loss = args.loss / 100
+        self.received = self.dropped = 0
         self.lock = threading.Lock()
         self.blackout = False
         self.closed = False
@@ -225,25 +310,37 @@ class NatProxy:
 
     def _loop(self, idx):
         # socks[idx] represents seat `idx` as seen by peer `1 - idx`.
+        pending = collections.deque()
+        rng = random.Random(170 + idx)
         while not self.closed:
             with self.lock:
                 sock = self.socks[idx]
+                if self.blackout:
+                    pending.clear()
+                target = self.real_addr[idx]
+                out_sock = self.socks[1 - idx]
+            while pending and pending[0][0] <= time.monotonic():
+                _, data = pending.popleft()
+                if target:
+                    try:
+                        out_sock.sendto(data, target)
+                    except OSError:
+                        pass
             try:
+                # Wake up for the next delivery even if both games are waiting.
+                wait = pending[0][0] - time.monotonic() if pending else 0.05
+                sock.settimeout(max(0, min(wait, 0.05)))
                 data, _ = sock.recvfrom(2048)
-            except socket.timeout:
-                continue
             except OSError:
                 continue
             with self.lock:
                 if self.blackout or self.closed:
                     continue
-                target = self.real_addr[idx]
-                out_sock = self.socks[1 - idx]
-            if target:
-                try:
-                    out_sock.sendto(data, target)
-                except OSError:
-                    pass
+                self.received += 1
+                if rng.random() < self.loss:
+                    self.dropped += 1
+                    continue
+            pending.append((time.monotonic() + self.latency, data))
 
     def close(self):
         self.closed = True
@@ -260,13 +357,12 @@ def pair_local(args, root):
     run = secrets.token_hex(8)
     env = prepare_env(args)
     use_proxy = args.blackout_secs > 0 or args.address_change or args.timeout_test
-    proxy = NatProxy() if use_proxy else None
+    proxy = NatProxy(args) if use_proxy or args.latency or args.loss else None
     extra_env = {"PODRACE_PC_TIMEOUT_MS": "5000"} if args.timeout_test else None
     games = []
     events = queue.Queue()
     checked = [0, 0]
-    initial = [None, None]
-    moved = [False, False]
+    progress = [Progress(), Progress()]
     ended = [0, 0]
     ended_details = [[], []]
     reconnecting_seen = [False, False]
@@ -292,7 +388,7 @@ def pair_local(args, root):
             if time.monotonic() - start >= args.timeout:
                 raise RuntimeError(f"Timed out before completion (checked={checked})")
             now = time.monotonic()
-            if proxy and blackout_started is None and min(checked) >= args.blackout_frame:
+            if use_proxy and blackout_started is None and min(checked) >= args.blackout_frame:
                 with proxy.lock:
                     proxy.blackout = True
                 blackout_started = now
@@ -351,10 +447,19 @@ def pair_local(args, root):
                 if status == "ended":
                     ended[seat] += 1
                     ended_details[seat].append(detail)
-            check_progress(seat, line, checked, initial, moved)
+            progress[seat].update(seat, line)
+            checked[seat] = progress[seat].checked
         if not args.timeout_test:
-            if args.frames >= 6780 and not all(moved):
-                raise RuntimeError("Both players must move in Negotiations")
+            for result in progress:
+                result.verify(args)
+            if (
+                args.latency >= 60
+                and args.tour and args.frames >= 4200
+                and not args.delay
+                and not any(result.corrected for result in progress)
+                and env.get("PODRACE_PC_ROLLBACK") != "0"
+            ):
+                raise RuntimeError("No incorrect predictions were corrected")
             if args.blackout_secs > 0:
                 if not all(reconnecting_seen):
                     raise RuntimeError(f"Expected both seats to report reconnecting: {reconnecting_seen}")
@@ -379,6 +484,7 @@ def pair_local(args, root):
                     game.wait()
         if proxy:
             proxy.close()
+            print(f"UDP dropped {proxy.dropped}/{proxy.received} packets")
     # Drain any final stdout lines flushed on exit.
     deadline = time.monotonic() + 0.5
     while time.monotonic() < deadline:
@@ -412,7 +518,7 @@ def pair_local(args, root):
             raise RuntimeError(
                 f"Seat {seat} failed to stop cleanly (rc={game.returncode}, ended={ended[seat]} {ended_details[seat]})"
             )
-    summary = f"Negotiations completed the walk with {min(checked)} checked frames and 0 differences"
+    summary = f"Pair completed the walk with {min(checked)} checked frames and 0 differences"
     if args.blackout_secs > 0:
         summary += f" (recovered from {args.blackout_secs:.1f}s blackout"
         if rebound_ports:
@@ -464,8 +570,7 @@ def pair_remote(args, root):
     env = prepare_env(args)
     events = queue.Queue()
     checked = [0, 0]
-    initial = [None, None]
-    moved = [False, False]
+    progress = [Progress(), Progress()]
     ended = False
     peer_done = threading.Event()
     game = launch_seat(args, root, args.seat, run, ids[args.seat], ids[1 - args.seat], env)
@@ -509,9 +614,9 @@ def pair_remote(args, root):
                     continue
                 if msg.get("status") == "ended":
                     ended = True
-            check_progress(seat, line, checked, initial, moved)
-        if args.frames >= 6780 and not moved[args.seat]:
-            raise RuntimeError(f"Seat {args.seat} did not move in Negotiations")
+            progress[seat].update(seat, line)
+            checked[seat] = progress[seat].checked
+        progress[args.seat].verify(args)
         wfile.write(b'{"done":true}\n')
         wfile.flush()
         peer_done.wait(30)
@@ -541,7 +646,7 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--delay", type=int, choices=range(7), default=0)
-    parser.add_argument("--frames", type=int, default=6780)
+    parser.add_argument("--frames", type=int)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--seat", type=int, choices=(0, 1))
     parser.add_argument("--relay-listen")
@@ -550,7 +655,23 @@ if __name__ == "__main__":
     parser.add_argument("--blackout-frame", type=int, default=1200)
     parser.add_argument("--address-change", action="store_true")
     parser.add_argument("--timeout-test", action="store_true")
+    parser.add_argument("--latency", type=int, default=0, help="one-way UDP delay in ms")
+    parser.add_argument("--loss", type=float, default=0, help="UDP packet loss in percent")
+    parser.add_argument("--synctest", type=int, choices=range(9), default=0)
+    parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
+    parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     args = parser.parse_args()
+    if args.soak is not None:
+        args.tour = True
+        if args.frames is None:
+            args.frames = 20400
+        print(f"Soak seed={args.soak} frames={args.frames}", flush=True)
+    if not 0 <= args.loss < 100 or args.latency < 0:
+        parser.error("Expected nonnegative latency and loss below 100 percent")
+    if args.frames is None:
+        args.frames = 4200 if args.tour else 6780
+    if args.seat is not None and (args.latency or args.loss or args.synctest or args.tour):
+        parser.error("Tour, sync tests and network simulation require local two-seat mode")
     if (args.seat is not None) != bool(args.relay_listen or args.relay_connect):
         parser.error("Use --seat with --relay-listen or --relay-connect for cross-machine runs")
     if args.seat is not None and (args.blackout_secs > 0 or args.address_change or args.timeout_test):

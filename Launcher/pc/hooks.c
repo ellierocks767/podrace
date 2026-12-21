@@ -5,6 +5,8 @@
 static BOOL trace;
 
 #include "link.h"
+#include "snapshot.h"
+#include "effects.h"
 #include "pacing.h"
 #include "present.h"
 static BOOL linked;
@@ -36,6 +38,8 @@ typedef void (*Load)(void);
 static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)data;
     (void)size;
+    if (link_retry())
+        return;
     load();
     if (done)
         done();
@@ -46,6 +50,16 @@ static int linked_pad(int port) {
     if (!port && !sampled)
         sample_frame();
     return ((int (*)(int))0x456590)(port);
+}
+
+static void update(int *flag) {
+    link_step(flag);
+    if (!sampled)
+        sample_frame();
+    do {
+        ((void (*)(int *))0x457220)(flag);
+    } while (link_settle(frame_input));
+    link_step(NULL);
 }
 
 // Measure press-to-present even when PODRACE_PC_INPUT is unset.
@@ -62,11 +76,13 @@ static int trace_pad(BYTE *pad) {
 // and ReadPads sample input right before simulation and rendering, shortening
 // press-to-present latency by nearly a full refresh without changing simulation.
 static int present(int a, int b) {
-    pacing_test_hitch();
+    if (!linked || !link_replaying())
+        pacing_test_hitch();
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
     present_clear_sample();
-    pacing_wait();
+    if (!linked || !link_replaying())
+        pacing_wait();
     return result;
 }
 
@@ -172,7 +188,10 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
-    if (linked && (!n || !keep_active() || !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
+    if (linked && (!n || !keep_active() || !effects_install(redirect) ||
+                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
+                   !redirect((BYTE *)0x458859, 0x457220, update) ||
+                   !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
                    !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
                    !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
                    !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
