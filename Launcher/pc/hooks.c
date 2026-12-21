@@ -168,6 +168,23 @@ static BOOL show_ping(void) {
            patch(0x480aaf, (const BYTE[]){0x74, 0x5d}, (const BYTE[]){0x90, 0x90}, 2);
 }
 
+// Every graphics effect for every GPU. At boot JP 1.0 asks DxDiag for the
+// display adapter (DXDiagNVUtil, 0x53d010), which enumerates the whole machine
+// and is slow, then opens effects only for NVIDIA cards in its table
+// (0x77ef08): other GPUs get none, and the menu hides them. The function
+// becomes: mark the query done and answer the table's "NVIDIA NEW" entry
+// (0x77ffc8, all six effect bits). Shader tier and render target checks from
+// the Direct3D caps still apply. COM init and release were balanced inside it.
+static BOOL all_effects(void) {
+    return patch(0x53d010,
+                 (const BYTE[]){0x51, 0xa1, 0xa0, 0x9d, 0x78, 0x00, 0x56, 0x57, 0xb9, 0xc8, 0x58, 0x28,
+                                0x03, 0x89, 0x44, 0x24, 0x08, 0x33, 0xff, 0xc7, 0x05, 0xc0, 0x58},
+                 (const BYTE[]){0xc7, 0x05, 0xc0, 0x58, 0x28, 0x03, 0x01, 0x00, 0x00, 0x00, // done = 1
+                                0xc7, 0x05, 0xc4, 0x58, 0x28, 0x03, 0xc8, 0xff, 0x77, 0x00, // card = NVIDIA NEW
+                                0x33, 0xc0, 0xc3},                                          // return 0
+                 23);
+}
+
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event != DLL_PROCESS_ATTACH)
@@ -205,6 +222,11 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         !redirect((BYTE *)0x4587ff, 0x51f430, fixed_step) ||
         !redirect((BYTE *)0x48ebd1, 0x51f430, fixed_step))
         return FALSE;
+    // Optional: an exe patched here already still runs, with its own check.
+    if (!all_effects() && trace) {
+        fprintf(stderr, "PC effects unlock unavailable\n");
+        fflush(stderr);
+    }
     if (GetEnvironmentVariableW(L"PODRACE_PC_BABY_MENU", NULL, 0) && !baby_menu())
         return FALSE;
     char mode[2];

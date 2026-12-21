@@ -43,6 +43,11 @@ game default if device creation fails. **Windowed** asks the game to create a wi
 device. The launcher saves these settings separately from Dolphin's graphics settings. The frame
 limit is 60 fps in either mode (the game can still run slower during movies and menus).
 
+The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
+JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
+cards from its own list. Podrace skips that slow query, so the game also starts faster. Each
+player still sets the effects in the game's video options.
+
 In **PC controls**, choose Keyboard or an XInput controller slot for each player.
 Expand a player's bindings to change individual actions. Keyboard and controller bindings
 are saved separately. The left stick uses digital directions with a dead zone.
