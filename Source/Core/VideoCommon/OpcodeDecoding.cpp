@@ -71,6 +71,7 @@ public:
       else if (sub_command == VCD_LO || sub_command == VCD_HI)
       {
         VertexLoaderManager::g_main_vat_dirty = BitSet8::AllTrue(CP_NUM_VAT_REG);
+        VertexLoaderManager::g_vat_indexed_reads_fit = BitSet8(0);
         VertexLoaderManager::g_bases_dirty = true;
         VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
       }
@@ -78,11 +79,16 @@ public:
                sub_command == CP_VAT_REG_C)
       {
         VertexLoaderManager::g_main_vat_dirty[command & CP_VAT_MASK] = true;
+        VertexLoaderManager::g_vat_indexed_reads_fit[command & CP_VAT_MASK] = false;
         VertexLoaderManager::g_needs_cp_xf_consistency_check = true;
       }
       else if (sub_command == ARRAY_BASE)
       {
         VertexLoaderManager::g_bases_dirty = true;
+      }
+      else if (sub_command == ARRAY_STRIDE)
+      {
+        VertexLoaderManager::g_vat_indexed_reads_fit = BitSet8(0);
       }
 
       INCSTAT(g_stats.this_frame.num_cp_loads);

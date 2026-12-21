@@ -37,6 +37,7 @@ void AsyncShaderCompiler::QueueWorkItem(WorkItemPtr item, u32 priority)
   {
     std::lock_guard guard(m_pending_work_lock);
     m_pending_work.emplace(priority, std::move(item));
+    m_workers_idle.store(false, std::memory_order_release);
     m_worker_thread_wake.notify_one();
   }
 }
@@ -68,16 +69,31 @@ bool AsyncShaderCompiler::HasCompletedWork()
   return !m_completed_work.empty();
 }
 
+void AsyncShaderCompiler::WaitForCompletedWork(std::chrono::milliseconds timeout)
+{
+  if (timeout <= std::chrono::milliseconds::zero())
+    return;
+
+  std::unique_lock guard(m_completed_work_lock);
+  m_completed_work_wake.wait_for(guard, timeout, [this] {
+    return !m_completed_work.empty() || m_workers_idle.load(std::memory_order_acquire) ||
+           m_exit_flag.IsSet();
+  });
+}
+
 void AsyncShaderCompiler::ClearAllWork()
 {
   {
     std::lock_guard guard(m_pending_work_lock);
     m_pending_work.clear();
+    if (m_busy_workers.load() == 0)
+      m_workers_idle.store(true, std::memory_order_release);
   }
 
   {
     std::lock_guard guard(m_completed_work_lock);
     m_completed_work.clear();
+    m_completed_work_wake.notify_all();
   }
 }
 
@@ -181,6 +197,10 @@ void AsyncShaderCompiler::StopWorkerThreads()
     m_exit_flag.Set();
     m_worker_thread_wake.notify_all();
   }
+  {
+    std::lock_guard guard(m_completed_work_lock);
+    m_completed_work_wake.notify_all();
+  }
 
   // Wait for worker threads to exit.
   for (std::thread& thr : m_worker_threads)
@@ -246,10 +266,16 @@ void AsyncShaderCompiler::WorkerThreadRun()
       {
         std::lock_guard completed_guard(m_completed_work_lock);
         m_completed_work.push_back(std::move(item));
+        m_completed_work_wake.notify_all();
       }
 
       pending_lock.lock();
-      m_busy_workers--;
+      if (--m_busy_workers == 0 && m_pending_work.empty())
+      {
+        m_workers_idle.store(true, std::memory_order_release);
+        std::lock_guard completed_guard(m_completed_work_lock);
+        m_completed_work_wake.notify_all();
+      }
     }
   }
 }

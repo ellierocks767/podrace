@@ -163,9 +163,20 @@ private:
   std::deque<ChatEntry> m_chats;
   LinkView m_link;
   std::deque<std::pair<double, int>> m_stall_history;  // (time, total stalls)
-  // Shown frames (boundary, frame time ms) over the last PERF_WINDOW_MS + PERF_HOLD_MS, on the
-  // RunningMs clock. A frame the game itself held is that many frames here (OnFrame).
-  std::deque<std::pair<double, double>> m_frames;
+  // Shown frames (boundary, frame time ms, boundary readout level) over the last
+  // PERF_WINDOW_MS + PERF_HOLD_MS, on the RunningMs clock. A frame the game itself held is that
+  // many frames here (OnFrame).
+  struct FrameEntry
+  {
+    double at;
+    double ms;
+    Signal level;
+  };
+  std::deque<FrameEntry> m_frames;
+  std::size_t m_frame_seq = 0;
+  std::size_t m_window_first = 0;
+  std::ptrdiff_t m_last_hitch = -1;
+  std::ptrdiff_t m_last_late = -1;
   double m_first_frame = -1;  // meter start; no readout for the first second
   double m_last_frame = -1;   // last shown boundary, -1 if not armed
   int m_unshown = 0;          // unshown frames since then

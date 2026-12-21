@@ -110,6 +110,7 @@ extern std::array<float, 4> binormal_cache;
 extern u32 g_current_components;
 
 extern BitSet8 g_main_vat_dirty;
+extern BitSet8 g_vat_indexed_reads_fit;
 extern BitSet8 g_preprocess_vat_dirty;
 extern bool g_bases_dirty;  // Main only
 extern std::array<VertexLoaderBase*, CP_NUM_VAT_REG> g_main_vertex_loaders;

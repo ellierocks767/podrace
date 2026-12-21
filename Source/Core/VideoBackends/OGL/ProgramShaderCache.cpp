@@ -46,6 +46,7 @@ GLuint ProgramShaderCache::s_attributeless_VAO = 0;
 GLuint ProgramShaderCache::s_last_VAO = 0;
 
 static std::unique_ptr<StreamBuffer> s_buffer;
+static bool s_ubo_all_uploaded = false;
 static int num_failures = 0;
 
 static GLuint CurrentProgram = 0;
@@ -227,55 +228,120 @@ void ProgramShaderCache::UploadConstants()
   auto& pixel_shader_manager = system.GetPixelShaderManager();
   auto& vertex_shader_manager = system.GetVertexShaderManager();
   auto& geometry_shader_manager = system.GetGeometryShaderManager();
-  if (pixel_shader_manager.dirty || vertex_shader_manager.dirty || geometry_shader_manager.dirty ||
-      pixel_shader_manager.custom_constants_dirty)
+
+  bool ps_dirty = pixel_shader_manager.dirty;
+  bool vs_dirty = vertex_shader_manager.dirty;
+  bool gs_dirty = geometry_shader_manager.dirty;
+  bool cust_dirty = pixel_shader_manager.custom_constants_dirty;
+
+  if (!(ps_dirty || vs_dirty || gs_dirty || cust_dirty))
+    return;
+
+  const u32 align = static_cast<u32>(s_ubo_align);
+  const u32 custom_size = static_cast<u32>(pixel_shader_manager.custom_constants.size());
+  const u32 custom_aligned = static_cast<u32>(Common::AlignUp(custom_size, align));
+
+  // If the ring buffer doesn't preserve previous offsets (BufferSubData/BufferData), hasn't
+  // uploaded all stages yet, or is about to wrap/orphan, upload every stage together so no
+  // previously bound range can become stale.
+  const u32 aligned_offset = Common::AlignUp(s_buffer->GetCurrentOffset(), align);
+  const bool force_all = !s_ubo_all_uploaded || !s_buffer->PreservesPreviousData() ||
+                         (aligned_offset + s_ubo_buffer_size + custom_aligned >= s_buffer->GetSize());
+  if (force_all)
   {
-    const u32 custom_constants_size = static_cast<u32>(
-        Common::AlignUp(pixel_shader_manager.custom_constants.size(), s_ubo_align));
-    auto buffer = s_buffer->Map(s_ubo_buffer_size + custom_constants_size, s_ubo_align);
-
-    memcpy(buffer.first, &pixel_shader_manager.constants, sizeof(PixelShaderConstants));
-
-    u64 size = Common::AlignUp(sizeof(PixelShaderConstants), s_ubo_align);
-
-    memcpy(buffer.first + size, &vertex_shader_manager.constants, sizeof(VertexShaderConstants));
-    size += Common::AlignUp(sizeof(VertexShaderConstants), s_ubo_align);
-
-    if (!pixel_shader_manager.custom_constants.empty())
-    {
-      memcpy(buffer.first + size, pixel_shader_manager.custom_constants.data(),
-             pixel_shader_manager.custom_constants.size());
-      size += custom_constants_size;
-    }
-
-    memcpy(buffer.first + size, &geometry_shader_manager.constants,
-           sizeof(GeometryShaderConstants));
-
-    s_buffer->Unmap(s_ubo_buffer_size + custom_constants_size);
-
-    glBindBufferRange(GL_UNIFORM_BUFFER, 1, s_buffer->m_buffer, buffer.second,
-                      sizeof(PixelShaderConstants));
-    size = Common::AlignUp(sizeof(PixelShaderConstants), s_ubo_align);
-    glBindBufferRange(GL_UNIFORM_BUFFER, 2, s_buffer->m_buffer, buffer.second + size,
-                      sizeof(VertexShaderConstants));
-    size += Common::AlignUp(sizeof(VertexShaderConstants), s_ubo_align);
-
-    if (!pixel_shader_manager.custom_constants.empty())
-    {
-      glBindBufferRange(GL_UNIFORM_BUFFER, 3, s_buffer->m_buffer, buffer.second + size,
-                        pixel_shader_manager.custom_constants.size());
-      size += Common::AlignUp(pixel_shader_manager.custom_constants.size(), s_ubo_align);
-    }
-    glBindBufferRange(GL_UNIFORM_BUFFER, 4, s_buffer->m_buffer, buffer.second + size,
-                      sizeof(GeometryShaderConstants));
-
-    pixel_shader_manager.dirty = false;
-    vertex_shader_manager.dirty = false;
-    geometry_shader_manager.dirty = false;
-    pixel_shader_manager.custom_constants_dirty = false;
-
-    ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, s_ubo_buffer_size + custom_constants_size);
+    ps_dirty = true;
+    vs_dirty = true;
+    gs_dirty = true;
+    if (custom_size > 0)
+      cust_dirty = true;
   }
+
+  u32 total_size = 0;
+  if (ps_dirty)
+    total_size += static_cast<u32>(Common::AlignUp(sizeof(PixelShaderConstants), align));
+  if (vs_dirty)
+    total_size += static_cast<u32>(Common::AlignUp(sizeof(VertexShaderConstants), align));
+  if (cust_dirty && custom_size > 0)
+    total_size += custom_aligned;
+  if (gs_dirty)
+    total_size += static_cast<u32>(Common::AlignUp(sizeof(GeometryShaderConstants), align));
+
+  if (total_size == 0)
+  {
+    pixel_shader_manager.custom_constants_dirty = false;
+    return;
+  }
+
+  auto buffer = s_buffer->Map(total_size, align);
+  u32 offset = 0;
+
+  u32 ps_offset = 0;
+  u32 vs_offset = 0;
+  u32 cust_offset = 0;
+  u32 gs_offset = 0;
+
+  if (ps_dirty)
+  {
+    ps_offset = offset;
+    std::memcpy(buffer.first + offset, &pixel_shader_manager.constants,
+                sizeof(PixelShaderConstants));
+    offset += static_cast<u32>(Common::AlignUp(sizeof(PixelShaderConstants), align));
+  }
+  if (vs_dirty)
+  {
+    vs_offset = offset;
+    std::memcpy(buffer.first + offset, &vertex_shader_manager.constants,
+                sizeof(VertexShaderConstants));
+    offset += static_cast<u32>(Common::AlignUp(sizeof(VertexShaderConstants), align));
+  }
+  if (cust_dirty && custom_size > 0)
+  {
+    cust_offset = offset;
+    std::memcpy(buffer.first + offset, pixel_shader_manager.custom_constants.data(), custom_size);
+    offset += custom_aligned;
+  }
+  if (gs_dirty)
+  {
+    gs_offset = offset;
+    std::memcpy(buffer.first + offset, &geometry_shader_manager.constants,
+                sizeof(GeometryShaderConstants));
+    offset += static_cast<u32>(Common::AlignUp(sizeof(GeometryShaderConstants), align));
+  }
+
+  s_buffer->Unmap(offset);
+
+  if (ps_dirty)
+  {
+    glBindBufferRange(GL_UNIFORM_BUFFER, 1, s_buffer->m_buffer, buffer.second + ps_offset,
+                      sizeof(PixelShaderConstants));
+    pixel_shader_manager.dirty = false;
+  }
+  if (vs_dirty)
+  {
+    glBindBufferRange(GL_UNIFORM_BUFFER, 2, s_buffer->m_buffer, buffer.second + vs_offset,
+                      sizeof(VertexShaderConstants));
+    vertex_shader_manager.dirty = false;
+  }
+  if (cust_dirty)
+  {
+    if (custom_size > 0)
+    {
+      glBindBufferRange(GL_UNIFORM_BUFFER, 3, s_buffer->m_buffer, buffer.second + cust_offset,
+                        custom_size);
+    }
+    pixel_shader_manager.custom_constants_dirty = false;
+  }
+  if (gs_dirty)
+  {
+    glBindBufferRange(GL_UNIFORM_BUFFER, 4, s_buffer->m_buffer, buffer.second + gs_offset,
+                      sizeof(GeometryShaderConstants));
+    geometry_shader_manager.dirty = false;
+  }
+
+  if (force_all)
+    s_ubo_all_uploaded = true;
+
+  ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, offset);
 }
 
 void ProgramShaderCache::UploadConstants(const void* data, u32 data_size)
@@ -470,6 +536,7 @@ void ProgramShaderCache::Init()
   // So multiply by four to get how many floats we have from vec4s
   // Then once more to get bytes
   s_buffer = StreamBuffer::Create(GL_UNIFORM_BUFFER, VertexManagerBase::UNIFORM_STREAM_BUFFER_SIZE);
+  s_ubo_all_uploaded = false;
 
   CreateHeader();
   CreateAttributelessVAO();
@@ -480,6 +547,7 @@ void ProgramShaderCache::Init()
 void ProgramShaderCache::Shutdown()
 {
   s_buffer.reset();
+  s_ubo_all_uploaded = false;
 
   glBindVertexArray(0);
   glDeleteBuffers(1, &s_attributeless_VBO);

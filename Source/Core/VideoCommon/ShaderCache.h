@@ -185,6 +185,11 @@ private:
   void QueuePixelUberShaderCompile(const UberShader::PixelShaderUid& uid, u32 priority);
   void QueuePipelineCompile(const GXPipelineUid& uid, u32 priority);
   void QueueUberPipelineCompile(const GXUberPipelineUid& uid, u32 priority);
+  bool ArePipelineStagesReady(const GXPipelineUid& uid, u32 priority, bool queue_missing);
+  bool AreUberPipelineStagesReady(const GXUberPipelineUid& uid, u32 priority, bool queue_missing);
+  void SubmitPipelineCompile(const GXPipelineUid& uid, u32 priority);
+  void SubmitUberPipelineCompile(const GXUberPipelineUid& uid, u32 priority);
+  void PromoteDeferredPipelines();
 
   // Populating various caches.
   template <ShaderStage stage, typename K, typename T>
@@ -246,6 +251,18 @@ private:
   std::map<GXPipelineUid, std::pair<std::unique_ptr<AbstractPipeline>, bool>> m_gx_pipeline_cache;
   std::map<GXUberPipelineUid, std::pair<std::unique_ptr<AbstractPipeline>, bool>>
       m_gx_uber_pipeline_cache;
+  struct DeferredPipeline
+  {
+    GXPipelineUid uid;
+    u32 priority;
+  };
+  struct DeferredUberPipeline
+  {
+    GXUberPipelineUid uid;
+    u32 priority;
+  };
+  std::vector<DeferredPipeline> m_deferred_pipelines;
+  std::vector<DeferredUberPipeline> m_deferred_uber_pipelines;
   File::IOFile m_gx_pipeline_uid_cache_file;
   File::IOFile m_efb_copy_uid_cache_file;
   Common::LinearDiskCache<SerializedGXPipelineUid, u8> m_gx_pipeline_disk_cache;

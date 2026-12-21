@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -48,6 +49,7 @@ public:
   void RetrieveWorkItems();
   bool HasPendingWork();
   bool HasCompletedWork();
+  void WaitForCompletedWork(std::chrono::milliseconds timeout);
 
   // Clears both pending and completed work
   void ClearAllWork();
@@ -86,6 +88,8 @@ private:
 
   std::deque<WorkItemPtr> m_completed_work;
   std::mutex m_completed_work_lock;
+  std::condition_variable m_completed_work_wake;
+  std::atomic_bool m_workers_idle{true};
 };
 
 }  // namespace VideoCommon

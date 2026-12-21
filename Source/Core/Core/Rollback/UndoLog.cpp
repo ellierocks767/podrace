@@ -85,21 +85,39 @@ std::vector<u32> UndoLog::NewestPages() const
   return pages;
 }
 
-bool UndoLog::RewindTo(u64 id)
+bool UndoLog::RewindTo(u64 id, std::span<const u32> keep_pages)
 {
   const auto target = FindLog(id);
   if (target == m_logs.end())
     return false;
   while (m_logs.back().id != id)
   {
+    // An unchanged page's only pre-image may have moved forward through several logs.
+    // Merge back toward the target so the oldest copy wins, as in ForEachPreImage.
+    if (!keep_pages.empty())
+    {
+      Drop(m_logs.back().id);
+      continue;
+    }
     FreeEntries(&m_logs.back());
     m_logs.pop_back();
   }
-  // Pages from the dropped logs carry ids that no longer match the newest. Reset the emptied log's
-  // pages so they stop matching too.
-  for (const Entry& entry : target->entries)
+  const u32 mark = NextMark();
+  for (const u32 page : keep_pages)
+    m_scratch[page] = mark;
+  std::erase_if(target->entries, [&](const Entry& entry) {
+    if (m_scratch[entry.page] == mark)
+    {
+      // A newer log may have overwritten both fields for this page.
+      m_recorded_in[entry.page] = id;
+      m_recorded_data[entry.page] = entry.data;
+      return false;
+    }
     m_recorded_in[entry.page] = 0;
-  FreeEntries(&*target);
+    m_free.push_back(entry.data);
+    --m_pages_held;
+    return true;
+  });
   ++m_generation;
   return true;
 }

@@ -252,23 +252,40 @@ std::unique_ptr<AbstractPipeline> OGLGfx::CreatePipeline(const AbstractPipelineC
 
 void OGLGfx::SetScissorRect(const MathUtil::Rectangle<int>& rc)
 {
+  if (m_scissor_valid && m_current_scissor == rc)
+    return;
+  m_current_scissor = rc;
+  m_scissor_valid = true;
   glScissor(rc.left, rc.top, rc.GetWidth(), rc.GetHeight());
 }
 
 void OGLGfx::SetViewport(float x, float y, float width, float height, float near_depth,
                          float far_depth)
 {
-  if (g_ogl_config.bSupportViewportFloat)
+  const std::array<float, 4> vp{x, y, width, height};
+  if (!m_viewport_valid || m_current_viewport != vp)
   {
-    glViewportIndexedf(0, x, y, width, height);
-  }
-  else
-  {
-    auto iceilf = [](float f) { return static_cast<GLint>(std::ceil(f)); };
-    glViewport(iceilf(x), iceilf(y), iceilf(width), iceilf(height));
+    m_current_viewport = vp;
+    m_viewport_valid = true;
+    if (g_ogl_config.bSupportViewportFloat)
+    {
+      glViewportIndexedf(0, x, y, width, height);
+    }
+    else
+    {
+      auto iceilf = [](float f) { return static_cast<GLint>(std::ceil(f)); };
+      glViewport(iceilf(x), iceilf(y), iceilf(width), iceilf(height));
+    }
   }
 
-  glDepthRangef(near_depth, far_depth);
+  if (!m_depth_range_valid || m_current_near_depth != near_depth ||
+      m_current_far_depth != far_depth)
+  {
+    m_current_near_depth = near_depth;
+    m_current_far_depth = far_depth;
+    m_depth_range_valid = true;
+    glDepthRangef(near_depth, far_depth);
+  }
 }
 
 void OGLGfx::Draw(u32 base_vertex, u32 num_vertices)
@@ -477,6 +494,9 @@ void OGLGfx::CheckForSurfaceChange()
   // With a surface change, the window likely has new dimensions.
   g_presenter->SetBackbuffer(width, height);
   m_system_framebuffer->UpdateDimensions(width, height);
+  m_scissor_valid = false;
+  m_viewport_valid = false;
+  m_depth_range_valid = false;
 }
 
 void OGLGfx::CheckForSurfaceResize()

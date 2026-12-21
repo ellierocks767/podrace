@@ -172,6 +172,7 @@ void ShaderCache::Reload()
 void ShaderCache::RetrieveAsyncShaders()
 {
   m_async_shader_compiler->RetrieveWorkItems();
+  PromoteDeferredPipelines();
 }
 
 void ShaderCache::Shutdown()
@@ -183,6 +184,8 @@ void ShaderCache::Shutdown()
     m_async_shader_compiler->StopWorkerThreads();
     m_async_shader_compiler->ClearAllWork();
   }
+  m_deferred_pipelines.clear();
+  m_deferred_uber_pipelines.clear();
 
   ClosePipelineUIDCache();
 }
@@ -245,11 +248,13 @@ void ShaderCache::WaitForAsyncCompiler()
   bool running = true;
 
   while (running &&
-         (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork()))
+         (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork() ||
+          !m_deferred_pipelines.empty() || !m_deferred_uber_pipelines.empty()))
   {
     running = m_async_shader_compiler->WaitUntilCompletion(DrawCompileProgress);
 
     m_async_shader_compiler->RetrieveWorkItems();
+    PromoteDeferredPipelines();
   }
 
   // An extra Present to clear the screen
@@ -305,17 +310,21 @@ void ShaderCache::WaitForBootCompile()
     return std::pair{max_units - left.Sum(), max_units};
   };
   auto next_line = start + SHOW_AFTER;
+  auto next_draw = start + SHOW_AFTER;
   bool said = false;
   bool done = false;
   auto& system = Core::System::GetInstance();
   while (Core::GetState(system) != Core::State::Stopping)
   {
     // Retrieve completed work as each frame does at runtime; this clears the pending flags and
-    // requeues pipelines whose shaders weren't ready.
+    // submits deferred pipelines whose shader stages have finished compiling.
     m_async_shader_compiler->RetrieveWorkItems();
-    left = pending();
-    if (!m_async_shader_compiler->HasPendingWork() && !m_async_shader_compiler->HasCompletedWork())
+    PromoteDeferredPipelines();
+    if (!m_async_shader_compiler->HasPendingWork() &&
+        !m_async_shader_compiler->HasCompletedWork() && m_deferred_pipelines.empty() &&
+        m_deferred_uber_pipelines.empty())
     {
+      left = pending();
       done = true;
       break;
     }
@@ -323,20 +332,34 @@ void ShaderCache::WaitForBootCompile()
     // the background during the match, which causes slow frames.
     const auto now = Clock::now();
     if (now - start >= limit)
-      break;
-    const auto [compiled, units] = progress();
-    if (now - start >= SHOW_AFTER)
-      DrawCompileProgress(compiled, units);
-    if (now >= next_line)
     {
-      Orca::Status::Shaders(compiled, units);
-      said = true;
-      next_line += SHOW_AFTER;
+      left = pending();
+      break;
     }
-    std::this_thread::sleep_for(CHECK_INTERVAL);
+    if (now >= next_draw || now >= next_line)
+    {
+      left = pending();
+      const auto [compiled, units] = progress();
+      if (now >= next_draw)
+      {
+        DrawCompileProgress(compiled, units);
+        next_draw = now + CHECK_INTERVAL;
+      }
+      if (now >= next_line)
+      {
+        Orca::Status::Shaders(compiled, units);
+        said = true;
+        next_line += SHOW_AFTER;
+      }
+    }
+    const auto wake_at = std::min({start + limit, next_draw, next_line});
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(wake_at - now);
+    m_async_shader_compiler->WaitForCompletedWork(
+        std::clamp(remaining, std::chrono::milliseconds(1), CHECK_INTERVAL));
   }
   if (said)
   {
+    left = pending();
     const auto [compiled, units] = progress();
     Orca::Status::Shaders(compiled, units);
   }
@@ -579,6 +602,8 @@ void ShaderCache::LoadCaches()
 
 void ShaderCache::ClearCaches()
 {
+  m_deferred_pipelines.clear();
+  m_deferred_uber_pipelines.clear();
   ClearPipelineCache(m_gx_pipeline_cache, m_gx_pipeline_disk_cache);
   ClearShaderCache(m_vs_cache);
   ClearShaderCache(m_gs_cache);
@@ -1330,40 +1355,36 @@ void ShaderCache::QueuePixelUberShaderCompile(const UberShader::PixelShaderUid& 
   m_async_shader_compiler->QueueWorkItem(std::move(wi), priority);
 }
 
-void ShaderCache::QueuePipelineCompile(const GXPipelineUid& uid, u32 priority)
+bool ShaderCache::ArePipelineStagesReady(const GXPipelineUid& uid, u32 priority, bool queue_missing)
+{
+  bool stages_ready = true;
+  const GXPipelineUid actual_uid = ApplyDriverBugs(uid);
+
+  const auto vs_it = m_vs_cache.shader_map.find(actual_uid.vs_uid);
+  stages_ready &= vs_it != m_vs_cache.shader_map.end() && !vs_it->second.pending;
+  if (queue_missing && vs_it == m_vs_cache.shader_map.end())
+    QueueVertexShaderCompile(actual_uid.vs_uid, priority);
+
+  PixelShaderUid ps_uid = actual_uid.ps_uid;
+  ClearUnusedPixelShaderUidBits(m_api_type, m_host_config, &ps_uid);
+
+  const auto ps_it = m_ps_cache.shader_map.find(ps_uid);
+  stages_ready &= ps_it != m_ps_cache.shader_map.end() && !ps_it->second.pending;
+  if (queue_missing && ps_it == m_ps_cache.shader_map.end())
+    QueuePixelShaderCompile(ps_uid, priority);
+
+  return stages_ready;
+}
+
+void ShaderCache::SubmitPipelineCompile(const GXPipelineUid& uid, u32 priority)
 {
   class PipelineWorkItem final : public AsyncShaderCompiler::WorkItem
   {
   public:
-    PipelineWorkItem(ShaderCache* shader_cache_, GXPipelineUid uid_, u32 priority_)
-        : shader_cache(shader_cache_), uid(std::move(uid_)), priority(priority_)
+    PipelineWorkItem(ShaderCache* shader_cache_, GXPipelineUid uid_,
+                     std::optional<AbstractPipelineConfig> config_)
+        : shader_cache(shader_cache_), uid(std::move(uid_)), config(std::move(config_))
     {
-      // Check if all the stages required for this pipeline have been compiled.
-      // If not, this work item becomes a no-op, and re-queues the pipeline for the next frame.
-      if (SetStagesReady())
-        config = shader_cache->GetGXPipelineConfig(uid);
-    }
-
-    bool SetStagesReady()
-    {
-      stages_ready = true;
-
-      GXPipelineUid actual_uid = ApplyDriverBugs(uid);
-
-      auto vs_it = shader_cache->m_vs_cache.shader_map.find(actual_uid.vs_uid);
-      stages_ready &= vs_it != shader_cache->m_vs_cache.shader_map.end() && !vs_it->second.pending;
-      if (vs_it == shader_cache->m_vs_cache.shader_map.end())
-        shader_cache->QueueVertexShaderCompile(actual_uid.vs_uid, priority);
-
-      PixelShaderUid ps_uid = actual_uid.ps_uid;
-      ClearUnusedPixelShaderUidBits(shader_cache->m_api_type, shader_cache->m_host_config, &ps_uid);
-
-      auto ps_it = shader_cache->m_ps_cache.shader_map.find(ps_uid);
-      stages_ready &= ps_it != shader_cache->m_ps_cache.shader_map.end() && !ps_it->second.pending;
-      if (ps_it == shader_cache->m_ps_cache.shader_map.end())
-        shader_cache->QueuePixelShaderCompile(ps_uid, priority);
-
-      return stages_ready;
     }
 
     bool Compile() override
@@ -1373,108 +1394,134 @@ void ShaderCache::QueuePipelineCompile(const GXPipelineUid& uid, u32 priority)
       return true;
     }
 
-    void Retrieve() override
-    {
-      if (stages_ready)
-      {
-        shader_cache->InsertGXPipeline(uid, std::move(pipeline));
-      }
-      else
-      {
-        // Re-queue for next frame.
-        auto wi = shader_cache->m_async_shader_compiler->CreateWorkItem<PipelineWorkItem>(
-            shader_cache, uid, priority);
-        shader_cache->m_async_shader_compiler->QueueWorkItem(std::move(wi), priority);
-      }
-    }
+    void Retrieve() override { shader_cache->InsertGXPipeline(uid, std::move(pipeline)); }
 
   private:
     ShaderCache* shader_cache;
     std::unique_ptr<AbstractPipeline> pipeline;
     GXPipelineUid uid;
-    u32 priority;
     std::optional<AbstractPipelineConfig> config;
-    bool stages_ready;
   };
 
-  auto wi = m_async_shader_compiler->CreateWorkItem<PipelineWorkItem>(this, uid, priority);
+  auto wi = m_async_shader_compiler->CreateWorkItem<PipelineWorkItem>(
+      this, uid, GetGXPipelineConfig(uid));
   m_async_shader_compiler->QueueWorkItem(std::move(wi), priority);
-  m_gx_pipeline_cache[uid].second = true;
 }
 
-void ShaderCache::QueueUberPipelineCompile(const GXUberPipelineUid& uid, u32 priority)
+void ShaderCache::QueuePipelineCompile(const GXPipelineUid& uid, u32 priority)
+{
+  m_gx_pipeline_cache[uid].second = true;
+  if (ArePipelineStagesReady(uid, priority, true))
+    SubmitPipelineCompile(uid, priority);
+  else
+    m_deferred_pipelines.push_back({uid, priority});
+}
+
+bool ShaderCache::AreUberPipelineStagesReady(const GXUberPipelineUid& uid, u32 priority,
+                                             bool queue_missing)
+{
+  bool stages_ready = true;
+  const GXUberPipelineUid actual_uid = ApplyDriverBugs(uid);
+
+  const auto vs_it = m_uber_vs_cache.shader_map.find(actual_uid.vs_uid);
+  stages_ready &= vs_it != m_uber_vs_cache.shader_map.end() && !vs_it->second.pending;
+  if (queue_missing && vs_it == m_uber_vs_cache.shader_map.end())
+    QueueVertexUberShaderCompile(actual_uid.vs_uid, priority);
+
+  UberShader::PixelShaderUid ps_uid = actual_uid.ps_uid;
+  UberShader::ClearUnusedPixelShaderUidBits(m_api_type, m_host_config, &ps_uid);
+
+  const auto ps_it = m_uber_ps_cache.shader_map.find(ps_uid);
+  stages_ready &= ps_it != m_uber_ps_cache.shader_map.end() && !ps_it->second.pending;
+  if (queue_missing && ps_it == m_uber_ps_cache.shader_map.end())
+    QueuePixelUberShaderCompile(ps_uid, priority);
+
+  return stages_ready;
+}
+
+void ShaderCache::SubmitUberPipelineCompile(const GXUberPipelineUid& uid, u32 priority)
 {
   class UberPipelineWorkItem final : public AsyncShaderCompiler::WorkItem
   {
   public:
-    UberPipelineWorkItem(ShaderCache* shader_cache_, GXUberPipelineUid uid_, u32 priority_)
-        : shader_cache(shader_cache_), uid(std::move(uid_)), priority(priority_)
+    UberPipelineWorkItem(ShaderCache* shader_cache_, GXUberPipelineUid uid_,
+                         std::optional<AbstractPipelineConfig> config_)
+        : shader_cache(shader_cache_), uid(std::move(uid_)), config(std::move(config_))
     {
-      // Check if all the stages required for this UberPipeline have been compiled.
-      // If not, this work item becomes a no-op, and re-queues the UberPipeline for the next frame.
-      if (SetStagesReady())
-        config = shader_cache->GetGXPipelineConfig(uid);
-    }
-
-    bool SetStagesReady()
-    {
-      stages_ready = true;
-
-      GXUberPipelineUid actual_uid = ApplyDriverBugs(uid);
-
-      auto vs_it = shader_cache->m_uber_vs_cache.shader_map.find(actual_uid.vs_uid);
-      stages_ready &=
-          vs_it != shader_cache->m_uber_vs_cache.shader_map.end() && !vs_it->second.pending;
-      if (vs_it == shader_cache->m_uber_vs_cache.shader_map.end())
-        shader_cache->QueueVertexUberShaderCompile(actual_uid.vs_uid, priority);
-
-      UberShader::PixelShaderUid ps_uid = actual_uid.ps_uid;
-      UberShader::ClearUnusedPixelShaderUidBits(shader_cache->m_api_type,
-                                                shader_cache->m_host_config, &ps_uid);
-
-      auto ps_it = shader_cache->m_uber_ps_cache.shader_map.find(ps_uid);
-      stages_ready &=
-          ps_it != shader_cache->m_uber_ps_cache.shader_map.end() && !ps_it->second.pending;
-      if (ps_it == shader_cache->m_uber_ps_cache.shader_map.end())
-        shader_cache->QueuePixelUberShaderCompile(ps_uid, priority);
-
-      return stages_ready;
     }
 
     bool Compile() override
     {
       if (config)
-        UberPipeline = g_gfx->CreatePipeline(*config);
+        uber_pipeline = g_gfx->CreatePipeline(*config);
       return true;
     }
 
-    void Retrieve() override
-    {
-      if (stages_ready)
-      {
-        shader_cache->InsertGXUberPipeline(uid, std::move(UberPipeline));
-      }
-      else
-      {
-        // Re-queue for next frame.
-        auto wi = shader_cache->m_async_shader_compiler->CreateWorkItem<UberPipelineWorkItem>(
-            shader_cache, uid, priority);
-        shader_cache->m_async_shader_compiler->QueueWorkItem(std::move(wi), priority);
-      }
-    }
+    void Retrieve() override { shader_cache->InsertGXUberPipeline(uid, std::move(uber_pipeline)); }
 
   private:
     ShaderCache* shader_cache;
-    std::unique_ptr<AbstractPipeline> UberPipeline;
+    std::unique_ptr<AbstractPipeline> uber_pipeline;
     GXUberPipelineUid uid;
-    u32 priority;
     std::optional<AbstractPipelineConfig> config;
-    bool stages_ready;
   };
 
-  auto wi = m_async_shader_compiler->CreateWorkItem<UberPipelineWorkItem>(this, uid, priority);
+  auto wi = m_async_shader_compiler->CreateWorkItem<UberPipelineWorkItem>(
+      this, uid, GetGXPipelineConfig(uid));
   m_async_shader_compiler->QueueWorkItem(std::move(wi), priority);
+}
+
+void ShaderCache::QueueUberPipelineCompile(const GXUberPipelineUid& uid, u32 priority)
+{
   m_gx_uber_pipeline_cache[uid].second = true;
+  if (AreUberPipelineStagesReady(uid, priority, true))
+    SubmitUberPipelineCompile(uid, priority);
+  else
+    m_deferred_uber_pipelines.push_back({uid, priority});
+}
+
+void ShaderCache::PromoteDeferredPipelines()
+{
+  if (!m_deferred_pipelines.empty())
+  {
+    size_t write = 0;
+    for (size_t read = 0; read < m_deferred_pipelines.size(); ++read)
+    {
+      if (ArePipelineStagesReady(m_deferred_pipelines[read].uid,
+                                 m_deferred_pipelines[read].priority, false))
+      {
+        SubmitPipelineCompile(m_deferred_pipelines[read].uid, m_deferred_pipelines[read].priority);
+      }
+      else
+      {
+        if (write != read)
+          m_deferred_pipelines[write] = std::move(m_deferred_pipelines[read]);
+        ++write;
+      }
+    }
+    m_deferred_pipelines.resize(write);
+  }
+
+  if (!m_deferred_uber_pipelines.empty())
+  {
+    size_t write = 0;
+    for (size_t read = 0; read < m_deferred_uber_pipelines.size(); ++read)
+    {
+      if (AreUberPipelineStagesReady(m_deferred_uber_pipelines[read].uid,
+                                     m_deferred_uber_pipelines[read].priority, false))
+      {
+        SubmitUberPipelineCompile(m_deferred_uber_pipelines[read].uid,
+                                  m_deferred_uber_pipelines[read].priority);
+      }
+      else
+      {
+        if (write != read)
+          m_deferred_uber_pipelines[write] = std::move(m_deferred_uber_pipelines[read]);
+        ++write;
+      }
+    }
+    m_deferred_uber_pipelines.resize(write);
+  }
 }
 
 void ShaderCache::QueueUberShaderPipelines()
@@ -1605,8 +1652,10 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
   config.usage = AbstractPipelineUsage::Utility;
   auto iiter = m_efb_copy_to_vram_pipelines.emplace(uid, g_gfx->CreatePipeline(config));
   if (g_ActiveConfig.bShaderCache && iiter.first->second)
+  {
     Orca::RunProfile::NoteNewEFBCopy();
     AppendEFBCopyUID(uid);
+  }
   return iiter.first->second.get();
 }
 

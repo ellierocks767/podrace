@@ -84,7 +84,7 @@ bool TracksFakeVMem();
 u64 Snapshot();
 bool Has(u64 id);
 // Puts RAM back as it was at snapshot `id`, calling changed() for each 4 KB block that differed.
-// Newer snapshots are dropped and `id` becomes the newest, with an empty log. False if `id` is
+// Newer snapshots are dropped and `id` becomes the newest, with hot pages saved. False if `id` is
 // not held.
 bool Restore(u64 id, const std::function<void(u32 physical_address, u32 length)>& changed);
 // Same as Restore, but calls `on_diff(physical, live, pre_image, length)` BEFORE copying

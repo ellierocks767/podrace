@@ -219,6 +219,10 @@ void OverlayModel::OnFrame(double now_ms, bool shown, double game_held_ms, int g
   if (std::exchange(m_unshown, 0) > PERF_MAX_UNSHOWN)
   {
     m_frames.clear();
+    m_frame_seq = 0;
+    m_window_first = 0;
+    m_last_hitch = -1;
+    m_last_late = -1;
     m_first_frame = -1;
     m_last_frame = -1;
   }
@@ -229,18 +233,39 @@ void OverlayModel::OnFrame(double now_ms, bool shown, double game_held_ms, int g
   }
   else
   {
+    const auto push_frame = [&](double at, double frame_dur_ms) {
+      const std::size_t seq = m_frame_seq++;
+      if (frame_dur_ms > PERF_BAD_FRAME_MS)
+        m_last_hitch = static_cast<std::ptrdiff_t>(seq);
+      if (frame_dur_ms > PERF_OK_FRAME_MS)
+        m_last_late = static_cast<std::ptrdiff_t>(seq);
+      m_frames.push_back({at, frame_dur_ms, Signal::Good});
+      while (m_window_first < m_frames.size() && m_frames[m_window_first].at <= at - PERF_WINDOW_MS)
+        ++m_window_first;
+      if (at >= m_first_frame + PERF_WINDOW_MS)
+      {
+        const std::ptrdiff_t oldest_seq =
+            static_cast<std::ptrdiff_t>(m_frame_seq - m_frames.size() + m_window_first);
+        m_frames.back().level = LevelOf(static_cast<int>(m_frames.size() - m_window_first),
+                                        m_last_hitch >= oldest_seq, m_last_late >= oldest_seq);
+      }
+    };
     // A frame the game itself held (a load) reads as the video frames it held, spread over it, and
     // only time past the hold is this machine's.
     constexpr double frame_ms = 1000 / 59.94;
     const double ms = now - m_last_frame;
     const int held = std::max(0, game_held_frames);
     for (int k = 1; k <= held; ++k)
-      m_frames.emplace_back(m_last_frame + ms * k / (held + 1), std::min(ms, frame_ms));
-    m_frames.emplace_back(now, std::max(ms - game_held_ms, std::min(ms, frame_ms)));
+      push_frame(m_last_frame + ms * k / (held + 1), std::min(ms, frame_ms));
+    push_frame(now, std::max(ms - game_held_ms, std::min(ms, frame_ms)));
   }
   m_last_frame = now;
-  while (!m_frames.empty() && m_frames.front().first <= now - PERF_WINDOW_MS - PERF_HOLD_MS)
+  while (!m_frames.empty() && m_frames.front().at <= now - PERF_WINDOW_MS - PERF_HOLD_MS)
+  {
     m_frames.pop_front();
+    if (m_window_first > 0)
+      --m_window_first;
+  }
 }
 
 void OverlayModel::Pause(double now_ms)
@@ -266,47 +291,55 @@ void OverlayModel::Meter(double now_ms, Stats stats, Perf perf, Frame* f) const
   const double now = RunningMs(now_ms);
   if (perf == Perf::Off || m_first_frame < 0 || now < m_first_frame + PERF_WINDOW_MS)
     return;
-  // The colour is the worst readout at any boundary in the last PERF_HOLD_MS. `hitch` and `late`
-  // index the newest frames past each threshold (-1 if none).
-  std::size_t first = 0;
-  std::ptrdiff_t hitch = -1, late = -1;
-  const auto level_at = [&](std::size_t end, double t) {
-    while (first < end && m_frames[first].first <= t - PERF_WINDOW_MS)
-      ++first;
-    const auto oldest = static_cast<std::ptrdiff_t>(first);
-    return LevelOf(static_cast<int>(end - first), hitch >= oldest, late >= oldest);
-  };
-  Signal level = Signal::Good;
-  std::size_t end = 0;
-  for (; end < m_frames.size() && m_frames[end].first <= now; ++end)
+  static_assert(PERF_HOLD_MS == PERF_GRAPH_MS && PERF_WINDOW_MS <= PERF_HOLD_MS);
+
+  // Common path: `now` is at or after the newest recorded frame.
+  std::size_t end = m_frames.size();
+  if (!m_frames.empty() && m_frames.back().at > now)
   {
-    const auto [at, ms] = m_frames[end];
-    if (ms > PERF_BAD_FRAME_MS)
-      hitch = static_cast<std::ptrdiff_t>(end);
-    if (ms > PERF_OK_FRAME_MS)
-      late = static_cast<std::ptrdiff_t>(end);
-    if (at > now - PERF_HOLD_MS && at >= m_first_frame + PERF_WINDOW_MS)
-      level = Worse(level, level_at(end + 1, at));
+    const auto it = std::upper_bound(
+        m_frames.begin(), m_frames.end(), now,
+        [](double t, const FrameEntry& e) { return t < e.at; });
+    end = static_cast<std::size_t>(it - m_frames.begin());
   }
-  // A frame still running (waiting for a friend) counts as at least this long.
-  level_at(end, now);
-  const int fps = static_cast<int>(end - first);
+
+  const double hold_cutoff = now - PERF_HOLD_MS;
+  const double window_cutoff = now - PERF_WINDOW_MS;
+  const double armed_at = m_first_frame + PERF_WINDOW_MS;
+  const auto start_it = std::upper_bound(
+      m_frames.begin(), m_frames.begin() + static_cast<std::ptrdiff_t>(end), hold_cutoff,
+      [](double t, const FrameEntry& e) { return t < e.at; });
+  const std::size_t start = static_cast<std::size_t>(start_it - m_frames.begin());
+
+  Signal level = Signal::Good;
+  int fps = 0;
   double longest_ms = std::max(0.0, now - m_last_frame);
-  for (std::size_t i = first; i < end; ++i)
-    longest_ms = std::max(longest_ms, m_frames[i].second);
+  const bool detailed = perf == Perf::Detailed;
+  if (detailed)
+    f->graph.reserve(end - start);
+
+  for (std::size_t i = start; i < end; ++i)
+  {
+    const FrameEntry& e = m_frames[i];
+    if (e.at >= armed_at)
+      level = Worse(level, e.level);
+    if (e.at > window_cutoff)
+    {
+      ++fps;
+      longest_ms = std::max(longest_ms, e.ms);
+    }
+    if (detailed)
+      f->graph.push_back(static_cast<float>(e.ms));
+  }
+
   f->perf_level = Worse(level, LevelOf(fps, longest_ms > PERF_BAD_FRAME_MS,
                                        longest_ms > PERF_OK_FRAME_MS));
   f->perf = fmt::format("{} fps · {:.0f} ms", fps, longest_ms);
-  if (perf != Perf::Detailed)
+  if (!detailed)
     return;
   // Stats::Full already shows these.
   if (m_link.online && stats != Stats::Full)
     f->perf += fmt::format(" · delay {} · {:.1f} rb/s", m_link.delay, m_link.rollbacks_per_second);
-  for (std::size_t i = 0; i < end; ++i)
-  {
-    if (m_frames[i].first > now - PERF_GRAPH_MS)
-      f->graph.push_back(static_cast<float>(m_frames[i].second));
-  }
 }
 
 OverlayModel::Frame OverlayModel::View(double now_ms, Stats stats, Perf perf) const

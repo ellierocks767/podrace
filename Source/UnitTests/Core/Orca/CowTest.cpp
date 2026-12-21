@@ -99,6 +99,62 @@ TEST(OrcaUndoLog, RestoresEverySnapshotNewestFirst)
   EXPECT_EQ(memory.bytes, expected[second]);
 }
 
+TEST(OrcaUndoLog, RewindReusesOldestCopyOfEachRequestedPage)
+{
+  FakeMemory memory(3);
+  const auto original = memory.bytes;
+  const u64 first = memory.log.Open();
+  memory.Write(0, 0, 1);
+  memory.Write(1, 0, 2);
+  const u8* const saved = memory.log.NewestPreImage(0);
+  memory.log.Open();
+  memory.Write(0, 0, 3);
+  memory.Write(2, 0, 4);
+  const u8* const later = memory.log.NewestPreImage(2);
+
+  memory.bytes = memory.Rebuilt(first);
+  ASSERT_TRUE(memory.log.RewindTo(first, std::array<u32, 2>{0, 2}));
+  EXPECT_EQ(memory.log.PagesHeld(), 2u);
+  EXPECT_EQ(memory.log.NewestPreImage(0), saved);
+  EXPECT_FALSE(memory.log.LoggedInNewest(1));  // No longer hot.
+  EXPECT_EQ(memory.log.NewestPreImage(2), later);  // First written in the discarded log.
+  memory.Write(0, 0, 5);
+  memory.Write(1, 0, 6);
+  memory.Write(2, 0, 7);
+  EXPECT_EQ(memory.log.PagesHeld(), 3u);
+  EXPECT_EQ(memory.Rebuilt(first), original);
+}
+
+TEST(OrcaUndoLog, UnchangedPagesMoveForwardAndSurviveDropsAndRewinds)
+{
+  FakeMemory memory(2);
+  const auto original = memory.bytes;
+  const u64 first = memory.log.Open();
+  memory.Write(0, 0, 0);
+  memory.Write(1, 0, 1);
+  const auto changed = memory.bytes;
+  const u8* const saved = memory.log.NewestPreImage(0);
+  const auto unchanged = [&](u32 page, const u8* data) {
+    return std::memcmp(&memory.bytes[page * PAGE], data, PAGE) == 0;
+  };
+  const u64 second = memory.log.OpenReusing(unchanged);
+  EXPECT_FALSE(memory.log.LoggedInNewest(1));
+  const u64 third = memory.log.OpenReusing(unchanged);
+  EXPECT_EQ(memory.log.NewestPreImage(0), saved);
+  EXPECT_EQ(memory.log.PagesHeld(), 2u);
+  memory.Write(0, 0, 2);
+  memory.Write(1, 0, 3);
+  memory.log.Drop(second);
+  EXPECT_EQ(memory.Rebuilt(first), original);
+  EXPECT_EQ(memory.Rebuilt(third), changed);
+
+  memory.bytes = memory.Rebuilt(first);
+  ASSERT_TRUE(memory.log.RewindTo(first, std::array<u32, 1>{0}));
+  EXPECT_EQ(memory.log.NewestPreImage(0), saved);
+  memory.Write(0, 0, 4);
+  EXPECT_EQ(memory.Rebuilt(first), original);
+}
+
 TEST(OrcaUndoLog, DropMergesIntoTheOlderSnapshot)
 {
   FakeMemory memory(6);

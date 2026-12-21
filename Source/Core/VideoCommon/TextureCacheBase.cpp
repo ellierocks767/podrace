@@ -2285,8 +2285,10 @@ void TextureCacheBase::CopyRenderTargetToTexture(
     return;
   }
   // Host writes into guest RAM open the snapshot-protected pages first (Rollback::Cow), so no
-  // write below faults part way through.
-  if (write_ram)
+  // write below faults part way through. Uninitialize{EFB,XFB}Memory only prepare rows that
+  // actually differ from the placeholder pattern so unchanged XFB/EFB buffers don't dirty CoW
+  // pages every frame.
+  if (write_ram && copy_to_ram)
     Rollback::Cow::PrepareHostWrite(dst, checked_range);
 
   // Orca: a skipped frame (a rollback's re-run) draws nothing, so the EFB holds whatever the host
@@ -2702,10 +2704,51 @@ void TextureCacheBase::UninitializeEFBMemory(u8* dst, u32 stride, u32 bytes_per_
   // Hack: Most games don't actually need the correct texture data in RAM
   //       and we can just keep a copy in VRAM. We zero the memory so we
   //       can check it hasn't changed before using our copy in VRAM.
+  // Skip rows that are already zeroed so CoW snapshots don't dirty untouched pages.
+#if defined(_M_X86_64)
+  const __m128i zero16 = _mm_setzero_si128();
+#endif
   u8* ptr = dst;
   for (u32 i = 0; i < num_blocks_y; i++)
   {
-    std::memset(ptr, 0, bytes_per_row);
+    u32 pos = 0;
+#if defined(_M_X86_64)
+    while (pos + 64 <= bytes_per_row)
+    {
+      const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr + pos));
+      const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr + pos + 16));
+      const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr + pos + 32));
+      const __m128i d = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr + pos + 48));
+      const __m128i any = _mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d));
+      if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, zero16)) != 0xFFFF)
+        break;
+      pos += 64;
+    }
+    while (pos + 16 <= bytes_per_row)
+    {
+      const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr + pos));
+      if (_mm_movemask_epi8(_mm_cmpeq_epi8(v, zero16)) != 0xFFFF)
+        break;
+      pos += 16;
+    }
+#else
+    while (pos + sizeof(u64) <= bytes_per_row)
+    {
+      u64 v;
+      std::memcpy(&v, ptr + pos, sizeof(v));
+      if (v != 0)
+        break;
+      pos += sizeof(u64);
+    }
+#endif
+    while (pos < bytes_per_row && ptr[pos] == 0)
+      ++pos;
+
+    if (pos < bytes_per_row)
+    {
+      Rollback::Cow::PrepareHostWrite(ptr + pos, bytes_per_row - pos);
+      std::memset(ptr + pos, 0, bytes_per_row - pos);
+    }
     ptr += stride;
   }
 }
@@ -2720,33 +2763,79 @@ void TextureCacheBase::UninitializeXFBMemory(u8* dst, u32 stride, u32 bytes_per_
   // which is why we still set uninitialized xfb memory to fuchsia
   // (Y=1,U=254,V=254) instead of dark green (Y=0,U=0,V=0) in YUV
   // like is done in the EFB path.
+  // Skip rows that already hold the fuchsia placeholder so CoW snapshots don't dirty
+  // unchanged XFB pages on every frame and rollback re-run.
 
 #if defined(_M_X86_64)
-  __m128i sixteenBytes = _mm_set1_epi16((s16)(u16)0xFE01);
+  const __m128i sixteenBytes = _mm_set1_epi16((s16)(u16)0xFE01);
+#else
+  constexpr u64 eightBytes = 0xFE01FE01FE01FE01ULL;
 #endif
 
   for (u32 i = 0; i < num_blocks_y; i++)
   {
-    u32 size = bytes_per_row;
-    u8* rowdst = dst;
+    u32 pos = 0;
 #if defined(_M_X86_64)
-    while (size >= 16)
+    while (pos + 64 <= bytes_per_row)
     {
-      _mm_storeu_si128((__m128i*)rowdst, sixteenBytes);
-      size -= 16;
-      rowdst += 16;
+      const __m128i a = _mm_cmpeq_epi8(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + pos)), sixteenBytes);
+      const __m128i b = _mm_cmpeq_epi8(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + pos + 16)), sixteenBytes);
+      const __m128i c = _mm_cmpeq_epi8(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + pos + 32)), sixteenBytes);
+      const __m128i d = _mm_cmpeq_epi8(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + pos + 48)), sixteenBytes);
+      const __m128i all = _mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d));
+      if (_mm_movemask_epi8(all) != 0xFFFF)
+        break;
+      pos += 64;
+    }
+    while (pos + 16 <= bytes_per_row)
+    {
+      const __m128i eq = _mm_cmpeq_epi8(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst + pos)), sixteenBytes);
+      if (_mm_movemask_epi8(eq) != 0xFFFF)
+        break;
+      pos += 16;
+    }
+#else
+    while (pos + sizeof(u64) <= bytes_per_row)
+    {
+      u64 v;
+      std::memcpy(&v, dst + pos, sizeof(v));
+      if (v != eightBytes)
+        break;
+      pos += sizeof(u64);
     }
 #endif
-    for (u32 offset = 0; offset < size; offset++)
+    while (pos < bytes_per_row && dst[pos] == ((pos & 1) ? 254 : 1))
+      ++pos;
+
+    if (pos < bytes_per_row)
     {
-      if (offset & 1)
+      // Align down to an even offset when filling vector chunks so byte parity matches offset & 1.
+      const u32 write_pos = pos & ~1u;
+      Rollback::Cow::PrepareHostWrite(dst + write_pos, bytes_per_row - write_pos);
+      u32 size = bytes_per_row - write_pos;
+      u8* rowdst = dst + write_pos;
+#if defined(_M_X86_64)
+      while (size >= 16)
       {
-        rowdst[offset] = 254;
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(rowdst), sixteenBytes);
+        size -= 16;
+        rowdst += 16;
       }
-      else
+#else
+      while (size >= sizeof(u64))
       {
-        rowdst[offset] = 1;
+        std::memcpy(rowdst, &eightBytes, sizeof(eightBytes));
+        size -= sizeof(u64);
+        rowdst += sizeof(u64);
       }
+#endif
+      for (u32 offset = 0; offset < size; offset++)
+        rowdst[offset] = (offset & 1) ? 254 : 1;
     }
     dst += stride;
   }
