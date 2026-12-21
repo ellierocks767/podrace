@@ -123,7 +123,7 @@ bubble's size, and the lift that stacks two overlapping names. Two overlapping n
 order until they're clearly apart again, and a name over the bubble goes under the other, so
 crossing players don't make the names swap back and forth. A name fades in when a player joins,
 fades out toward the picture's edges as a player walks off camera, and dims to 15% over the HUD's
-portrait corners and the room timer, so it never hides the hearts, studs or time. Nothing is drawn
+portrait corners, the stud count between them and the room timer, so it never hides the hearts, studs or time. Nothing is drawn
 on loading screens, menus, cutscenes or in demo mode, and the drawing is a few dozen quads on the
 host, outside emulation.
 

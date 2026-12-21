@@ -448,8 +448,12 @@ TEST(Lsw1Nameplates, HudCoverMeasuresTheCorners)
   EXPECT_NEAR(HudCover(Box{0.05f, 0.05f, 0.2f, 0.1f}, false), 1.0f, 1e-5f);
   // Inside P2's.
   EXPECT_NEAR(HudCover(Box{0.8f, 0.05f, 0.95f, 0.1f}, false), 1.0f, 1e-5f);
+  // Over the stud count, top centre.
+  EXPECT_NEAR(HudCover(Box{0.45f, 0.08f, 0.55f, 0.14f}, false), 1.0f, 1e-5f);
+  // Just under it, where a name over a player near the top of the picture sits.
+  EXPECT_EQ(HudCover(Box{0.42f, 0.19f, 0.58f, 0.24f}, false), 0.0f);
   // Half over the corner.
-  EXPECT_NEAR(HudCover(Box{0.21f, 0.1f, 0.41f, 0.2f}, false), 0.5f, 1e-4f);
+  EXPECT_NEAR(HudCover(Box{0.26f, 0.1f, 0.36f, 0.2f}, false), 0.5f, 1e-4f);
   // The room timer counts only while it shows.
   const Box timer{0.85f, 0.9f, 0.95f, 0.95f};
   EXPECT_NEAR(HudCover(timer, true), 1.0f, 1e-5f);

@@ -107,10 +107,11 @@ constexpr std::size_t kNameBytes = 20;
 constexpr float kEdgeRampSide = 0.06f;
 constexpr float kEdgeRampTop = 0.03f;
 constexpr float kEdgeRampBottom = 0.08f;
-// DrawStats' portraits and hearts (P1 top left, P2 top right, with the stud count under P1's
-// hearts), and the room timer's corner (DrawRoomTimer), measured on the 4:3 picture.
-constexpr std::array<Box, 2> kHudZones{Box{0.0f, 0.0f, 0.31f, 0.24f},
-                                       Box{0.69f, 0.0f, 1.0f, 0.24f}};
+// DrawStats' portraits and hearts (P1 top left, P2 top right), the stud count between them (top
+// centre, with the studs that fly into it), and the room timer's corner (DrawRoomTimer), measured
+// on the 4:3 picture.
+constexpr std::array<Box, 3> kHudZones{
+    Box{0.0f, 0.0f, 0.31f, 0.24f}, Box{0.37f, 0.0f, 0.63f, 0.18f}, Box{0.69f, 0.0f, 1.0f, 0.24f}};
 constexpr Box kTimerZone{0.72f, 0.86f, 1.0f, 1.0f};
 
 std::mutex g_lock;
