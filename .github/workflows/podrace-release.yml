@@ -432,6 +432,7 @@ jobs:
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
           Copy-Item "$env:RUNNER_TEMP\pc\podrace-pc.exe", "$env:RUNNER_TEMP\pc\podrace-pc.dll" $pkg
+          if (-not (Test-Path "$pkg\podrace-pc.exe") -or -not (Test-Path "$pkg\podrace-pc.dll")) { throw 'no podrace-pc.exe or podrace-pc.dll' }
           Copy-Item 'Launcher\target\release\podrace.exe' "$pkg\podrace.exe"
           Copy-Item 'Launcher\target\release\podrace-server.exe' "$pkg\podrace-server.exe"
           # Source Sys, not build output: no generated or test files.

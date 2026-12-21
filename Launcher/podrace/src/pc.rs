@@ -386,10 +386,19 @@ pub fn launch(
     players: [crate::pc_input::Player; 2],
 ) -> Result<Child, String> {
     let mut command = prepare_command(install, prefix, windowed, resolution, players, None)?;
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let out = File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     let err = out
         .try_clone()
         .map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command
         .stdin(Stdio::null())
         .stdout(out)

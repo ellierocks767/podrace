@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #include <iphlpapi.h>
 #include <bcrypt.h>
 #include <stdio.h>
@@ -23,8 +24,10 @@ static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
 
 static void finish(const char *error) {
-    if (error)
+    if (error) {
         fprintf(stderr, "Podrace PC: %s\n", error);
+        fflush(stderr);
+    }
     TerminateProcess(GetCurrentProcess(), error ? 2 : 0);
 }
 
@@ -72,6 +75,8 @@ static DWORD WINAPI commands(void *unused) {
     unsigned used = 0;
     while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), chunk, sizeof(chunk), &size, NULL) && size) {
         for (DWORD i = 0; i < size; ++i) {
+            if (chunk[i] == '\r')
+                continue;
             if (chunk[i] != '\n') {
                 if (used < sizeof(buffer) - 1)
                     buffer[used++] = chunk[i];
@@ -121,16 +126,26 @@ static BOOL open_socket(void) {
         BCryptGenRandom(NULL, binding + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
         return FALSE;
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (sock == INVALID_SOCKET || bind(sock, (SOCKADDR *)&addr, length) ||
-        getsockname(sock, (SOCKADDR *)&addr, &length))
+    if (sock == INVALID_SOCKET)
+        return FALSE;
+    // On native Windows, ICMP Port Unreachable from probing an unreachable candidate
+    // otherwise turns the next recvfrom() into WSAECONNRESET.
+    BOOL connreset = FALSE;
+    DWORD ignored = 0;
+    WSAIoctl(sock, SIO_UDP_CONNRESET, &connreset, sizeof(connreset), NULL, 0, &ignored, NULL, NULL);
+    if (bind(sock, (SOCKADDR *)&addr, length) || getsockname(sock, (SOCKADDR *)&addr, &length))
         return FALSE;
     ULONG size = 0;
     if (GetIpAddrTable(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
         MIB_IPADDRTABLE *table = malloc(size);
         if (table && !GetIpAddrTable(table, &size, FALSE))
-            for (DWORD i = 0; i < table->dwNumEntries; ++i)
-                if (table->table[i].dwAddr)
+            for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+                if (table->table[i].wType & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED))
+                    continue;
+                uint32_t host = ntohl(table->table[i].dwAddr);
+                if (host && host < 0xe0000000u)
                     offer(table->table[i].dwAddr, ntohs(addr.sin_port));
+            }
         free(table);
     }
     return start_thread(commands) && start_thread(stun);
@@ -147,15 +162,23 @@ static int receive(DWORD now) {
     SOCKADDR_IN addr;
     int len = sizeof(addr);
     int n = recvfrom(sock, (char *)&data, sizeof(data), 0, (SOCKADDR *)&addr, &len);
-    if (n <= 0)
-        return 0;
+    if (n <= 0) {
+        if (n == SOCKET_ERROR) {
+            int err = WSAGetLastError();
+            if (err == WSAECONNRESET || err == WSAEMSGSIZE)
+                return 0;
+        }
+        return -1;
+    }
     uint32_t ip;
     uint16_t port;
     static BOOL mapped;
     if (!mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
         offer(ip, port);
-        if (trace)
+        if (trace) {
             fprintf(stderr, "PC offered server-reflexive address\n");
+            fflush(stderr);
+        }
         mapped = TRUE;
     }
     Packet *p = &data.packet;
@@ -205,8 +228,13 @@ static DWORD WINAPI network(void *unused) {
         if (event == WAIT_OBJECT_0 + 1) {
             WSANETWORKEVENTS pending;
             WSAEnumNetworkEvents(sock, events[1], &pending);
-            if (receive(now))
-                seen = now;
+            for (;;) {
+                int got = receive(now);
+                if (got < 0)
+                    break;
+                if (got > 0)
+                    seen = now;
+            }
         }
         // Resend even if the game is blocked on input or loading a level.
         if (event == WAIT_OBJECT_0 || now - sent >= 40) {
