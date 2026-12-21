@@ -1654,7 +1654,7 @@ impl App {
                 page_header(
                     ui,
                     "Controls",
-                    "Port 1 is yours: the GameCube controller in your adapter's port 1.",
+                    "A GameCube controller on the adapter plays without setup. Without one, set up the keyboard or a gamepad.",
                 );
                 self.banners(ui);
                 card(ui, |ui| {
@@ -1699,25 +1699,44 @@ impl App {
                             .color(WEAK),
                     );
                 });
+                self.controllers_section(ui);
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    heading(ui, "Your Dolphin setup");
+                    heading(ui, "Copy or reset");
+                    ui.label(
+                        RichText::new("Copying brings Dolphin's ports 1 and 2 into the setup above. A port Dolphin \
+                             doesn't play keeps what it has here, and port 1 always keeps keys.")
+                            .color(WEAK),
+                    );
+                    ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        for dir in controls::dolphin_config_dirs() {
+                        if let Some(dir) = controls::dolphin_config_dirs().into_iter().next() {
                             if ui
-                                .button("Copy my Dolphin controller settings")
+                                .button("Copy my Dolphin controls")
                                 .on_hover_text(dir.display().to_string())
                                 .clicked()
                             {
-                                match controls::import_from_dolphin(&self.dirs.user, &dir) {
-                                    Ok(note) => self.notice = Some(note),
-                                    Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
-                                }
+                                self.import_controls(&dir);
+                            }
+                        }
+                        if ui
+                            .button("Copy from another Dolphin…")
+                            .on_hover_text("Pick the GCPadNew.ini in a Dolphin's Config folder, such as a portable Dolphin's User/Config.")
+                            .clicked()
+                        {
+                            if let Some(dir) = rfd::FileDialog::new()
+                                .set_title("Dolphin's GCPadNew.ini")
+                                .add_filter("GCPadNew.ini", &["ini"])
+                                .pick_file()
+                                .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
+                            {
+                                self.import_controls(&dir);
                             }
                         }
                         if ui.button("Use Podrace's defaults").clicked() {
+                            self.binding = None;
                             match controls::reset_defaults(&self.dirs.user) {
-                                Ok(()) => self.notice = Some("Controls are back to Podrace's defaults.".into()),
+                                Ok(()) => self.notice = Some(self.controls_saved("Controls are back to Podrace's defaults.")),
                                 Err(e) => self.error = Some(e.to_string()),
                             }
                         }
@@ -1726,7 +1745,9 @@ impl App {
                         }
                     });
                     ui.label(
-                        RichText::new("Mappings are Dolphin's GCPadNew.ini and Hotkeys.ini (General/Reset).")
+                        RichText::new("For analog triggers, dead zones or anything else, use Podrace Dolphin \
+                             (Settings, then All options): Controllers, then Configure for port 1 or 2. Mappings are in \
+                             Dolphin's GCPadNew.ini and Hotkeys.ini (General/Reset).")
                             .small()
                             .color(FAINT),
                     );
@@ -1734,6 +1755,100 @@ impl App {
                 self.adapter_section(ui);
             });
         });
+    }
+
+    /// A notice for a controls change: a running game keeps the mapping it started with.
+    fn controls_saved(&self, done: &str) -> String {
+        if self.busy_for_update() {
+            format!("{done} The game that's running keeps its controls until it next starts.")
+        } else {
+            done.to_string()
+        }
+    }
+
+    fn import_controls(&mut self, dir: &std::path::Path) {
+        self.binding = None;
+        self.controls_port = 1;
+        match controls::import_from_dolphin(&self.dirs.user, dir) {
+            Ok(note) => self.notice = Some(self.controls_saved(&note)),
+            Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
+        }
+    }
+
+    /// Ports 1 and 2: a key rebound by clicking it and pressing a key, a gamepad button by
+    /// picking it.
+    fn controllers_section(&mut self, ui: &mut egui::Ui) {
+        let port = self.controls_port;
+        let user = self.dirs.user.clone();
+        let saved = |app: &mut Self, result: std::io::Result<()>, what: &str| match result {
+            Ok(()) if app.busy_for_update() => app.notice = Some(app.controls_saved("Saved.")),
+            Ok(()) => {}
+            Err(e) => app.error = Some(format!("Couldn't save {what}: {e}")),
+        };
+        if let Some(input) = self.binding {
+            match take_key_press(ui) {
+                Some(KeyPress::Cancel) => self.binding = None,
+                Some(KeyPress::Key(name)) => {
+                    self.binding = None;
+                    saved(self, controls::set_key(&user, port, input, Some(name)), "the key");
+                }
+                Some(KeyPress::Unsupported) => {
+                    self.error = Some("Podrace can't bind that key. Pick another, or press Esc.".into());
+                }
+                None => {}
+            }
+        }
+        self.read_adapter();
+        let bindings = controls::port_bindings(&user, port);
+        let other = controls::port_bindings(&user, 3 - port);
+        let other_gamepad = other
+            .buttons
+            .values()
+            .any(|b| !b.is_empty())
+            .then_some(other.gamepad)
+            .filter(|_| other.device != controls::PortDevice::Unplugged);
+        let shared_keys = controls::shared_keys(&user, port);
+        let view = PortView {
+            port,
+            bindings: &bindings,
+            other_gamepad,
+            shared_keys,
+            adapter: AdapterSeen::of(self.adapter.as_ref()),
+            waiting: self.binding,
+        };
+        match controllers_card(ui, view) {
+            Some(PortAction::Port(p)) => {
+                self.controls_port = p;
+                self.binding = None;
+            }
+            Some(PortAction::Bind(input)) => {
+                self.binding = (self.binding != Some(input)).then_some(input);
+                self.error = None;
+            }
+            Some(PortAction::Clear(input)) => {
+                self.binding = None;
+                saved(self, controls::set_key(&user, port, input, None), "the key");
+            }
+            Some(PortAction::Button(input, control)) => {
+                self.binding = None;
+                saved(self, controls::set_button(&user, port, input, control), "the button");
+            }
+            Some(PortAction::Gamepad(n)) => {
+                self.binding = None;
+                saved(self, controls::set_gamepad(&user, port, n), "the gamepad");
+            }
+            Some(PortAction::Reset) => {
+                self.binding = None;
+                match controls::reset_port(&user, port) {
+                    Ok(()) => self.notice = Some(self.controls_saved(&format!("Port {port} is back to Podrace's defaults."))),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            None => {}
+        }
+        if self.binding.is_some() {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The GameCube adapter's card, once its state has been read (not on macOS).
@@ -2139,12 +2254,12 @@ fn solo_card_view(
                     Some(status) => status.to_string(),
                     None if *save_replays => {
                         "Run the game with no added input delay, saved to Replays. A second \
-                         player can join on the adapter's port 2."
+                         player can join on port 2 (Controls)."
                             .to_string()
                     }
                     None => {
                         "Run the game with no added input delay. A second player can join on \
-                         the adapter's port 2."
+                         port 2 (Controls)."
                             .to_string()
                     }
                 };
@@ -2712,6 +2827,301 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
                     .wrap_mode(egui::TextWrapMode::Extend),
             );
         });
+}
+
+enum PortAction {
+    /// Show this port.
+    Port(u8),
+    /// Wait for a key for this input (or stop waiting, if it already was).
+    Bind(&'static str),
+    Clear(&'static str),
+    /// Bind this gamepad control (SDL's name) to the input, or with None, clear its controls.
+    Button(&'static str, Option<&'static str>),
+    /// Move the port's gamepad buttons to this gamepad (0 is the first).
+    Gamepad(u8),
+    Reset,
+}
+
+/// Whether the launcher saw a GameCube adapter plugged in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdapterSeen {
+    Found,
+    Missing,
+    /// Not read yet, or not something this platform reads (macOS).
+    Unknown,
+}
+
+impl AdapterSeen {
+    fn of(status: Option<&adapter::Status>) -> Self {
+        match status {
+            Some(adapter::Status::Linux(linux)) if !linux.adapters.is_empty() => Self::Found,
+            Some(adapter::Status::Windows(windows)) if !windows.adapters.is_empty() => Self::Found,
+            Some(adapter::Status::Linux(_) | adapter::Status::Windows(_)) => Self::Missing,
+            Some(adapter::Status::Unsupported) | None => Self::Unknown,
+        }
+    }
+}
+
+/// The Controllers card for one port.
+struct PortView<'a> {
+    port: u8,
+    bindings: &'a controls::PortBindings,
+    /// The other port's gamepad, when it has gamepad buttons.
+    other_gamepad: Option<u8>,
+    /// Keys the other port has too, so one press moves both players.
+    shared_keys: Vec<String>,
+    adapter: AdapterSeen,
+    /// The input listening for a key.
+    waiting: Option<&'static str>,
+}
+
+/// The Controllers card: ports 1 and 2, each played by a GameCube controller on the adapter when
+/// one is in that port, else by the keys and gamepad buttons set here.
+fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<PortAction> {
+    let PortView { port, bindings, other_gamepad, shared_keys, adapter, waiting } = view;
+    let mut action = None;
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            heading(ui, "Controllers");
+            ui.add_space(12.0);
+            for p in [1u8, 2] {
+                if ui.selectable_label(port == p, format!("Port {p}")).clicked() && port != p {
+                    action = Some(PortAction::Port(p));
+                }
+            }
+        });
+        let who = if port == 1 { "You play port 1" } else { "Port 2 is a second player at this computer, in solo games" };
+        let adapter_text = match adapter {
+            AdapterSeen::Found => format!(
+                "GameCube adapter found: a controller in its port {port} plays port {port}, with nothing to set up. \
+                 With nothing in that port, port {port} plays on the keys and gamepad below."
+            ),
+            AdapterSeen::Missing => format!(
+                "No GameCube adapter found, so port {port} plays on the keys and gamepad below. \
+                 Plug one in and a controller in its port {port} plays instead."
+            ),
+            AdapterSeen::Unknown => format!(
+                "A GameCube controller in an adapter's port {port} plays port {port}. \
+                 Without one, port {port} plays on the keys and gamepad below."
+            ),
+        };
+        ui.label(RichText::new(format!("{who}. {adapter_text}")).color(WEAK));
+        ui.add_space(6.0);
+        let gamepad = bindings.gamepad;
+        let plugged = match &bindings.device {
+            controls::PortDevice::Keyboard if port == 1 => {
+                format!("Always plugged in: the keyboard and gamepad {} both play it.", gamepad + 1)
+            }
+            controls::PortDevice::Keyboard => {
+                "Always plugged in, because it has keys. Clear them to plug it in only while its gamepad is connected.".into()
+            }
+            controls::PortDevice::Gamepad(n) => format!("Plugged in while gamepad {} is connected.", n + 1),
+            controls::PortDevice::Other(device) => {
+                format!("Plays on {device}, from Dolphin's own setup. Keys and gamepad buttons set here work too.")
+            }
+            controls::PortDevice::Unplugged => "Unplugged. Set a key or a gamepad button to plug it in.".into(),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(plugged).color(TEXT));
+        });
+        ui.add_space(6.0);
+        let mut body = |ui: &mut egui::Ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Gamepad").color(WEAK));
+                egui::ComboBox::from_id_salt(("port gamepad", port))
+                    .selected_text(format!("Gamepad {}", gamepad + 1))
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for n in 0..4u8 {
+                            if ui.selectable_label(n == gamepad, format!("Gamepad {}", n + 1)).clicked() && n != gamepad {
+                                action = Some(PortAction::Gamepad(n));
+                            }
+                        }
+                    });
+                ui.label(RichText::new("Gamepads count in the order they were connected.").small().color(FAINT));
+            });
+            if other_gamepad == Some(gamepad) {
+                ui.label(
+                    RichText::new(format!(
+                        "Port {} uses gamepad {} too: pick another so each player has their own.",
+                        3 - port,
+                        gamepad + 1
+                    ))
+                    .color(BAD),
+                );
+            }
+            if !shared_keys.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Port {} uses {} too: one press moves both players. Give each port its own keys.",
+                        3 - port,
+                        shared_keys.join(", ")
+                    ))
+                    .color(BAD),
+                );
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Click a key, then press its new key: Esc cancels, right-click clears. Click a gamepad \
+                     button to pick it. The game window needs focus for the keyboard to reach it.",
+                )
+                .color(WEAK),
+            );
+            ui.add_space(8.0);
+            // Four groups to a row when they fit, else two, so a row never holds one alone.
+            const GROUP: f32 = 268.0;
+            const GAP: f32 = 28.0;
+            let room = ui.available_width();
+            let per_row = if room >= 4.0 * GROUP + 3.0 * GAP {
+                4
+            } else if room >= 2.0 * GROUP + GAP {
+                2
+            } else {
+                1
+            };
+            for row in ["Buttons", "Control stick", "C-stick", "D-pad"].chunks(per_row) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(GAP, 14.0);
+                    for &group in row {
+                        ui.vertical(|ui| {
+                            ui.set_width(GROUP);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let name = if group == "Control stick" { "Stick" } else { group };
+                                for (text, width) in [(name, 44.0), ("Key", 106.0), ("Gamepad", 106.0)] {
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
+                                    ui.painter().text(
+                                        rect.left_center(),
+                                        Align2::LEFT_CENTER,
+                                        text,
+                                        FontId::proportional(12.0),
+                                        FAINT,
+                                    );
+                                }
+                            });
+                            for input in controls::PAD_INPUTS.iter().filter(|p| p.group == group) {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), Sense::hover());
+                                    ui.painter().text(
+                                        rect.left_center(),
+                                        Align2::LEFT_CENTER,
+                                        input.label,
+                                        FontId::proportional(14.0),
+                                        WEAK,
+                                    );
+                                    let listening = waiting == Some(input.key);
+                                    let keys = bindings.keys.get(input.key).map(|k| k.join(" / ")).unwrap_or_default();
+                                    let text = if listening {
+                                        RichText::new("Press key…").color(INK)
+                                    } else if keys.is_empty() {
+                                        RichText::new("None").color(FAINT)
+                                    } else {
+                                        RichText::new(keys).color(TEXT)
+                                    };
+                                    let mut button = egui::Button::new(text).min_size(Vec2::new(106.0, 22.0));
+                                    if listening {
+                                        button = button.fill(ACCENT);
+                                    }
+                                    let response = ui.add(button);
+                                    if response.clicked() {
+                                        action = Some(PortAction::Bind(input.key));
+                                        // Leave Enter and Space to the binding, not this button.
+                                        response.surrender_focus();
+                                    }
+                                    if response.secondary_clicked() {
+                                        action = Some(PortAction::Clear(input.key));
+                                    }
+                                    let buttons: Vec<String> = bindings
+                                        .buttons
+                                        .get(input.key)
+                                        .map(|b| b.iter().map(|c| controls::gamepad_label(c)).collect())
+                                        .unwrap_or_default();
+                                    let text = if buttons.is_empty() {
+                                        RichText::new("None").color(FAINT)
+                                    } else {
+                                        RichText::new(buttons.join(" / ")).color(TEXT)
+                                    };
+                                    let (response, _) = egui::containers::menu::MenuButton::from_button(
+                                        egui::Button::new(text).min_size(Vec2::new(106.0, 22.0)),
+                                    )
+                                    .ui(ui, |ui| {
+                                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                            if ui.button("None").clicked() {
+                                                action = Some(PortAction::Button(input.key, None));
+                                            }
+                                            for (control, _, long) in controls::GAMEPAD_CONTROLS {
+                                                if ui.button(*long).clicked() {
+                                                    action = Some(PortAction::Button(input.key, Some(control)));
+                                                }
+                                            }
+                                        });
+                                    });
+                                    if response.secondary_clicked() {
+                                        action = Some(PortAction::Button(input.key, None));
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            if ui.button(format!("Reset port {port}")).clicked() {
+                action = Some(PortAction::Reset);
+            }
+        };
+        if adapter == AdapterSeen::Found {
+            egui::CollapsingHeader::new(format!("Keys and gamepad for port {port}"))
+                .id_salt(("port setup", port))
+                .default_open(waiting.is_some())
+                .show(ui, body);
+        } else {
+            body(ui);
+        }
+    });
+    action
+}
+
+enum KeyPress {
+    Key(&'static str),
+    Unsupported,
+    Cancel,
+}
+
+/// The key pressed this frame while a binding waits, taking it from the rest of the window. Shift,
+/// Ctrl and Alt bind on their own (egui reports them only as modifiers). Windows and macOS name
+/// keys by position, Linux by the layout's symbol.
+fn take_key_press(ui: &mut egui::Ui) -> Option<KeyPress> {
+    ui.input_mut(|i| {
+        let mut press = None;
+        for event in &i.events {
+            if let egui::Event::Key { key, physical_key, pressed: true, repeat: false, .. } = event {
+                let key = if cfg!(target_os = "linux") { *key } else { physical_key.unwrap_or(*key) };
+                press = Some(if key == egui::Key::Escape {
+                    KeyPress::Cancel
+                } else {
+                    controls::key_name(key).map_or(KeyPress::Unsupported, KeyPress::Key)
+                });
+            }
+        }
+        if press.is_none() {
+            press = if i.modifiers.shift {
+                Some(KeyPress::Key("Shift"))
+            } else if i.modifiers.ctrl {
+                Some(KeyPress::Key("Ctrl"))
+            } else if i.modifiers.alt {
+                Some(KeyPress::Key("Alt"))
+            } else {
+                None
+            };
+        }
+        i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        press
+    })
 }
 
 /// A key, drawn as a keycap.
@@ -3545,6 +3955,46 @@ mod tests {
         fb
     }
 
+    #[test]
+    fn a_waiting_binding_takes_the_key_and_the_rest_of_the_window_does_not() {
+        let ctx = egui::Context::default();
+        let press = |key: egui::Key, modifiers: egui::Modifiers| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut got = None;
+            let mut left = true;
+            ctx.run_ui(raw, |ui| {
+                got = take_key_press(ui);
+                left = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { .. })));
+            })
+            .textures_delta
+            .clear();
+            assert!(!left);
+            got
+        };
+        let none = egui::Modifiers::NONE;
+        assert!(matches!(press(egui::Key::Enter, none), Some(KeyPress::Key(k)) if k == controls::key_name(egui::Key::Enter).unwrap()));
+        assert!(matches!(press(egui::Key::Escape, none), Some(KeyPress::Cancel)));
+        assert!(matches!(press(egui::Key::F20, none), Some(KeyPress::Unsupported)));
+        // Shift alone has no key event; egui reports it as a modifier.
+        let raw = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+            ..Default::default()
+        };
+        let mut got = None;
+        ctx.run_ui(raw, |ui| got = take_key_press(ui)).textures_delta.clear();
+        assert!(matches!(got, Some(KeyPress::Key("Shift"))));
+    }
+
     /// Renders headless PNG previews of key launcher views (Network settings, Room host, Room
     /// guest) for quick local and agent visual checks via `Tools/podrace/preview-launcher-ui.sh`.
     #[test]
@@ -3575,6 +4025,46 @@ mod tests {
             });
         });
         img.save(dir.join("updates_settings.png")).unwrap();
+
+        let user = std::env::temp_dir().join(format!("podrace-ui-keys-{}", std::process::id()));
+        controls::reset_defaults(&user).unwrap();
+        controls::set_key(&user, 1, "D-Pad/Up", None).unwrap();
+        let bindings = controls::port_bindings(&user, 1);
+        let img = rasterize_egui(900, 700, |ui| {
+            page_body(ui, |ui| {
+                controllers_card(
+                    ui,
+                    PortView {
+                        port: 1,
+                        bindings: &bindings,
+                        other_gamepad: Some(1),
+                        shared_keys: vec!["M".into(), "P".into()],
+                        adapter: AdapterSeen::Missing,
+                        waiting: Some("Buttons/Start"),
+                    },
+                );
+            });
+        });
+        img.save(dir.join("controls_keyboard.png")).unwrap();
+        controls::set_gamepad(&user, 2, 0).unwrap();
+        let bindings = controls::port_bindings(&user, 2);
+        let img = rasterize_egui(900, 260, |ui| {
+            page_body(ui, |ui| {
+                controllers_card(
+                    ui,
+                    PortView {
+                        port: 2,
+                        bindings: &bindings,
+                        other_gamepad: Some(0),
+                        shared_keys: Vec::new(),
+                        adapter: AdapterSeen::Found,
+                        waiting: None,
+                    },
+                );
+            });
+        });
+        img.save(dir.join("controls_port2_adapter.png")).unwrap();
+        let _ = std::fs::remove_dir_all(&user);
 
         // The Controls page's GameCube adapter card, in each state.
         let wa = |filtered: bool, interval: Option<u32>| adapter::WindowsAdapter {
