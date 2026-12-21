@@ -5,6 +5,7 @@
 #include "pacing.h"
 
 #include <d3d9.h>
+#include "presentation.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -310,11 +311,14 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
+    BOOL held = is_main && link_current() && !confirmed_picture(device);
     double present_start = pacing_now_ms();
-    // Hitch catch-up: the next step is already due, so skip presenting this intermediate
-    // frame. Everything around Present in 0x51f160 (render target restore, frame counter,
+    // Catch-up and rollback both skip presenting intermediate pictures.
+    // Everything around Present in 0x51f160 (render target restore, frame counter,
     // and 0x4f9d50 input latch reset) still runs identically.
-    if (is_main && pacing_catching_up()) {
+    if (is_main && (held || pacing_catching_up())) {
+        if (link_replaying())
+            return S_OK;
         stats.has_sample = FALSE;
         ++stats.catchup_skipped;
         if (!stats.has_window_start) {
@@ -351,6 +355,10 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             metric_add(&stats.interval, presented - stats.last_present_ms);
         stats.last_present_ms = presented;
         stats.has_present = TRUE;
+        if (link_current()) {
+            stats.sample_ms = link_sample_ms(shown);
+            stats.has_sample = stats.sample_ms > 0;
+        }
         if (stats.has_sample) {
             metric_add(&stats.sample_to_present, presented - stats.sample_ms);
             stats.has_sample = FALSE;
@@ -370,6 +378,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
 static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
     if (device == display_device) {
+        release_pictures();
         release_frame_queries();
         stats_invalidate();
     }
@@ -421,7 +430,14 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     }
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
-        replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device);
+        if (!replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device))
+            link_fallback();
+        char depth[2];
+        if (GetEnvironmentVariableA("PODRACE_PC_SYNCTEST", depth, sizeof(depth)) == 1 &&
+            depth[0] != '0') {
+            replace((void **)&(*out)->lpVtbl->DrawPrimitive, draw, (void **)&primitive);
+            replace((void **)&(*out)->lpVtbl->DrawIndexedPrimitive, draw_indexed, (void **)&indexed);
+        }
         replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_device);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);

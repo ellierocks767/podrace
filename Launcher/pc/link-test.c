@@ -69,6 +69,43 @@ static void maximum_lead(void) {
     assert(!accept_packet(&sent, &local, &peer, local.token));
 }
 
+static void prediction(void) {
+    Packet local = {.delay = 1, .rollback = 1, .last = 150, .confirmed = 146};
+    Packet peer = {.delay = 1, .rollback = 1};
+    local.observed = 146;
+    peer.last = 146;
+    peer.observed = 142;
+    assert(lead(&local, &peer) == 0);
+    peer.observed = 144;
+    assert(lead(&local, &peer) == 2 && lead(&peer, &local) == -2);
+    peer.last = peer.observed = 0;
+    peer.input[0] = 7;
+    assert(!predict(&peer, 2));
+    peer.last = 149;
+    peer.input[149 % HISTORY] = 32;
+    assert(ready(&peer, 150) && delayed(&peer, 150) == 32);
+    for (unsigned f = 151; f <= 150 + WINDOW; ++f) {
+        assert(!ready(&peer, f) && predict(&peer, f) == 32);
+    }
+    Packet sent = peer;
+    sent.last = 150 + 1 + WINDOW + 1;
+    sent.input[150 % HISTORY] = 16;
+    assert(accept_packet(&sent, &local, &peer, local.token));
+    assert(predict(&sent, 151) == 16 && predict(&peer, 151) == 32);
+    ++sent.last;
+    assert(!accept_packet(&sent, &local, &peer, local.token));
+    sent = peer;
+    sent.input[149 % HISTORY] = 0;
+    assert(!accept_packet(&sent, &local, &peer, local.token));
+    sent = peer;
+    sent.confirmed = sent.checked = 147;
+    assert(!accept_packet(&sent, &local, &peer, local.token));
+    sent.checked = 146;
+    assert(accept_packet(&sent, &local, &peer, local.token));
+    sent.rollback = 0;
+    assert(!accept_packet(&sent, &local, &peer, local.token));
+}
+
 static void binding_response(void) {
     uint8_t request[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 0xab};
     uint8_t reply[40] = {1, 1, 0, 20};
@@ -133,6 +170,7 @@ static void reconnect_protocol(void) {
 int main(void) {
     history();
     maximum_lead();
+    prediction();
     binding_response();
     reconnect_protocol();
     return 0;
