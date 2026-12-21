@@ -10,10 +10,11 @@ BOOL link_predicting(void);
 BOOL link_replaying(void);
 BOOL link_retry(void);
 unsigned link_current(void);
-unsigned link_confirmed(void);
 double link_sample_ms(unsigned frame);
-BOOL link_verifying(void);
 void link_fallback(void);
 int link_ping_ms(void);
+int link_seat(void);
 // Ends the run for a fast restart, telling the launcher "reset".
 void link_reset(void);
+// hooks.c runs this on the game's thread while it waits for the partner.
+void link_waiting(void);

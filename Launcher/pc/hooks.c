@@ -53,7 +53,31 @@ static int linked_pad(int port) {
     return ((int (*)(int))0x456590)(port);
 }
 
+// Direct3D leaves the x87 unit in 24-bit precision when it makes the device, and the
+// simulation runs in whatever it left. An overlay, a driver or another Direct3D can leave
+// something else on one machine only, so both seats start every step from the same state.
+static void pin_fpu(void) {
+    static BOOL reported;
+    const WORD wanted = 0x007f;
+    const DWORD wanted_sse = 0x1f80;
+    WORD control;
+    DWORD sse;
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    __asm__ volatile("stmxcsr %0" : "=m"(sse));
+    if ((control & 0x0f3f) == (wanted & 0x0f3f) && (sse & 0xffc0) == wanted_sse)
+        return;
+    __asm__ volatile("fldcw %0" : : "m"(wanted));
+    __asm__ volatile("ldmxcsr %0" : : "m"(wanted_sse));
+    if (!reported) {
+        reported = TRUE;
+        fprintf(stderr, "Podrace PC: floating point state was %04x/%04lx, set to %04x/%04lx\n", control,
+                sse, wanted, wanted_sse);
+        fflush(stderr);
+    }
+}
+
 static void update(int *flag) {
+    pin_fpu();
     if (!linked) {
         if (!sampled)
             sample_frame();
@@ -102,6 +126,13 @@ static void reset_hotkey(void) {
         link_reset();
     }
     TerminateProcess(GetCurrentProcess(), 4);
+}
+
+// PeekMessage also tells Windows the window still responds.
+void link_waiting(void) {
+    MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    reset_hotkey();
 }
 
 static int present(int a, int b) {
@@ -216,6 +247,12 @@ static BOOL all_effects(void) {
                  23);
 }
 
+// For the pair test: D3DX picks SSE code by CPU, and its reciprocal estimates differ between
+// AMD and Intel. One seat on the plain x87 code shows the simulation never sees that maths.
+static BOOL plain_d3dx(void) {
+    return patch(0x54a59d, (const BYTE[]){0x0f, 0x84}, (const BYTE[]){0x90, 0xe9}, 2);
+}
+
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event != DLL_PROCESS_ATTACH)
@@ -259,6 +296,8 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         fflush(stderr);
     }
     if (GetEnvironmentVariableW(L"PODRACE_PC_BABY_MENU", NULL, 0) && !baby_menu())
+        return FALSE;
+    if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';

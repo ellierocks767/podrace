@@ -376,6 +376,8 @@ def pair_local(args, root):
             seat_env = dict(extra_env or {})
             if args.record and seat == 0:
                 seat_env["PODRACE_PC_RECORD"] = str(args.record.resolve())
+            if seat == 1 and args.unlike:
+                seat_env.update(PODRACE_PC_RESOLUTION="1280x720", PODRACE_PC_TEST_PLAIN_D3DX="1")
             game = launch_seat(
                 args, root, seat, run, ids[seat], ids[1 - seat], env, seat_env or None
             )
@@ -662,6 +664,11 @@ if __name__ == "__main__":
     parser.add_argument("--timeout-test", action="store_true")
     parser.add_argument("--latency", type=int, default=0, help="one-way UDP delay in ms")
     parser.add_argument("--loss", type=float, default=0, help="UDP packet loss in percent")
+    parser.add_argument(
+        "--unlike",
+        action="store_true",
+        help="run P2 as another machine: widescreen, and D3DX maths for another CPU",
+    )
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
