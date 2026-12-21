@@ -191,6 +191,8 @@ pub struct LinkPlan {
     pub me: String,
     pub peer: String,
     pub delay: u8,
+    /// RoomSettings::baby_menu: the host's choice, the same on both seats.
+    pub baby_menu: bool,
 }
 
 /// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
@@ -326,6 +328,7 @@ fn configure_env(
     windowed: bool,
     resolution: Option<(u16, u16)>,
     players: [crate::pc_input::Player; 2],
+    baby_menu: bool,
     link: Option<&LinkPlan>,
 ) {
     if windowed {
@@ -340,6 +343,11 @@ fn configure_env(
     );
     if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
+    }
+    if baby_menu {
+        command.env("PODRACE_PC_BABY_MENU", "1");
+    } else {
+        command.env_remove("PODRACE_PC_BABY_MENU");
     }
     for var in LINK_VARS {
         command.env_remove(var);
@@ -361,6 +369,7 @@ fn prepare_command(
     windowed: bool,
     resolution: Option<(u16, u16)>,
     players: [crate::pc_input::Player; 2],
+    baby_menu: bool,
     link: Option<&LinkPlan>,
 ) -> Result<Command, String> {
     let runner = find_runner()?;
@@ -371,7 +380,7 @@ fn prepare_command(
     } else {
         Command::new(&runner)
     };
-    configure_env(&mut command, windowed, resolution, players, link);
+    configure_env(&mut command, windowed, resolution, players, baby_menu, link);
     command.current_dir(&install.root);
     Ok(command)
 }
@@ -384,8 +393,10 @@ pub fn launch(
     windowed: bool,
     resolution: Option<(u16, u16)>,
     players: [crate::pc_input::Player; 2],
+    baby_menu: bool,
 ) -> Result<Child, String> {
-    let mut command = prepare_command(install, prefix, windowed, resolution, players, None)?;
+    let mut command =
+        prepare_command(install, prefix, windowed, resolution, players, baby_menu, None)?;
     if let Some(parent) = log.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -421,7 +432,15 @@ pub fn launch_link(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
-    let command = prepare_command(install, prefix, windowed, resolution, players, Some(plan))?;
+    let command = prepare_command(
+        install,
+        prefix,
+        windowed,
+        resolution,
+        players,
+        plan.baby_menu,
+        Some(plan),
+    )?;
     spawn_link(command, log, generation, events, wake)
 }
 
@@ -583,22 +602,25 @@ mod tests {
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, true, Some((1280, 720)), players, None);
-        let env = |key: &str| {
+        configure_env(&mut command, true, Some((1280, 720)), players, true, None);
+        let env = |command: &Command, key: &str| {
             command
                 .get_envs()
                 .find(|(k, _)| *k == key)
                 .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
-        assert_eq!(env("PODRACE_WINDOWED"), Some(Some("1".into())));
-        assert_eq!(env("PODRACE_PC_RESOLUTION"), Some(Some("1280x720".into())));
+        assert_eq!(env(&command, "PODRACE_WINDOWED"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_RESOLUTION"), Some(Some("1280x720".into())));
         assert_eq!(
-            env("PODRACE_PC_INPUT"),
+            env(&command, "PODRACE_PC_INPUT"),
             Some(Some(players.map(crate::pc_input::Player::encode).concat()))
         );
+        assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(Some("1".into())));
         for var in LINK_VARS {
-            assert_eq!(env(var), Some(None), "{var} should be cleared for solo");
+            assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
+        configure_env(&mut command, true, None, players, false, None);
+        assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(None));
     }
 
     // The fake PC runner is a shell script.
@@ -616,10 +638,11 @@ mod tests {
             &fake_runner,
             format!(
                 "#!/bin/sh\n\
-                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s\\n' \\\n\
+                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s BABY=%s\\n' \\\n\
                    \"$PODRACE_PC_LINK\" \"$PODRACE_PC_SEAT\" \"$PODRACE_PC_RUN\" \\\n\
                    \"$PODRACE_PC_ME\" \"$PODRACE_PC_PEER\" \"$PODRACE_PC_DELAY\" \\\n\
-                   \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\"\n\
+                   \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\" \\\n\
+                   \"$PODRACE_PC_BABY_MENU\"\n\
                  printf 'lk {{\"status\":\"connecting\",\"detail\":\"udp\"}}\\n'\n\
                  printf 'lk {{\"signal\":{{\"addr\":\"198.51.100.1:5000\",\"secret\":\"top-secret\"}}}}\\n'\n\
                  printf 'lk {{\"status\":\"playing\"}}\\n'\n\
@@ -642,9 +665,17 @@ mod tests {
             me: "me-1111".into(),
             peer: "peer-2222".into(),
             delay: 3,
+            baby_menu: true,
         };
         let mut command = Command::new(&fake_runner);
-        configure_env(&mut command, true, Some((1280, 720)), players, Some(&plan));
+        configure_env(
+            &mut command,
+            true,
+            Some((1280, 720)),
+            players,
+            plan.baby_menu,
+            Some(&plan),
+        );
 
         let (tx, rx) = mpsc::channel();
         let game = spawn_link(command, &log, 7, tx, Arc::new(|| {})).unwrap();
@@ -689,7 +720,7 @@ mod tests {
         let expected_in = players.map(crate::pc_input::Player::encode).concat();
         assert!(
             log_text.contains(&format!(
-                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1280x720 IN={expected_in}\n"
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1280x720 IN={expected_in} BABY=1\n"
             )),
             "unexpected log:\n{log_text}"
         );
