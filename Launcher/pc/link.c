@@ -6,6 +6,8 @@
 #include <bcrypt.h>
 #include <stdio.h>
 #include "link.h"
+#include "snapshot.h"
+#include "effects.h"
 #include "lockstep.h"
 #include "pacing.h"
 #include "stun.h"
@@ -31,6 +33,7 @@ static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
 static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
+static double arrived;
 
 static void finish(const char *error) {
     if (error) {
@@ -266,6 +269,10 @@ static void begin_reconnect(DWORD now) {
     SetEvent(transmit);
 }
 
+static unsigned initial_delay(const Packet *p, DWORD rtt) {
+    return !requested && local.rollback && p->rollback ? 1 : choose_delay(requested, rtt);
+}
+
 // Only the network worker touches the endpoint. Accept the observed source
 // (NAT may have rewritten it) once it proves a return path with a fresh echo.
 static int receive(DWORD now) {
@@ -319,7 +326,7 @@ static int receive(DWORD now) {
                 endpoint = addr;
                 DWORD rtt = now - p->echo;
                 if (!local.delay)
-                    local.delay = choose_delay(requested, rtt);
+                    local.delay = initial_delay(p, rtt);
                 local.path_id = ++next_path_id;
                 local.flags &= ~PKT_FLAG_RECONNECT;
                 reconnecting = FALSE;
@@ -344,7 +351,7 @@ static int receive(DWORD now) {
             endpoint = addr;
             DWORD rtt = (p->echo && now - p->echo < timeout_ms) ? now - p->echo : 0;
             if (!local.delay)
-                local.delay = choose_delay(requested, rtt);
+                local.delay = initial_delay(p, rtt);
             local.path_id = p->path_id;
             local.flags &= ~PKT_FLAG_RECONNECT;
             reconnecting = FALSE;
@@ -373,6 +380,8 @@ static int receive(DWORD now) {
         send_packet(&addr);
     if (!endpoint.sin_port)
         local.echo = 0; // Don't echo this address's timestamp on other paths.
+    if (p->last > peer.last)
+        arrived = pacing_now_ms();
     peer = *p;
     SetEvent(changed);
     return 1;
@@ -448,6 +457,9 @@ BOOL link_start(void) {
         GetEnvironmentVariableA("PODRACE_PC_DELAY", d, sizeof(d)) != 1 ||
         s[0] < '0' || s[0] > '1' || d[0] < '0' || d[0] > '6')
         return FALSE;
+    char option[3];
+    local.rollback = !(GetEnvironmentVariableA("PODRACE_PC_ROLLBACK", option, sizeof(option)) == 1 &&
+                       option[0] == '0');
     seat = s[0] - '0';
     requested = d[0] - '0';
     DWORD tlen = GetEnvironmentVariableA("PODRACE_PC_TIMEOUT_MS", t, sizeof(t));
@@ -467,16 +479,19 @@ BOOL link_start(void) {
 
 // Hash only game values, never allocation addresses, device data or padding.
 // JP Action_SnapToPosition writes the world vector at player + 0x68.
+typedef struct {
+    uint32_t level, cutscene, menu, paused, game_seed, nu_seed;
+    struct {
+        uint32_t flags, action, health;
+        float position[3];
+    } player[2];
+} GameState;
+static GameState states[HISTORY];
+
 static uint32_t state_hash(unsigned frame) {
     BYTE *level = *(BYTE **)0x7731fc;
     int id = level ? *(int *)(level + 0x198) : -1;
-    struct {
-        uint32_t level, cutscene, menu, paused, game_seed, nu_seed;
-        struct {
-            uint32_t flags;
-            float position[3];
-        } player[2];
-    } state = {
+    GameState state = {
         .level = id,
         .cutscene = *(DWORD *)0x32a02e8,
         .menu = *(DWORD *)0x77b248,
@@ -484,28 +499,37 @@ static uint32_t state_hash(unsigned frame) {
         .game_seed = *(DWORD *)0x76b024,
         .nu_seed = *(DWORD *)0x2c1b588,
     };
-    _Static_assert(sizeof(state) == 14 * 4, "State hash must not include padding");
+    _Static_assert(sizeof(state) == 18 * 4, "State hash must not include padding");
     for (unsigned i = 0; i < 2; ++i) {
         BYTE *player = ((BYTE **)0x78b2b4)[i];
         if (level && player) {
-            state.player[i].flags = 0x100 | player[0x204];
+            state.player[i].flags = *(DWORD *)(player + 0x204);
+            state.player[i].action = *(DWORD *)(player + 0xf14);
+            state.player[i].health = 0x10000 | *(WORD *)(player + 0x1070);
             memcpy(state.player[i].position, player + 0x68, sizeof(state.player[i].position));
         }
     }
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < sizeof(state); ++i)
         hash = (hash ^ ((BYTE *)&state)[i]) * 16777619u;
+    if (trace)
+        states[frame % HISTORY] = state;
+    return hash;
+}
+
+static void report_state(unsigned frame, uint32_t hash) {
     if (trace && frame % 30 == 1) {
-        fprintf(stderr, "PC state %u %08x level=%d cut=%u menu=%u rng=%x,%x",
-                frame, hash, id, state.cutscene, state.menu, state.game_seed, state.nu_seed);
+        GameState state = states[frame % HISTORY];
+        fprintf(stderr, "PC state %u %08x level=%d cut=%u menu=%u rng=%x,%x", frame, hash,
+                (int)state.level, state.cutscene, state.menu, state.game_seed, state.nu_seed);
         for (unsigned i = 0; i < 2; ++i) {
             const float *pos = state.player[i].position;
-            if (state.player[i].flags)
+            if (state.player[i].health)
                 fprintf(stderr, " p%u=%.3f,%.3f,%.3f", i + 1, pos[0], pos[1], pos[2]);
         }
-        fprintf(stderr, "\n");
+        fprintf(stderr, " paused=%u health=%u,%u\n", state.paused,
+                state.player[0].health & 0xffff, state.player[1].health & 0xffff);
     }
-    return hash;
 }
 
 static WORD scripted(unsigned frame, WORD mask) {
@@ -531,48 +555,300 @@ static WORD scripted(unsigned frame, WORD mask) {
     return current;
 }
 
-void link_frame(WORD pads[2]) {
-    static unsigned frame;
-    static BOOL desync;
-    ++frame;
-    WORD mask = scripted(frame, pads[seat]);
-    uint32_t hash = state_hash(frame);
-    EnterCriticalSection(&lock);
-    // Time spent waiting for the partner shifts the pacer's clock rather than creating
-    // catch-up debt, matching Cantina's PollGgpoUntil.
-    if (!local.delay || !peer.delay) {
-        double wait_start = pacing_now_ms();
-        while (!local.delay || !peer.delay) {
+// The retail loop is the advance callback. A rewind returns through exactly
+// the same Update, draw, swap and next-frame prologue as the first pass.
+// live counts pad submissions, cursor counts steps actually executed.
+// confirmed counts actual pads consumed. Packet.confirmed is the last
+// publishable start-of-step hash, so it can be one frame further ahead.
+// first is zero outside a reversible stretch of gameplay.
+static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested;
+static BOOL verifying, desync, retry, tour, fallback, soak;
+static int *step_flag;
+static WORD used[HISTORY][2];
+static uint32_t hashes[HISTORY];
+static LONGLONG replay_start, replay_ticks;
+static Packet remote;
+static double sampled_at[HISTORY];
+
+// The picture being presented can be several frames behind the newest pad.
+// Include both negotiated input delay and time awaiting confirmation.
+double link_sample_ms(unsigned frame) {
+    return frame > local.delay ? sampled_at[(frame - local.delay) % HISTORY] : 0;
+}
+
+BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
+BOOL link_replaying(void) { return cursor < live; }
+unsigned link_current(void) { return cursor; }
+BOOL link_verifying(void) { return verifying; }
+void link_fallback(void) {
+    if (!fallback)
+        fprintf(stderr, "PC rollback switching to lockstep\n");
+    fallback = TRUE;
+}
+
+unsigned link_confirmed(void) {
+    unsigned frame = confirmed;
+    if (frame < cursor && !link_replaying()) {
+        EnterCriticalSection(&lock);
+        // Spend only spare time before the next pad read on a fresher
+        // confirmed picture. Otherwise an arrival just after Present costs
+        // an extra refresh. Never wait on an intermediate replay or a hitch.
+        double start = sampled_at[cursor % HISTORY];
+        while (!ready(&peer, cursor) && arrived < start - 2 && !pacing_catching_up()) {
+            double remaining = start + 14 - pacing_now_ms();
+            if (remaining < 1)
+                break;
             LeaveCriticalSection(&lock);
-            WaitForSingleObject(changed, INFINITE);
+            WaitForSingleObject(changed, (DWORD)remaining);
             EnterCriticalSection(&lock);
         }
-        pacing_shift_clock(pacing_now_ms() - wait_start);
+        while (frame < cursor && ready(&peer, frame + 1) &&
+               used[(frame + 1) % HISTORY][1 - seat] == delayed(&peer, frame + 1))
+            ++frame;
+        LeaveCriticalSection(&lock);
     }
-    local.last = frame;
-    local.input[frame % HISTORY] = mask;
-    local.hash[frame % HISTORY] = hash;
-    SetEvent(transmit);
-    if (!ready(&peer, frame)) {
-        double wait_start = pacing_now_ms();
-        while (!ready(&peer, frame)) {
-            LeaveCriticalSection(&lock);
-            WaitForSingleObject(changed, INFINITE);
-            EnterCriticalSection(&lock);
-        }
-        pacing_shift_clock(pacing_now_ms() - wait_start);
-    }
-    pads[seat] = delayed(&local, frame);
-    pads[1 - seat] = delayed(&peer, frame);
-    if (frame > peer.delay) {
-        unsigned checked = frame - peer.delay;
-        uint32_t ours = local.hash[checked % HISTORY], theirs = peer.hash[checked % HISTORY];
-        if (!desync && ours != theirs) {
-            fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", checked, ours, theirs);
-            desync = TRUE;
-        }
-        if (trace && !(checked % 60))
-            fprintf(stderr, "PC checked %u desync=%d\n", checked, desync);
-    }
+    return frame;
+}
+
+static LONGLONG timestamp(void) {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+
+// A level request, a mode change, a cutscene chunk or a menu can replace
+// the arena or issue an irreversible operation. Settle before leaving Update.
+static BOOL playing(void) {
+    return step_flag && *(DWORD *)0x78b2b4 && !*(DWORD *)0x32a02e8 && !*(DWORD *)0x77b248 &&
+           !*(DWORD *)0x78b348 && *(int *)0x772438 == -1 && *(int *)0x76b028 == -1 &&
+           *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 && !*(DWORD *)0x2f53ccc &&
+           !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0;
+}
+
+static void wait_packet(void) {
+    // Network waits do not create hitch catch-up debt.
+    double wait_start = pacing_now_ms();
     LeaveCriticalSection(&lock);
+    WaitForSingleObject(changed, INFINITE);
+    EnterCriticalSection(&lock);
+    pacing_shift_clock(pacing_now_ms() - wait_start);
+}
+
+static void rewind_to(unsigned frame) {
+    replay_start = timestamp();
+    snapshot_load(frame, step_flag);
+    cursor = frame;
+}
+
+static void wait_inputs(void) {
+    EnterCriticalSection(&lock);
+    while (!can_advance(&local, &peer, live, FALSE))
+        wait_packet();
+    remote = peer;
+    LeaveCriticalSection(&lock);
+}
+
+static unsigned publish(void) {
+    unsigned mismatch = 0;
+    EnterCriticalSection(&lock);
+    while (local.confirmed < live && local.confirmed <= confirmed) {
+        unsigned f = ++local.confirmed;
+        local.hash[f % HISTORY] = hashes[f % HISTORY];
+        report_state(f, local.hash[f % HISTORY]);
+    }
+    while (local.checked < local.confirmed && local.checked < peer.confirmed) {
+        unsigned f = ++local.checked;
+        uint32_t ours = local.hash[f % HISTORY], theirs = peer.hash[f % HISTORY];
+        if (!desync && ours != theirs) {
+            fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", f, ours, theirs);
+            desync = TRUE;
+            mismatch = f;
+        }
+        if (trace && !(f % 60))
+            fprintf(stderr, "PC checked %u desync=%d\n", f, desync);
+    }
+    SetEvent(transmit);
+    LeaveCriticalSection(&lock);
+    return mismatch;
+}
+
+static void end_history(void) {
+    snapshot_reset();
+    first = 0;
+}
+
+static void advance(WORD pads[2], BOOL save) {
+    if (save && step_flag) {
+        if (!first)
+            first = cursor;
+        if (!snapshot_save(cursor, *step_flag)) {
+            // Even under memory pressure, finish any outstanding predictions
+            // with actual inputs and keep playing this room in lockstep.
+            link_fallback();
+            verifying = FALSE;
+            wait_inputs();
+            if (confirmed + 1 < cursor)
+                rewind_to(confirmed + 1);
+            end_history();
+        }
+    }
+    unsigned i = cursor % HISTORY;
+    if (!verifying) {
+        used[i][seat] = delayed(&local, cursor);
+        used[i][1 - seat] = predict(&remote, cursor);
+    }
+    memcpy(pads, used[i], sizeof(used[i]));
+    effects_begin(cursor, cursor > confirmed || link_replaying());
+}
+
+static void resolve(WORD pads[2], BOOL allow) {
+    EnterCriticalSection(&lock);
+    while (!can_advance(&local, &peer, live, allow))
+        wait_packet();
+    remote = peer;
+    LeaveCriticalSection(&lock);
+    // Only a contiguous prefix of final inputs may commit. Rebuild the
+    // abandoned future from the very first incorrect prediction.
+    while (confirmed + 1 < live && ready(&remote, confirmed + 1)) {
+        unsigned f = confirmed + 1;
+        if (used[f % HISTORY][1 - seat] != delayed(&remote, f)) {
+            if (trace)
+                fprintf(stderr, "PC correction %u depth=%u\n", f, live - f);
+            ++corrected;
+            rewind_to(f);
+            advance(pads, TRUE);
+            return;
+        }
+        effects_commit(++confirmed);
+    }
+    if (ready(&remote, live))
+        confirmed = live;
+    unsigned mismatch = publish();
+    if (mismatch) {
+        // Rebuild from the last agreed start-of-step using only real pads.
+        // Never restart a room or import process memory from the peer. If
+        // the mismatch predates this room, keep the local progress intact.
+        wait_inputs();
+        if (first && step_flag && mismatch > first && snapshot_has(mismatch - 1))
+            rewind_to(mismatch - 1);
+        allow = FALSE;
+    }
+    if (!allow)
+        end_history();
+    advance(pads, allow);
+}
+
+void link_frame(WORD pads[2]) {
+    if (link_replaying()) {
+        ++replayed;
+        ++cursor;
+        uint32_t hash = state_hash(cursor);
+        if (verifying) {
+            if (hash != hashes[cursor % HISTORY]) {
+                fprintf(stderr, "PC desync sync frame %u old=%08x replay=%08x\n", cursor,
+                        hashes[cursor % HISTORY], hash);
+                finish("Sync test failed");
+            }
+            ++tested;
+        } else {
+            hashes[cursor % HISTORY] = hash;
+        }
+        if (cursor < live) {
+            advance(pads, first != 0);
+            return;
+        }
+        replay_ticks += timestamp() - replay_start;
+        if (verifying && trace && !(live % 30))
+            fprintf(stderr, "PC sync level=%d k=%u through=%u\n", *(int *)0x772434, depth, live);
+        verifying = FALSE;
+    } else {
+        cursor = ++live;
+        if (live == 1) {
+            const char *k = getenv("PODRACE_PC_SYNCTEST");
+            depth = k ? atoi(k) : 0;
+            tour = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
+                   !strcmp(getenv("PODRACE_PC_TOUR"), "1");
+            soak = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
+                   !strcmp(getenv("PODRACE_PC_TOUR"), "2");
+            if (depth > WINDOW)
+                finish("Invalid sync test depth");
+        }
+        sampled_at[live % HISTORY] = pacing_now_ms();
+        WORD mask = scripted(live, pads[seat]);
+        hashes[live % HISTORY] = state_hash(live);
+        EnterCriticalSection(&lock);
+        while (!local.delay || !peer.delay || live - peer.checked >= HISTORY)
+            wait_packet();
+        local.last = live;
+        local.observed = peer.last;
+        // Avoid making one seat absorb the entire RTT after a load. Nudge
+        // the faster clock toward the slower one with a one-frame deadband.
+        if (link_predicting() && peer.rollback && playing() && lead(&local, &peer) > 1)
+            pacing_shift_clock(1.0);
+        local.input[live % HISTORY] = mask;
+        SetEvent(transmit);
+        remote = peer;
+        LeaveCriticalSection(&lock);
+        if (trace && !(live % 60)) {
+            fprintf(stderr, "PC rollback frame=%u corrected=%u tested=%u\n", live, corrected,
+                    tested);
+            snapshot_report(replayed, replay_ticks);
+        }
+        if (depth && first && live - first >= depth && playing()) {
+            verifying = TRUE;
+            rewind_to(live - depth);
+            advance(pads, TRUE);
+            return;
+        }
+    }
+    resolve(pads, link_predicting() && remote.rollback && playing());
+}
+
+BOOL link_retry(void) {
+    if (verifying)
+        return TRUE;
+    if (cursor > confirmed && !ready(&remote, cursor)) {
+        // Update can retry from its start before it returns to the renderer.
+        if (step_flag)
+            retry = TRUE;
+        return TRUE;
+    }
+    if (first) {
+        // An irreversible operation ends the current snapshot history.
+        end_history();
+    }
+    return retry;
+}
+
+void link_step(int *flag) {
+    step_flag = flag;
+    retry = FALSE;
+}
+
+BOOL link_settle(WORD pads[2]) {
+    // Test-only doors. Ask the same outer loop as a story door to load
+    // the room, with no save-file edits, intro movie or unlock requirement.
+    unsigned chapter1 = soak ? 4800 : 1650, chapter2 = soak ? 12900 : 3750;
+    if ((tour || soak) && !verifying && (cursor == chapter1 || cursor == chapter2)) {
+        *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
+        *(float *)0x7732d0 = 1;
+    }
+    if (!first || verifying || (playing() && !retry) || (ready(&remote, cursor) && !retry))
+        return FALSE;
+    EnterCriticalSection(&lock);
+    while (!can_advance(&local, &peer, cursor, FALSE))
+        wait_packet();
+    remote = peer;
+    LeaveCriticalSection(&lock);
+    unsigned f = confirmed + 1;
+    while (f < cursor && used[f % HISTORY][1 - seat] == delayed(&remote, f)) {
+        effects_commit(f);
+        confirmed = f++;
+    }
+    rewind_to(f);
+    retry = FALSE;
+    if (cursor == live)
+        confirmed = live;
+    advance(pads, TRUE);
+    return TRUE;
 }
