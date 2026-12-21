@@ -25,6 +25,12 @@
 
 namespace Vulkan
 {
+// Uniform block sizes as u32, the type the stream buffers use for offsets and sizes. sizeof is
+// size_t, so offset arithmetic that mixes the two would otherwise narrow (MSVC C4267).
+static constexpr u32 PIXEL_CONSTANTS_SIZE = sizeof(PixelShaderConstants);
+static constexpr u32 VERTEX_CONSTANTS_SIZE = sizeof(VertexShaderConstants);
+static constexpr u32 GEOMETRY_CONSTANTS_SIZE = sizeof(GeometryShaderConstants);
+
 static VkBufferView CreateTexelBufferView(VkBuffer buffer, VkFormat vk_format)
 {
   // Create a view of the whole buffer, we'll offset our texel load into it
@@ -78,9 +84,9 @@ bool VertexManager::Initialize()
   // To work around this we reserve the maximum buffer size at all times, but only commit
   // as many bytes as we use.
   const u32 ub_alignment = static_cast<u32>(g_vulkan_context->GetUniformBufferAlignment());
-  m_uniform_buffer_reserve_size = Common::AlignUp(sizeof(PixelShaderConstants), ub_alignment) +
-                                  Common::AlignUp(sizeof(VertexShaderConstants), ub_alignment) +
-                                  Common::AlignUp(sizeof(GeometryShaderConstants), ub_alignment);
+  m_uniform_buffer_reserve_size = Common::AlignUp(PIXEL_CONSTANTS_SIZE, ub_alignment) +
+                                  Common::AlignUp(VERTEX_CONSTANTS_SIZE, ub_alignment) +
+                                  Common::AlignUp(GEOMETRY_CONSTANTS_SIZE, ub_alignment);
 
   // Prefer an 8MB buffer if possible, but use less if the device doesn't support this.
   // This buffer is potentially going to be addressed as R8s in the future, so we assume
@@ -300,11 +306,11 @@ void VertexManager::UploadAllConstants()
   const u32 ub_alignment = static_cast<u32>(g_vulkan_context->GetUniformBufferAlignment());
   const u32 pixel_constants_offset = 0;
   const u32 vertex_constants_offset =
-      Common::AlignUp(pixel_constants_offset + sizeof(PixelShaderConstants), ub_alignment);
+      Common::AlignUp(pixel_constants_offset + PIXEL_CONSTANTS_SIZE, ub_alignment);
   const u32 geometry_constants_offset =
-      Common::AlignUp(vertex_constants_offset + sizeof(VertexShaderConstants), ub_alignment);
+      Common::AlignUp(vertex_constants_offset + VERTEX_CONSTANTS_SIZE, ub_alignment);
   const u32 custom_pixel_constants_offset =
-      Common::AlignUp(geometry_constants_offset + sizeof(GeometryShaderConstants), ub_alignment);
+      Common::AlignUp(geometry_constants_offset + GEOMETRY_CONSTANTS_SIZE, ub_alignment);
   const u32 allocation_size = custom_pixel_constants_offset + custom_constants_size;
 
   // Allocate everything at once.
