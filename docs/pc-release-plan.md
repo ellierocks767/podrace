@@ -4,9 +4,9 @@
 Podrace room, link their games over ordinary home connections, and play the story in co-op with
 rollback. A desync never costs them a level, and the link costs no time they can feel.
 
-Podrace's PC support is written for Podrace under GPL-2.0-or-later. Cantina is closed source: its
-docs may inform the design, but no Cantina code is copied. The PC symbol map comes from
-lsw1-decomp (`tools/pc_jp_symbols.py`).
+Podrace's PC support ships under GPL-2.0-or-later. Cantina is Ellie's, so its code may be ported
+into Podrace. Each PR names what it ported, and third-party code keeps its own notice. The PC symbol
+map comes from lsw1-decomp (`tools/pc_jp_symbols.py`).
 
 ## Done
 
@@ -42,9 +42,9 @@ runs in co-op bumps `LINK_COMPAT` once.
 
 The first playable online PC co-op. Lockstep with input delay, no rollback yet.
 
-- [ ] Rooms for PC: the PC page can open and join rooms, ready up and start, with the lobby,
+- [x] Rooms for PC: the PC page can open and join rooms, ready up and start, with the lobby,
   chat and the game check above. The launcher runs the PC game in link mode and relays its
-  signals and status (launcher side).
+  signals and status (launcher side, #174).
 - [ ] The game link: a UDP link in `podrace-pc.dll`, set up through the signals above (each side
   offers its local and server-reflexive addresses and the run id, then punches through). Both
   games advance one frame only with both players' input for it, at the pad read (`ReadPads`,
@@ -56,6 +56,36 @@ The first playable online PC co-op. Lockstep with input delay, no rollback yet.
 
 Exit: two launchers on star play the first level of Episode I linked through a local room server,
 with 0 frames that differ.
+
+### PC-F: feel
+
+Lower latency and steadier frames than the retail game, solo and linked, so rollback's cost is
+paid back. Ported from Cantina's display path. It runs alongside PC-1 and PC-2, and changes how
+frames are paced and shown, never what a frame simulates.
+
+- [ ] Frame latency cap: after each real `Present`, an event query, and a wait on the previous
+  frame's query, so at most one frame is queued on the GPU (`PODRACE_PC_MAX_FRAME_LATENCY`,
+  default 1, 0 leaves queueing to the driver).
+- [ ] Pacing: the 60 fps cap waits on a high-resolution waitable timer instead of `Sleep(1)`
+  steps and a spin. When the display refreshes at a whole multiple of 60 Hz, each frame starts
+  its measured work plus a margin ahead of a vblank (`D3DKMTWaitForVerticalBlankEvent`), so it
+  shows at the next refresh. Other rates keep the plain clock.
+- [ ] Input delay: pads are read as late in the frame as the game allows, and the press-to-present
+  time is measured and logged.
+- [ ] Presentation: no driver-side VSync queue building up behind the cap; a frame that falls a
+  refresh behind is dropped rather than queued.
+- [ ] Fixed step, solo too: the four simulation calls that read the frame clock (0x453be6,
+  0x454f8b, 0x4587ff, 0x48ebd1 → 0x51f430) get the nominal 1/60 s step, as they already do
+  linked, so a slow frame never moves things further in one step.
+- [ ] Hitch catch-up: after a slow frame, run the missed steps back to back, up to the game's own
+  stall cap (0.1 s), and present only the caught-up frame, so a hitch costs no game time. Time
+  spent waiting for the partner is not made up. The pacer's no-backlog rule then counts owed
+  steps instead of dropping them. This is the same draw-without-present path rollback needs.
+- [ ] Measurement: a `latency summary` in the trace log (GPU wait, present intervals, input scan
+  to present) and a comparison against the stock game on real Windows at 60, 120 and 144 Hz.
+
+Exit: on Windows, press-to-present is at least one refresh lower than the stock game at 60 Hz,
+frame intervals hold 16.7 ms without drift, and a solo run looks and plays the same otherwise.
 
 ### PC-2: rollback
 
