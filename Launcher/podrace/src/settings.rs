@@ -74,6 +74,7 @@ pub struct Settings {
     /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
     pub pc_game: Option<PathBuf>,
     pub pc_windowed: bool,
+    pub pc_resolution: Option<(u16, u16)>,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -118,6 +119,7 @@ impl Default for Settings {
             debug_logs: false,
             pc_game: None,
             pc_windowed: false,
+            pc_resolution: None,
         }
     }
 }
@@ -199,6 +201,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn pc_display_settings_are_independent_of_dolphin() {
+        let mut s: Settings = serde_json::from_str(r#"{"resolution":3,"fullscreen":true}"#).unwrap();
+        assert_eq!(s.pc_resolution, None);
+        s.pc_resolution = Some((1280, 720));
+        s.pc_windowed = true;
+        let saved = serde_json::to_string(&s).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded, s);
+        assert_eq!(loaded.resolution, 3);
+        assert!(loaded.fullscreen);
+    }
 
     #[test]
     fn default_shows_ping_not_frame_meter() {

@@ -408,13 +408,17 @@ impl App {
             return;
         }
         self.pc_starting = true;
+        self.settings.save(&self.dirs);
         let windowed = self.settings.pc_windowed;
+        let resolution = self.settings.pc_resolution;
         let log = self.dirs.data.join("pc-game.log");
         let tx = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
-            let _ = tx.send(Event::PcStarted(pc::launch(&install, &prefix, &log, windowed)));
+            let _ = tx.send(Event::PcStarted(pc::launch(
+                &install, &prefix, &log, windowed, resolution,
+            )));
             wake();
         });
     }

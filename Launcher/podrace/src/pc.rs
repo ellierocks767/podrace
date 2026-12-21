@@ -14,6 +14,20 @@ use std::process::{Child, Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
+/// Resolutions offered by the launcher. None keeps the game's display mode.
+pub const RESOLUTIONS: &[(u16, u16)] = &[
+    (640, 480),
+    (800, 600),
+    (1024, 768),
+    (1280, 960),
+    (1600, 1200),
+    (1280, 720),
+    (1600, 900),
+    (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
+];
+
 /// The game's executable.
 pub const EXE_NAME: &str = "LegoStarwars.exe";
 
@@ -220,6 +234,7 @@ pub fn launch(
     prefix: &Path,
     log: &Path,
     windowed: bool,
+    resolution: Option<(u16, u16)>,
 ) -> Result<Child, String> {
     let runner = std::env::current_exe()
         .map_err(|e| format!("Couldn't locate Podrace: {e}"))?
@@ -238,6 +253,10 @@ pub fn launch(
         command.env("PODRACE_WINDOWED", "1");
     } else {
         command.env_remove("PODRACE_WINDOWED");
+    }
+    command.env_remove("PODRACE_PC_RESOLUTION");
+    if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
+        command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
     let out = File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     let err = out

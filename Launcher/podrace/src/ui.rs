@@ -1716,6 +1716,13 @@ impl App {
                         });
                         ui.add(egui::Separator::default().spacing(10.0));
                         ui.add_enabled_ui(!starting && !running, |ui| {
+                            row(ui, "Resolution", |ui| {
+                                let mut modes = vec![(None, "Game default".to_owned())];
+                                modes.extend(pc::RESOLUTIONS.iter().map(|&(w, h)| {
+                                    (Some((w, h)), format!("{w} × {h}"))
+                                }));
+                                combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes);
+                            });
                             ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
                         });
                         ui.horizontal(|ui| {

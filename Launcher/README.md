@@ -27,13 +27,19 @@ frame-for-frame identical.
 
 Select the Japanese 1.0 game folder on **PC version** and choose **Play solo**. On Linux,
 install Wine first. Podrace keeps its own prefix under its data directory in `pc-wine`.
+**Resolution** sets the Direct3D back buffer size. **Game default** leaves the size alone.
+On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio
+unless you turn on **Windowed**.
+If fullscreen device creation fails at the chosen size, Podrace retries with the game default.
+The launcher saves these settings separately from Dolphin's graphics settings.
 **Windowed** asks the game to create a windowed Direct3D 9 device. The frame limit is 60 fps
 in either mode. The game can run slower, including during movies and menus.
 
 For a development build, put LLVM-MinGW on PATH and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. The same 32-bit runner and DLL work on Windows
-and Wine. Release packages include both. Set `PODRACE_PC_TRACE=1` to record average frame
-rates in `pc-game.log`. To test pacing without a game or graphics device, compile
+and Wine. Release packages include both. Set `PODRACE_PC_TRACE=1` to record the back buffer size
+when overriding the display and average frame rates in `pc-game.log`. To test pacing without a
+game or graphics device, compile
 `i686-w64-mingw32-clang -O2 pc/pacing-test.c -lwinmm -o pacing-test.exe` and run it
 under Wine. It fails if 120 intervals take less than two seconds.
 
