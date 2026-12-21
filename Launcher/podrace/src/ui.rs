@@ -10,7 +10,7 @@ use crate::art;
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
-    adapter, controls, describe_path, disc, game, open_path, open_url, replays, update, App, Page,
+    adapter, controls, describe_path, disc, game, open_path, open_url, pc, replays, update, App, Page,
     VERSION,
 };
 
@@ -146,6 +146,7 @@ impl eframe::App for App {
                 Page::Replays => self.replays_page(ui),
                 Page::Settings => self.settings_page(ui),
                 Page::Controls => self.controls_page(ui),
+                Page::Pc => self.pc_page(ui),
             });
         if self.settings != self.saved {
             self.settings.save(&self.dirs);
@@ -194,6 +195,11 @@ impl App {
             ),
             (Page::Settings, "Settings", None),
             (Page::Controls, "Controls", None),
+            (
+                Page::Pc,
+                "PC version",
+                (self.pc_starting || self.pc_game.is_some()).then(|| "playing".to_string()),
+            ),
         ];
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, label, badge) in pages {
@@ -1646,6 +1652,123 @@ impl App {
         if let Some((index, title)) = play {
             self.play_replay(index, title);
         }
+    }
+
+    fn pc_page(&mut self, ui: &mut egui::Ui) {
+        let running = self.pc_running(ui.ctx());
+        let starting = self.pc_starting;
+        let checked = self.pc_install().cloned();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                page_body(ui, |ui| {
+                    page_header(
+                        ui,
+                        "PC version",
+                        "The Japanese PC release, the one without SecuROM. It plays solo for now.",
+                    );
+                    self.banners(ui);
+                    let mut start = false;
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        heading(ui, "Your PC game");
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        list_row(ui, "Game folder", |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.add_space(6.0);
+                                match &self.settings.pc_game {
+                                    Some(path) => ui.add(
+                                        egui::Label::new(
+                                            RichText::new(path.display().to_string()).color(TEXT),
+                                        )
+                                        .wrap(),
+                                    ),
+                                    None => ui.label(RichText::new("None chosen").color(WEAK)),
+                                };
+                                ui.horizontal(|ui| {
+                                    match &checked {
+                                        Some(Ok(_)) => pill(ui, "Japanese 1.0", GOOD),
+                                        Some(Err(pc::InstallError::Unsupported(_))) => {
+                                            pill(ui, "Not the Japanese release", BAD)
+                                        }
+                                        Some(Err(_)) => pill(ui, "Can't use it", BAD),
+                                        None => {}
+                                    }
+                                    if ui.button("Browse…").clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new()
+                                            .set_title(format!("The folder with {}", pc::EXE_NAME))
+                                            .pick_folder()
+                                        {
+                                            self.settings.pc_game = Some(dir);
+                                        }
+                                    }
+                                });
+                                if let Some(Err(why)) = &checked {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(why.to_string()).small().color(WEAK),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add(egui::Separator::default().spacing(10.0));
+                        ui.horizontal(|ui| {
+                            let ready = matches!(checked, Some(Ok(_)));
+                            let label = if starting {
+                                "Starting…"
+                            } else if running {
+                                "Playing"
+                            } else {
+                                "Play solo"
+                            };
+                            start = ui
+                                .add_enabled(
+                                    ready && !starting && !running,
+                                    big_button(label, true).min_size(Vec2::new(180.0, 42.0)),
+                                )
+                                .clicked();
+                            if starting {
+                                ui.spinner();
+                            }
+                        });
+                        if pc::WINE {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "On Linux the game runs through Wine, in a prefix of \
+                                         Podrace's own. The first start sets it up.",
+                                    )
+                                    .small()
+                                    .color(WEAK),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    if start {
+                        self.start_pc();
+                    }
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        heading(ui, "Co-op");
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Rollback co-op on PC runs the game's own frame loop through \
+                                     GGPO, the way Cantina plays The Complete Saga. It isn't in \
+                                     this build yet. To play together, use Play with the \
+                                     GameCube disc.",
+                                )
+                                .color(WEAK),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
     }
 
     fn controls_page(&mut self, ui: &mut egui::Ui) {

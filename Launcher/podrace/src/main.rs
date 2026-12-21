@@ -11,6 +11,7 @@ mod disc;
 mod export;
 mod game;
 mod net;
+mod pc;
 mod replays;
 mod room_timer;
 mod settings;
@@ -47,6 +48,8 @@ pub enum Event {
     Adapter(adapter::Status),
     /// A change to the adapter's rate finished.
     AdapterApplied(adapter::Change, Result<adapter::Applied, String>),
+    /// The PC game started, or why it couldn't.
+    PcStarted(Result<std::process::Child, String>),
 }
 
 struct Peer {
@@ -172,6 +175,7 @@ enum Page {
     Replays,
     Settings,
     Controls,
+    Pc,
 }
 
 struct App {
@@ -233,6 +237,12 @@ struct App {
     binding: Option<&'static str>,
     /// The port the Controls page shows.
     controls_port: u8,
+    /// The PC install as last checked, and the path it was checked at.
+    pc_check: Option<(std::path::PathBuf, Result<pc::Install, pc::InstallError>)>,
+    /// Setting up Wine and starting the PC game.
+    pc_starting: bool,
+    /// The PC game, while it runs.
+    pc_game: Option<std::process::Child>,
 }
 
 impl App {
@@ -301,6 +311,9 @@ impl App {
             ask_share_shaders: false,
             binding: None,
             controls_port: 1,
+            pc_check: None,
+            pc_starting: false,
+            pc_game: None,
         }
     }
 
@@ -310,6 +323,8 @@ impl App {
             || self.solo.is_some()
             || self.playback.is_some()
             || self.dolphin.is_some()
+            || self.pc_starting
+            || self.pc_game.is_some()
     }
 
     /// Installs the downloaded update and starts the new version. The window closes after.
@@ -356,6 +371,51 @@ impl App {
             self.dolphin = None;
         }
         open
+    }
+
+    /// The PC install as checked at the chosen path, checking it again when the path changed.
+    fn pc_install(&mut self) -> Option<&Result<pc::Install, pc::InstallError>> {
+        let path = self.settings.pc_game.clone()?;
+        if self.pc_check.as_ref().is_none_or(|(at, _)| *at != path) {
+            let checked = pc::check(&path);
+            self.pc_check = Some((path, checked));
+        }
+        self.pc_check.as_ref().map(|(_, checked)| checked)
+    }
+
+    /// Whether the PC game is still running.
+    fn pc_running(&mut self, ctx: &egui::Context) -> bool {
+        let running = self
+            .pc_game
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else {
+            self.pc_game = None;
+        }
+        running
+    }
+
+    /// Starts the PC game solo, off the UI thread: Wine's first run sets up its prefix.
+    fn start_pc(&mut self) {
+        let Some(Ok(install)) = self.pc_install().cloned() else {
+            return;
+        };
+        let prefix = pc::prefix(&self.dirs.data);
+        if let Some(why) = pc::blocker(&prefix, &install) {
+            self.error = Some(why);
+            return;
+        }
+        self.pc_starting = true;
+        let log = self.dirs.data.join("pc-game.log");
+        let tx = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
+            let _ = tx.send(Event::PcStarted(pc::launch(&install, &prefix, &log)));
+            wake();
+        });
     }
 
     fn open_dolphin(&mut self) {
@@ -733,6 +793,13 @@ impl App {
             }
             Event::Server(..) | Event::Disconnected(..) => {}
             Event::Update(status) => self.update = Some(status),
+            Event::PcStarted(started) => {
+                self.pc_starting = false;
+                match started {
+                    Ok(child) => self.pc_game = Some(child),
+                    Err(why) => self.error = Some(why),
+                }
+            }
             Event::Adapter(status) => {
                 self.adapter_reading = false;
                 self.adapter_read_at = Some(std::time::Instant::now());
