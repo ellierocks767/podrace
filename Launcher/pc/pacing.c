@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// High-resolution waitable-timer pacing and D3DKMT latent sync,
+// ported from Cantina (Source/Retail/Vsync.cpp and Lockstep.cpp).
+#include "pacing.h"
+
+#include <mmsystem.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+// d3dkmthk.h definitions (not shipped by MinGW); exported by gdi32.dll on Windows 7+
+// and by win32u.dll on Wine.
+typedef UINT D3DKMT_HANDLE;
+
+typedef struct {
+    HDC hdc;
+    D3DKMT_HANDLE adapter;
+    LUID luid;
+    UINT source;
+} OpenAdapterFromHdc;
+
+typedef struct {
+    D3DKMT_HANDLE adapter;
+    D3DKMT_HANDLE device;
+    UINT source;
+} WaitForVerticalBlank;
+
+typedef struct {
+    D3DKMT_HANDLE adapter;
+} CloseAdapter;
+
+typedef LONG(APIENTRY *OpenAdapterFn)(OpenAdapterFromHdc *);
+typedef LONG(APIENTRY *WaitVblankFn)(const WaitForVerticalBlank *);
+typedef LONG(APIENTRY *CloseAdapterFn)(const CloseAdapter *);
+
+typedef HANDLE(WINAPI *CreateWaitableTimerExWFn)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+
+static LONGLONG qpc_freq;
+static LONGLONG qpc_origin;
+static BOOL trace_enabled;
+
+static void ensure_clock(void) {
+    if (qpc_freq)
+        return;
+    LARGE_INTEGER freq, origin;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&origin);
+    qpc_freq = freq.QuadPart;
+    qpc_origin = origin.QuadPart;
+}
+
+LONGLONG pacing_ticks_per_sec(void) {
+    ensure_clock();
+    return qpc_freq;
+}
+
+LONGLONG pacing_now_ticks(void) {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+
+double pacing_now_ms(void) {
+    ensure_clock();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)(t.QuadPart - qpc_origin) * 1000.0 / (double)qpc_freq;
+}
+
+// --- High-resolution waitable timer + fallback --------------------------------
+
+static HANDLE pace_timer;
+static BOOL pace_timer_init;
+static BOOL pace_period_set;
+
+static void init_pace_timer(void) {
+    if (pace_timer_init)
+        return;
+    pace_timer_init = TRUE;
+    enum {
+        MANUAL_RESET_FLAG = 0x00000001u,
+        HIGH_RES_FLAG = 0x00000002u, // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+)
+    };
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    if (kernel32) {
+        CreateWaitableTimerExWFn create_ex =
+            (CreateWaitableTimerExWFn)(void *)GetProcAddress(kernel32, "CreateWaitableTimerExW");
+        if (create_ex)
+            pace_timer = create_ex(NULL, NULL, MANUAL_RESET_FLAG | HIGH_RES_FLAG, TIMER_ALL_ACCESS);
+    }
+    if (pace_timer) {
+        if (trace_enabled)
+            fprintf(stderr, "Podrace PC: pacer: high-resolution waitable timer active\n");
+    } else {
+        timeBeginPeriod(1);
+        pace_period_set = TRUE;
+        if (trace_enabled)
+            fprintf(stderr, "Podrace PC: pacer: using Sleep(1) fallback\n");
+    }
+}
+
+static void sleep_until_ms(double target_ms) {
+    double now = pacing_now_ms();
+    if (now >= target_ms)
+        return;
+    if (pace_timer) {
+        const double high_res_spin_ms = 0.35;
+        while (target_ms - now > high_res_spin_ms) {
+            double wait_ms = target_ms - now - high_res_spin_ms;
+            if (wait_ms > 8.0)
+                wait_ms = 8.0;
+            LONGLONG ticks_100ns = (LONGLONG)(wait_ms * 10000.0);
+            if (ticks_100ns < 1)
+                ticks_100ns = 1;
+            LARGE_INTEGER due;
+            due.QuadPart = -ticks_100ns;
+            SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
+            WaitForSingleObject(pace_timer, 20);
+            now = pacing_now_ms();
+        }
+    } else {
+        const double fallback_spin_ms = 1.2;
+        while (target_ms - now > fallback_spin_ms) {
+            Sleep(1);
+            now = pacing_now_ms();
+        }
+    }
+    while (now < target_ms) {
+        YieldProcessor();
+        now = pacing_now_ms();
+    }
+}
+
+// --- Vblank watcher thread and latent sync ------------------------------------
+
+static SRWLOCK vblank_lock = SRWLOCK_INIT;
+static struct {
+    double anchor;
+    double period;
+    BOOL valid;
+} vblank_clock;
+
+static _Atomic(HWND) watched_window;
+static _Atomic(HMONITOR) watched_monitor_handle;
+static _Atomic(BOOL) watched_windowed;
+static HANDLE vblank_thread;
+static int latent_sync_enabled = -1; // -1 until read from PODRACE_PC_LATENT_SYNC
+
+// Main thread only.
+static struct {
+    BOOL fullscreen_vsync;
+    LeadEstimate lead;
+    BOOL locked;
+    BOOL measuring;
+    BOOL skip_next;
+    int multiple;
+    int late_run;
+    int skip_cooldown;
+    double step_start;
+    double present_start;
+    double target;
+    double last_lead;
+    double refresh_hz;
+    uint32_t steered;
+    uint32_t late;
+    uint32_t skipped;
+    double lead_sum;
+    double shift_sum;
+} sync_state;
+
+static PaceSchedule pace_sched;
+
+static void publish_clock(const VblankFit *fit) {
+    AcquireSRWLockExclusive(&vblank_lock);
+    vblank_clock.valid = vblank_fit_valid(fit);
+    vblank_clock.anchor = fit->anchor;
+    vblank_clock.period = fit->period;
+    ReleaseSRWLockExclusive(&vblank_lock);
+}
+
+static HMONITOR current_watched_monitor(void) {
+    if (atomic_load_explicit(&watched_windowed, memory_order_relaxed)) {
+        HWND wnd = atomic_load_explicit(&watched_window, memory_order_relaxed);
+        if (wnd)
+            return MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
+    }
+    return atomic_load_explicit(&watched_monitor_handle, memory_order_relaxed);
+}
+
+static BOOL open_monitor_adapter(OpenAdapterFn open_fn, HMONITOR monitor, OpenAdapterFromHdc *out) {
+    MONITORINFOEXW info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor, (LPMONITORINFO)&info))
+        return FALSE;
+    HDC dc = CreateDCW(NULL, info.szDevice, NULL, NULL);
+    if (!dc)
+        return FALSE;
+    memset(out, 0, sizeof(*out));
+    out->hdc = dc;
+    LONG status = open_fn(out);
+    DeleteDC(dc);
+    if (status != 0) {
+        if (trace_enabled)
+            fprintf(stderr, "Podrace PC: latent sync: D3DKMTOpenAdapterFromHdc failed (%#lx)\n",
+                    (unsigned long)status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// Testing only: PODRACE_PC_TEST_VBLANK_HZ=59.94 stands in for display vblanks where
+// none can be watched (e.g. headless Wine), to exercise steering against an external clock.
+static double test_vblank_hz(void) {
+    char value[32] = {0};
+    if (!GetEnvironmentVariableA("PODRACE_PC_TEST_VBLANK_HZ", value, sizeof(value)))
+        return 0.0;
+    double hz = atof(value);
+    return (hz >= 20.0 && hz <= 500.0) ? hz : 0.0;
+}
+
+static void run_test_vblanks(double hz) {
+    if (trace_enabled)
+        fprintf(stderr, "Podrace PC: latent sync: test vblanks at %.4f Hz\n", hz);
+    double period = 1000.0 / hz;
+    double first = pacing_now_ms();
+    VblankFit fit;
+    vblank_fit_reset(&fit);
+    for (int64_t i = 1;; ++i) {
+        double vblank = first + (double)i * period;
+        while (pacing_now_ms() < vblank)
+            Sleep(1);
+        vblank_fit_add(&fit, vblank);
+        publish_clock(&fit);
+    }
+}
+
+static void *find_d3dkmt_proc(HMODULE gdi, HMODULE win32u, const char *gdi_name, const char *win32u_name) {
+    FARPROC fn = gdi ? GetProcAddress(gdi, gdi_name) : NULL;
+    if (!fn && win32u)
+        fn = GetProcAddress(win32u, win32u_name);
+    return (void *)fn;
+}
+
+static DWORD WINAPI vblank_worker(void *unused) {
+    (void)unused;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    double test_hz = test_vblank_hz();
+    if (test_hz > 0.0) {
+        run_test_vblanks(test_hz);
+        return 0;
+    }
+    HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    if (!gdi)
+        gdi = LoadLibraryW(L"gdi32.dll");
+    HMODULE win32u = LoadLibraryW(L"win32u.dll");
+    OpenAdapterFn open_fn =
+        (OpenAdapterFn)find_d3dkmt_proc(gdi, win32u, "D3DKMTOpenAdapterFromHdc", "NtGdiDdDDIOpenAdapterFromHdc");
+    WaitVblankFn wait_fn = (WaitVblankFn)find_d3dkmt_proc(gdi, win32u, "D3DKMTWaitForVerticalBlankEvent",
+                                                          "NtGdiDdDDIWaitForVerticalBlankEvent");
+    CloseAdapterFn close_fn =
+        (CloseAdapterFn)find_d3dkmt_proc(gdi, win32u, "D3DKMTCloseAdapter", "NtGdiDdDDICloseAdapter");
+    if (!open_fn || !wait_fn || !close_fn) {
+        if (trace_enabled)
+            fprintf(stderr, "Podrace PC: latent sync: off, no D3DKMT vblank events here\n");
+        return 0;
+    }
+    VblankFit fit;
+    vblank_fit_reset(&fit);
+    uint32_t events = 0, failures = 0;
+    for (;;) {
+        HMONITOR monitor = current_watched_monitor();
+        OpenAdapterFromHdc adapter;
+        if (!open_monitor_adapter(open_fn, monitor, &adapter)) {
+            if (trace_enabled)
+                fprintf(stderr, "Podrace PC: latent sync: off, cannot open display adapter\n");
+            break;
+        }
+        vblank_fit_reset(&fit);
+        publish_clock(&fit);
+        BOOL logged = FALSE;
+        uint32_t since_open = 0;
+        WaitForVerticalBlank req = {.adapter = adapter.adapter, .device = 0, .source = adapter.source};
+        for (;;) {
+            LONG status = wait_fn(&req);
+            double t = pacing_now_ms();
+            if (status != 0) {
+                ++failures;
+                if (trace_enabled)
+                    fprintf(stderr, "Podrace PC: latent sync: vblank wait failed (%#lx)\n",
+                            (unsigned long)status);
+                break;
+            }
+            vblank_fit_add(&fit, t);
+            publish_clock(&fit);
+            ++events;
+            ++since_open;
+            if (vblank_fit_valid(&fit) && !logged) {
+                logged = TRUE;
+                if (trace_enabled)
+                    fprintf(stderr, "Podrace PC: latent sync: display refreshes at %.4f Hz (vblank source %u)\n",
+                            1000.0 / fit.period, adapter.source);
+            }
+            if (!logged && since_open >= 600) {
+                if (trace_enabled)
+                    fprintf(stderr, "Podrace PC: latent sync: off, %u vblank events without a steady refresh\n",
+                            since_open);
+                failures = 1000;
+                break;
+            }
+            if ((since_open & 63u) == 0 && current_watched_monitor() != monitor)
+                break;
+        }
+        CloseAdapter closing = {.adapter = adapter.adapter};
+        close_fn(&closing);
+        vblank_fit_reset(&fit);
+        publish_clock(&fit);
+        if (failures >= 8) {
+            if (trace_enabled)
+                fprintf(stderr, "Podrace PC: latent sync: off after %u vblank events\n", events);
+            break;
+        }
+        Sleep(100);
+    }
+    return 0;
+}
+
+static double vsync_steer(double start_ms, double step_period_ms) {
+    if (latent_sync_enabled != 1)
+        return 0.0;
+    AcquireSRWLockShared(&vblank_lock);
+    double anchor = vblank_clock.anchor;
+    double period = vblank_clock.period;
+    BOOL valid = vblank_clock.valid;
+    ReleaseSRWLockShared(&vblank_lock);
+
+    int multiple = valid ? refreshes_per_step(period, step_period_ms, 0.003) : 0;
+    if (multiple == 0 || !lead_ready(&sync_state.lead)) {
+        if (sync_state.locked) {
+            sync_state.locked = FALSE;
+            if (trace_enabled)
+                fprintf(stderr, "Podrace PC: latent sync: released (display %.4f Hz, steps %.4f Hz)\n",
+                        valid ? 1000.0 / period : 0.0, 1000.0 / step_period_ms);
+        }
+        return 0.0;
+    }
+    double lead = lead_value(&sync_state.lead, 0.8 * step_period_ms);
+    double finish = start_ms + lead;
+    double shift = vblank_correction(finish, anchor, period, 0.3, 0.5);
+    double moved = finish + shift;
+    sync_state.target = moved - vblank_phase(moved, anchor, period);
+    if (!sync_state.locked || multiple != sync_state.multiple) {
+        sync_state.locked = TRUE;
+        sync_state.multiple = multiple;
+        sync_state.refresh_hz = 1000.0 / period;
+        if (trace_enabled)
+            fprintf(stderr, "Podrace PC: latent sync: locked to %.4f Hz, %d refresh%s/step, lead %.2f ms%s\n",
+                    sync_state.refresh_hz, multiple, multiple == 1 ? "" : "es", lead,
+                    sync_state.fullscreen_vsync ? " (fullscreen VSync)" : "");
+    }
+    sync_state.refresh_hz = 1000.0 / period;
+    sync_state.last_lead = lead;
+    ++sync_state.steered;
+    sync_state.lead_sum += lead;
+    sync_state.shift_sum += shift;
+    return shift;
+}
+
+static void vsync_step_start(double now_ms) {
+    if (latent_sync_enabled != 1)
+        return;
+    sync_state.step_start = now_ms;
+    sync_state.measuring = TRUE;
+}
+
+void pacing_init(BOOL trace) {
+    trace_enabled = trace;
+    ensure_clock();
+    lead_reset(&sync_state.lead);
+}
+
+void pacing_shutdown(void) {
+    if (pace_timer) {
+        CloseHandle(pace_timer);
+        pace_timer = NULL;
+    }
+    if (pace_period_set) {
+        timeEndPeriod(1);
+        pace_period_set = FALSE;
+    }
+    pace_timer_init = FALSE;
+}
+
+void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync) {
+    if (latent_sync_enabled < 0) {
+        char value[8] = {0};
+        GetEnvironmentVariableA("PODRACE_PC_LATENT_SYNC", value, sizeof(value));
+        latent_sync_enabled = (value[0] == '0') ? 0 : 1;
+        if (latent_sync_enabled == 0 && trace_enabled)
+            fprintf(stderr, "Podrace PC: latent sync: off (PODRACE_PC_LATENT_SYNC=0)\n");
+    }
+    if (latent_sync_enabled == 0)
+        return;
+    atomic_store_explicit(&watched_window, window, memory_order_relaxed);
+    atomic_store_explicit(&watched_monitor_handle, monitor, memory_order_relaxed);
+    atomic_store_explicit(&watched_windowed, windowed, memory_order_relaxed);
+    sync_state.fullscreen_vsync = !windowed && vsync;
+    lead_reset(&sync_state.lead);
+    sync_state.measuring = FALSE;
+    sync_state.skip_next = FALSE;
+    sync_state.late_run = 0;
+    sync_state.skip_cooldown = 0;
+    if (!vblank_thread)
+        vblank_thread = CreateThread(NULL, 64 * 1024, vblank_worker, NULL, 0, NULL);
+}
+
+void pacing_wait(void) {
+    init_pace_timer();
+    double now = pacing_now_ms();
+    double base = (!pace_sched.has_deadline || now > pace_sched.deadline) ? now : pace_sched.deadline;
+    double shift = vsync_steer(base, PACE_STEP_MS);
+    double target = pace_plan_target(&pace_sched, now, PACE_STEP_MS, shift);
+    if (target > now) {
+        sleep_until_ms(target);
+        now = pacing_now_ms();
+        // If the OS preempted us far past the target, do not carry a backlog.
+        if (now > target + 0.5 * PACE_STEP_MS)
+            pace_sched.deadline = now + PACE_STEP_MS;
+    }
+    vsync_step_start(now);
+}
+
+BOOL vsync_before_present(double now_ms) {
+    if (!sync_state.measuring)
+        return TRUE;
+    if (sync_state.skip_next) {
+        sync_state.skip_next = FALSE;
+        sync_state.measuring = FALSE;
+        ++sync_state.skipped;
+        return FALSE;
+    }
+    sync_state.present_start = now_ms;
+    return TRUE;
+}
+
+void vsync_after_present(double presented_ms, double done_ms) {
+    if (!sync_state.measuring)
+        return;
+    sync_state.measuring = FALSE;
+    (void)presented_ms;
+    lead_add_cpu(&sync_state.lead, sync_state.present_start - sync_state.step_start);
+    if (sync_state.skip_cooldown > 0)
+        --sync_state.skip_cooldown;
+    if (!sync_state.locked) {
+        lead_add_gpu(&sync_state.lead, done_ms - sync_state.present_start);
+        return;
+    }
+    // Late: GPU finished after the vblank this frame aimed for, so the flip waits a refresh.
+    if (done_ms > sync_state.target + 0.25) {
+        ++sync_state.late;
+        lead_late(&sync_state.lead);
+        // With fullscreen VSync and one back buffer, two late frames in a row mean the flip
+        // queue is a refresh behind: drop one present to empty it.
+        if (sync_state.fullscreen_vsync && ++sync_state.late_run >= 2 && sync_state.skip_cooldown == 0) {
+            sync_state.skip_next = TRUE;
+            sync_state.skip_cooldown = 30;
+            sync_state.late_run = 0;
+        }
+        return;
+    }
+    sync_state.late_run = 0;
+    lead_on_time(&sync_state.lead);
+    lead_add_gpu(&sync_state.lead, done_ms - sync_state.present_start);
+}
+
+void vsync_report(void) {
+    if (latent_sync_enabled != 1 || sync_state.steered == 0)
+        return;
+    fprintf(stderr,
+            "Podrace PC: latent sync: %u frames on %.4f Hz vblanks (x%d), lead mean %.2f ms "
+            "(now %.2f, margin %.2f), mean shift %+.3f ms, %u late, %u skipped\n",
+            sync_state.steered, sync_state.refresh_hz, sync_state.multiple,
+            sync_state.lead_sum / sync_state.steered, sync_state.last_lead, sync_state.lead.margin,
+            sync_state.shift_sum / sync_state.steered, sync_state.late, sync_state.skipped);
+    sync_state.steered = 0;
+    sync_state.late = 0;
+    sync_state.skipped = 0;
+    sync_state.lead_sum = 0.0;
+    sync_state.shift_sum = 0.0;
+}
