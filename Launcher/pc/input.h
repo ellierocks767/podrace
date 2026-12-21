@@ -147,14 +147,19 @@ static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
     memcpy(map, saved, sizeof(saved));
 }
 
+static void sample_frame(void) {
+    sample();
+    if (linked)
+        link_frame(frame_input);
+    sampled = TRUE;
+}
+
 static int read_pad(BYTE *pad) {
     DWORD port = ((DWORD *)pad)[1];
     if (port > 1)
         return 1;
-    if (!sampled) {
-        sample();
-        sampled = TRUE;
-    }
+    if (!sampled)
+        sample_frame();
     apply_actions(pad, port, frame_input[port]);
     return 1;
 }
