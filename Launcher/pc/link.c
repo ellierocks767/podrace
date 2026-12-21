@@ -10,6 +10,7 @@
 #include "effects.h"
 #include "lockstep.h"
 #include "pacing.h"
+#include "replay.h"
 #include "stun.h"
 
 enum {
@@ -63,6 +64,7 @@ int link_ping_ms(void) {
 }
 
 static void finish(const char *error) {
+    replay_close();
     if (error) {
         fprintf(stderr, "Podrace PC: %s\n", error);
         fflush(stderr);
@@ -71,6 +73,7 @@ static void finish(const char *error) {
 }
 
 static void timeout_end(const char *detail) {
+    replay_close();
     char message[160];
     snprintf(message, sizeof(message), "lk {\"status\":\"ended\",\"detail\":\"%s\"}\n", detail);
     DWORD written;
@@ -732,6 +735,8 @@ static void advance(WORD pads[2], BOOL save) {
     }
     memcpy(pads, used[i], sizeof(used[i]));
     effects_begin(cursor, cursor > confirmed || link_replaying());
+    if (!verifying)
+        replay_confirm(confirmed, cursor, HISTORY, used, hashes);
 }
 
 static void resolve(WORD pads[2], BOOL allow) {

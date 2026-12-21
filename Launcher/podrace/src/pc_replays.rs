@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Saved PC co-op replays, stored as single self-contained `.podrace-pc` files under
+//! `<data>/Replays/PC`.
+//!
+//! Sibling format to GameCube's `PODR` (`replays.rs`), using a distinct `"PODP"` magic so a
+//! GameCube replay can never be opened as a PC replay or vice versa:
+//! - 8-byte header: `"PODP"` + `u16` LE version (1) + `u16` LE flags (0)
+//! - Sequential chunks: `u8` tag + `u32` LE len + `payload[len]`
+//!   - `0x01` META:   UTF-8 JSON of `PcMeta` (written by the launcher before starting the game)
+//!   - `0x02` SAVES:  starting save files (`pc_saves::Saves`, written by the launcher)
+//!   - `0x03` FRAMES: `u32` first_frame (1-based) + `u16` frame_count + `u16` hash_count +
+//!                    `frame_count * (u16 pad0, u16 pad1)` + `hash_count * (u32 frame, u32 hash)`
+//!                    (appended asynchronously by `podrace-pc.dll`)
+//!   - `0x04` FOOTER: `u32` total_frames + `u32` total_hashes + `"ENDP"` (optional on crash)
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{pc, pc_saves, replays};
+
+pub const EXTENSION: &str = "podrace-pc";
+pub const FPS: u32 = replays::FPS;
+
+pub const MAGIC: &[u8; 4] = b"PODP";
+const GAMECUBE_MAGIC: &[u8; 4] = b"PODR";
+pub const FORMAT_VERSION: u16 = 1;
+const HEADER_SIZE: u64 = 8;
+const CHUNK_HEADER_SIZE: u64 = 5;
+const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
+const FOOTER_CHUNK_SIZE: u64 = CHUNK_HEADER_SIZE + 12;
+
+pub const TAG_META: u8 = 0x01;
+pub const TAG_SAVES: u8 = 0x02;
+pub const TAG_FRAMES: u8 = 0x03;
+pub const TAG_FOOTER: u8 = 0x04;
+
+fn yes() -> bool {
+    true
+}
+
+/// Metadata stored inside a PC replay file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PcMeta {
+    /// Game identifier (`podrace_proto::PC_JP_1_0`).
+    pub game: String,
+    /// Podrace launcher version when recorded.
+    pub version: String,
+    /// `podrace_proto::LINK_COMPAT` when recorded.
+    pub link_compat: Option<u32>,
+    /// When the run started, in seconds since 1970 (UTC).
+    pub started: u64,
+    pub room: String,
+    /// This player's seat (0 = host / P1, 1 = guest / P2).
+    pub seat: u8,
+    pub me: String,
+    pub partner: String,
+    pub solo: bool,
+    /// Options that change simulation or boot.
+    pub baby_menu: bool,
+    #[serde(default = "yes")]
+    pub all_effects: bool,
+    /// Requested input delay (0 = adaptive, 1..=6 = fixed).
+    pub delay: u8,
+    /// SHA-256 of the executable that recorded this run.
+    pub exe_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Compatibility {
+    Compatible,
+    DifferentVersion {
+        recorded_version: String,
+        recorded_compat: Option<u32>,
+        current_compat: u32,
+    },
+    UnsupportedGame(String),
+    UnsupportedFormat(u16),
+}
+
+impl Compatibility {
+    pub fn is_compatible(&self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    pub fn message(&self) -> Option<String> {
+        match self {
+            Self::Compatible => None,
+            Self::UnsupportedFormat(v) => Some(format!(
+                "Made by a newer Podrace PC replay format (v{v}). Update Podrace to watch it."
+            )),
+            Self::UnsupportedGame(game) => Some(format!(
+                "Made for a different PC game build ({game}) than Japanese 1.0."
+            )),
+            Self::DifferentVersion {
+                recorded_version,
+                recorded_compat: Some(old),
+                current_compat,
+            } => {
+                let ver = if recorded_version.is_empty() {
+                    "another version".to_string()
+                } else {
+                    format!("Podrace {recorded_version}")
+                };
+                if *old < *current_compat {
+                    Some(format!(
+                        "Made by an older version ({ver}, link {old}; this Podrace is link \
+                         {current_compat}). Playback may desync."
+                    ))
+                } else {
+                    Some(format!(
+                        "Made by a newer version ({ver}, link {old}; this Podrace is link \
+                         {current_compat}). Update Podrace for accurate playback."
+                    ))
+                }
+            }
+            Self::DifferentVersion {
+                recorded_version,
+                recorded_compat: None,
+                current_compat,
+            } => {
+                let ver = if recorded_version.is_empty() {
+                    "an unknown version".to_string()
+                } else {
+                    format!("Podrace {recorded_version}")
+                };
+                Some(format!(
+                    "Made by {ver} without compatibility info (this Podrace is link \
+                     {current_compat}). Playback may desync."
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PcReplay {
+    pub path: PathBuf,
+    pub meta: PcMeta,
+    pub frames: u32,
+    pub hashes: u32,
+    pub size: u64,
+    pub format_version: u16,
+    /// True when the file has no clean footer (e.g. the game crashed or was killed), yet still
+    /// contains readable frames.
+    pub truncated: bool,
+}
+
+impl PcReplay {
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
+    pub fn compatibility(&self) -> Compatibility {
+        if self.format_version != FORMAT_VERSION {
+            return Compatibility::UnsupportedFormat(self.format_version);
+        }
+        if !self.meta.game.is_empty() && self.meta.game != podrace_proto::PC_JP_1_0 {
+            return Compatibility::UnsupportedGame(self.meta.game.clone());
+        }
+        if !self.meta.exe_sha256.is_empty()
+            && !self.meta.exe_sha256.eq_ignore_ascii_case(pc::JP_SHA256)
+        {
+            return Compatibility::UnsupportedGame(self.meta.exe_sha256.clone());
+        }
+        if self.meta.link_compat != Some(podrace_proto::LINK_COMPAT) {
+            return Compatibility::DifferentVersion {
+                recorded_version: self.meta.version.clone(),
+                recorded_compat: self.meta.link_compat,
+                current_compat: podrace_proto::LINK_COMPAT,
+            };
+        }
+        Compatibility::Compatible
+    }
+
+    pub fn can_play(&self) -> bool {
+        self.format_version == FORMAT_VERSION
+            && self.frames > 0
+            && !matches!(self.compatibility(), Compatibility::UnsupportedGame(_))
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    Io(io::Error),
+    GameCubeReplay,
+    InvalidFormat,
+    UnsupportedFormat(u16),
+    InvalidSaves,
+    NoFrames,
+}
+
+impl From<io::Error> for OpenError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::GameCubeReplay => {
+                write!(f, "That's a GameCube replay (.podrace), not a PC replay.")
+            }
+            Self::InvalidFormat => write!(f, "That isn't a valid Podrace PC replay file."),
+            Self::UnsupportedFormat(v) => write!(
+                f,
+                "This PC replay uses format v{v}, which this version of Podrace can't open. \
+                 Update Podrace to watch it."
+            ),
+            Self::InvalidSaves => {
+                write!(
+                    f,
+                    "The starting saves inside this replay are damaged or invalid."
+                )
+            }
+            Self::NoFrames => write!(f, "This replay has no recorded frames."),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PcPlaybackData {
+    pub path: PathBuf,
+    pub meta: PcMeta,
+    pub saves: pc_saves::Saves,
+    pub frames: u32,
+}
+
+pub fn root(data: &Path) -> PathBuf {
+    replays::root(data).join("PC")
+}
+
+fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(payload.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
+    let mut header = [0u8; 5];
+    header[0] = tag;
+    header[1..5].copy_from_slice(&len.to_le_bytes());
+    file.write_all(&header)?;
+    file.write_all(payload)
+}
+
+fn encode_saves(saves: &pc_saves::Saves) -> io::Result<Vec<u8>> {
+    let count = u16::try_from(saves.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many save files"))?;
+    let mut out = Vec::new();
+    out.extend_from_slice(&count.to_le_bytes());
+    for (name, bytes) in saves {
+        let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "save name too long"))?;
+        let data_len = u32::try_from(bytes.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "save file too large"))?;
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    Ok(out)
+}
+
+fn decode_saves(mut data: &[u8]) -> Option<pc_saves::Saves> {
+    if data.len() < 2 {
+        return None;
+    }
+    let count = u16::from_le_bytes([data[0], data[1]]) as usize;
+    data = &data[2..];
+    let mut saves = pc_saves::Saves::new();
+    for _ in 0..count {
+        if data.len() < 2 {
+            return None;
+        }
+        let name_len = u16::from_le_bytes([data[0], data[1]]) as usize;
+        data = &data[2..];
+        if data.len() < name_len + 4 {
+            return None;
+        }
+        let name = std::str::from_utf8(&data[..name_len]).ok()?.to_string();
+        data = &data[name_len..];
+        let data_len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        data = &data[4..];
+        if data.len() < data_len {
+            return None;
+        }
+        let bytes = data[..data_len].to_vec();
+        data = &data[data_len..];
+        saves.insert(name, bytes);
+    }
+    if !data.is_empty() || !pc_saves::valid(&saves) {
+        return None;
+    }
+    Some(saves)
+}
+
+fn read_header(file: &mut File) -> Result<u16, OpenError> {
+    let file_len = file.metadata()?.len();
+    if file_len < HEADER_SIZE {
+        return Err(OpenError::InvalidFormat);
+    }
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)?;
+    if &header[0..4] == GAMECUBE_MAGIC {
+        return Err(OpenError::GameCubeReplay);
+    }
+    if &header[0..4] != MAGIC {
+        return Err(OpenError::InvalidFormat);
+    }
+    Ok(u16::from_le_bytes([header[4], header[5]]))
+}
+
+/// Creates a new single-file `.podrace-pc` replay with its header, metadata and starting saves
+/// already synced on disk so `podrace-pc.dll` can append frames asynchronously.
+pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let (y, mo, d, h, mi, s) = replays::civil(meta.started);
+    let base = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
+    let mut path = root.join(format!("{base}.{EXTENSION}"));
+    let mut n = 2;
+    while path.exists() {
+        path = root.join(format!("{base}-{n}.{EXTENSION}"));
+        n += 1;
+    }
+    let mut file = File::create(&path)?;
+    let mut header = [0u8; 8];
+    header[0..4].copy_from_slice(MAGIC);
+    header[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+    file.write_all(&header)?;
+    let meta_bytes =
+        serde_json::to_vec(meta).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_chunk(&mut file, TAG_META, &meta_bytes)?;
+    let saves_bytes = encode_saves(saves)?;
+    write_chunk(&mut file, TAG_SAVES, &saves_bytes)?;
+    file.sync_all()?;
+    Ok(path)
+}
+
+/// Drops recordings shorter than one second (e.g. a failed start or immediate close).
+pub fn finish(path: &Path) -> io::Result<()> {
+    let keep = load(path).is_some_and(|replay| replay.frames >= FPS);
+    if !keep && path.exists() {
+        delete(path)?;
+    }
+    Ok(())
+}
+
+pub fn delete(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Inspects a PC replay file, returning its summary metadata and frame/hash counts. Tolerates a
+/// missing footer or a truncated tail chunk left by a crash or killed game.
+pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let format_version = read_header(&mut file)?;
+
+    let mut footer: Option<(u32, u32)> = None;
+    if format_version == FORMAT_VERSION && file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
+        file.seek(SeekFrom::End(-(FOOTER_CHUNK_SIZE as i64)))?;
+        let mut tail = [0u8; 17];
+        if file.read_exact(&mut tail).is_ok()
+            && tail[0] == TAG_FOOTER
+            && u32::from_le_bytes([tail[1], tail[2], tail[3], tail[4]]) == 12
+            && &tail[13..17] == FOOTER_MAGIC
+        {
+            footer = Some((
+                u32::from_le_bytes([tail[5], tail[6], tail[7], tail[8]]),
+                u32::from_le_bytes([tail[9], tail[10], tail[11], tail[12]]),
+            ));
+        }
+    }
+
+    file.seek(SeekFrom::Start(HEADER_SIZE))?;
+    let mut pos = HEADER_SIZE;
+    let mut meta: Option<PcMeta> = None;
+    let mut scanned_frames: u32 = 0;
+    let mut scanned_hashes: u32 = 0;
+
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        match tag {
+            TAG_META => {
+                let mut buf = vec![0u8; len as usize];
+                if file.read_exact(&mut buf).is_ok() {
+                    meta = serde_json::from_slice(&buf).ok();
+                }
+                pos += len;
+                if footer.is_some() {
+                    // Clean footer already gives frame and hash totals; no need to scan further.
+                    break;
+                }
+            }
+            TAG_FRAMES if format_version == FORMAT_VERSION && len >= 8 => {
+                let mut prefix = [0u8; 8];
+                if file.read_exact(&mut prefix).is_err() {
+                    break;
+                }
+                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+                let frame_count = u16::from_le_bytes([prefix[4], prefix[5]]) as u64;
+                let hash_count = u16::from_le_bytes([prefix[6], prefix[7]]) as u64;
+                let expected = 8 + frame_count * 4 + hash_count * 8;
+                if expected != len || first != scanned_frames + 1 {
+                    break;
+                }
+                scanned_frames = scanned_frames.saturating_add(frame_count as u32);
+                scanned_hashes = scanned_hashes.saturating_add(hash_count as u32);
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+            }
+            TAG_FOOTER if format_version == FORMAT_VERSION && len == 12 => {
+                let mut body = [0u8; 12];
+                if file.read_exact(&mut body).is_ok() && &body[8..12] == FOOTER_MAGIC {
+                    footer = Some((
+                        u32::from_le_bytes([body[0], body[1], body[2], body[3]]),
+                        u32::from_le_bytes([body[4], body[5], body[6], body[7]]),
+                    ));
+                }
+                pos += len;
+            }
+            _ => {
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let (frames, hashes) = footer.unwrap_or((scanned_frames, scanned_hashes));
+    if format_version == FORMAT_VERSION && frames == 0 {
+        return Err(OpenError::NoFrames);
+    }
+    Ok(PcReplay {
+        path: path.to_path_buf(),
+        meta: meta.unwrap_or_default(),
+        frames,
+        hashes,
+        size: file_len,
+        format_version,
+        truncated: format_version == FORMAT_VERSION && footer.is_none(),
+    })
+}
+
+pub fn load(path: &Path) -> Option<PcReplay> {
+    if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
+        return None;
+    }
+    load_checked(path).ok()
+}
+
+/// Every saved PC replay, newest first.
+pub fn list(root: &Path) -> Vec<PcReplay> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut replays: Vec<PcReplay> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| load(&e.path()))
+        .collect();
+    replays.sort_by(|a, b| {
+        (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
+    });
+    replays
+}
+
+/// Opens a PC replay for playback, validating its format, starting saves, and presence of frames.
+/// Refuses GameCube (`PODR`) files and unsupported format versions.
+pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let format_version = read_header(&mut file)?;
+    if format_version != FORMAT_VERSION {
+        return Err(OpenError::UnsupportedFormat(format_version));
+    }
+
+    let mut pos = HEADER_SIZE;
+    let mut meta: Option<PcMeta> = None;
+    let mut saves: Option<pc_saves::Saves> = None;
+    let mut frames: u32 = 0;
+
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        match tag {
+            TAG_META => {
+                let mut buf = vec![0u8; len as usize];
+                file.read_exact(&mut buf)?;
+                meta = serde_json::from_slice(&buf).ok();
+                pos += len;
+            }
+            TAG_SAVES => {
+                let mut buf = vec![0u8; len as usize];
+                file.read_exact(&mut buf)?;
+                saves = Some(decode_saves(&buf).ok_or(OpenError::InvalidSaves)?);
+                pos += len;
+            }
+            TAG_FRAMES if len >= 8 => {
+                let mut prefix = [0u8; 8];
+                if file.read_exact(&mut prefix).is_err() {
+                    break;
+                }
+                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+                let frame_count = u16::from_le_bytes([prefix[4], prefix[5]]) as u64;
+                let hash_count = u16::from_le_bytes([prefix[6], prefix[7]]) as u64;
+                let expected = 8 + frame_count * 4 + hash_count * 8;
+                if expected != len || first != frames + 1 {
+                    break;
+                }
+                frames = frames.saturating_add(frame_count as u32);
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+            }
+            TAG_FOOTER => break,
+            _ => {
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    if frames == 0 {
+        return Err(OpenError::NoFrames);
+    }
+    Ok(PcPlaybackData {
+        path: path.to_path_buf(),
+        meta: meta.unwrap_or_default(),
+        saves: saves.unwrap_or_default(),
+        frames,
+    })
+}
+
+/// Validates and copies an external `.podrace-pc` file into Podrace's PC replays folder.
+pub fn import(src: &Path, root: &Path) -> Result<PathBuf, OpenError> {
+    let data = open_for_playback(src)?;
+    fs::create_dir_all(root)?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let (y, mo, d, h, mi, s) = replays::civil(data.meta.started);
+            format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}")
+        });
+    let mut dst = root.join(format!("{stem}.{EXTENSION}"));
+    let mut n = 2;
+    while dst.exists() {
+        dst = root.join(format!("{stem}-{n}.{EXTENSION}"));
+        n += 1;
+    }
+    fs::copy(src, &dst)?;
+    Ok(dst)
+}
+
+/// Copies a saved PC replay to `dst` to share with another runner.
+pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::copy(src, dst)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_meta() -> PcMeta {
+        PcMeta {
+            game: podrace_proto::PC_JP_1_0.into(),
+            version: "0.7.29".into(),
+            link_compat: Some(podrace_proto::LINK_COMPAT),
+            started: 1_796_481_845,
+            room: "ABCD".into(),
+            seat: 0,
+            me: "Alice".into(),
+            partner: "Bob".into(),
+            solo: false,
+            baby_menu: true,
+            all_effects: true,
+            delay: 2,
+            exe_sha256: pc::JP_SHA256.into(),
+        }
+    }
+
+    fn sample_saves() -> pc_saves::Saves {
+        pc_saves::Saves::from([
+            (pc_saves::OPTIONS.to_string(), vec![1; 512]),
+            ("lsw_0/LSW.BIN".to_string(), vec![2; 532]),
+            ("lsw_0/CODE.BIN".to_string(), vec![3; 4]),
+        ])
+    }
+
+    fn append_frames_chunk(path: &Path, first: u32, pads: &[(u16, u16)], hashes: &[(u32, u32)]) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&first.to_le_bytes());
+        payload.extend_from_slice(&(pads.len() as u16).to_le_bytes());
+        payload.extend_from_slice(&(hashes.len() as u16).to_le_bytes());
+        for &(p0, p1) in pads {
+            payload.extend_from_slice(&p0.to_le_bytes());
+            payload.extend_from_slice(&p1.to_le_bytes());
+        }
+        for &(frame, hash) in hashes {
+            payload.extend_from_slice(&frame.to_le_bytes());
+            payload.extend_from_slice(&hash.to_le_bytes());
+        }
+        write_chunk(&mut file, TAG_FRAMES, &payload).unwrap();
+    }
+
+    fn append_footer(path: &Path, total_frames: u32, total_hashes: u32) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut payload = Vec::with_capacity(12);
+        payload.extend_from_slice(&total_frames.to_le_bytes());
+        payload.extend_from_slice(&total_hashes.to_le_bytes());
+        payload.extend_from_slice(FOOTER_MAGIC);
+        write_chunk(&mut file, TAG_FOOTER, &payload).unwrap();
+    }
+
+    #[test]
+    fn creates_loads_and_opens_pc_replay_with_saves_and_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let meta = sample_meta();
+        let saves = sample_saves();
+        let path = create(root.path(), &meta, &saves).unwrap();
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some(EXTENSION));
+
+        let pads = vec![(0x0010, 0x0002); 90];
+        append_frames_chunk(&path, 1, &pads, &[(1, 0x11223344), (60, 0x55667788)]);
+        append_footer(&path, 90, 2);
+        finish(&path).unwrap();
+        assert!(path.is_file());
+
+        let listed = list(root.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].frames, 90);
+        assert_eq!(listed[0].hashes, 2);
+        assert!(!listed[0].truncated);
+        assert_eq!(listed[0].meta, meta);
+        assert_eq!(listed[0].compatibility(), Compatibility::Compatible);
+        assert!(listed[0].can_play());
+
+        let opened = open_for_playback(&path).unwrap();
+        assert_eq!(opened.frames, 90);
+        assert_eq!(opened.meta, meta);
+        assert_eq!(opened.saves, saves);
+    }
+
+    #[test]
+    fn crashed_pc_replay_without_footer_and_with_truncated_tail_still_loads() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(1, 2); 60], &[(1, 0xaaaa), (30, 0xbbbb)]);
+        append_frames_chunk(&path, 61, &vec![(3, 4); 60], &[(61, 0xcccc), (90, 0xdddd)]);
+        // Simulate a crash mid-write on a third chunk.
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&[TAG_FRAMES, 0xff, 0x00, 0x00, 0x00, 0x79, 0x00, 0x00, 0x00])
+            .unwrap();
+
+        let replay = load(&path).unwrap();
+        assert_eq!(replay.frames, 120);
+        assert_eq!(replay.hashes, 4);
+        assert!(replay.truncated);
+        assert!(replay.can_play());
+
+        let opened = open_for_playback(&path).unwrap();
+        assert_eq!(opened.frames, 120);
+        assert_eq!(opened.saves, sample_saves());
+    }
+
+    #[test]
+    fn finish_deletes_short_pc_recordings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(0, 0); 30], &[(1, 0x1234)]);
+        append_footer(&path, 30, 1);
+        finish(&path).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn refuses_gamecube_replays_as_pc_replays_and_pc_replays_as_gamecube() {
+        let root = tempfile::tempdir().unwrap();
+        // Create a real GameCube replay.
+        let gc_meta = replays::Meta {
+            started: 100,
+            solo: true,
+            ..Default::default()
+        };
+        let gc_path = replays::create(root.path(), &gc_meta, None).unwrap();
+        // Opening it as a PC replay must fail with GameCubeReplay.
+        assert!(matches!(
+            open_for_playback(&gc_path),
+            Err(OpenError::GameCubeReplay)
+        ));
+        // Even if renamed to .podrace-pc, PC loader must reject it.
+        let renamed_gc = root.path().join("sneaky.podrace-pc");
+        fs::copy(&gc_path, &renamed_gc).unwrap();
+        assert!(load(&renamed_gc).is_none());
+        assert!(matches!(
+            import(&renamed_gc, root.path()),
+            Err(OpenError::GameCubeReplay)
+        ));
+
+        // Create a real PC replay.
+        let pc_path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&pc_path, 1, &vec![(0, 0); 60], &[(1, 0x1234)]);
+        append_footer(&pc_path, 60, 1);
+        // Opening it as a GameCube replay must fail, even if renamed to .podrace.
+        let renamed_pc = root.path().join("sneaky.podrace");
+        fs::copy(&pc_path, &renamed_pc).unwrap();
+        assert!(replays::load(&renamed_pc).is_none());
+        let err = replays::PlaybackFiles::open(&renamed_pc).err().unwrap();
+        assert!(
+            err.to_string().contains("PC replay"),
+            "expected clear wrong-kind error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_saves_and_future_format_versions() {
+        let root = tempfile::tempdir().unwrap();
+        // Corrupt SAVES chunk with path traversal.
+        let bad_saves = root.path().join("bad_saves.podrace-pc");
+        {
+            let mut file = File::create(&bad_saves).unwrap();
+            let mut hdr = [0u8; 8];
+            hdr[0..4].copy_from_slice(MAGIC);
+            hdr[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+            file.write_all(&hdr).unwrap();
+            let bad = pc_saves::Saves::from([("../evil".into(), vec![0; 4])]);
+            write_chunk(&mut file, TAG_SAVES, &encode_saves(&bad).unwrap()).unwrap();
+        }
+        append_frames_chunk(&bad_saves, 1, &vec![(0, 0); 60], &[(1, 1)]);
+        assert!(matches!(
+            open_for_playback(&bad_saves),
+            Err(OpenError::InvalidSaves)
+        ));
+
+        // Future format version (v2).
+        let future = root.path().join("future.podrace-pc");
+        {
+            let mut file = File::create(&future).unwrap();
+            let mut hdr = [0u8; 8];
+            hdr[0..4].copy_from_slice(MAGIC);
+            hdr[4..6].copy_from_slice(&2u16.to_le_bytes());
+            file.write_all(&hdr).unwrap();
+            let meta_bytes = serde_json::to_vec(&sample_meta()).unwrap();
+            write_chunk(&mut file, TAG_META, &meta_bytes).unwrap();
+        }
+        assert!(matches!(
+            open_for_playback(&future),
+            Err(OpenError::UnsupportedFormat(2))
+        ));
+        let summary = load(&future).unwrap();
+        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(2));
+        assert!(!summary.can_play());
+        assert!(summary.compatibility().message().unwrap().contains("v2"));
+    }
+
+    #[test]
+    fn reports_incompatible_link_compat_clearly() {
+        let root = tempfile::tempdir().unwrap();
+        let mut old_meta = sample_meta();
+        old_meta.version = "0.7.10".into();
+        old_meta.link_compat = Some(podrace_proto::LINK_COMPAT - 1);
+        let path = create(root.path(), &old_meta, &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(0, 0); 60], &[(1, 1)]);
+        append_footer(&path, 60, 1);
+
+        let replay = load(&path).unwrap();
+        assert!(!replay.compatibility().is_compatible());
+        let msg = replay.compatibility().message().unwrap();
+        assert!(
+            msg.contains("older version") && msg.contains("0.7.10"),
+            "{msg}"
+        );
+        assert!(replay.can_play());
+    }
+
+    #[test]
+    fn import_and_export_round_trip() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let path = create(src_dir.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(1, 2); 60], &[(1, 0xdeadbeef)]);
+        append_footer(&path, 60, 1);
+
+        let imported = import(&path, dst_dir.path()).unwrap();
+        assert!(imported.is_file());
+        assert_eq!(list(dst_dir.path()).len(), 1);
+        // Importing the same file again creates a unique name rather than overwriting.
+        let second = import(&path, dst_dir.path()).unwrap();
+        assert_ne!(imported, second);
+        assert_eq!(list(dst_dir.path()).len(), 2);
+
+        let exported = src_dir.path().join("shared.podrace-pc");
+        export(&imported, &exported).unwrap();
+        assert_eq!(fs::read(&imported).unwrap(), fs::read(&exported).unwrap());
+    }
+}

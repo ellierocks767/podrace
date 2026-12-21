@@ -199,6 +199,16 @@ pub fn run_dir(data: &Path) -> PathBuf {
     data.join("pc-link")
 }
 
+/// Where a launcher plays back a PC replay from, isolated from the install and co-op saves.
+pub fn playback_dir(data: &Path) -> PathBuf {
+    data.join("pc-replay")
+}
+
+/// Removes temporary playback files without following the data link into the install.
+pub fn cleanup(dir: &Path) {
+    let _ = clear(dir);
+}
+
 /// Empties `dir` without following the data link into the install.
 fn clear(dir: &Path) -> std::io::Result<()> {
     let Ok(entries) = std::fs::read_dir(dir) else {

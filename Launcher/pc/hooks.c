@@ -9,6 +9,7 @@ static BOOL trace;
 #include "effects.h"
 #include "pacing.h"
 #include "present.h"
+#include "replay.h"
 static BOOL linked;
 #include "input.h"
 
@@ -38,7 +39,7 @@ typedef void (*Load)(void);
 static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)data;
     (void)size;
-    if (link_retry())
+    if (linked && link_retry())
         return;
     load();
     if (done)
@@ -53,6 +54,12 @@ static int linked_pad(int port) {
 }
 
 static void update(int *flag) {
+    if (!linked) {
+        if (!sampled)
+            sample_frame();
+        ((void (*)(int *))0x457220)(flag);
+        return;
+    }
     link_step(flag);
     if (!sampled)
         sample_frame();
@@ -90,20 +97,22 @@ static void reset_hotkey(void) {
     }
     if (!armed)
         return;
-    if (linked)
+    if (linked) {
+        replay_close();
         link_reset();
+    }
     TerminateProcess(GetCurrentProcess(), 4);
 }
 
 static int present(int a, int b) {
-    if (!linked || !link_replaying()) {
+    if ((!linked || !link_replaying()) && !replay_playing()) {
         reset_hotkey();
         pacing_test_hitch();
     }
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
     present_clear_sample();
-    if (!linked || !link_replaying())
+    if ((!linked || !link_replaying()) && !replay_fast())
         pacing_wait();
     return result;
 }
@@ -253,17 +262,21 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
-    if (linked && (!n || !keep_active() || !effects_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
-                   !redirect((BYTE *)0x458859, 0x457220, update) ||
-                   !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
-                   !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
-                   !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
-                   !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
-                   !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
-                   !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
-                   !redirect((BYTE *)0x451c63, 0x401010, load_now) ||
-                   !redirect((BYTE *)0x45382d, 0x401010, load_now)))
+    if (!replay_init(linked))
+        return FALSE;
+    if (linked && (!n || !effects_install(redirect) ||
+                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+        return FALSE;
+    if ((linked || replay_playing()) &&
+        (!keep_active() || !redirect((BYTE *)0x458859, 0x457220, update) ||
+         !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
+         !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
+         !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
+         !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
+         !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
+         !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
+         !redirect((BYTE *)0x451c63, 0x401010, load_now) ||
+         !redirect((BYTE *)0x45382d, 0x401010, load_now)))
         return FALSE;
     // Only a readout: an unexpected exe still runs, without it.
     if (linked && GetEnvironmentVariableW(L"PODRACE_PC_SHOW_PING", NULL, 0) && !show_ping() &&
@@ -271,11 +284,12 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         fprintf(stderr, "PC ping readout unavailable\n");
         fflush(stderr);
     }
-    if (n && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
-              !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))
+    if ((n || replay_playing()) && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
+                                    !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))
         return FALSE;
-    if (!n && trace && (!redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) ||
-                        !redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad)))
+    if (!n && !replay_playing() && trace &&
+        (!redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) ||
+         !redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad)))
         return FALSE;
     return redirect(site, 0x51f160, present) && (!linked || link_start());
 }
