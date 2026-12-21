@@ -63,21 +63,21 @@ Lower latency and steadier frames than the retail game, solo and linked, so roll
 paid back. Ported from Cantina's display path. It runs alongside PC-1 and PC-2, and changes how
 frames are paced and shown, never what a frame simulates.
 
-- [ ] Frame latency cap: after each real `Present`, an event query, and a wait on the previous
+- [x] Frame latency cap: after each real `Present`, an event query, and a wait on the previous
   frame's query, so at most one frame is queued on the GPU (`PODRACE_PC_MAX_FRAME_LATENCY`,
   default 1, 0 leaves queueing to the driver).
-- [ ] Pacing: the 60 fps cap waits on a high-resolution waitable timer instead of `Sleep(1)`
+- [x] Pacing: the 60 fps cap waits on a high-resolution waitable timer instead of `Sleep(1)`
   steps and a spin. When the display refreshes at a whole multiple of 60 Hz, each frame starts
   its measured work plus a margin ahead of a vblank (`D3DKMTWaitForVerticalBlankEvent`), so it
   shows at the next refresh. Other rates keep the plain clock.
-- [ ] Input delay: pads are read as late in the frame as the game allows, and the press-to-present
+- [x] Input delay: pads are read as late in the frame as the game allows, and the press-to-present
   time is measured and logged.
-- [ ] Presentation: no driver-side VSync queue building up behind the cap; a frame that falls a
+- [x] Presentation: no driver-side VSync queue building up behind the cap; a frame that falls a
   refresh behind is dropped rather than queued.
-- [ ] Fixed step, solo too: the four simulation calls that read the frame clock (0x453be6,
+- [x] Fixed step, solo too: the four simulation calls that read the frame clock (0x453be6,
   0x454f8b, 0x4587ff, 0x48ebd1 → 0x51f430) get the nominal 1/60 s step, as they already do
   linked, so a slow frame never moves things further in one step.
-- [ ] Hitch catch-up: after a slow frame, run the missed steps back to back, up to the game's own
+- [x] Hitch catch-up: after a slow frame, run the missed steps back to back, up to the game's own
   stall cap (0.1 s), and present only the caught-up frame, so a hitch costs no game time. Time
   spent waiting for the partner is not made up. The pacer's no-backlog rule then counts owed
   steps instead of dropping them. This is the same draw-without-present path rollback needs.
