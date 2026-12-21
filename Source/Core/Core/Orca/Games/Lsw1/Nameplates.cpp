@@ -17,7 +17,6 @@
 #include <imgui.h>
 
 #include "Common/FileUtil.h"
-#include "Common/SmallVector.h"
 #include "Core/Orca/Engine/GuestMemory.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/UX/GameFont.h"
@@ -358,14 +357,6 @@ const Names& LauncherNames()
 
 ImFont* g_menu_font = nullptr;  // Owned by the on-screen UI's ImGui atlas.
 
-struct CachedFont
-{
-  std::string name;
-  ImFont* font = nullptr;
-};
-std::array<CachedFont, kPorts + 1> g_font_cache;
-std::size_t g_font_cache_next = 0;
-
 // Where each port's name was last drawn (video thread only). A held spot is dropped when its port
 // has no name, gets the game's bubble or loses it, or the picture changes size or place.
 struct HeldPort
@@ -381,27 +372,13 @@ ImFont* FontForName(std::string_view name)
   if (!g_menu_font)
     return ImGui::GetFont();
 
-  for (const CachedFont& entry : g_font_cache)
-  {
-    if (entry.font && entry.name == name)
-      return entry.font;
-  }
-
-  ImFont* chosen = g_menu_font;
   for (std::size_t i = 0; i < name.size();)
   {
     const char32_t code = GameFont::NextCodePoint(name, &i);
     if (code > IM_UNICODE_CODEPOINT_MAX || !g_menu_font->IsGlyphInFont(static_cast<ImWchar>(code)))
-    {
-      chosen = ImGui::GetFont();
-      break;
-    }
+      return ImGui::GetFont();
   }
-  CachedFont& slot = g_font_cache[g_font_cache_next];
-  slot.name.assign(name);
-  slot.font = chosen;
-  g_font_cache_next = (g_font_cache_next + 1) % g_font_cache.size();
-  return chosen;
+  return g_menu_font;
 }
 
 ImU32 SeatColour(int port, float alpha)
@@ -706,8 +683,6 @@ void LoadFont()
 void ClearFont()
 {
   g_menu_font = nullptr;
-  g_font_cache = {};
-  g_font_cache_next = 0;
 }
 
 namespace
@@ -739,9 +714,9 @@ void GameText(ImDrawList* dl, ImFont* font, float px, ImVec2 at, ImU32 letters, 
               const char* text)
 {
   const float stroke = OutlineWidth(px);
-  const float inner = std::max(1.0f, std::round(stroke / 2));
   const ImU32 outline = IM_COL32(0, 0, 0, static_cast<int>(std::lround(255.0f * fade)));
-  const auto draw_ring = [&](float r) {
+  for (const float r : {stroke, std::max(1.0f, std::round(stroke / 2))})
+  {
     for (const ImVec2 d : {ImVec2(-1, 0), ImVec2(1, 0), ImVec2(0, -1), ImVec2(0, 1),
                            ImVec2(-0.7f, -0.7f), ImVec2(0.7f, -0.7f), ImVec2(-0.7f, 0.7f),
                            ImVec2(0.7f, 0.7f)})
@@ -749,10 +724,7 @@ void GameText(ImDrawList* dl, ImFont* font, float px, ImVec2 at, ImU32 letters, 
       dl->AddText(font, px, ImVec2(at.x + std::round(d.x * r), at.y + std::round(d.y * r)),
                   outline, text);
     }
-  };
-  draw_ring(stroke);
-  if (inner != stroke)
-    draw_ring(inner);
+  }
   dl->AddText(font, px, at, letters, text);
 }
 
@@ -799,7 +771,7 @@ void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h)
   // A game pixel of the 480-line picture, in this target's pixels.
   const float deadzone = std::max(1.0f, h / 480.0f);
 
-  Common::SmallVector<Laid, kPorts> laid;
+  std::vector<Laid> laid;
   for (const Plate& plate : plates)
   {
     if (plate.name.empty())

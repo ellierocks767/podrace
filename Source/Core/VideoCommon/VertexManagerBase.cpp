@@ -362,6 +362,8 @@ void VertexManagerBase::InvalidateConstants()
   vertex_shader_manager.dirty = true;
   geometry_shader_manager.dirty = true;
   pixel_shader_manager.dirty = true;
+  // Utility uploads rebind every uniform slot, including the custom pixel constants.
+  pixel_shader_manager.custom_constants_dirty = true;
 }
 
 void VertexManagerBase::UploadUtilityUniforms(const void* uniforms, u32 uniforms_size)
