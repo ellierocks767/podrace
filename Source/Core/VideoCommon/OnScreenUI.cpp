@@ -107,7 +107,6 @@ bool OnScreenUI::Initialize(u32 width, u32 height, float scale)
   if (!io.FontDefault)
     io.FontDefault = io.Fonts->AddFontDefault();
   Orca::UX::Lsw1::LoadFont();
-  m_nameplate_list = std::make_unique<ImDrawList>(ImGui::GetDrawListSharedData());
 
   // Setup new font management behavior
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
@@ -127,7 +126,6 @@ OnScreenUI::~OnScreenUI()
   std::unique_lock<std::mutex> imgui_lock(m_imgui_mutex);
 
   ImGui::EndFrame();
-  m_nameplate_list.reset();
   Orca::UX::Lsw1::ClearFont();
   ImPlot::DestroyContext();
   ImGui::DestroyContext();
@@ -232,9 +230,6 @@ void OnScreenUI::DrawImGui()
     return;
 
   SetImGuiViewport(m_backbuffer_width, m_backbuffer_height);
-  // The LSW1 names go under the rest of the UI. They move by fractions of a pixel, so their glyphs
-  // are sampled linearly.
-  DrawImGuiList(*m_nameplate_list, m_imgui_pipeline.get(), RenderState::GetLinearSamplerState());
   for (const ImDrawList* list : draw_data->CmdLists)
     DrawImGuiList(*list, m_imgui_pipeline.get(), RenderState::GetPointSamplerState());
 
@@ -291,27 +286,6 @@ void OnScreenUI::DrawImGuiList(const ImDrawList& list, const AbstractPipeline* p
     g_gfx->SetTexture(0, texture);
     g_gfx->DrawIndexed(base_index + cmd.IdxOffset, cmd.ElemCount, base_vertex + cmd.VtxOffset);
   }
-}
-
-void OnScreenUI::PrepareNameplates(bool picture_shown)
-{
-  ImDrawList& list = *m_nameplate_list;
-  list._ResetForNewFrame();
-  if (!picture_shown || Orca::UX::Kit::DemoMode() == 1)
-    return;
-
-  const auto& rect = g_presenter->GetTargetRectangle();
-  const int width = rect.GetWidth();
-  const int height = rect.GetHeight();
-  if (width <= 0 || height <= 0)
-    return;
-
-  // Straight onto the backbuffer, at the output's resolution.
-  list.PushClipRect(ImVec2(0, 0), ImVec2(static_cast<float>(m_backbuffer_width),
-                                         static_cast<float>(m_backbuffer_height)));
-  list.PushTexture(ImGui::GetIO().Fonts->TexRef);
-  Orca::UX::Lsw1::DrawNameplates(&list, static_cast<float>(rect.left), static_cast<float>(rect.top),
-                                 static_cast<float>(width), static_cast<float>(height));
 }
 
 // Create On-Screen-Messages
@@ -455,7 +429,7 @@ void OnScreenUI::DrawChallengesAndLeaderboards()
 #endif  // USE_RETRO_ACHIEVEMENTS
 }
 
-void OnScreenUI::Finalize(u32 nameplate_height)
+void OnScreenUI::Finalize()
 {
   auto lock = GetImGuiLock();
 
@@ -465,7 +439,6 @@ void OnScreenUI::Finalize(u32 nameplate_height)
   OSD::DrawMessages();
   OSD::DrawHostOverlay();
   DrawChallengesAndLeaderboards();
-  PrepareNameplates(nameplate_height != 0);
   ImGui::Render();
 
   // Check for font changes

@@ -970,6 +970,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   if (LinkMatch::Enabled() || Orca::SoloRun() || LinkReplay::Enabled())
   {
     Orca::UX::ApplyGamePatches(guard);
+    Orca::UX::Lsw1::WriteNametags(guard);
     Orca::UX::ApplyToggledGamePatches(guard);
   }
 

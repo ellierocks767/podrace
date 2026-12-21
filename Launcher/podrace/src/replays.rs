@@ -72,6 +72,13 @@ pub struct Meta {
     pub fast_loads: bool,
     /// Spectator mode: the host played ports 1 and 2 and the guest watched.
     pub spectator: bool,
+    /// Recorded with the names over the players (on unless the run turned them off).
+    #[serde(default = "yes")]
+    pub nametags: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub struct Replay {

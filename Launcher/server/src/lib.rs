@@ -78,6 +78,7 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
         codes_ini,
         code_names,
         spectator: settings.spectator,
+        nametags: settings.nametags,
     }
 }
 

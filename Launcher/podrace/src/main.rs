@@ -397,6 +397,7 @@ impl App {
                 lobby.seat == 0 && lobby.fast_loads_supported && lobby.fast_loads
             }),
             room_timer: self.settings.room_timer,
+            nametags: self.settings.nametags,
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
             spectator: self
@@ -1161,6 +1162,11 @@ impl App {
         } else {
             self.settings.room_timer
         };
+        let nametags = if synced {
+            lobby.room_settings.nametags
+        } else {
+            self.settings.nametags
+        };
         let codes_result = if synced && lobby.seat != 0 {
             match lobby.room_settings.codes_ini.as_deref() {
                 Some(ini) => Codes::write_sanitized_ini(ini, &self.dirs.user),
@@ -1194,6 +1200,7 @@ impl App {
                 dual_core,
                 fast_loads,
                 spectator: spectate,
+                nametags,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(path) => Some(path),
@@ -1216,6 +1223,7 @@ impl App {
             dual_core,
             fast_loads,
             room_timer,
+            nametags,
             codes,
             record: record.clone(),
             spectate,
@@ -1306,6 +1314,7 @@ impl App {
                 game::seat_names(replay.meta.seat, &replay.meta.me, &replay.meta.partner)
             },
             dual_core: replay.meta.dual_core,
+            nametags: replay.meta.nametags,
             fast_loads: replay.meta.fast_loads,
         };
         self.start_playback(plan, title);
@@ -1404,6 +1413,7 @@ impl App {
                 codes: codes.is_some(),
                 dual_core: self.settings.dual_core,
                 fast_loads: self.solo_fast_loads,
+                nametags: self.settings.nametags,
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {

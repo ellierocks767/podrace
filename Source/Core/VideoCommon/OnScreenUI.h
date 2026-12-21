@@ -55,7 +55,7 @@ public:
 
   void SetScale(float backbuffer_scale);
 
-  void Finalize(u32 nameplate_height);
+  void Finalize();
 
   // Receive keyboard and mouse from QT
   void SetKeyMap(const DolphinKeyMap& key_map);
@@ -64,7 +64,6 @@ public:
   void SetMousePress(u32 button_mask);
 
 private:
-  void PrepareNameplates(bool picture_shown);
   void SetImGuiViewport(u32 width, u32 height);
   void DrawImGuiList(const ImDrawList& list, const AbstractPipeline* pipeline,
                      const SamplerState& sampler);
@@ -76,7 +75,6 @@ private:
   std::unique_ptr<NativeVertexFormat> m_imgui_vertex_format;
   std::vector<std::unique_ptr<AbstractTexture>> m_imgui_textures;
   std::unique_ptr<AbstractPipeline> m_imgui_pipeline;
-  std::unique_ptr<ImDrawList> m_nameplate_list;
   std::map<u32, int> m_dolphin_to_imgui_map;
   std::mutex m_imgui_mutex;
   u64 m_imgui_last_frame_time = 0;

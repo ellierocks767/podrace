@@ -76,6 +76,9 @@ pub struct RoomSettings {
     pub code_names: Vec<String>,
     /// Spectator mode: the host plays ports 1 and 2 and the guest watches (ORCA_LINK_SPECTATE).
     pub spectator: bool,
+    /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES). The game
+    /// draws them from synced memory, so both players need the host's choice.
+    pub nametags: bool,
 }
 
 impl Default for RoomSettings {
@@ -88,6 +91,7 @@ impl Default for RoomSettings {
             codes_ini: None,
             code_names: Vec::new(),
             spectator: false,
+            nametags: true,
         }
     }
 }

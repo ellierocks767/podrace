@@ -18,7 +18,6 @@
 #include "Core/HLE/HLE_OS.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Host.h"
-#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Profile.h"
 #include "Core/PowerPC/PPCSymbolDB.h"
 #include "Core/PowerPC/PowerPC.h"
@@ -30,7 +29,7 @@ namespace HLE
 static std::map<u32, u32> s_hooked_addresses;
 
 // clang-format off
-constexpr std::array<Hook, 26> os_patches{{
+constexpr std::array<Hook, 24> os_patches{{
     // Placeholder, os_patches[0] is the "non-existent function" index
     {"FAKE_TO_SKIP_0",               HLE_Misc::UnimplementedFunction,       HookType::Replace, HookFlag::Generic},
 
@@ -66,9 +65,6 @@ constexpr std::array<Hook, 26> os_patches{{
 
     // Orca rollback: once per game frame, at the address the game's profile names (Core/Rollback)
     {"OrcaFrameBoundary",            HLE_Misc::OrcaFrameBoundary,           HookType::Start,   HookFlag::Fixed},
-    // LSW1's player names (Orca/Games/Lsw1/Nameplates)
-    {"OrcaLsw1Flip",                 HLE_Misc::OrcaLsw1Flip,                HookType::Start,   HookFlag::Fixed},
-    {"OrcaLsw1TextProjection",       HLE_Misc::OrcaLsw1TextProjection,      HookType::Start,   HookFlag::Fixed},
 }};
 // clang-format on
 
@@ -134,13 +130,6 @@ void PatchFixedFunctions(Core::System& system)
       ERROR_LOG_FMT(ROLLBACK, "{}: expected {:08x} at {:08x}, found {:08x}; no frame boundary hook",
                     profile->game_id, *profile->frame_hook_word, hook, word);
     }
-  }
-
-  // These hooks check the retail instructions because the launcher can boot a loader first.
-  if (Orca::UX::Lsw1::WantsNameplateHooks())
-  {
-    Patch(system, Orca::UX::Lsw1::TEXT_PROJECTION, "OrcaLsw1TextProjection");
-    Patch(system, Orca::UX::Lsw1::FLIP, "OrcaLsw1Flip");
   }
 }
 

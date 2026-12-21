@@ -65,6 +65,8 @@ void Init()
     // function of memory, first runs and re-runs; Core/Orca/Mod.h).
     Orca::Mod::RefreshGuards(guard, frame);
     ApplyGamePatches(guard);
+    // LSW1's nametags read the room's names from memory the game patches free.
+    Lsw1::WriteNametags(guard);
     // The game module's steps, in its own order (Games/Brawl/BrawlModule.cpp).
     if (Orca::Engine::Module* module = Orca::Engine::ActiveModule())
       module->OnBoundary(guard, frame, resimulating, ports, alone);

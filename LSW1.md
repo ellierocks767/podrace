@@ -34,7 +34,7 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, room timer, gecko codes | done |
 | Spectating: the host plays ports 1 and 2 and the guest watches | done |
 | Replays: each run saved as one `.podrace` file, with seeking | done |
-| Player names over each player, latched with the picture they belong to (see "Player names") | done |
+| Player names over each player, drawn by the game as an in-game mod (see "Player names") | done |
 | Updates in the launcher: full and emulator-reusing partial updates, hotfixes applied on close | done |
 | Shared shader lists between runners, through the room server | done |
 | Required PR checks: LINK_COMPAT, launcher tests, the Linux emulator and unit tests | done |
@@ -86,46 +86,46 @@ loop that reads the pending level, `0x804093B0`), as Brawl's profile does.
 
 ## Player names
 
-The names above the players are read at the start of the game's flip (`fn_80036D50`,
-`ngc_video.c`), through an HLE start hook (`OrcaLsw1Flip`, HLE.cpp), not at the frame boundary. The
-presenter latches what was read there when the copy that flip issues becomes the picture
-(`Presenter::ImmediateSwap`, `ViSwap`), and the overlay draws that.
+The names over the players are drawn by the game itself. `Tools/podrace/lsw1-nametags/nametags.c`
+is PowerPC code that `gen.py` compiles, links into code the game never runs (the dead title movie
+player `fn_80048B04`, unused `movie_data`, and the rest of `fn_8010CA18`) and writes into
+`Data/Sys/Orca/GL5E4F.patches`. The HUD pass (`fn_800D8038`) calls it in place of
+`fn_800D5EC8`, which projects the game's floating text and portrait bubbles. It runs that call,
+then draws each name with the game's text renderer (`fn_8007AC80`): in the game's font, under its
+HUD, in the picture the game made, at the game's frame rate. There is no host overlay, so there
+is nothing to latch to the picture, and a name can't lag or judder behind its player.
 
-Why the flip: every caller of the flip first runs `fn_80037188`, which busy-waits until
-`GXReadDrawSync()` reads `0xB000`. The swap's begin-frame (`fn_800356FC`) sets that token after the
-frame's draws, behind the previous copy in the FIFO. So at the flip's first instruction the previous
-copy has been shown (single core presents on the CPU thread when the GPU reaches the copy) and this
-frame's copy (`GXCopyDisp`, inside the flip) hasn't been issued. In a level the loop (`fn_800CA4AC`)
-updates, renders (`fn_800274BC` to `fn_80027564`), then swaps, and the HUD pass (`fn_800D8038`)
-ends by restoring the scene's clip matrix (`lbl_801B1778`, `NuCameraCalcFrustrumPlanes`), so the
-positions and matrix read at the flip are the ones the picture was drawn with.
+Podrace writes the names and the switch into a block at `0x8010CAF0` at each frame boundary
+(`Lsw1::WriteNametags`, from the session's frame callback and rollback's re-run frames), and the
+code reads only game memory. Both peers and replays therefore draw the same names from the same
+RAM, and the few words of easing state (`0x8010CA28`) roll back with everything else. The switch
+is a room setting: the host's "Player names" choice applies to both players and is kept in the
+replay. Names are cut to 24 characters, and characters the game's font lacks are spelled with
+ones it has (`Lsw1::Shown`).
 
-The frame boundary (the pad read) comes after the copy is issued. Single core runs the GPU in time
-slots, so whether that copy had been shown by then moved with the GPU's load, and the names were a
-frame behind the picture on some frames and not others. That read as lag and judder, more so once
-Rush showed each copy as soon as it was processed. Re-run frames read the flip too, so a rollback's
-corrected picture gets its own names. Only the swap's flip reads them (the hook checks its return
-address, `0x80025AD8`); the disc loader's loading screens (`0x80009DDC`, `0x80009E3C`) and the
-FMV player (`fn_80048B04`, `0x80048B9C`) flip too, and show none. The Z hold and the FPS HUD's visibility stay on the boundary.
+**Where a name goes.** Over the head, from the character's own model extents (as the camera's
+aim, `fn_800ACAF8`, adds them), so a tall model or Yoda gets its name just over its head. While
+the game shows a player's portrait bubble (a swap, a respawn, a character change, blinking for two
+seconds), the name moves above the bubble instead. A name's size follows the camera's distance on
+the curve the game sizes its bubbles with, held to 0.75 to 1.25 of the usual size, and is in the
+seat's HUD colour (P1 blue, P2 green).
 
-**How they're drawn.** Each name sits beside a solid seat-coloured tag ("P1" blue, "P2" green) in
-the game's lettering with a black outline, so a viewer can tell the players apart at stream
-resolution. They're drawn on the host at output resolution, not in an offscreen target at the
-game's resolution: ImGui's text is laid out at the font's baked size (whole 4 px steps, so a
-growing name doesn't bake a new size each frame) and the vertices are then scaled and moved to the
-exact sub-pixel spot, sampled linearly. So a name tracks its player with no whole-pixel stepping,
-no deadband trailing and no blur from upscaling.
+**How it moves.** The anchor is the player's position in the frame being drawn, never smoothed.
+Only the changes the game makes in one frame ease, with time constants rather than per-frame steps:
+the hop between the head and the bubble, the size, and the lift that stacks two overlapping names.
+Overlapping names keep their order until they are clearly apart, and a name over a bubble goes on
+top. A name fades in when a player joins, fades toward the picture's edges, disappears when its
+player is off the picture, and dims to 15% over the portraits, hearts and stud count. Nothing is
+drawn while the HUD is hidden or sliding in (loads, level intros, cutscenes, demo mode) or with a
+menu open.
 
-The anchor itself is never smoothed, so a name never lags its player. What eases (with time
-constants, not per-frame steps, so the look doesn't change with the frame rate) are only the
-changes the game makes in one frame: the jump between the head and the game's ring bubble, the
-bubble's size, and the lift that stacks two overlapping names. Two overlapping names keep their
-order until they're clearly apart again, and a name over the bubble goes under the other, so
-crossing players don't make the names swap back and forth. A name fades in when a player joins,
-fades out toward the picture's edges as a player walks off camera, and dims to 15% over the HUD's
-portrait corners, the stud count between them and the room timer, so it never hides the hearts, studs or time. Nothing is drawn
-on loading screens, menus, cutscenes or in demo mode, and the drawing is a few dozen quads on the
-host, outside emulation.
+Flag `0x4000` of the level info's second word marks hub levels such as the Diner (`main.c` and
+`cut.c` test it); it doesn't hide the HUD. `fn_8007AC80` measures its text before skipping text off
+the picture, and its height comes back negative because the font's scale flips y. Flag `0x4` puts
+the text's bottom at y.
+
+Run `gen.py <GL5E4F main.dol>` after editing `nametags.c` (it needs clang and ld.lld), and
+`gen.py <main.dol> --check` to confirm the patches are up to date.
 
 ## Input latency
 
