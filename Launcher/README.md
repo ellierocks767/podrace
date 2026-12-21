@@ -31,7 +31,8 @@ zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and 
 beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
 Select the Japanese 1.0 game folder (or `LegoStarwars.exe` itself) on **PC version**. Podrace
-checks the executable's SHA-256 and never modifies files inside the game folder. Choose **Play
+checks the executable's SHA-256 and changes nothing inside the game folder except the options
+file, `SWLEGO.BIN`, after a co-op run you host. Choose **Play
 locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
@@ -45,8 +46,8 @@ limit is 60 fps in either mode (the game can still run slower during movies and 
 
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
-cards from its own list. Podrace skips that slow query, so the game also starts faster. Each
-player still sets the effects in the game's video options.
+cards from its own list. Podrace skips that slow query, so the game also starts faster. Set the
+effects in the game's video options. In co-op both games use the host's options.
 
 In **PC controls**, choose Keyboard or an XInput controller slot for each player.
 Expand a player's bindings to change individual actions. Keyboard and controller bindings
@@ -60,6 +61,16 @@ In a PC room both players must select the Japanese 1.0 PC install on **PC versio
 won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
 2's. Press Start to join as Player 2 in the diner.
 
+Both games in a room boot from the host's saves. The host's launcher sends them just before the
+run starts, and each launcher runs the linked game from `pc-link` in Podrace's data folder. That
+folder holds a copy of the executable, the game's data linked in, and the saves. The host's
+co-op story slots live in `pc-host-saves`, which is filled from the game folder on the first
+co-op run and kept apart from solo play after that. The options come from the host's game folder
+each run and go back to it afterwards.
+
+Press **Ctrl+Shift+R** in the game window to restart quickly. On its own the game closes and
+reopens. In a room both games close and reopen, linked again, from the host's saves.
+
 **Auto** uses one frame of input delay during rollback.
 Each game repeats the last remote input for up to eight steps and replays from the first
 wrong prediction when the real input arrives. A fixed delay of 1–6 frames still works.
@@ -72,7 +83,7 @@ from the round-trip time.
 
 A short drop stalls both games. After 1.5 s of silence the link reports reconnecting, re-offers local and STUN addresses, and resumes from the last
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
-30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** through Windows Defender Firewall when
+30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by
 *Settings → Emulator → Export logs…*.

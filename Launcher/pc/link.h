@@ -15,3 +15,5 @@ double link_sample_ms(unsigned frame);
 BOOL link_verifying(void);
 void link_fallback(void);
 int link_ping_ms(void);
+// Ends the run for a fast restart, telling the launcher "reset".
+void link_reset(void);
