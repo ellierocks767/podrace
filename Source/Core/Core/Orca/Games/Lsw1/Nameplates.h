@@ -24,15 +24,17 @@ class GuestMemory;
 }
 
 // Co-op nameplates for LEGO Star Wars (GameCube NTSC-U GL5E4F), so anyone watching a stream can
-// tell the players apart. While the game shows its HUD, each joined (dropped-in)
-// player's name floats over their character's head, drawn as the game draws its own text: its
-// lettering (Podrace Menu, from LEGO_FONT_06) in a thick black outline, no backdrop, tinted toward
-// the seat colour (P1 blue, P2 green, as in the launcher) the way Text3D tints its white letters.
+// tell the players apart. While the game shows its HUD, each joined (dropped-in) player's name
+// floats over their character's head: a solid seat-coloured "P1"/"P2" tag (blue and green, as in
+// the launcher) beside the name, in the game's lettering (Podrace Menu, from LEGO_FONT_06) tinted
+// toward the seat colour inside a thick black outline. The tag reads at stream bitrates where
+// coloured letters alone blur together.
 // The game's own portrait bubble (a round icon in a P1/P2 ring) stays as shipped, over a player it
 // can't see or for a while after a respawn or a character swap; the name then sits just above it.
 // Names above a bubble use the game's projected centre, draw scale and ring model bounds.
 // Nothing shows while a menu (the pause menu) is up, or for a player off camera, which in play
-// only happens in camera pans and cuts.
+// only happens in camera pans and cuts. Names fade in, fade out toward the picture's edge, and
+// fade back over the HUD's corners and the room timer, so they never cover what a runner reads.
 //
 // The launcher passes the names (ORCA_NAME_P1, ORCA_NAME_P2); a port without one reads "P1"/"P2".
 // ORCA_NAMEPLATES=off (the launcher's "Player names" setting) turns them off, and holding Z for
@@ -42,12 +44,12 @@ class GuestMemory;
 // HLE.cpp), and the presenter latches them when it shows the next XFB copy, so each picture gets
 // the positions it was drawn with. Every flip path (the frame swap at 0x80025AD4, the loader's
 // screens, FMV) first busy-waits on draw sync 0xB000 (fn_80037188), which the swap's begin-frame
-// (fn_800356FC) sets behind the previous frame's copy. So when the flip starts, the previous copy has
-// been processed and shown, and this frame's copy (GXCopyDisp inside the flip) hasn't been issued.
-// In a level the loop (fn_800CA4AC) updates, renders (fn_800274BC .. fn_80027564), then swaps, so
-// what the flip reads is what the picture shows. The frame boundary (the pad read, after the copy)
-// was a frame late whenever the copy was shown before it, and which of the two came first moved
-// with the GPU's load.
+// (fn_800356FC) sets behind the previous frame's copy. So when the flip starts, the previous copy
+// has been processed and shown, and this frame's copy (GXCopyDisp inside the flip) hasn't been
+// issued. In a level the loop (fn_800CA4AC) updates, renders (fn_800274BC .. fn_80027564), then
+// swaps, so what the flip reads is what the picture shows. The frame boundary (the pad read, after
+// the copy) was a frame late whenever the copy was shown before it, and which of the two came first
+// moved with the GPU's load.
 //
 // Layout, from the matching decomp (lsw1-decomp, config/GL5E4F):
 //   gPlayer1Pointer  0x801D5338  two pointers, port 0 then port 1 (DrawStats indexes this base)
@@ -125,19 +127,32 @@ Spot Place(Clip clip);
 // A name as shown: trimmed, at most 20 bytes, never a cut UTF-8 sequence; "P1"/"P2" if empty.
 std::string Shown(std::string_view raw, int port);
 
-// Where a name was last drawn, in picture pixels. The game moves a standing player's projected
-// head by fractions of a pixel (camera easing and shake, fn_800AC8C8), and names snap to whole
-// pixels of a game-resolution target that is then scaled up, so such drift made a name hop by a
-// whole game pixel back and forth.
-struct Held
+// Motion and fading, for the draw (video thread). Names follow their anchor exactly on every
+// picture; only the offsets around it ease (the jump between the head and the game's bubble, and
+// the lift that stacks two overlapping names), so a name never trails its player.
+//
+// `value` moved toward `target` by an exponential ease with time constant `tau` over `dt` seconds.
+float Approach(float value, float target, float dt, float tau);
+// How visible a name is whose anchor sits at picture position (u, v): 1 well inside the picture,
+// falling to 0 at its edge, so a player walking off camera fades out instead of popping.
+float EdgeFade(float u, float v);
+
+// A box in picture fractions (0..1 both ways, origin top-left).
+struct Box
 {
-  bool valid = false;
-  float x = 0;
-  float y = 0;
+  float x0 = 0;
+  float y0 = 0;
+  float x1 = 0;
+  float y1 = 0;
 };
-// Each axis keeps its held value while the new one is within `deadzone` of it, and is otherwise
-// pulled along to `deadzone` behind it, so a moving name keeps pace. Returns the position to draw.
-std::array<float, 2> Steady(Held* held, float x, float y, float deadzone);
+// The share of `name` covering the game's HUD: the portraits and hearts in the top corners, and the
+// room timer bottom right while it shows. A name over the HUD fades back so it never hides it.
+float HudCover(const Box& name, bool room_timer);
+// Which of two overlapping names (0 = a, 1 = b) goes on top, or -1 when they don't overlap.
+// `previous` is the last answer; it holds while the two still overlap within `slack` (picture
+// fractions), so crossing players don't make the names swap places back and forth. A name over the
+// game's bubble stays below one that isn't, so the bubble's name sits right on its ring.
+int StackOrder(int previous, const Box& a, const Box& b, bool a_bubble, bool b_bubble, float slack);
 
 // How big the game's bubble at `point` is against its measured size (1), or 0 when the camera
 // can't tell. FindContext queues it with Text3D (fn_800D5680) at 2 * lbl_804094D8 (0.32) with
@@ -181,8 +196,8 @@ std::vector<Plate> Current();
 void SetRoomTimer(std::optional<std::string> text);
 std::optional<std::string> CurrentRoomTimer();
 
-// `x,y,w,h` is the presented picture in overlay pixels. Names use Podrace Menu from
-// Sys/Orca/Fonts, drawn as the game draws its text (see the top of this file).
+// `x,y,w,h` is the presented picture in output pixels. Names use Podrace Menu from Sys/Orca/Fonts
+// at the output's own resolution and at sub-pixel positions; draw the list with a linear sampler.
 void DrawNameplates(ImDrawList* dl, float x, float y, float w, float h);
 void DrawRoomTimer(ImDrawList* dl, float x, float y, float w, float h);
 // Register with the on-screen ImGui atlas before its first frame and clear on shutdown.

@@ -17,6 +17,7 @@ class AbstractFramebuffer;
 class AbstractTexture;
 class AbstractPipeline;
 struct ImDrawList;
+struct SamplerState;
 struct ImTextureData;
 
 namespace VideoCommon
@@ -63,10 +64,10 @@ public:
   void SetMousePress(u32 button_mask);
 
 private:
-  void PrepareNameplates(u32 game_height);
-  bool ResizeNameplateTarget(u32 width, u32 height);
+  void PrepareNameplates(bool picture_shown);
   void SetImGuiViewport(u32 width, u32 height);
-  void DrawImGuiList(const ImDrawList& list, const AbstractPipeline* pipeline);
+  void DrawImGuiList(const ImDrawList& list, const AbstractPipeline* pipeline,
+                     const SamplerState& sampler);
   void DrawDebugText();
   void DrawChallengesAndLeaderboards();
   void UpdateImguiTexture(ImTextureData* tex);
@@ -75,10 +76,6 @@ private:
   std::unique_ptr<NativeVertexFormat> m_imgui_vertex_format;
   std::vector<std::unique_ptr<AbstractTexture>> m_imgui_textures;
   std::unique_ptr<AbstractPipeline> m_imgui_pipeline;
-  std::unique_ptr<AbstractPipeline> m_nameplate_pipeline;
-  std::unique_ptr<AbstractPipeline> m_nameplate_composite_pipeline;
-  std::unique_ptr<AbstractTexture> m_nameplate_texture;
-  std::unique_ptr<AbstractFramebuffer> m_nameplate_framebuffer;
   std::unique_ptr<ImDrawList> m_nameplate_list;
   std::map<u32, int> m_dolphin_to_imgui_map;
   std::mutex m_imgui_mutex;

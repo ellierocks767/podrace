@@ -108,8 +108,24 @@ corrected picture gets its own names. Only the swap's flip reads them (the hook 
 address, `0x80025AD8`); the disc loader's loading screens (`0x80009DDC`, `0x80009E3C`) and the
 FMV player (`fn_80048B04`, `0x80048B9C`) flip too, and show none. The Z hold and the FPS HUD's visibility stay on the boundary.
 
-ImGui draws text at whole pixels, so each name's backdrop and pointer take the text's snapped
-origin, and the name no longer shifts inside its backdrop as the player moves.
+**How they're drawn.** Each name sits beside a solid seat-coloured tag ("P1" blue, "P2" green) in
+the game's lettering with a black outline, so a viewer can tell the players apart at stream
+resolution. They're drawn on the host at output resolution, not in an offscreen target at the
+game's resolution: ImGui's text is laid out at the font's baked size (whole 4 px steps, so a
+growing name doesn't bake a new size each frame) and the vertices are then scaled and moved to the
+exact sub-pixel spot, sampled linearly. So a name tracks its player with no whole-pixel stepping,
+no deadband trailing and no blur from upscaling.
+
+The anchor itself is never smoothed, so a name never lags its player. What eases (with time
+constants, not per-frame steps, so the look doesn't change with the frame rate) are only the
+changes the game makes in one frame: the jump between the head and the game's ring bubble, the
+bubble's size, and the lift that stacks two overlapping names. Two overlapping names keep their
+order until they're clearly apart again, and a name over the bubble goes under the other, so
+crossing players don't make the names swap back and forth. A name fades in when a player joins,
+fades out toward the picture's edges as a player walks off camera, and dims to 15% over the HUD's
+portrait corners and the room timer, so it never hides the hearts, studs or time. Nothing is drawn
+on loading screens, menus, cutscenes or in demo mode, and the drawing is a few dozen quads on the
+host, outside emulation.
 
 ## Input latency
 

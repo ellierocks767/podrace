@@ -404,26 +404,82 @@ TEST(Lsw1Nameplates, ShownNames)
   EXPECT_EQ(Shown(std::string(18, 'x') + "\xc3\xa9z", 0), std::string(18, 'x') + "\xc3\xa9");
 }
 
-TEST(Lsw1Nameplates, StandingNamesHoldStill)
+TEST(Lsw1Nameplates, ApproachEasesWithoutOvershoot)
 {
-  Held held;
-  EXPECT_EQ(Steady(&held, 100.4f, 50.6f, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
-  // Drift within a pixel either way, around the rounding edge: the name stays put.
-  for (const float d : {0.3f, -0.4f, 0.9f, -0.9f, 0.2f})
-    EXPECT_EQ(Steady(&held, 100.4f + d, 50.6f - d, 1.0f), (std::array<float, 2>{100.4f, 50.6f}));
-  // A move pulls the name along, trailing by the deadzone, one axis at a time.
-  EXPECT_EQ(Steady(&held, 102.0f, 50.8f, 1.0f), (std::array<float, 2>{101.0f, 50.6f}));
-  EXPECT_EQ(Steady(&held, 102.5f, 48.0f, 1.0f), (std::array<float, 2>{101.5f, 49.0f}));
-  // A steady walk moves the name the same amount every frame, with no hold-then-jump.
-  for (int i = 1; i <= 5; ++i)
+  EXPECT_EQ(Approach(5.0f, 9.0f, 0.016f, 0.0f), 9.0f);
+  EXPECT_EQ(Approach(5.0f, 9.0f, 0.0f, 0.1f), 5.0f);
+  float value = 0.0f;
+  float last = value;
+  for (int i = 0; i < 60; ++i)
   {
-    const auto [hx, hy] = Steady(&held, 102.5f + 0.3f * i, 48.0f, 1.0f);
-    EXPECT_NEAR(hx, 101.5f + 0.3f * i, 1e-4f);
-    EXPECT_EQ(hy, 49.0f);
+    value = Approach(value, 1.0f, 1.0f / 60, 0.07f);
+    EXPECT_GT(value, last);
+    EXPECT_LE(value, 1.0f);
+    last = value;
   }
-  // A fresh hold starts where the point is.
-  held = {};
-  EXPECT_EQ(Steady(&held, 7.0f, 8.0f, 1.0f), (std::array<float, 2>{7.0f, 8.0f}));
+  // A second's ease lands on the target for any practical purpose.
+  EXPECT_NEAR(value, 1.0f, 1e-4f);
+  // The rate is the same at any frame rate: two half steps make one whole.
+  const float whole = Approach(0.0f, 1.0f, 0.02f, 0.07f);
+  const float half = Approach(Approach(0.0f, 1.0f, 0.01f, 0.07f), 1.0f, 0.01f, 0.07f);
+  EXPECT_NEAR(whole, half, 1e-5f);
+}
+
+TEST(Lsw1Nameplates, EdgeFadeOnlyAtThePictureEdges)
+{
+  EXPECT_EQ(EdgeFade(0.5f, 0.5f), 1.0f);
+  EXPECT_EQ(EdgeFade(0.1f, 0.2f), 1.0f);
+  EXPECT_EQ(EdgeFade(0.0f, 0.5f), 0.0f);
+  EXPECT_EQ(EdgeFade(1.0f, 0.5f), 0.0f);
+  EXPECT_EQ(EdgeFade(0.5f, 0.0f), 0.0f);
+  EXPECT_EQ(EdgeFade(0.5f, 1.0f), 0.0f);
+  EXPECT_EQ(EdgeFade(-0.2f, 0.5f), 0.0f);
+  const float in = EdgeFade(0.03f, 0.5f);
+  EXPECT_GT(in, 0.0f);
+  EXPECT_LT(in, 1.0f);
+  EXPECT_LT(EdgeFade(0.01f, 0.5f), in);
+}
+
+TEST(Lsw1Nameplates, HudCoverMeasuresTheCorners)
+{
+  // Mid-picture covers nothing.
+  EXPECT_EQ(HudCover(Box{0.4f, 0.4f, 0.6f, 0.45f}, true), 0.0f);
+  // Inside P1's portrait and hearts.
+  EXPECT_NEAR(HudCover(Box{0.05f, 0.05f, 0.2f, 0.1f}, false), 1.0f, 1e-5f);
+  // Inside P2's.
+  EXPECT_NEAR(HudCover(Box{0.8f, 0.05f, 0.95f, 0.1f}, false), 1.0f, 1e-5f);
+  // Half over the corner.
+  EXPECT_NEAR(HudCover(Box{0.21f, 0.1f, 0.41f, 0.2f}, false), 0.5f, 1e-4f);
+  // The room timer counts only while it shows.
+  const Box timer{0.85f, 0.9f, 0.95f, 0.95f};
+  EXPECT_NEAR(HudCover(timer, true), 1.0f, 1e-5f);
+  EXPECT_EQ(HudCover(timer, false), 0.0f);
+}
+
+TEST(Lsw1Nameplates, StackOrderHoldsThroughACrossing)
+{
+  const Box apart_a{0.1f, 0.4f, 0.3f, 0.45f};
+  const Box apart_b{0.6f, 0.4f, 0.8f, 0.45f};
+  EXPECT_EQ(StackOrder(-1, apart_a, apart_b, false, false, 0.01f), -1);
+
+  // Overlapping, the higher name goes on top.
+  const Box high{0.3f, 0.40f, 0.5f, 0.45f};
+  const Box low{0.35f, 0.42f, 0.55f, 0.47f};
+  EXPECT_EQ(StackOrder(-1, high, low, false, false, 0.01f), 0);
+  EXPECT_EQ(StackOrder(-1, low, high, false, false, 0.01f), 1);
+  // Once chosen, the order stays while they overlap, though the heights swap.
+  EXPECT_EQ(StackOrder(1, high, low, false, false, 0.01f), 1);
+  EXPECT_EQ(StackOrder(0, low, high, false, false, 0.01f), 0);
+  // A name over the bubble goes under the other.
+  EXPECT_EQ(StackOrder(0, high, low, true, false, 0.01f), 1);
+  EXPECT_EQ(StackOrder(1, high, low, false, true, 0.01f), 0);
+
+  // Just apart, a held order stays within the slack and drops past it.
+  const Box near_b{0.505f, 0.40f, 0.7f, 0.45f};
+  EXPECT_EQ(StackOrder(-1, high, near_b, false, false, 0.01f), -1);
+  EXPECT_EQ(StackOrder(0, high, near_b, false, false, 0.01f), 0);
+  const Box far_b{0.52f, 0.40f, 0.7f, 0.45f};
+  EXPECT_EQ(StackOrder(0, high, far_b, false, false, 0.01f), -1);
 }
 
 TEST(Lsw1Nameplates, FpsHudHiddenDuringCutscenesAndHudOffLevels)
