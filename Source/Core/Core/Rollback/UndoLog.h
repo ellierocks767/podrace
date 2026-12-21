@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <deque>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -36,6 +37,27 @@ public:
   // Opens an empty log for a new snapshot, which becomes the newest. Returns its id; ids only grow
   // and are never 0.
   u64 Open();
+
+  // Open a snapshot and move over pre-images the caller verified are still equal to live RAM.
+  // The older snapshot can find them in the new log, just like pages first written later.
+  template <typename F>
+  u64 OpenReusing(F&& reuse)
+  {
+    const u64 id = Open();
+    if (m_logs.size() < 2)
+      return id;
+    auto& previous = m_logs[m_logs.size() - 2];
+    auto& newest = m_logs.back();
+    std::erase_if(previous.entries, [&](const Entry& entry) {
+      if (!reuse(entry.page, static_cast<const u8*>(entry.data)))
+        return false;
+      newest.entries.push_back(entry);
+      m_recorded_in[entry.page] = id;
+      return true;
+    });
+    return id;
+  }
+
   bool Has(u64 id) const;
   // The newest snapshot's id, or 0 when there is none.
   u64 Newest() const { return m_logs.empty() ? 0 : m_logs.back().id; }
@@ -77,9 +99,9 @@ public:
     }
   }
 
-  // Call after memory is restored to snapshot `id`: drops newer logs and empties `id`'s, which is
-  // the newest again. Returns false and changes nothing if `id` is not held.
-  bool RewindTo(u64 id);
+  // After restoring memory, drop newer logs and empty the target except for pages the caller
+  // needs recorded again. Their pre-images are still valid. Returns false if `id` is not held.
+  bool RewindTo(u64 id, std::span<const u32> keep_pages = {});
   // Forgets snapshot `id`. Pre-images the next older log lacks move into it (a page unwritten
   // between the two snapshots held the same bytes at both). The oldest log is simply dropped.
   void Drop(u64 id);
