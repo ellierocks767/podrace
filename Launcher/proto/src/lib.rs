@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
 /// before it. Bump it with any change to those; the release workflow checks
 /// (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 64;
+pub const LINK_COMPAT: u32 = 65;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -76,6 +76,9 @@ pub struct RoomSettings {
     pub code_names: Vec<String>,
     /// Spectator mode: the host plays ports 1 and 2 and the guest watches (ORCA_LINK_SPECTATE).
     pub spectator: bool,
+    /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES). The game
+    /// draws them from synced memory, so both players need the host's choice.
+    pub nametags: bool,
 }
 
 impl Default for RoomSettings {
@@ -88,6 +91,7 @@ impl Default for RoomSettings {
             codes_ini: None,
             code_names: Vec::new(),
             spectator: false,
+            nametags: true,
         }
     }
 }

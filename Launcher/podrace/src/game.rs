@@ -25,6 +25,8 @@ pub struct LinkPlan {
     pub dual_core: bool,
     pub fast_loads: bool,
     pub room_timer: bool,
+    /// The names over the players (the host's choice when synced).
+    pub nametags: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
     /// The replay file to save the run in (replays.rs), with "Save replays" on.
@@ -39,6 +41,8 @@ pub struct ReplayPlan {
     pub seat_names: [String; 2],
     pub dual_core: bool,
     pub fast_loads: bool,
+    /// Whether the run was recorded with the names over the players.
+    pub nametags: bool,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -50,9 +54,23 @@ fn ux_stats_env(mode: &str) -> Option<&'static str> {
     }
 }
 
+/// The most characters of a name the game shows, as the room servers cut them.
+const NAME_CHARS: usize = 24;
+
+/// A name as the rooms carry it: trimmed and cut to `NAME_CHARS` characters. This player's own
+/// name never passes through a room, so it is cut here the same way.
+fn room_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .take(NAME_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// The two seats' names, port 1 first, from this player's seat and name and their partner's.
 pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
-    let (me, partner) = (me.trim().to_string(), partner.trim().to_string());
+    let (me, partner) = (room_name(me), room_name(partner));
     if seat == 1 {
         [partner, me]
     } else {
@@ -62,7 +80,7 @@ pub fn seat_names(seat: u8, me: &str, partner: &str) -> [String; 2] {
 
 /// Spectator mode: the host plays both ports, so port 2 gets no name of its own.
 pub fn spectate_names(host: &str) -> [String; 2] {
-    [host.trim().to_string(), String::new()]
+    [room_name(host), String::new()]
 }
 
 pub enum Launch<'a> {
@@ -273,6 +291,12 @@ impl Game {
         let _ = std::fs::create_dir_all(&logs);
         // 0.2.10 installed a texture pack here; Podrace no longer ships one.
         let _ = std::fs::remove_dir_all(user.join("Load/Textures/GL5E4F/podrace-ui"));
+        // Synced game memory holds the switch, so a link and a replay take the run's own.
+        let nametags = match &launch {
+            Launch::Link(plan) => plan.nametags,
+            Launch::Solo { .. } => settings.nametags,
+            Launch::Replay(plan) => plan.nametags,
+        };
         let kind = match launch {
             Launch::Link(_) => Kind::Link,
             Launch::Solo { .. } => Kind::Solo,
@@ -303,7 +327,7 @@ impl Game {
             // The names over the players in LEGO Star Wars (Games/Lsw1/Nameplates.h).
             .env("ORCA_NAME_P1", names[0].trim())
             .env("ORCA_NAME_P2", names[1].trim())
-            .env("ORCA_NAMEPLATES", if settings.nametags { "on" } else { "off" })
+            .env("ORCA_NAMEPLATES", if nametags { "on" } else { "off" })
             .env_remove("ORCA_UX_STATS")
             .env_remove("ORCA_LINK_PARK")
             .env_remove("ORCA_LINK_SPECTATE")
@@ -547,6 +571,10 @@ mod tests {
         assert_eq!(seat_names(1, "Ada", "Bo"), ["Bo", "Ada"]);
         assert_eq!(seat_names(0, "Ada", ""), ["Ada", ""]);
         assert_eq!(spectate_names(" Ada "), ["Ada", ""]);
+        // Cut to 24 characters like the room servers, on both peers alike.
+        let long = "\u{e9}".repeat(30);
+        assert_eq!(seat_names(0, &long, "Bo")[0], "\u{e9}".repeat(24));
+        assert_eq!(seat_names(0, &format!("{} x", "a".repeat(23)), "Bo")[0], "a".repeat(23));
     }
 
     #[test]
@@ -675,7 +703,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\nFAST=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nTIMER=%s\\nSPECTATE=%s\\nFAST=%s\\nTAGS=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_ROOM_TIMER:+set}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_NAMEPLATES-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -722,6 +750,7 @@ mod tests {
             dual_core: false,
             fast_loads: false,
             room_timer: false,
+            nametags: false,
             codes: None,
             record: None,
             spectate: false,
@@ -737,6 +766,7 @@ mod tests {
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
         assert!(out.contains("TIMER=\n"), "got:\n{out}");
+        assert!(out.contains("TAGS=off\n"), "got:\n{out}");
 
         // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
         settings.link_stats = "full".into();
@@ -744,7 +774,9 @@ mod tests {
         settings.pause_rollback_on_dropout = false;
         settings.dual_core = false;
         settings.room_timer = false;
+        settings.nametags = false;
         plan.pause_rollback_on_dropout = true;
+        plan.nametags = true;
         plan.dual_core = true;
         plan.fast_loads = true;
         plan.room_timer = true;
@@ -755,6 +787,8 @@ mod tests {
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
         assert!(out.contains("TIMER=set\n"), "got:\n{out}");
+        assert!(out.contains("TAGS=on\n"), "got:\n{out}");
+        plan.nametags = false;
 
         // Off removes ORCA_UX_STATS; LinkPlan off removes PARK, DUAL, TIMER even if local Settings are on.
         settings.link_stats = "off".into();
@@ -800,6 +834,8 @@ mod tests {
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
+        // Solo has no room, so this player's own switch decides.
+        assert!(out.contains("TAGS=off\n"), "got:\n{out}");
 
         let out = run(
             &settings,
@@ -822,8 +858,10 @@ mod tests {
             seat_names: ["P1".into(), "P2".into()],
             dual_core: false,
             fast_loads: false,
+            nametags: true,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
+        assert!(out.contains("TAGS=on\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
 

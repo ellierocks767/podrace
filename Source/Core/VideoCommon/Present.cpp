@@ -19,7 +19,6 @@
 #include "Core/CoreTiming.h"
 #include "Core/HW/VideoInterface.h"
 #include "Core/Host.h"
-#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/GpuDiagnostics.h"
 #include "Core/Orca/Perf.h"
 #include "Core/System.h"
@@ -213,8 +212,6 @@ void Presenter::ViSwap(u32 xfb_addr, u32 fb_width, u32 fb_stride, u32 fb_height,
 {
   PresentPending(true);
   bool is_duplicate = FetchXFB(xfb_addr, fb_width, fb_stride, fb_height, ticks);
-  if (!is_duplicate)
-    Orca::UX::Lsw1::LatchForPicture();
 
   PresentInfo present_info{
       .present_count = m_present_count++,
@@ -308,9 +305,6 @@ void Presenter::ImmediateSwap(u32 xfb_addr, u32 fb_width, u32 fb_stride, u32 fb_
   // A pending present shows the XFB this replaces.
   PresentPending(true);
   FetchXFB(xfb_addr, fb_width, fb_stride, fb_height, ticks);
-  // Orca: LSW1's names, as read at the flip that issued this copy (after the pending present, which
-  // shows the previous picture with its own).
-  Orca::UX::Lsw1::LatchForPicture();
 
   PresentInfo present_info{
       .frame_count = m_frame_count++,
@@ -1205,10 +1199,7 @@ void Presenter::Present(PresentInfo* present_info, bool window_requested)
 
   if (m_onscreen_ui)
   {
-    const u32 nameplate_height = backbuffer_bound && m_xfb_entry ?
-                                     g_framebuffer_manager->EFBToScaledY(m_last_xfb_height) :
-                                     0;
-    m_onscreen_ui->Finalize(nameplate_height);
+    m_onscreen_ui->Finalize();
     if (backbuffer_bound)
       m_onscreen_ui->DrawImGui();
   }

@@ -1358,7 +1358,9 @@ impl App {
                     });
                     row(ui, "Player names", |ui| {
                         toggle(ui, &mut s.nametags)
-                            .on_hover_text("Each player's name over their character, so viewers can tell who is who.");
+                            .on_hover_text(
+                                "Each player's name over their character in LEGO Star Wars, in their seat's colour. In a room, the host's choice applies to both players.",
+                            );
                     });
                 });
                 settings_card(ui, "Audio", "audio", |ui| {

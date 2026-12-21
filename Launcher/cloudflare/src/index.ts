@@ -51,6 +51,7 @@ interface RoomSettings {
   codes_ini: string | null;
   code_names: string[];
   spectator: boolean;
+  nametags: boolean;
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -469,6 +470,7 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
     codes_ini,
     code_names,
     spectator: settings.spectator === true,
+    nametags: settings.nametags !== false,
   };
 }
 
@@ -590,9 +592,11 @@ function parse(text: string): ClientMsg | null {
       const codes_ini = opt(s.codes_ini, isStr);
       const code_names = s.code_names === undefined ? [] : s.code_names;
       const spectator = s.spectator === undefined ? false : s.spectator;
+      const nametags = s.nametags === undefined ? true : s.nametags;
       if (
         typeof pause !== "boolean" ||
         typeof spectator !== "boolean" ||
+        typeof nametags !== "boolean" ||
         typeof dual !== "boolean" ||
         typeof fast_loads !== "boolean" ||
         typeof room_timer !== "boolean" ||
@@ -610,6 +614,7 @@ function parse(text: string): ClientMsg | null {
           codes_ini,
           code_names,
           spectator,
+          nametags,
         },
       };
     }
