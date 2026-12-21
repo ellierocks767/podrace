@@ -99,6 +99,31 @@ TEST(OrcaUndoLog, RestoresEverySnapshotNewestFirst)
   EXPECT_EQ(memory.bytes, expected[second]);
 }
 
+TEST(OrcaUndoLog, RewindReusesOnlyRequestedTargetPages)
+{
+  FakeMemory memory(3);
+  const auto original = memory.bytes;
+  const u64 first = memory.log.Open();
+  memory.Write(0, 0, 1);
+  memory.Write(1, 0, 2);
+  const u8* const saved = memory.log.NewestPreImage(0);
+  memory.log.Open();
+  memory.Write(0, 0, 3);
+  memory.Write(2, 0, 4);
+
+  memory.bytes = memory.Rebuilt(first);
+  ASSERT_TRUE(memory.log.RewindTo(first, std::array<u32, 2>{0, 2}));
+  EXPECT_EQ(memory.log.PagesHeld(), 1u);
+  EXPECT_EQ(memory.log.NewestPreImage(0), saved);
+  EXPECT_FALSE(memory.log.LoggedInNewest(1));  // No longer hot.
+  EXPECT_FALSE(memory.log.LoggedInNewest(2));  // First written in the discarded log.
+  memory.Write(0, 0, 5);
+  memory.Write(1, 0, 6);
+  memory.Write(2, 0, 7);
+  EXPECT_EQ(memory.log.PagesHeld(), 3u);
+  EXPECT_EQ(memory.Rebuilt(first), original);
+}
+
 TEST(OrcaUndoLog, DropMergesIntoTheOlderSnapshot)
 {
   FakeMemory memory(6);

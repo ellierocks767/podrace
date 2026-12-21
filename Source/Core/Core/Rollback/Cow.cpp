@@ -263,7 +263,7 @@ void Reprotect(Tracker& t, const std::vector<u32>& pages)
 
 // At a snapshot or restore: decides which open pages stay hot and re-protects the rest.
 // `measure` updates heat by comparing each page with its saved copy; a restore passes false because
-// it has just discarded those copies.
+// the live pages have just been restored to their saved contents.
 void SettleOpenPages(Tracker& t, bool measure)
 {
   constexpr u32 COOLING_INTERVAL = 4;
@@ -631,9 +631,10 @@ bool RestoreWithDiff(
       std::memcpy(live + offset, pre_image + offset, RESTORE_BLOCK);
     }
   });
-  t.log->RewindTo(id);
-  // `id`'s log is now empty: save the hot pages into it and re-protect the rest.
   SettleOpenPages(t, false);
+  // Reuse the target's pre-images for pages that stay writable. CopyHotPages only needs
+  // to record pages that became hot after this snapshot.
+  t.log->RewindTo(id, t.open_pages);
   CopyHotPages(t);
   return true;
 }

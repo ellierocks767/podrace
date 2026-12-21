@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <deque>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -77,9 +78,9 @@ public:
     }
   }
 
-  // Call after memory is restored to snapshot `id`: drops newer logs and empties `id`'s, which is
-  // the newest again. Returns false and changes nothing if `id` is not held.
-  bool RewindTo(u64 id);
+  // After restoring memory, drop newer logs and empty the target except for pages the caller
+  // needs recorded again. Their pre-images are still valid. Returns false if `id` is not held.
+  bool RewindTo(u64 id, std::span<const u32> keep_pages = {});
   // Forgets snapshot `id`. Pre-images the next older log lacks move into it (a page unwritten
   // between the two snapshots held the same bytes at both). The oldest log is simply dropped.
   void Drop(u64 id);
