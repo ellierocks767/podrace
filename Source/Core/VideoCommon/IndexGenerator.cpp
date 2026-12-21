@@ -5,6 +5,10 @@
 
 #include <cstring>
 
+#if defined(_M_X86_64)
+#include <emmintrin.h>
+#endif
+
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "VideoCommon/OpcodeDecoding.h"
@@ -40,11 +44,28 @@ u16* AddStrip(u16* index_ptr, u32 num_verts, u32 index)
 {
   if constexpr (pr)
   {
-    for (u32 i = 0; i < num_verts; ++i)
+    u32 i = 0;
+#if defined(_M_X86_64)
+    if (num_verts >= 8)
     {
-      *index_ptr++ = index + i;
+      const __m128i step = _mm_set1_epi16(8);
+      __m128i cur = _mm_setr_epi16(static_cast<s16>(index), static_cast<s16>(index + 1),
+                                   static_cast<s16>(index + 2), static_cast<s16>(index + 3),
+                                   static_cast<s16>(index + 4), static_cast<s16>(index + 5),
+                                   static_cast<s16>(index + 6), static_cast<s16>(index + 7));
+      for (; i + 8 <= num_verts; i += 8)
+      {
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(index_ptr + i), cur);
+        cur = _mm_add_epi16(cur, step);
+      }
     }
-    *index_ptr++ = s_primitive_restart;
+#endif
+    for (; i < num_verts; ++i)
+    {
+      index_ptr[i] = static_cast<u16>(index + i);
+    }
+    index_ptr[num_verts] = s_primitive_restart;
+    return index_ptr + num_verts + 1;
   }
   else
   {
@@ -282,6 +303,7 @@ void IndexGenerator::Init()
   }
   if (g_Config.UseVSForLinePointExpand())
   {
+    m_max_index_lines_points = UINT16_MAX >> 2;
     if (g_backend_info.bSupportsPrimitiveRestart)
     {
       m_primitive_table[Primitive::GX_DRAW_LINES] = AddLines_VSExpand<true, false>;
@@ -297,6 +319,7 @@ void IndexGenerator::Init()
   }
   else
   {
+    m_max_index_lines_points = UINT16_MAX;
     m_primitive_table[Primitive::GX_DRAW_LINES] = AddLineList;
     m_primitive_table[Primitive::GX_DRAW_LINE_STRIP] = AddLineStrip;
     m_primitive_table[Primitive::GX_DRAW_POINTS] = AddPoints;
@@ -324,13 +347,8 @@ void IndexGenerator::AddExternalIndices(const u16* indices, u32 num_indices, u32
   m_base_index += num_vertices;
 }
 
-u32 IndexGenerator::GetRemainingIndices(OpcodeDecoder::Primitive primitive) const
+u32 IndexGenerator::HandleRemainingIndicesOverflow(u32 max_index) const
 {
-  u32 max_index = UINT16_MAX;
-
-  if (g_Config.UseVSForLinePointExpand() && primitive >= OpcodeDecoder::Primitive::GX_DRAW_LINES)
-    max_index >>= 2;
-
   // Although we reserve UINT16_MAX for primitive restart, we aren't allowed to use that as an
   // actual index. But, the maximum number of vertices a game can send is UINT16_MAX, so up to
   // 0xffff indices will be used by the game. These indices would be 0x0000 through 0xfffe,
@@ -341,14 +359,8 @@ u32 IndexGenerator::GetRemainingIndices(OpcodeDecoder::Primitive primitive) cons
   //
   // Pocoyo Racing uses a draw command with 0xffff vertices, which previously caused issues; see
   // https://bugs.dolphin-emu.org/issues/13136 for details.
-
-  if (m_base_index > max_index) [[unlikely]]
-  {
-    PanicAlertFmt("GetRemainingIndices would overflow; we've already written too many indices? "
-                  "base index {} > max index {}",
-                  m_base_index, max_index);
-    return 0;
-  }
-
-  return max_index - m_base_index;
+  PanicAlertFmt("GetRemainingIndices would overflow; we've already written too many indices? "
+                "base index {} > max index {}",
+                m_base_index, max_index);
+  return 0;
 }

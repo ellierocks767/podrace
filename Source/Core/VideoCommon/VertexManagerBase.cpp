@@ -88,24 +88,15 @@ static float CalculateProjectionViewportRatio(const Projection::Raw& projection,
   return std::abs(projection_ar / viewport_ar);
 }
 
-static bool IsAnamorphicProjection(const Projection::Raw& projection, const Viewport& viewport,
-                                   const VideoConfig& config)
+static bool IsAnamorphicRatio(float ratio, const VideoConfig& config)
 {
-  // If ratio between our projection and viewport aspect ratios is similar to 16:9 / 4:3
-  // we have an anamorphic projection. This value can be overridden by a GameINI.
-  // Game cheats that change the aspect ratio to natively unsupported ones
-  // won't be automatically recognized here.
-
-  return std::abs(CalculateProjectionViewportRatio(projection, viewport) -
-                  config.widescreen_heuristic_widescreen_ratio) <
+  return std::abs(ratio - config.widescreen_heuristic_widescreen_ratio) <
          config.widescreen_heuristic_aspect_ratio_slop;
 }
 
-static bool IsNormalProjection(const Projection::Raw& projection, const Viewport& viewport,
-                               const VideoConfig& config)
+static bool IsNormalRatio(float ratio, const VideoConfig& config)
 {
-  return std::abs(CalculateProjectionViewportRatio(projection, viewport) -
-                  config.widescreen_heuristic_standard_ratio) <
+  return std::abs(ratio - config.widescreen_heuristic_standard_ratio) <
          config.widescreen_heuristic_aspect_ratio_slop;
 }
 
@@ -167,6 +158,7 @@ DataReader VertexManagerBase::PrepareForAdditionalData(OpcodeDecoder::Primitive 
     // Have to update the rasterization state for point/line cull modes.
     m_current_primitive_type = new_primitive_type;
     SetRasterizationStateChanged();
+    SetGeometryShaderUidChanged();
   }
 
   u32 remaining_indices = GetRemainingIndices(primitive);
@@ -526,14 +518,15 @@ void VertexManagerBase::Flush()
 
     // FYI: This average is based on flushes.
     // It doesn't look at vertex counts like the heuristic does.
-    counts.average_ratio.Push(CalculateProjectionViewportRatio(projection, viewport));
+    const float ratio = CalculateProjectionViewportRatio(projection, viewport);
+    counts.average_ratio.Push(ratio);
 
-    if (IsAnamorphicProjection(projection, viewport, g_ActiveConfig))
+    if (IsAnamorphicRatio(ratio, g_ActiveConfig))
     {
       ++counts.anamorphic_flush_count;
       counts.anamorphic_vertex_count += m_index_generator.GetIndexLen();
     }
-    else if (IsNormalProjection(projection, viewport, g_ActiveConfig))
+    else if (IsNormalRatio(ratio, g_ActiveConfig))
     {
       ++counts.normal_flush_count;
       counts.normal_vertex_count += m_index_generator.GetIndexLen();
@@ -557,7 +550,8 @@ void VertexManagerBase::Flush()
     pixel_shader_manager.constants.time_ms = seconds_elapsed * 1000;
   }
 
-  CalculateNormals(VertexLoaderManager::GetCurrentVertexFormat());
+  NativeVertexFormat* const current_vertex_format = VertexLoaderManager::GetCurrentVertexFormat();
+  CalculateNormals(current_vertex_format, vertex_shader_manager);
   // Calculate ZSlope for zfreeze
   const auto used_textures = UsedTextures();
   std::vector<std::string> texture_names;
@@ -601,7 +595,7 @@ void VertexManagerBase::Flush()
   if (!bpmem.genMode.zfreeze)
   {
     // Must be done after VertexShaderManager::SetConstants()
-    CalculateZSlope(VertexLoaderManager::GetCurrentVertexFormat());
+    CalculateZSlope(current_vertex_format, vertex_shader_manager);
   }
   else if (m_zslope.dirty && !m_cull_all)  // or apply any dirty ZSlopes
   {
@@ -685,6 +679,7 @@ void VertexManagerBase::DoState(PointerWrap& p)
   {
     // Flush old vertex data before loading state.
     Flush();
+    SetAllShaderUidsChanged();
   }
 
   p.Do(m_zslope);
@@ -693,31 +688,31 @@ void VertexManagerBase::DoState(PointerWrap& p)
   p.Do(VertexLoaderManager::binormal_cache);
 }
 
-void VertexManagerBase::CalculateZSlope(NativeVertexFormat* format)
+void VertexManagerBase::CalculateZSlope(NativeVertexFormat* format,
+                                        VertexShaderManager& vertex_shader_manager)
 {
-  float out[12];
-  float viewOffset[2] = {xfmem.viewport.xOrig - bpmem.scissorOffset.x * 2,
-                         xfmem.viewport.yOrig - bpmem.scissorOffset.y * 2};
-
   if (m_current_primitive_type != PrimitiveType::Triangles &&
       m_current_primitive_type != PrimitiveType::TriangleStrip)
   {
     return;
   }
 
-  // Global matrix ID.
-  u32 mtxIdx = g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
-  const PortableVertexDeclaration vert_decl = format->GetVertexDeclaration();
+  const PortableVertexDeclaration& vert_decl = format->GetVertexDeclaration();
 
   // Make sure the buffer contains at least 3 vertices.
   if ((m_cur_buffer_pointer - m_base_buffer_pointer) < (vert_decl.stride * 3))
     return;
 
+  float out[12];
+  const float viewOffset[2] = {xfmem.viewport.xOrig - bpmem.scissorOffset.x * 2,
+                               xfmem.viewport.yOrig - bpmem.scissorOffset.y * 2};
+
+  // Global matrix ID.
+  u32 mtxIdx = g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
+
   // Lookup vertices of the last rendered triangle and software-transform them
   // This allows us to determine the depth slope, which will be used if z-freeze
   // is enabled in the following flush.
-  auto& system = Core::System::GetInstance();
-  auto& vertex_shader_manager = system.GetVertexShaderManager();
   for (unsigned int i = 0; i < 3; ++i)
   {
     // If this vertex format has per-vertex position matrix IDs, look it up.
@@ -759,9 +754,10 @@ void VertexManagerBase::CalculateZSlope(NativeVertexFormat* format)
   m_zslope.dirty = true;
 }
 
-void VertexManagerBase::CalculateNormals(NativeVertexFormat* format)
+void VertexManagerBase::CalculateNormals(NativeVertexFormat* format,
+                                         VertexShaderManager& vertex_shader_manager)
 {
-  const PortableVertexDeclaration vert_decl = format->GetVertexDeclaration();
+  const PortableVertexDeclaration& vert_decl = format->GetVertexDeclaration();
 
   // Only update the binormal/tangent vertex shader constants if the vertex format lacks binormals
   // (VertexLoaderManager::binormal_cache gets updated by the vertex loader when binormals are
@@ -772,8 +768,6 @@ void VertexManagerBase::CalculateNormals(NativeVertexFormat* format)
   VertexLoaderManager::tangent_cache[3] = 0;
   VertexLoaderManager::binormal_cache[3] = 0;
 
-  auto& system = Core::System::GetInstance();
-  auto& vertex_shader_manager = system.GetVertexShaderManager();
   if (vertex_shader_manager.constants.cached_tangent != VertexLoaderManager::tangent_cache)
   {
     vertex_shader_manager.constants.cached_tangent = VertexLoaderManager::tangent_cache;
@@ -807,28 +801,40 @@ void VertexManagerBase::UpdatePipelineConfig()
     m_pipeline_config_changed = true;
   }
 
-  VertexShaderUid vs_uid = GetVertexShaderUid();
-  if (vs_uid != m_current_pipeline_config.vs_uid)
+  if (m_vs_uid_changed)
   {
-    m_current_pipeline_config.vs_uid = vs_uid;
-    m_current_uber_pipeline_config.vs_uid = UberShader::GetVertexShaderUid();
-    m_pipeline_config_changed = true;
+    m_vs_uid_changed = false;
+    VertexShaderUid vs_uid = GetVertexShaderUid();
+    if (vs_uid != m_current_pipeline_config.vs_uid)
+    {
+      m_current_pipeline_config.vs_uid = vs_uid;
+      m_current_uber_pipeline_config.vs_uid = UberShader::GetVertexShaderUid();
+      m_pipeline_config_changed = true;
+    }
   }
 
-  PixelShaderUid ps_uid = GetPixelShaderUid();
-  if (ps_uid != m_current_pipeline_config.ps_uid)
+  if (m_ps_uid_changed)
   {
-    m_current_pipeline_config.ps_uid = ps_uid;
-    m_current_uber_pipeline_config.ps_uid = UberShader::GetPixelShaderUid();
-    m_pipeline_config_changed = true;
+    m_ps_uid_changed = false;
+    PixelShaderUid ps_uid = GetPixelShaderUid();
+    if (ps_uid != m_current_pipeline_config.ps_uid)
+    {
+      m_current_pipeline_config.ps_uid = ps_uid;
+      m_current_uber_pipeline_config.ps_uid = UberShader::GetPixelShaderUid();
+      m_pipeline_config_changed = true;
+    }
   }
 
-  GeometryShaderUid gs_uid = GetGeometryShaderUid(GetCurrentPrimitiveType());
-  if (gs_uid != m_current_pipeline_config.gs_uid)
+  if (m_gs_uid_changed)
   {
-    m_current_pipeline_config.gs_uid = gs_uid;
-    m_current_uber_pipeline_config.gs_uid = gs_uid;
-    m_pipeline_config_changed = true;
+    m_gs_uid_changed = false;
+    GeometryShaderUid gs_uid = GetGeometryShaderUid(GetCurrentPrimitiveType());
+    if (gs_uid != m_current_pipeline_config.gs_uid)
+    {
+      m_current_pipeline_config.gs_uid = gs_uid;
+      m_current_uber_pipeline_config.gs_uid = gs_uid;
+      m_pipeline_config_changed = true;
+    }
   }
 
   if (m_rasterization_state_changed)
@@ -958,6 +964,7 @@ void VertexManagerBase::OnConfigChange()
 {
   // Reload index generator function tables in case VS expand config changed
   m_index_generator.Init();
+  SetAllShaderUidsChanged();
 }
 
 void VertexManagerBase::OnDraw()

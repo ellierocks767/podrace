@@ -23,12 +23,23 @@ public:
   // returns numprimitives
   u32 GetNumVerts() const { return m_base_index; }
   u32 GetIndexLen() const { return static_cast<u32>(m_index_buffer_current - m_base_index_ptr); }
-  u32 GetRemainingIndices(OpcodeDecoder::Primitive primitive) const;
+  u32 GetRemainingIndices(OpcodeDecoder::Primitive primitive) const
+  {
+    const u32 max_index = primitive >= OpcodeDecoder::Primitive::GX_DRAW_LINES ?
+                              m_max_index_lines_points :
+                              UINT16_MAX;
+    if (m_base_index <= max_index) [[likely]]
+      return max_index - m_base_index;
+    return HandleRemainingIndicesOverflow(max_index);
+  }
 
 private:
+  u32 HandleRemainingIndicesOverflow(u32 max_index) const;
+
   u16* m_index_buffer_current = nullptr;
   u16* m_base_index_ptr = nullptr;
   u32 m_base_index = 0;
+  u32 m_max_index_lines_points = UINT16_MAX;
 
   using PrimitiveFunction = u16* (*)(u16*, u32, u32);
   Common::EnumMap<PrimitiveFunction, OpcodeDecoder::Primitive::GX_DRAW_POINTS> m_primitive_table{};

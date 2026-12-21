@@ -9,6 +9,7 @@
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "VideoCommon/PixelShaderManager.h"
+#include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoConfig.h"
 
 #include <algorithm>
@@ -17,13 +18,23 @@ std::unique_ptr<BoundingBox> g_bounding_box;
 
 void BoundingBox::Enable(PixelShaderManager& pixel_shader_manager)
 {
-  m_is_active = true;
+  if (!m_is_active)
+  {
+    m_is_active = true;
+    if (g_vertex_manager)
+      g_vertex_manager->SetPixelShaderUidChanged();
+  }
   pixel_shader_manager.SetBoundingBoxActive(m_is_active);
 }
 
 void BoundingBox::Disable(PixelShaderManager& pixel_shader_manager)
 {
-  m_is_active = false;
+  if (m_is_active)
+  {
+    m_is_active = false;
+    if (g_vertex_manager)
+      g_vertex_manager->SetPixelShaderUidChanged();
+  }
   pixel_shader_manager.SetBoundingBoxActive(m_is_active);
 }
 
@@ -122,6 +133,8 @@ void BoundingBox::DoState(PointerWrap& p)
 
     if (g_backend_info.bSupportsBBox)
       Write(0, backend_values);
+    if (g_vertex_manager)
+      g_vertex_manager->SetPixelShaderUidChanged();
   }
   else
   {

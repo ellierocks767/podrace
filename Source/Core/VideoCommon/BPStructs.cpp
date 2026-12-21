@@ -35,6 +35,7 @@
 #include "VideoCommon/TMEM.h"
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/TextureDecoder.h"
+#include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoCommon.h"
 #include "VideoCommon/VideoConfig.h"
@@ -105,7 +106,10 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         bpmem.genMode.zfreeze);
 
     if (bp.changes)
+    {
       pixel_shader_manager.SetGenModeChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
+    }
 
     // Only call SetGenerationMode when cull mode changes.
     if (bp.changes & 0xC000)
@@ -148,6 +152,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
              bpmem.zmode.update_enable);
     SetDepthMode();
     pixel_shader_manager.SetZModeControl();
+    if (bp.changes)
+      g_vertex_manager->SetPixelShaderUidChanged();
     return;
   case BPMEM_BLENDMODE:  // Blending Control
     if (bp.changes & 0xFFFF)
@@ -161,6 +167,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
       SetBlendMode();
 
       pixel_shader_manager.SetBlendModeChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
     }
     return;
   case BPMEM_CONSTANTALPHA:  // Set Destination Alpha
@@ -171,7 +178,10 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
       pixel_shader_manager.SetDestAlphaChanged();
     }
     if (bp.changes & 0x100)
+    {
       SetBlendMode();
+      g_vertex_manager->SetPixelShaderUidChanged();
+    }
     return;
 
   // This is called when the game is done drawing the new frame (eg: like in DX: Begin(); Draw();
@@ -428,6 +438,12 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     return;
   }
   case BPMEM_FOGRANGE:  // Fog Settings Control
+    if (bp.changes)
+    {
+      pixel_shader_manager.SetFogRangeAdjustChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
+    }
+    return;
   case BPMEM_FOGRANGE + 1:
   case BPMEM_FOGRANGE + 2:
   case BPMEM_FOGRANGE + 3:
@@ -439,9 +455,15 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_FOGPARAM0:
   case BPMEM_FOGBMAGNITUDE:
   case BPMEM_FOGBEXPONENT:
-  case BPMEM_FOGPARAM3:
     if (bp.changes)
       pixel_shader_manager.SetFogParamChanged();
+    return;
+  case BPMEM_FOGPARAM3:
+    if (bp.changes)
+    {
+      pixel_shader_manager.SetFogParamChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
+    }
     return;
   case BPMEM_FOGCOLOR:  // Fog Color
     if (bp.changes)
@@ -456,6 +478,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     if (bp.changes)
     {
       pixel_shader_manager.SetAlphaTestChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
       SetBlendMode();
     }
     return;
@@ -469,7 +492,10 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     if (bp.changes & 3)
       pixel_shader_manager.SetZTextureTypeChanged();
     if (bp.changes & 12)
+    {
       pixel_shader_manager.SetZTextureOpChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
+    }
     PRIM_LOG("ztex op={}, type={}", bpmem.ztex2.op, bpmem.ztex2.type);
   }
     return;
@@ -538,6 +564,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     if (bp.changes & 7)
       SetBlendMode();  // dual source could be activated by changing to PIXELFMT_RGBA6_Z24
     pixel_shader_manager.SetZModeControl();
+    if (bp.changes)
+      g_vertex_manager->SetPixelShaderUidChanged();
     return;
 
   case BPMEM_EFB_STRIDE:  // Display Copy Stride
@@ -556,7 +584,10 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_IREF:
   {
     if (bp.changes)
+    {
       pixel_shader_manager.SetTevIndirectChanged();
+      g_vertex_manager->SetPixelShaderUidChanged();
+    }
     return;
   }
 
@@ -569,6 +600,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_TEV_KSEL + 6:  // Texture Environment Swap Mode Table 6
   case BPMEM_TEV_KSEL + 7:  // Texture Environment Swap Mode Table 7
     pixel_shader_manager.SetTevKSel(bp.address - BPMEM_TEV_KSEL, bp.newvalue);
+    if (bp.changes)
+      g_vertex_manager->SetPixelShaderUidChanged();
     return;
 
   /* This Register can be used to limit to which bits of BP registers is
@@ -719,6 +752,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_TREF:
   case BPMEM_TREF + 4:
     pixel_shader_manager.SetTevOrder(bp.address - BPMEM_TREF, bp.newvalue);
+    if (bp.changes)
+      g_vertex_manager->SetPixelShaderUidChanged();
     return;
   // ----------------------
   // Set wrap size
@@ -784,6 +819,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   // --------------
   case BPMEM_IND_CMD:
     pixel_shader_manager.SetTevIndirectChanged();
+    if (bp.changes)
+      g_vertex_manager->SetPixelShaderUidChanged();
     return;
   // --------------------------------------------------
   // Set Color/Alpha of a Tev
@@ -794,6 +831,8 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
   case BPMEM_TEV_COLOR_ENV + 16:
     pixel_shader_manager.SetTevCombiner((bp.address - BPMEM_TEV_COLOR_ENV) >> 1,
                                         (bp.address - BPMEM_TEV_COLOR_ENV) & 1, bp.newvalue);
+    if (bp.changes)
+      g_vertex_manager->SetPixelShaderUidChanged();
     return;
   default:
     break;
@@ -1386,4 +1425,6 @@ void BPReload()
   SetBlendMode();
   OnPixelFormatChange(g_framebuffer_manager.get(), bpmem.zcontrol.pixel_format,
                       bpmem.zcontrol.zformat);
+  if (g_vertex_manager)
+    g_vertex_manager->SetAllShaderUidsChanged();
 }
