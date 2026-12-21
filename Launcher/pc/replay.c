@@ -720,7 +720,11 @@ BOOL replay_init(BOOL linked) {
     }
     if (linked &&
         resolve_env_path(L"PODRACE_PC_RECORD", path, (DWORD)(sizeof(path) / sizeof(path[0])))) {
-        return init_recording(path);
+        // The run matters more than its recording, so co-op goes on without one.
+        if (!init_recording(path)) {
+            fprintf(stderr, "Podrace PC: playing on without a replay\n");
+            fflush(stderr);
+        }
     }
     return TRUE;
 }
