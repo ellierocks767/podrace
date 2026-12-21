@@ -88,9 +88,52 @@ static void binding_response(void) {
     assert(!mapped_address(request, reply, sizeof(reply), &ip, &port));
 }
 
+static void reconnect_protocol(void) {
+    // Fresh echo validation: normal, long blackout, stale pre-probe, and 32-bit wraparound.
+    assert(!fresh_echo(0, 1000, 1020, 30000));
+    assert(fresh_echo(1000, 1000, 1020, 30000));
+    assert(fresh_echo(11500, 1500, 11520, 30000));
+    assert(!fresh_echo(1499, 1500, 11520, 30000));
+    assert(!fresh_echo(11521, 1500, 11520, 30000));
+    assert(!fresh_echo(1000, 1000, 31000, 30000));
+    assert(fresh_echo(0x00000010u, 0xfffffff0u, 0x00000020u, 30000));
+    assert(!fresh_echo(0xffffffe0u, 0xfffffff0u, 0x00000020u, 30000));
+
+    // Monotonic path_id, reconnect flag, and stalled-frame resume without desync.
+    Packet local = {.magic = PACKET_MAGIC, .run = "0123456789abcde", .delay = 2, .last = 100, .path_id = 1};
+    Packet peer = {.magic = PACKET_MAGIC, .run = "0123456789abcde", .delay = 2, .last = 98, .path_id = 1};
+    const uint32_t key[] = {7, 9};
+    memcpy(peer.token, key, sizeof(key));
+
+    Packet probe = peer;
+    probe.flags = PKT_FLAG_RECONNECT;
+    assert(accept_packet(&probe, &local, &peer, key));
+
+    // Unknown flags must be rejected.
+    probe.flags = 2;
+    assert(!accept_packet(&probe, &local, &peer, key));
+    probe.flags = 0;
+
+    // Higher path_id advances peer; stale lower path_id is then rejected.
+    probe.path_id = 2;
+    probe.last = 99;
+    probe.input[99 % HISTORY] = 0x12;
+    probe.hash[99 % HISTORY] = 0xdeadbeefu;
+    assert(accept_packet(&probe, &local, &peer, key));
+    peer = probe;
+    probe.path_id = 1;
+    assert(!accept_packet(&probe, &local, &peer, key));
+
+    // After resuming on path_id = 2, frame 101 consumes frame 99 cleanly.
+    assert(ready(&peer, 101));
+    assert(delayed(&peer, 101) == 0x12);
+    assert(peer.hash[99 % HISTORY] == 0xdeadbeefu);
+}
+
 int main(void) {
     history();
     maximum_lead();
     binding_response();
+    reconnect_protocol();
     return 0;
 }

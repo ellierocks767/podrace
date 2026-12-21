@@ -77,7 +77,7 @@ def pump_stream(stream, seat, kind, out_queue):
         out_queue.put((seat, kind, None))
 
 
-def launch_seat(args, root, seat, run, me, peer, base_env):
+def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     folder = root / str(seat)
     folder.mkdir()
     shutil.copyfile(args.exe, folder / "LegoStarwars.exe")
@@ -98,6 +98,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env):
         PODRACE_WINDOWED="1",
         PODRACE_PC_RESOLUTION="640x480",
     )
+    if extra_env:
+        settings.update(extra_env)
     if os.name == "nt":
         cmd = [str(args.runner)]
     else:
@@ -166,63 +168,257 @@ def check_progress(seat, line, checked, initial, moved):
                 moved[seat] = True
 
 
+class NatProxy:
+    """Two-socket loopback NAT proxy for simulating link blackouts and peer port rebinds."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.blackout = False
+        self.closed = False
+        self.real_addr = [None, None]
+        self.socks = [self._bind(), self._bind()]
+        self.ports = [s.getsockname()[1] for s in self.socks]
+        self.threads = []
+        for idx in range(2):
+            t = threading.Thread(target=self._loop, args=(idx,), daemon=True)
+            t.start()
+            self.threads.append(t)
+
+    @staticmethod
+    def _bind():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(0.05)
+        return s
+
+    def rewrite_signal(self, from_seat, msg):
+        """Intercept pc1 signals so only the proxy's loopback port is offered to the peer."""
+        sig = msg.get("signal")
+        if not isinstance(sig, str):
+            return None
+        parts = sig.split()
+        if len(parts) != 7 or parts[0] != "pc1":
+            return None
+        if parts[5].lower() != "7f000001":
+            return None
+        port = int(parts[6])
+        with self.lock:
+            self.real_addr[from_seat] = ("127.0.0.1", port)
+            proxy_port = self.ports[from_seat]
+        parts[6] = str(proxy_port)
+        return {"signal": " ".join(parts)}
+
+    def rebind_seat(self, seat):
+        """Simulate a NAT port rebind for `seat`: close its proxy port and bind a new one."""
+        with self.lock:
+            old_sock = self.socks[seat]
+            old_port = self.ports[seat]
+            new_sock = self._bind()
+            while new_sock.getsockname()[1] == old_port:
+                alt = self._bind()
+                new_sock.close()
+                new_sock = alt
+            self.socks[seat] = new_sock
+            self.ports[seat] = new_sock.getsockname()[1]
+            old_sock.close()
+            return old_port, self.ports[seat]
+
+    def _loop(self, idx):
+        # socks[idx] represents seat `idx` as seen by peer `1 - idx`.
+        while not self.closed:
+            with self.lock:
+                sock = self.socks[idx]
+            try:
+                data, _ = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                continue
+            with self.lock:
+                if self.blackout or self.closed:
+                    continue
+                target = self.real_addr[idx]
+                out_sock = self.socks[1 - idx]
+            if target:
+                try:
+                    out_sock.sendto(data, target)
+                except OSError:
+                    pass
+
+    def close(self):
+        self.closed = True
+        with self.lock:
+            for s in self.socks:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+
 def pair_local(args, root):
     ids = [secrets.token_hex(8) for _ in range(2)]
     run = secrets.token_hex(8)
     env = prepare_env(args)
+    use_proxy = args.blackout_secs > 0 or args.address_change or args.timeout_test
+    proxy = NatProxy() if use_proxy else None
+    extra_env = {"PODRACE_PC_TIMEOUT_MS": "5000"} if args.timeout_test else None
     games = []
     events = queue.Queue()
     checked = [0, 0]
     initial = [None, None]
     moved = [False, False]
-    ended = [False, False]
+    ended = [0, 0]
+    ended_details = [[], []]
+    reconnecting_seen = [False, False]
+    reconnected_seen = [False, False]
+    reoffered_during_blackout = [0, 0]
+    blackout_started = None
+    blackout_lifted = False
+    rebound_ports = None
     try:
         for seat in range(2):
-            game = launch_seat(args, root, seat, run, ids[seat], ids[1 - seat], env)
+            game = launch_seat(args, root, seat, run, ids[seat], ids[1 - seat], env, extra_env)
             games.append(game)
             for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
                 threading.Thread(
                     target=pump_stream, args=(stream, seat, kind, events), daemon=True
                 ).start()
         start = time.monotonic()
-        while min(checked) < args.frames:
+        while True:
+            if not args.timeout_test and min(checked) >= args.frames:
+                break
+            if args.timeout_test and all(g.poll() is not None for g in games):
+                break
             if time.monotonic() - start >= args.timeout:
-                raise RuntimeError("Timed out before reaching Negotiations")
+                raise RuntimeError(f"Timed out before completion (checked={checked})")
+            now = time.monotonic()
+            if proxy and blackout_started is None and min(checked) >= args.blackout_frame:
+                with proxy.lock:
+                    proxy.blackout = True
+                blackout_started = now
+                print(
+                    f"Simulated blackout started at checked={checked} "
+                    f"({'permanent timeout test' if args.timeout_test else f'{args.blackout_secs:.1f}s'})",
+                    flush=True,
+                )
+                if args.address_change and not args.timeout_test:
+                    old_p, new_p = proxy.rebind_seat(1)
+                    rebound_ports = (old_p, new_p)
+                    print(f"Simulated seat 1 NAT port change: {old_p} -> {new_p}", flush=True)
+            if (
+                proxy
+                and not args.timeout_test
+                and blackout_started is not None
+                and not blackout_lifted
+                and now - blackout_started >= args.blackout_secs
+            ):
+                with proxy.lock:
+                    proxy.blackout = False
+                blackout_lifted = True
+                print(
+                    f"Simulated blackout lifted after {now - blackout_started:.2f}s",
+                    flush=True,
+                )
             try:
-                seat, kind, line = events.get(timeout=1.0)
+                seat, kind, line = events.get(timeout=0.1)
             except queue.Empty:
                 continue
             if line is None:
-                if kind == "stdout":
+                if kind == "stdout" and not args.timeout_test:
                     raise RuntimeError(f"Seat {seat} exited before the walk completed")
                 continue
             if kind == "stdout" and line.startswith(b"lk "):
                 msg = json.loads(line[3:])
                 if "signal" in msg:
-                    games[1 - seat].stdin.write(f"lk {json.dumps(msg)}\n".encode())
-                    games[1 - seat].stdin.flush()
+                    if blackout_started is not None and not blackout_lifted:
+                        reoffered_during_blackout[seat] += 1
+                    forwarded = proxy.rewrite_signal(seat, msg) if proxy else msg
+                    if forwarded is not None:
+                        try:
+                            games[1 - seat].stdin.write(
+                                f"lk {json.dumps(forwarded)}\n".encode()
+                            )
+                            games[1 - seat].stdin.flush()
+                        except OSError:
+                            pass
                     continue
-                if msg.get("status") == "ended":
-                    ended[seat] = True
+                status = msg.get("status")
+                detail = msg.get("detail", "")
+                if status == "connecting" and blackout_started is not None:
+                    reconnecting_seen[seat] = True
+                if status == "playing" and blackout_started is not None:
+                    reconnected_seen[seat] = True
+                if status == "ended":
+                    ended[seat] += 1
+                    ended_details[seat].append(detail)
             check_progress(seat, line, checked, initial, moved)
-        if args.frames >= 6780 and not all(moved):
-            raise RuntimeError("Both players must move in Negotiations")
+        if not args.timeout_test:
+            if args.frames >= 6780 and not all(moved):
+                raise RuntimeError("Both players must move in Negotiations")
+            if args.blackout_secs > 0:
+                if not all(reconnecting_seen):
+                    raise RuntimeError(f"Expected both seats to report reconnecting: {reconnecting_seen}")
+                if not all(reconnected_seen):
+                    raise RuntimeError(f"Expected both seats to report reconnected: {reconnected_seen}")
+                if not all(c > 0 for c in reoffered_during_blackout):
+                    raise RuntimeError(
+                        f"Expected both seats to re-offer signals during blackout: {reoffered_during_blackout}"
+                    )
+            if args.address_change and not rebound_ports:
+                raise RuntimeError("Expected NAT address change to trigger")
     finally:
-        for game in games:
-            stop_game(game)
-    while not events.empty():
-        seat, kind, line = events.get_nowait()
-        if kind == "stdout" and line and b'"status":"ended"' in line:
-            ended[seat] = True
+        if not args.timeout_test:
+            for game in games:
+                stop_game(game)
+        else:
+            for game in games:
+                try:
+                    game.wait(5)
+                except subprocess.TimeoutExpired:
+                    game.kill()
+                    game.wait()
+        if proxy:
+            proxy.close()
+    # Drain any final stdout lines flushed on exit.
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        try:
+            seat, kind, line = events.get(timeout=0.05)
+        except queue.Empty:
+            break
+        if kind == "stdout" and line and line.startswith(b"lk "):
+            msg = json.loads(line[3:])
+            if msg.get("status") == "ended":
+                ended[seat] += 1
+                ended_details[seat].append(msg.get("detail", ""))
+    if args.timeout_test:
+        if not all(reconnecting_seen):
+            raise RuntimeError(f"Expected both seats to enter reconnecting: {reconnecting_seen}")
+        for seat, game in enumerate(games):
+            if game.returncode == 0:
+                raise RuntimeError(f"Seat {seat} exited 0 on timeout instead of failing cleanly")
+            if ended[seat] != 1 or ended_details[seat] != ["the other player stopped answering"]:
+                raise RuntimeError(
+                    f"Seat {seat} unexpected ended status: count={ended[seat]} details={ended_details[seat]}"
+                )
+        print(
+            f"Timeout test passed: both seats reconnected then gave up cleanly with "
+            f"'the other player stopped answering' (checked={checked})",
+            flush=True,
+        )
+        return
     for seat, game in enumerate(games):
-        if game.returncode or not ended[seat]:
+        if game.returncode or ended[seat] != 1:
             raise RuntimeError(
-                f"Seat {seat} failed to stop cleanly (rc={game.returncode}, ended={ended[seat]})"
+                f"Seat {seat} failed to stop cleanly (rc={game.returncode}, ended={ended[seat]} {ended_details[seat]})"
             )
-    print(
-        f"Negotiations completed the walk with {min(checked)} checked frames and 0 differences",
-        flush=True,
-    )
+    summary = f"Negotiations completed the walk with {min(checked)} checked frames and 0 differences"
+    if args.blackout_secs > 0:
+        summary += f" (recovered from {args.blackout_secs:.1f}s blackout"
+        if rebound_ports:
+            summary += f" + port change {rebound_ports[0]}->{rebound_ports[1]}"
+        summary += ")"
+    print(summary, flush=True)
 
 
 def open_relay(args):
@@ -350,9 +546,17 @@ if __name__ == "__main__":
     parser.add_argument("--seat", type=int, choices=(0, 1))
     parser.add_argument("--relay-listen")
     parser.add_argument("--relay-connect")
+    parser.add_argument("--blackout-secs", type=float, default=0.0)
+    parser.add_argument("--blackout-frame", type=int, default=1200)
+    parser.add_argument("--address-change", action="store_true")
+    parser.add_argument("--timeout-test", action="store_true")
     args = parser.parse_args()
     if (args.seat is not None) != bool(args.relay_listen or args.relay_connect):
         parser.error("Use --seat with --relay-listen or --relay-connect for cross-machine runs")
+    if args.seat is not None and (args.blackout_secs > 0 or args.address_change or args.timeout_test):
+        parser.error("Blackout/timeout simulation requires local two-seat mode")
+    if args.timeout_test and args.blackout_frame == 1200:
+        args.blackout_frame = 120
     args.exe = args.exe.resolve()
     args.runner = (args.build / "podrace-pc.exe").resolve()
     if hashlib.sha256(args.exe.read_bytes()).hexdigest() != JP:
