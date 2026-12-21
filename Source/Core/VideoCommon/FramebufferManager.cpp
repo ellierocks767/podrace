@@ -599,7 +599,7 @@ void FramebufferManager::InvalidatePeekCache(bool forced)
   }
 }
 
-void FramebufferManager::FlagPeekCacheAsOutOfDate()
+void FramebufferManager::FlagPeekCacheAsOutOfDateSlow()
 {
   if (m_efb_color_cache.has_active_tiles)
     m_efb_color_cache.out_of_date = true;
@@ -1006,7 +1006,7 @@ void FramebufferManager::CreatePokeVertices(std::vector<EFBPokeVertex>* destinat
   destination_list->push_back({{x2, y2, z, 1.0f}, color});
 }
 
-void FramebufferManager::FlushEFBPokes()
+void FramebufferManager::FlushEFBPokesSlow()
 {
   if (!m_color_poke_vertices.empty())
   {

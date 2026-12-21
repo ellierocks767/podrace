@@ -23,6 +23,7 @@ class NativeVertexFormat;
 class PixelShaderManager;
 class PointerWrap;
 struct PortableVertexDeclaration;
+class VertexShaderManager;
 
 struct Slope
 {
@@ -131,10 +132,20 @@ public:
   void SetRasterizationStateChanged() { m_rasterization_state_changed = true; }
   void SetDepthStateChanged() { m_depth_state_changed = true; }
   void SetBlendingStateChanged() { m_blending_state_changed = true; }
+  void SetVertexShaderUidChanged() { m_vs_uid_changed = true; }
+  void SetPixelShaderUidChanged() { m_ps_uid_changed = true; }
+  void SetGeometryShaderUidChanged() { m_gs_uid_changed = true; }
+  void SetAllShaderUidsChanged()
+  {
+    m_vs_uid_changed = true;
+    m_ps_uid_changed = true;
+    m_gs_uid_changed = true;
+  }
   void InvalidatePipelineObject()
   {
     m_current_pipeline_object = nullptr;
     m_pipeline_config_changed = true;
+    SetAllShaderUidsChanged();
   }
   void NotifyCustomShaderCacheOfHostChange(const ShaderHostConfig& host_config);
 
@@ -193,8 +204,8 @@ protected:
   u32 GetRemainingSize() const;
   u32 GetRemainingIndices(OpcodeDecoder::Primitive primitive) const;
 
-  void CalculateZSlope(NativeVertexFormat* format);
-  void CalculateNormals(NativeVertexFormat* format);
+  void CalculateZSlope(NativeVertexFormat* format, VertexShaderManager& vertex_shader_manager);
+  void CalculateNormals(NativeVertexFormat* format, VertexShaderManager& vertex_shader_manager);
 
   BitSet32 UsedTextures() const;
 
@@ -216,6 +227,9 @@ protected:
   bool m_rasterization_state_changed = true;
   bool m_depth_state_changed = true;
   bool m_blending_state_changed = true;
+  bool m_vs_uid_changed = true;
+  bool m_ps_uid_changed = true;
+  bool m_gs_uid_changed = true;
   bool m_cull_all = false;
 
   IndexGenerator m_index_generator;

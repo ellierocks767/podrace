@@ -78,6 +78,9 @@ bool StreamBuffer::AllocateBuffer()
   m_buffer = buffer;
   m_alloc = alloc;
   m_host_pointer = static_cast<u8*>(alloc_info.pMappedData);
+  VkMemoryPropertyFlags mem_flags = 0;
+  vmaGetAllocationMemoryProperties(g_vulkan_context->GetMemoryAllocator(), alloc, &mem_flags);
+  m_is_host_coherent = (mem_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
   m_current_offset = 0;
   m_current_gpu_position = 0;
   m_tracked_fences.clear();
@@ -156,10 +159,12 @@ void StreamBuffer::CommitMemory(u32 final_num_bytes)
   ASSERT((m_current_offset + final_num_bytes) <= m_size);
   ASSERT(final_num_bytes <= m_last_allocation_size);
 
-  // For non-coherent mappings, flush the memory range
-  // vmaFlushAllocation checks whether the allocation uses a coherent memory type internally
-  vmaFlushAllocation(g_vulkan_context->GetMemoryAllocator(), m_alloc, m_current_offset,
-                     final_num_bytes);
+  // For non-coherent mappings, flush the memory range.
+  if (!m_is_host_coherent) [[unlikely]]
+  {
+    vmaFlushAllocation(g_vulkan_context->GetMemoryAllocator(), m_alloc, m_current_offset,
+                       final_num_bytes);
+  }
 
   m_current_offset += final_num_bytes;
 }

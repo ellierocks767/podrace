@@ -120,13 +120,23 @@ public:
   void SetEFBCacheTileSize(u32 size);
   void InvalidatePeekCache(bool forced = true);
   void RefreshPeekCache();
-  void FlagPeekCacheAsOutOfDate();
+  void FlagPeekCacheAsOutOfDate()
+  {
+    if (!m_efb_color_cache.has_active_tiles && !m_efb_depth_cache.has_active_tiles) [[likely]]
+      return;
+    FlagPeekCacheAsOutOfDateSlow();
+  }
   void EndOfFrame();
 
   // Writes a value to the framebuffer. This will never block, and writes will be batched.
   void PokeEFBColor(u32 x, u32 y, u32 color);
   void PokeEFBDepth(u32 x, u32 y, float depth);
-  void FlushEFBPokes();
+  void FlushEFBPokes()
+  {
+    if (m_color_poke_vertices.empty() && m_depth_poke_vertices.empty()) [[likely]]
+      return;
+    FlushEFBPokesSlow();
+  }
 
   // Save state load/save.
   void DoState(PointerWrap& p);
@@ -183,6 +193,8 @@ protected:
   MathUtil::Rectangle<int> GetEFBCacheTileRect(u32 tile_index) const;
   void PopulateEFBCache(bool depth, u32 tile_index, bool async = false);
 
+  void FlagPeekCacheAsOutOfDateSlow();
+  void FlushEFBPokesSlow();
   void CreatePokeVertices(std::vector<EFBPokeVertex>* destination_list, u32 x, u32 y, float z,
                           u32 color);
 

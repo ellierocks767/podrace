@@ -64,6 +64,7 @@ static Common::EnumMap<u32, CPArray::TexCoord7> s_array_room;
 static Common::EnumMap<u32, CPArray::TexCoord7> s_array_before;
 
 BitSet8 g_main_vat_dirty;
+BitSet8 g_vat_indexed_reads_fit;
 BitSet8 g_preprocess_vat_dirty;
 bool g_bases_dirty;  // Main only
 std::array<VertexLoaderBase*, CP_NUM_VAT_REG> g_main_vertex_loaders;
@@ -144,6 +145,7 @@ void UpdateVertexArrayPointers()
   }
 
   g_bases_dirty = false;
+  g_vat_indexed_reads_fit = BitSet8(0);
 }
 
 std::optional<std::size_t> GetIndexedReads(const TVtxDesc& vtx_desc, const VAT& vtx_attr,
@@ -282,6 +284,25 @@ bool IndexedReadsFit(std::span<const IndexedRead> reads, const u8* src, u32 coun
   return true;
 }
 
+static bool IndexedReadsUnconditionallyFit(std::span<const IndexedRead> reads,
+                                           const Common::EnumMap<u32, CPArray::XF_D>& strides,
+                                           const Common::EnumMap<u32, CPArray::TexCoord7>& room,
+                                           const Common::EnumMap<u32, CPArray::TexCoord7>& before)
+{
+  for (const IndexedRead& read : reads)
+  {
+    if (read.reads_before && before[read.array] == 0)
+      return false;
+    const u64 stride = strides[read.array];
+    const u64 limit = room[read.array];
+    const u64 tail = u64{read.extent} + INDEXED_OVERREAD;
+    const u32 max_index = read.index_bytes == 1 ? 0xFF : 0xFFFF;
+    if (max_index * stride + tail > limit)
+      return false;
+  }
+  return true;
+}
+
 void MarkAllDirty()
 {
   MarkMainDirty();
@@ -292,6 +313,7 @@ void MarkMainDirty()
 {
   g_bases_dirty = true;
   g_main_vat_dirty = BitSet8::AllTrue(8);
+  g_vat_indexed_reads_fit = BitSet8(0);
   g_needs_cp_xf_consistency_check = true;
 }
 
@@ -572,17 +594,29 @@ int RunVertices(int vtx_attr_group, OpcodeDecoder::Primitive primitive, int coun
     // but triggers a false unreachable code warning in MSVC debug builds.
 
     // Orca: a draw with an element outside guest RAM is dropped (UpdateVertexArrayPointers).
-    if (!loader->m_indexed_reads_known ||
-        (loader->m_num_indexed_reads != 0 &&
-         !IndexedReadsFit(std::span(loader->m_indexed_reads.data(), loader->m_num_indexed_reads),
-                         src, static_cast<u32>(count),
-                         loader->m_vertex_size, g_main_cp_state.array_strides, s_array_room,
-                         s_array_before))) [[unlikely]]
+    if (!loader->m_indexed_reads_known) [[unlikely]]
     {
       static bool s_logged = false;
       if (!std::exchange(s_logged, true))
         NOTICE_LOG_FMT(VIDEO, "Dropped a draw whose vertex arrays reach past guest RAM");
       return size;
+    }
+    if (loader->m_num_indexed_reads != 0 && !g_vat_indexed_reads_fit[vtx_attr_group]) [[unlikely]]
+    {
+      const auto reads = std::span(loader->m_indexed_reads.data(), loader->m_num_indexed_reads);
+      if (IndexedReadsUnconditionallyFit(reads, g_main_cp_state.array_strides, s_array_room,
+                                         s_array_before))
+      {
+        g_vat_indexed_reads_fit[vtx_attr_group] = true;
+      }
+      else if (!IndexedReadsFit(reads, src, static_cast<u32>(count), loader->m_vertex_size,
+                                g_main_cp_state.array_strides, s_array_room, s_array_before))
+      {
+        static bool s_logged = false;
+        if (!std::exchange(s_logged, true))
+          NOTICE_LOG_FMT(VIDEO, "Dropped a draw whose vertex arrays reach past guest RAM");
+        return size;
+      }
     }
 
     if (g_needs_cp_xf_consistency_check) [[unlikely]]
@@ -598,7 +632,11 @@ int RunVertices(int vtx_attr_group, OpcodeDecoder::Primitive primitive, int coun
       g_vertex_manager->Flush();
 
       s_current_vtx_fmt = loader->m_native_vertex_format;
-      g_current_components = loader->m_native_components;
+      if (loader->m_native_components != g_current_components)
+      {
+        g_current_components = loader->m_native_components;
+        g_vertex_manager->SetVertexShaderUidChanged();
+      }
       auto& system = Core::System::GetInstance();
       auto& vertex_shader_manager = system.GetVertexShaderManager();
       vertex_shader_manager.SetVertexFormat(loader->m_native_components,

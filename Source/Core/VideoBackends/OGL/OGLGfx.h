@@ -112,6 +112,13 @@ private:
   RasterizationState m_current_rasterization_state;
   DepthState m_current_depth_state;
   BlendingState m_current_blend_state;
+  MathUtil::Rectangle<int> m_current_scissor{};
+  bool m_scissor_valid = false;
+  std::array<float, 4> m_current_viewport{};
+  bool m_viewport_valid = false;
+  float m_current_near_depth = 0.0f;
+  float m_current_far_depth = 1.0f;
+  bool m_depth_range_valid = false;
   u32 m_shared_read_framebuffer = 0;
   u32 m_shared_draw_framebuffer = 0;
   float m_backbuffer_scale;
