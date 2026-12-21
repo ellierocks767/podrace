@@ -104,7 +104,11 @@ pub fn read(dir: &Path) -> Saves {
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, path)
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Writes `saves` into the game folder `dir`.
@@ -171,14 +175,16 @@ pub fn host_dir(data: &Path) -> PathBuf {
 pub fn host(data: &Path, install: &Path) -> Saves {
     let dir = host_dir(data);
     let mut from_install = read(install);
-    let options = from_install.remove(OPTIONS);
+    let install_options = from_install.remove(OPTIONS);
     if !dir.exists() {
         // The first co-op run picks up where solo play is; the folder marks it done.
         let _ = write(&dir, &from_install);
     }
     let mut saves = read(&dir);
-    saves.remove(OPTIONS);
-    if let Some(options) = options {
+    // Keep a fallback copy of SWLEGO.BIN in pc-host-saves only when the install folder isn't
+    // writable (such as Program Files (x86)). Otherwise the install's copy stays authoritative.
+    let fallback_options = saves.remove(OPTIONS);
+    if let Some(options) = fallback_options.or(install_options) {
         saves.insert(OPTIONS.into(), options);
     }
     saves
@@ -187,11 +193,24 @@ pub fn host(data: &Path, install: &Path) -> Saves {
 /// After the host's run: its story slots back to the co-op saves, its options to the install.
 pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> {
     let mut saves = read(run_dir);
-    if let Some(options) = saves.remove(OPTIONS) {
+    let options = saves.remove(OPTIONS);
+    let host_saves = host_dir(data);
+    // Always keep the story slots first so a read-only install folder (Program Files (x86))
+    // never drops the host's co-op progress.
+    write(&host_saves, &saves)?;
+    if let Some(options) = options {
         let path = crate::pc::entry(install, OPTIONS).unwrap_or_else(|| install.join(OPTIONS));
-        write_file(&path, &options)?;
+        match write_file(&path, &options) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(host_saves.join(OPTIONS));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                write_file(&host_saves.join(OPTIONS), &options)?;
+            }
+            Err(err) => return Err(err),
+        }
     }
-    write(&host_dir(data), &saves)
+    Ok(())
 }
 
 /// Where a launcher runs the linked game from.
@@ -209,24 +228,169 @@ pub fn cleanup(dir: &Path) {
     let _ = clear(dir);
 }
 
-/// Empties `dir` without following the data link into the install.
+/// True when `meta` (from `symlink_metadata`) is a symlink or a Windows reparse point such as an
+/// NTFS junction. Rust's `FileType::is_symlink` is false for Windows junctions, so check the
+/// reparse-point attribute explicitly to ensure cleanup never recurses into the real install.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn clear_readonly(path: &Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
+/// Empties `dir` without ever following a symlink or Windows junction into the install.
 fn clear(dir: &Path) -> std::io::Result<()> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            // A Unix symlink is a file; a Windows junction is a directory.
-            std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))?;
-        } else if kind.is_dir() {
-            std::fs::remove_dir_all(&path)?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        if is_link(&meta) {
+            // A Unix symlink is removed with remove_file; a Windows junction is a directory
+            // reparse point and must be removed with remove_dir (never remove_dir_all).
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+                if (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+                    std::fs::remove_dir(&path)?;
+                } else {
+                    std::fs::remove_file(&path)?;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                std::fs::remove_file(&path)?;
+            }
+        } else if meta.is_dir() {
+            clear(&path)?;
+            clear_readonly(&path);
+            std::fs::remove_dir(&path)?;
         } else {
+            clear_readonly(&path);
             std::fs::remove_file(&path)?;
         }
     }
     Ok(())
+}
+
+/// Builds a Win32 `REPARSE_DATA_BUFFER` for an NTFS mount point (junction) targeting `target_wide`.
+/// Works with spaces, `Program Files (x86)`, cmd metacharacters, non-ASCII UTF-16 paths and
+/// cross-drive targets without invoking `cmd.exe` or needing administrator/Developer Mode rights.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mount_point_reparse_data(target_wide: &[u16]) -> std::io::Result<Vec<u8>> {
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const MAX_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
+    const BACKSLASH: u16 = b'\\' as u16;
+    const SLASH: u16 = b'/' as u16;
+    const QUESTION: u16 = b'?' as u16;
+    const COLON: u16 = b':' as u16;
+
+    let mut normalized: Vec<u16> = target_wide
+        .iter()
+        .map(|&ch| if ch == SLASH { BACKSLASH } else { ch })
+        .collect();
+    let verbatim: &[u16] = &[BACKSLASH, BACKSLASH, QUESTION, BACKSLASH];
+    let mut print = if let Some(rest) = normalized.strip_prefix(verbatim) {
+        let is_unc = rest.len() >= 4
+            && rest[0].to_ascii_lowercase_u16() == b'u' as u16
+            && rest[1].to_ascii_lowercase_u16() == b'n' as u16
+            && rest[2].to_ascii_lowercase_u16() == b'c' as u16
+            && rest[3] == BACKSLASH;
+        if is_unc {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Windows junctions require a local drive, not a network share",
+            ));
+        }
+        rest.to_vec()
+    } else if normalized.starts_with(&[BACKSLASH, BACKSLASH]) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Windows junctions require a local drive, not a network share",
+        ));
+    } else {
+        std::mem::take(&mut normalized)
+    };
+
+    let has_drive = print.len() >= 3
+        && u8::try_from(print[0]).is_ok_and(|b| b.is_ascii_alphabetic())
+        && print[1] == COLON
+        && print[2] == BACKSLASH;
+    if !has_drive {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Windows junction target must be an absolute local drive path",
+        ));
+    }
+    while print.len() > 3 && print.last() == Some(&BACKSLASH) {
+        print.pop();
+    }
+
+    let mut substitute = Vec::with_capacity(4 + print.len());
+    substitute.extend_from_slice(&[BACKSLASH, QUESTION, QUESTION, BACKSLASH]);
+    substitute.extend_from_slice(&print);
+
+    let sub_bytes = substitute.len() * 2;
+    let print_bytes = print.len() * 2;
+    let reparse_data_len = 8 + sub_bytes + 2 + print_bytes + 2;
+    let total_len = 8 + reparse_data_len;
+    if total_len > MAX_REPARSE_DATA_BUFFER_SIZE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Windows junction target path is too long",
+        ));
+    }
+
+    let mut buf = Vec::with_capacity(total_len);
+    buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend_from_slice(&(reparse_data_len as u16).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&(sub_bytes as u16).to_le_bytes());
+    buf.extend_from_slice(&((sub_bytes + 2) as u16).to_le_bytes());
+    buf.extend_from_slice(&(print_bytes as u16).to_le_bytes());
+    for unit in substitute {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    for unit in print {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    Ok(buf)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+trait AsciiLowerU16 {
+    fn to_ascii_lowercase_u16(self) -> u16;
+}
+
+impl AsciiLowerU16 for u16 {
+    fn to_ascii_lowercase_u16(self) -> u16 {
+        if (b'A' as u16..=b'Z' as u16).contains(&self) {
+            self + 32
+        } else {
+            self
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -234,28 +398,96 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// A junction, which needs no rights a symlink would.
+/// Creates an NTFS junction directly via `FSCTL_SET_REPARSE_POINT`, needing no admin or Developer
+/// Mode rights and avoiding `cmd.exe` quoting and codepage hazards.
 #[cfg(windows)]
 fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let status = std::process::Command::new("cmd")
-        .arg("/C")
-        .arg("mklink")
-        .arg("/J")
-        .arg(link)
-        .arg(target)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "mklink /J failed ({status})"
-        )))
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *const c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn DeviceIoControl(
+            device: *mut c_void,
+            io_control_code: u32,
+            in_buffer: *const c_void,
+            in_buffer_size: u32,
+            out_buffer: *mut c_void,
+            out_buffer_size: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(object: *mut c_void) -> i32;
     }
+
+    let abs = std::path::absolute(target)?;
+    let target_wide: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    let buffer = mount_point_reparse_data(&target_wide)?;
+    std::fs::create_dir(link)?;
+
+    let abs_link = std::path::absolute(link).unwrap_or_else(|_| link.to_path_buf());
+    let mut link_wide: Vec<u16> = abs_link.as_os_str().encode_wide().collect();
+    link_wide.push(0);
+
+    let result = unsafe {
+        let handle = CreateFileW(
+            link_wide.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            Err(std::io::Error::last_os_error())
+        } else {
+            let mut returned: u32 = 0;
+            let ok = DeviceIoControl(
+                handle,
+                FSCTL_SET_REPARSE_POINT,
+                buffer.as_ptr().cast(),
+                buffer.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            );
+            let err = if ok == 0 {
+                Some(std::io::Error::last_os_error())
+            } else {
+                None
+            };
+            CloseHandle(handle);
+            match err {
+                None => Ok(()),
+                Some(e) => Err(e),
+            }
+        }
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_dir(link);
+    }
+    result
 }
 
 /// Sets `dir` up to run the game with `saves`: its own executable and Bink, the install's data
@@ -265,8 +497,9 @@ pub fn prepare(dir: &Path, install: &Install, saves: &Saves) -> Result<(), Strin
     clear(dir).map_err(|e| fail("clear the last run", e))?;
     std::fs::create_dir_all(dir).map_err(|e| fail("make the run folder", e))?;
     let root = std::path::absolute(&install.root).unwrap_or_else(|_| install.root.clone());
-    std::fs::copy(&install.exe, dir.join(crate::pc::EXE_NAME))
-        .map_err(|e| fail("copy the game", e))?;
+    let exe_dst = dir.join(crate::pc::EXE_NAME);
+    std::fs::copy(&install.exe, &exe_dst).map_err(|e| fail("copy the game", e))?;
+    clear_readonly(&exe_dst);
     for name in ["binkw32.dll", "lego_data"] {
         let Some(source) = crate::pc::entry(&root, name) else {
             return Err(format!("{name} is missing from {}", root.display()));
@@ -276,6 +509,7 @@ pub fn prepare(dir: &Path, install: &Install, saves: &Saves) -> Result<(), Strin
             link_dir(&source, &target).map_err(|e| fail("link the game's data", e))?;
         } else {
             std::fs::copy(&source, &target).map_err(|e| fail("copy Bink", e))?;
+            clear_readonly(&target);
         }
     }
     write(dir, saves).map_err(|e| fail("write the saves", e))
@@ -397,5 +631,140 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("binkw32.dll")).unwrap(), b"bink");
         assert!(read(&dir).is_empty());
         assert!(root.join("LEGO_DATA/a.dat").exists());
+    }
+
+    #[test]
+    fn prepare_clears_readonly_on_copied_files_and_does_not_delete_through_nested_links() {
+        let install_dir = tempfile::tempdir().unwrap();
+        let root = install_dir.path();
+        std::fs::write(root.join(crate::pc::EXE_NAME), b"exe").unwrap();
+        std::fs::write(root.join("binkw32.dll"), b"bink").unwrap();
+        for name in [crate::pc::EXE_NAME, "binkw32.dll"] {
+            let path = root.join(name);
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        std::fs::create_dir(root.join("lego_data")).unwrap();
+        std::fs::write(root.join("lego_data/a.dat"), b"data").unwrap();
+
+        let install = Install {
+            root: root.to_path_buf(),
+            exe: root.join(crate::pc::EXE_NAME),
+        };
+        let data = tempfile::tempdir().unwrap();
+        let dir = run_dir(data.path());
+        prepare(&dir, &install, &Saves::new()).unwrap();
+        assert!(!std::fs::metadata(dir.join(crate::pc::EXE_NAME))
+            .unwrap()
+            .permissions()
+            .readonly());
+        assert!(!std::fs::metadata(dir.join("binkw32.dll"))
+            .unwrap()
+            .permissions()
+            .readonly());
+
+        // Even a symlink inside a subdirectory must never be traversed during clear().
+        let external = tempfile::tempdir().unwrap();
+        std::fs::write(external.path().join("precious.bin"), b"keep").unwrap();
+        let nested = dir.join("lsw_0");
+        std::fs::create_dir_all(&nested).unwrap();
+        link_dir(external.path(), &nested.join("escape")).unwrap();
+
+        prepare(&dir, &install, &Saves::new()).unwrap();
+        assert!(external.path().join("precious.bin").exists());
+        assert!(root.join("lego_data/a.dat").exists());
+
+        // Restore write bit so tempdir cleanup succeeds everywhere.
+        for name in [crate::pc::EXE_NAME, "binkw32.dll"] {
+            clear_readonly(&root.join(name));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keep_preserves_story_slots_and_options_when_install_dir_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let install = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        write(install.path(), &sample()).unwrap();
+        let _ = host(data.path(), install.path());
+
+        // Simulate Program Files (x86): install directory cannot be written to.
+        std::fs::set_permissions(install.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let run = tempfile::tempdir().unwrap();
+        let mut played = sample();
+        played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
+        played.insert(OPTIONS.into(), vec![8; 512]);
+        write(run.path(), &played).unwrap();
+
+        let res = keep(run.path(), data.path(), install.path());
+        std::fs::set_permissions(install.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        res.unwrap();
+
+        let next = host(data.path(), install.path());
+        assert_eq!(next["lsw_0/LSW.BIN"], vec![9; 532]);
+        assert_eq!(next[OPTIONS], vec![8; 512]);
+        // Install's original options were untouched because the folder was read-only.
+        assert_eq!(read(install.path())[OPTIONS], vec![1; 512]);
+    }
+
+    #[test]
+    fn mount_point_reparse_buffer_handles_spaces_parens_cross_drive_and_non_ascii() {
+        let decode_u16 = |bytes: &[u8]| -> String {
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16(&units).unwrap()
+        };
+
+        for (raw, expected_print) in [
+            (
+                r"C:\Program Files (x86)\LEGO Star Wars\lego_data",
+                r"C:\Program Files (x86)\LEGO Star Wars\lego_data",
+            ),
+            (
+                r"D:\Games\レゴ スター・ウォーズ & (JP) %100%\lego_data\",
+                r"D:\Games\レゴ スター・ウォーズ & (JP) %100%\lego_data",
+            ),
+            (
+                r"\\?\D:/Games/LEGO Star Wars/lego_data",
+                r"D:\Games\LEGO Star Wars\lego_data",
+            ),
+        ] {
+            let wide: Vec<u16> = raw.encode_utf16().collect();
+            let buf = mount_point_reparse_data(&wide).unwrap();
+            assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), 0xA000_0003);
+            let reparse_len = u16::from_le_bytes(buf[4..6].try_into().unwrap()) as usize;
+            assert_eq!(buf.len(), 8 + reparse_len);
+            let sub_off = u16::from_le_bytes(buf[8..10].try_into().unwrap()) as usize;
+            let sub_len = u16::from_le_bytes(buf[10..12].try_into().unwrap()) as usize;
+            let print_off = u16::from_le_bytes(buf[12..14].try_into().unwrap()) as usize;
+            let print_len = u16::from_le_bytes(buf[14..16].try_into().unwrap()) as usize;
+            assert_eq!(sub_off, 0);
+            assert_eq!(print_off, sub_len + 2);
+            let path_buf = &buf[16..];
+            assert_eq!(
+                decode_u16(&path_buf[sub_off..sub_off + sub_len]),
+                format!(r"\??\{expected_print}")
+            );
+            assert_eq!(&path_buf[sub_off + sub_len..sub_off + sub_len + 2], &[0, 0]);
+            assert_eq!(
+                decode_u16(&path_buf[print_off..print_off + print_len]),
+                expected_print
+            );
+            assert_eq!(
+                &path_buf[print_off + print_len..print_off + print_len + 2],
+                &[0, 0]
+            );
+        }
+
+        for bad in [r"\\server\share\lego_data", r"\\?\UNC\server\share\lego_data", "relative\\path"] {
+            let wide: Vec<u16> = bad.encode_utf16().collect();
+            assert!(mount_point_reparse_data(&wide).is_err(), "{bad}");
+        }
     }
 }
