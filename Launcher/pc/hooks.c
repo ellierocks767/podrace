@@ -62,6 +62,7 @@ static int trace_pad(BYTE *pad) {
 // and ReadPads sample input right before simulation and rendering, shortening
 // press-to-present latency by nearly a full refresh without changing simulation.
 static int present(int a, int b) {
+    pacing_test_hitch();
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
     present_clear_sample();
@@ -128,6 +129,13 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));
     if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
+    // Fixed 1/60 s simulation step solo and linked: a slow frame never moves
+    // things further in one step; hitch catch-up makes up the missed steps instead.
+    if (!redirect((BYTE *)0x453be6, 0x51f430, fixed_step) ||
+        !redirect((BYTE *)0x454f8b, 0x51f430, fixed_step) ||
+        !redirect((BYTE *)0x4587ff, 0x51f430, fixed_step) ||
+        !redirect((BYTE *)0x48ebd1, 0x51f430, fixed_step))
+        return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
     if (linked && (!n || !keep_active() || !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
@@ -137,11 +145,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
                    !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
                    !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
                    !redirect((BYTE *)0x451c63, 0x401010, load_now) ||
-                   !redirect((BYTE *)0x45382d, 0x401010, load_now) ||
-                   !redirect((BYTE *)0x453be6, 0x51f430, fixed_step) ||
-                   !redirect((BYTE *)0x454f8b, 0x51f430, fixed_step) ||
-                   !redirect((BYTE *)0x4587ff, 0x51f430, fixed_step) ||
-                   !redirect((BYTE *)0x48ebd1, 0x51f430, fixed_step)))
+                   !redirect((BYTE *)0x45382d, 0x401010, load_now)))
         return FALSE;
     if (n && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
               !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))

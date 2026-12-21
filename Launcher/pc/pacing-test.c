@@ -102,30 +102,59 @@ static void test_lead_estimate(void) {
     assert(fabs(est.margin - LEAD_MIN_MARGIN_MS) < 1e-6);
 }
 
-static void test_no_backlog_after_stall(void) {
+static void test_hitch_catchup_and_stall_cap(void) {
     PaceSchedule sched = {0};
     const double period = PACE_STEP_MS;
 
     // First frame starts immediately and schedules one period ahead.
     double t = pace_plan_target(&sched, 100.0, period, 0.0);
     assert(fabs(t - 100.0) < 1e-9);
+    assert(!sched.catching_up);
     assert(fabs(sched.deadline - (100.0 + period)) < 1e-9);
 
     // Normal frame arriving early waits until the scheduled deadline.
     t = pace_plan_target(&sched, 102.0, period, 0.0);
     assert(fabs(t - (100.0 + period)) < 1e-9);
+    assert(!sched.catching_up);
     assert(fabs(sched.deadline - (100.0 + 2.0 * period)) < 1e-9);
 
-    // After a 200 ms stall, this frame runs immediately (no sleep), and the NEXT
-    // deadline is reset to stall_end + period — never catching up a backlog of frames.
-    double stall_end = 100.0 + period + 200.0;
+    // A 60 ms hitch (<= 100 ms cap) runs missed steps back to back with catching_up=true
+    // until caught up, then clears catching_up on the final caught-up step.
+    double hitch_now = 100.0 + 2.0 * period + 45.0; // 45 ms behind deadline (within 100 ms cap)
+    int unshown = 0;
+    double sim_now = hitch_now;
+    do {
+        t = pace_plan_target(&sched, sim_now, period, 0.0);
+        assert(t <= sim_now);
+        if (sched.catching_up)
+            ++unshown;
+        sim_now += 1.0; // simulate 1 ms of CPU work per catch-up step
+    } while (sched.catching_up);
+    assert(unshown == 2);
+    // Next frame after catching up must wait for the normal schedule (game time == wall time).
+    assert(sched.deadline > sim_now);
+    assert(fabs(sched.deadline - (100.0 + 5.0 * period)) < 1e-9);
+
+    // Partner wait shifts the deadline forward so it is never made up as catch-up steps.
+    double before_wait = sched.deadline;
+    pace_shift_deadline(&sched, 55.0);
+    assert(fabs(sched.deadline - (before_wait + 55.0)) < 1e-9);
+    t = pace_plan_target(&sched, before_wait + 50.0, period, 0.0);
+    assert(!sched.catching_up);
+    assert(fabs(t - (before_wait + 55.0)) < 1e-9);
+
+    // A long stall (> 100 ms cap, e.g. level load or movie) resets the schedule to `now`
+    // so no unbounded backlog ever builds up.
+    double stall_end = sched.deadline + 200.0;
     t = pace_plan_target(&sched, stall_end, period, 0.0);
     assert(fabs(t - stall_end) < 1e-9);
+    assert(!sched.catching_up);
     assert(fabs(sched.deadline - (stall_end + period)) < 1e-9);
 
-    // The very next frame arriving 2 ms later must still wait a full ~14.67 ms.
+    // The frame after a >100 ms stall waits a full period.
     double next_now = stall_end + 2.0;
     t = pace_plan_target(&sched, next_now, period, 0.0);
+    assert(!sched.catching_up);
     assert(t > next_now + 14.0);
     assert(fabs(t - (stall_end + period)) < 1e-9);
 }
@@ -134,25 +163,35 @@ int main(void) {
     test_whole_multiple_rates();
     test_vblank_fit_and_steering();
     test_lead_estimate();
-    test_no_backlog_after_stall();
+    test_hitch_catchup_and_stall_cap();
 
 #ifdef _WIN32
     pacing_init(FALSE);
     pacing_wait();
     double start = pacing_now_ms();
-    for (int i = 0; i < 120; ++i)
+    for (int i = 0; i < 60; ++i)
         pacing_wait();
+    // Simulate a 65 ms hitch (within the 100 ms cap): subsequent frames must catch up
+    // so all 120 steps still finish in 2.000 s of wall time.
+    Sleep(65);
+    int caught = 0;
+    for (int i = 60; i < 120; ++i) {
+        pacing_wait();
+        if (pacing_catching_up())
+            ++caught;
+    }
     double elapsed_ms = pacing_now_ms() - start;
-    // Simulate a 120 ms stall and verify the following frame does not run uncapped.
-    Sleep(120);
+    // Simulate a >100 ms stall (150 ms): must reset rather than building an unbounded backlog.
+    Sleep(150);
     pacing_wait();
+    assert(!pacing_catching_up());
     double after_stall = pacing_now_ms();
     pacing_wait();
     double post_stall_gap = pacing_now_ms() - after_stall;
     pacing_shutdown();
-    printf("120 intervals in %.6f seconds (post-stall interval %.3f ms)\n", elapsed_ms / 1000.0,
-           post_stall_gap);
-    if (elapsed_ms < 1995.0 || post_stall_gap < 14.0)
+    printf("120 intervals with 65 ms hitch in %.6f s (%d catch-up steps; post-150ms-stall %.3f ms)\n",
+           elapsed_ms / 1000.0, caught, post_stall_gap);
+    if (caught < 2 || elapsed_ms < 1995.0 || elapsed_ms > 2040.0 || post_stall_gap < 14.0)
         return 1;
 #else
     printf("pacing math tests passed\n");
