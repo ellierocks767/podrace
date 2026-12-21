@@ -1699,25 +1699,38 @@ impl App {
                             .color(WEAK),
                     );
                 });
+                self.keyboard_section(ui);
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    heading(ui, "Your Dolphin setup");
+                    heading(ui, "Copy or reset");
                     ui.horizontal_wrapped(|ui| {
-                        for dir in controls::dolphin_config_dirs() {
+                        if let Some(dir) = controls::dolphin_config_dirs().into_iter().next() {
                             if ui
-                                .button("Copy my Dolphin controller settings")
+                                .button("Copy my Dolphin controls")
                                 .on_hover_text(dir.display().to_string())
                                 .clicked()
                             {
-                                match controls::import_from_dolphin(&self.dirs.user, &dir) {
-                                    Ok(note) => self.notice = Some(note),
-                                    Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
-                                }
+                                self.import_controls(&dir);
+                            }
+                        }
+                        if ui
+                            .button("Copy from another Dolphin…")
+                            .on_hover_text("Pick the GCPadNew.ini in a Dolphin's Config folder, such as a portable Dolphin's User/Config.")
+                            .clicked()
+                        {
+                            if let Some(dir) = rfd::FileDialog::new()
+                                .set_title("Dolphin's GCPadNew.ini")
+                                .add_filter("GCPadNew.ini", &["ini"])
+                                .pick_file()
+                                .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
+                            {
+                                self.import_controls(&dir);
                             }
                         }
                         if ui.button("Use Podrace's defaults").clicked() {
+                            self.binding = None;
                             match controls::reset_defaults(&self.dirs.user) {
-                                Ok(()) => self.notice = Some("Controls are back to Podrace's defaults.".into()),
+                                Ok(()) => self.notice = Some(self.controls_saved("Controls are back to Podrace's defaults.")),
                                 Err(e) => self.error = Some(e.to_string()),
                             }
                         }
@@ -1726,7 +1739,9 @@ impl App {
                         }
                     });
                     ui.label(
-                        RichText::new("Mappings are Dolphin's GCPadNew.ini and Hotkeys.ini (General/Reset).")
+                        RichText::new("Gamepads work without setup. For sticks, triggers or anything else, use Podrace Dolphin \
+                             (Settings → All options): Controllers, then Configure for port 1. Mappings are in Dolphin's \
+                             GCPadNew.ini and Hotkeys.ini (General/Reset).")
                             .small()
                             .color(FAINT),
                     );
@@ -1734,6 +1749,61 @@ impl App {
                 self.adapter_section(ui);
             });
         });
+    }
+
+    /// A notice for a controls change: a running game keeps the mapping it started with.
+    fn controls_saved(&self, done: &str) -> String {
+        if self.busy_for_update() {
+            format!("{done} The game that's running keeps its controls until it next starts.")
+        } else {
+            done.to_string()
+        }
+    }
+
+    fn import_controls(&mut self, dir: &std::path::Path) {
+        self.binding = None;
+        match controls::import_from_dolphin(&self.dirs.user, dir) {
+            Ok(note) => self.notice = Some(self.controls_saved(&note)),
+            Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
+        }
+    }
+
+    /// Port 1's keyboard keys, each rebound by clicking it and pressing a key.
+    fn keyboard_section(&mut self, ui: &mut egui::Ui) {
+        if let Some(input) = self.binding {
+            match take_key_press(ui) {
+                Some(KeyPress::Cancel) => self.binding = None,
+                Some(KeyPress::Key(name)) => {
+                    self.binding = None;
+                    match controls::set_key(&self.dirs.user, input, Some(name)) {
+                        Ok(()) if self.busy_for_update() => self.notice = Some(self.controls_saved("Saved.")),
+                        Ok(()) => {}
+                        Err(e) => self.error = Some(format!("Couldn't save the key: {e}")),
+                    }
+                }
+                Some(KeyPress::Unsupported) => {
+                    self.error = Some("Podrace can't bind that key. Pick another, or press Esc.".into());
+                }
+                None => {}
+            }
+        }
+        let bindings = controls::keyboard_bindings(&self.dirs.user);
+        match keyboard_card(ui, &bindings, self.binding) {
+            Some(KeyAction::Bind(input)) => {
+                self.binding = (self.binding != Some(input)).then_some(input);
+                self.error = None;
+            }
+            Some(KeyAction::Clear(input)) => {
+                self.binding = None;
+                if let Err(e) = controls::set_key(&self.dirs.user, input, None) {
+                    self.error = Some(format!("Couldn't clear the key: {e}"));
+                }
+            }
+            None => {}
+        }
+        if self.binding.is_some() {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The GameCube adapter's card, once its state has been read (not on macOS).
@@ -2714,6 +2784,116 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         });
 }
 
+enum KeyAction {
+    /// Wait for a key for this input (or stop waiting, if it already was).
+    Bind(&'static str),
+    Clear(&'static str),
+}
+
+/// The Keyboard card: port 1's keys by GameCube input, `waiting` the one listening for a key.
+fn keyboard_card(
+    ui: &mut egui::Ui,
+    bindings: &std::collections::HashMap<&'static str, Vec<String>>,
+    waiting: Option<&'static str>,
+) -> Option<KeyAction> {
+    let mut action = None;
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "Keyboard");
+        ui.label(
+            RichText::new(
+                "Click a button, then press its new key. Esc cancels; right-click clears. \
+                 The game window needs focus for the keyboard to reach it.",
+            )
+            .color(WEAK),
+        );
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(28.0, 12.0);
+            for group in ["Buttons", "Control stick", "C-stick", "D-pad"] {
+                ui.vertical(|ui| {
+                    ui.set_width(150.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new(group).small().color(FAINT));
+                    for input in controls::PAD_INPUTS.iter().filter(|p| p.group == group) {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), Sense::hover());
+                            ui.painter().text(
+                                rect.left_center(),
+                                Align2::LEFT_CENTER,
+                                input.label,
+                                FontId::proportional(14.0),
+                                WEAK,
+                            );
+                            let listening = waiting == Some(input.key);
+                            let keys = bindings.get(input.key).map(|k| k.join(" / ")).unwrap_or_default();
+                            let text = if listening {
+                                RichText::new("Press a key…").color(INK)
+                            } else if keys.is_empty() {
+                                RichText::new("None").color(FAINT)
+                            } else {
+                                RichText::new(keys).color(TEXT)
+                            };
+                            let mut button = egui::Button::new(text).min_size(Vec2::new(96.0, 22.0));
+                            if listening {
+                                button = button.fill(ACCENT);
+                            }
+                            let response = ui.add(button);
+                            if response.clicked() {
+                                action = Some(KeyAction::Bind(input.key));
+                                // Leave Enter and Space to the binding, not this button.
+                                response.surrender_focus();
+                            }
+                            if response.secondary_clicked() {
+                                action = Some(KeyAction::Clear(input.key));
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    });
+    action
+}
+
+enum KeyPress {
+    Key(&'static str),
+    Unsupported,
+    Cancel,
+}
+
+/// The key pressed this frame while a binding waits, taking it from the rest of the window. Shift,
+/// Ctrl and Alt bind on their own (egui reports them only as modifiers). Windows and macOS name
+/// keys by position, Linux by the layout's symbol.
+fn take_key_press(ui: &mut egui::Ui) -> Option<KeyPress> {
+    ui.input_mut(|i| {
+        let mut press = None;
+        for event in &i.events {
+            if let egui::Event::Key { key, physical_key, pressed: true, repeat: false, .. } = event {
+                let key = if cfg!(target_os = "linux") { *key } else { physical_key.unwrap_or(*key) };
+                press = Some(if key == egui::Key::Escape {
+                    KeyPress::Cancel
+                } else {
+                    controls::key_name(key).map_or(KeyPress::Unsupported, KeyPress::Key)
+                });
+            }
+        }
+        if press.is_none() {
+            press = if i.modifiers.shift {
+                Some(KeyPress::Key("Shift"))
+            } else if i.modifiers.ctrl {
+                Some(KeyPress::Key("Ctrl"))
+            } else if i.modifiers.alt {
+                Some(KeyPress::Key("Alt"))
+            } else {
+                None
+            };
+        }
+        i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        press
+    })
+}
+
 /// A key, drawn as a keycap.
 fn keycap(ui: &mut egui::Ui, key: &str) {
     egui::Frame::new()
@@ -3545,6 +3725,46 @@ mod tests {
         fb
     }
 
+    #[test]
+    fn a_waiting_binding_takes_the_key_and_the_rest_of_the_window_does_not() {
+        let ctx = egui::Context::default();
+        let press = |key: egui::Key, modifiers: egui::Modifiers| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut got = None;
+            let mut left = true;
+            ctx.run_ui(raw, |ui| {
+                got = take_key_press(ui);
+                left = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { .. })));
+            })
+            .textures_delta
+            .clear();
+            assert!(!left);
+            got
+        };
+        let none = egui::Modifiers::NONE;
+        assert!(matches!(press(egui::Key::Enter, none), Some(KeyPress::Key(k)) if k == controls::key_name(egui::Key::Enter).unwrap()));
+        assert!(matches!(press(egui::Key::Escape, none), Some(KeyPress::Cancel)));
+        assert!(matches!(press(egui::Key::F20, none), Some(KeyPress::Unsupported)));
+        // Shift alone has no key event; egui reports it as a modifier.
+        let raw = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+            ..Default::default()
+        };
+        let mut got = None;
+        ctx.run_ui(raw, |ui| got = take_key_press(ui)).textures_delta.clear();
+        assert!(matches!(got, Some(KeyPress::Key("Shift"))));
+    }
+
     /// Renders headless PNG previews of key launcher views (Network settings, Room host, Room
     /// guest) for quick local and agent visual checks via `Tools/podrace/preview-launcher-ui.sh`.
     #[test]
@@ -3575,6 +3795,18 @@ mod tests {
             });
         });
         img.save(dir.join("updates_settings.png")).unwrap();
+
+        let user = std::env::temp_dir().join(format!("podrace-ui-keys-{}", std::process::id()));
+        controls::reset_defaults(&user).unwrap();
+        controls::set_key(&user, "D-Pad/Up", None).unwrap();
+        let bindings = controls::keyboard_bindings(&user);
+        let img = rasterize_egui(900, 520, |ui| {
+            page_body(ui, |ui| {
+                keyboard_card(ui, &bindings, Some("Buttons/Start"));
+            });
+        });
+        img.save(dir.join("controls_keyboard.png")).unwrap();
+        let _ = std::fs::remove_dir_all(&user);
 
         // The Controls page's GameCube adapter card, in each state.
         let wa = |filtered: bool, interval: Option<u32>| adapter::WindowsAdapter {

@@ -54,8 +54,8 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
   Podrace never downloads or shares it.
 - **Windows:** Windows 10 or later, x86-64.
 - **Linux:** x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
-- **Controller:** a GameCube controller on an adapter, or any controller or keyboard Dolphin
-  supports.
+- **Controller:** a GameCube controller on an adapter, any controller Dolphin supports, or the
+  keyboard (rebind its keys on the launcher's Controls page).
 - **Network:** most home connections link directly. See
   [connecting](Launcher/README.md#connecting) for strict NAT.
 
