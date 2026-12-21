@@ -46,6 +46,7 @@ private:
   VkBuffer m_buffer = VK_NULL_HANDLE;
   VmaAllocation m_alloc = VK_NULL_HANDLE;
   u8* m_host_pointer = nullptr;
+  bool m_is_host_coherent = false;
 
   // List of fences and the corresponding positions in the buffer
   std::deque<std::pair<u64, u32>> m_tracked_fences;

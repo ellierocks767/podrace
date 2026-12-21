@@ -314,6 +314,7 @@ public:
   }
 
   ~BufferSubData() override { delete[] m_pointer; }
+  bool PreservesPreviousData() const override { return false; }
   std::pair<u8*, u32> Map(u32 size) override { return std::make_pair(m_pointer, 0); }
   void Unmap(u32 used_size) override { glBufferSubData(m_buffertype, 0, used_size, m_pointer); }
   u8* m_pointer;
@@ -334,6 +335,7 @@ public:
   }
 
   ~BufferData() override { delete[] m_pointer; }
+  bool PreservesPreviousData() const override { return false; }
   std::pair<u8*, u32> Map(u32 size) override { return std::make_pair(m_pointer, 0); }
   void Unmap(u32 used_size) override
   {

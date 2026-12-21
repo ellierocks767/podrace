@@ -77,13 +77,10 @@ bool VertexManager::Initialize()
   // The validation layer complains if max(offsets) + max(ubo_ranges) >= ubo_size.
   // To work around this we reserve the maximum buffer size at all times, but only commit
   // as many bytes as we use.
-  m_uniform_buffer_reserve_size = sizeof(PixelShaderConstants);
-  m_uniform_buffer_reserve_size = Common::AlignUp(m_uniform_buffer_reserve_size,
-                                                  g_vulkan_context->GetUniformBufferAlignment()) +
-                                  sizeof(VertexShaderConstants);
-  m_uniform_buffer_reserve_size = Common::AlignUp(m_uniform_buffer_reserve_size,
-                                                  g_vulkan_context->GetUniformBufferAlignment()) +
-                                  sizeof(GeometryShaderConstants);
+  const u32 ub_alignment = static_cast<u32>(g_vulkan_context->GetUniformBufferAlignment());
+  m_uniform_buffer_reserve_size = Common::AlignUp(sizeof(PixelShaderConstants), ub_alignment) +
+                                  Common::AlignUp(sizeof(VertexShaderConstants), ub_alignment) +
+                                  Common::AlignUp(sizeof(GeometryShaderConstants), ub_alignment);
 
   // Prefer an 8MB buffer if possible, but use less if the device doesn't support this.
   // This buffer is potentially going to be addressed as R8s in the future, so we assume
@@ -193,79 +190,80 @@ void VertexManager::CommitBuffer(u32 num_vertices, u32 vertex_stride, u32 num_in
 
 void VertexManager::UploadUniforms()
 {
-  UpdateVertexShaderConstants();
-  UpdateGeometryShaderConstants();
-  UpdatePixelShaderConstants();
-}
-
-void VertexManager::UpdateVertexShaderConstants()
-{
   auto& system = Core::System::GetInstance();
   auto& vertex_shader_manager = system.GetVertexShaderManager();
-
-  if (!vertex_shader_manager.dirty || !ReserveConstantStorage())
-    return;
-
-  StateTracker::GetInstance()->SetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_VS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset(), sizeof(VertexShaderConstants));
-  std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), &vertex_shader_manager.constants,
-              sizeof(VertexShaderConstants));
-  m_uniform_stream_buffer->CommitMemory(sizeof(VertexShaderConstants));
-  ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, sizeof(VertexShaderConstants));
-  vertex_shader_manager.dirty = false;
-}
-
-void VertexManager::UpdateGeometryShaderConstants()
-{
-  auto& system = Core::System::GetInstance();
   auto& geometry_shader_manager = system.GetGeometryShaderManager();
-
-  if (!geometry_shader_manager.dirty || !ReserveConstantStorage())
-    return;
-
-  StateTracker::GetInstance()->SetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_GS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset(), sizeof(GeometryShaderConstants));
-  std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), &geometry_shader_manager.constants,
-              sizeof(GeometryShaderConstants));
-  m_uniform_stream_buffer->CommitMemory(sizeof(GeometryShaderConstants));
-  ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, sizeof(GeometryShaderConstants));
-  geometry_shader_manager.dirty = false;
-}
-
-void VertexManager::UpdatePixelShaderConstants()
-{
-  auto& system = Core::System::GetInstance();
   auto& pixel_shader_manager = system.GetPixelShaderManager();
+
+  const bool vs_dirty = vertex_shader_manager.dirty;
+  const bool gs_dirty = geometry_shader_manager.dirty;
+  const bool ps_dirty = pixel_shader_manager.dirty;
+  const bool cust_dirty = pixel_shader_manager.custom_constants_dirty;
+  if (!(vs_dirty || gs_dirty || ps_dirty || cust_dirty))
+    return;
 
   if (!ReserveConstantStorage())
     return;
 
-  if (pixel_shader_manager.dirty)
+  const u32 ub_alignment = static_cast<u32>(g_vulkan_context->GetUniformBufferAlignment());
+  const VkBuffer buffer = m_uniform_stream_buffer->GetBuffer();
+  const u32 base_offset = m_uniform_stream_buffer->GetCurrentOffset();
+  u8* const base_ptr = m_uniform_stream_buffer->GetCurrentHostPointer();
+  StateTracker* const state_tracker = StateTracker::GetInstance();
+  u32 offset = 0;
+
+  if (vs_dirty)
   {
-    StateTracker::GetInstance()->SetGXUniformBuffer(
-        UBO_DESCRIPTOR_SET_BINDING_PS, m_uniform_stream_buffer->GetBuffer(),
-        m_uniform_stream_buffer->GetCurrentOffset(), sizeof(PixelShaderConstants));
-    std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), &pixel_shader_manager.constants,
-                sizeof(PixelShaderConstants));
-    m_uniform_stream_buffer->CommitMemory(sizeof(PixelShaderConstants));
-    ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, sizeof(PixelShaderConstants));
+    state_tracker->SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_VS, buffer, base_offset + offset,
+                                      sizeof(VertexShaderConstants));
+    std::memcpy(base_ptr + offset, &vertex_shader_manager.constants,
+                sizeof(VertexShaderConstants));
+    offset += sizeof(VertexShaderConstants);
+    vertex_shader_manager.dirty = false;
+  }
+
+  if (gs_dirty)
+  {
+    if (offset != 0)
+      offset = Common::AlignUp(offset, ub_alignment);
+    state_tracker->SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_GS, buffer, base_offset + offset,
+                                      sizeof(GeometryShaderConstants));
+    std::memcpy(base_ptr + offset, &geometry_shader_manager.constants,
+                sizeof(GeometryShaderConstants));
+    offset += sizeof(GeometryShaderConstants);
+    geometry_shader_manager.dirty = false;
+  }
+
+  if (ps_dirty)
+  {
+    if (offset != 0)
+      offset = Common::AlignUp(offset, ub_alignment);
+    state_tracker->SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_PS, buffer, base_offset + offset,
+                                      sizeof(PixelShaderConstants));
+    std::memcpy(base_ptr + offset, &pixel_shader_manager.constants, sizeof(PixelShaderConstants));
+    offset += sizeof(PixelShaderConstants);
     pixel_shader_manager.dirty = false;
   }
 
-  if (pixel_shader_manager.custom_constants_dirty)
+  if (cust_dirty)
   {
-    StateTracker::GetInstance()->SetGXUniformBuffer(
-        UBO_DESCRIPTOR_SET_BINDING_CUST, m_uniform_stream_buffer->GetBuffer(),
-        m_uniform_stream_buffer->GetCurrentOffset(),
-        static_cast<u32>(pixel_shader_manager.custom_constants.size()));
-    std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(),
-                pixel_shader_manager.custom_constants.data(),
-                pixel_shader_manager.custom_constants.size());
-    m_uniform_stream_buffer->CommitMemory(
-        static_cast<u32>(pixel_shader_manager.custom_constants.size()));
+    const u32 cust_size = static_cast<u32>(pixel_shader_manager.custom_constants.size());
+    if (cust_size > 0)
+    {
+      if (offset != 0)
+        offset = Common::AlignUp(offset, ub_alignment);
+      state_tracker->SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_CUST, buffer,
+                                        base_offset + offset, cust_size);
+      std::memcpy(base_ptr + offset, pixel_shader_manager.custom_constants.data(), cust_size);
+      offset += cust_size;
+    }
     pixel_shader_manager.custom_constants_dirty = false;
+  }
+
+  if (offset > 0)
+  {
+    m_uniform_stream_buffer->CommitMemory(offset);
+    ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, offset);
   }
 }
 
@@ -364,6 +362,7 @@ void VertexManager::UploadAllConstants()
   vertex_shader_manager.dirty = false;
   geometry_shader_manager.dirty = false;
   pixel_shader_manager.dirty = false;
+  pixel_shader_manager.custom_constants_dirty = false;
 }
 
 void VertexManager::UploadUtilityUniforms(const void* data, u32 data_size)
