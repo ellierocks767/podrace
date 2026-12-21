@@ -26,10 +26,11 @@ The submodules are already checked out on this machine. Link them instead of clo
 again. Reading the code comes first. A cold `ninja tests` is the whole core library, and the
 tests on `main` already pass, so it does not tell you what to change.
 
-- **Link the submodules, don't clone them.** From the new worktree,
-  `Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin Externals/mGBA/mgba`.
-  That skips the GUI, the bundled ffmpeg, and mGBA, which unit tests do not link. Don't
-  shallow-clone from GitHub when this script can link a local checkout.
+- **Link the submodules, don't clone them.** T3 runs
+  `Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin Externals/mGBA/mgba`
+  when it creates a worktree. Run it yourself only if `Externals/fmt/fmt` is missing. It skips
+  the GUI, the bundled ffmpeg, and mGBA, which unit tests do not link. Don't shallow-clone from
+  GitHub when this script can link a local checkout.
 - **Configure once, and only if `build/` is missing,** with `Tools/podrace/configure-build.sh`.
   Don't pass a bare `-DCMAKE_CXX_COMPILER_LAUNCHER=ccache`: a new absolute path is a cache
   miss, which is why this machine's ccache has been recompiling Dolphin. The first build
@@ -45,6 +46,13 @@ tests on `main` already pass, so it does not tell you what to change.
   emulator for one until the edit is in.
 - **Launcher-only changes** stay in `Launcher/`: `cargo test -p podrace --lib` once.
   Don't configure the emulator for those.
+- **Long runs go in the background.** Start a build, pair, loopback or soak that may pass
+  5 minutes in the background and wait on it; foreground commands stop at 10 minutes.
+- **Look with `agent-computer`.** To see or drive the launcher or the emulator, use the
+  computer-use skill's `agent-computer` on its hidden desktop. Don't build sway, grim,
+  xdotool or Xvfb rigs.
+- **One thread per pull request.** After a merge, start the next change in a new thread from
+  `main`. Hand over state in the PR and issues, not a long-running conversation.
 
 ## CI
 
