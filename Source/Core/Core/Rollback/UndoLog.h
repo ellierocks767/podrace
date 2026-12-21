@@ -37,6 +37,27 @@ public:
   // Opens an empty log for a new snapshot, which becomes the newest. Returns its id; ids only grow
   // and are never 0.
   u64 Open();
+
+  // Open a snapshot and move over pre-images the caller verified are still equal to live RAM.
+  // The older snapshot can find them in the new log, just like pages first written later.
+  template <typename F>
+  u64 OpenReusing(F&& reuse)
+  {
+    const u64 id = Open();
+    if (m_logs.size() < 2)
+      return id;
+    auto& previous = m_logs[m_logs.size() - 2];
+    auto& newest = m_logs.back();
+    std::erase_if(previous.entries, [&](const Entry& entry) {
+      if (!reuse(entry.page, static_cast<const u8*>(entry.data)))
+        return false;
+      newest.entries.push_back(entry);
+      m_recorded_in[entry.page] = id;
+      return true;
+    });
+    return id;
+  }
+
   bool Has(u64 id) const;
   // The newest snapshot's id, or 0 when there is none.
   u64 Newest() const { return m_logs.empty() ? 0 : m_logs.back().id; }

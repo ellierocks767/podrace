@@ -261,28 +261,13 @@ void Reprotect(Tracker& t, const std::vector<u32>& pages)
   t.counters.pages_reprotected += pages.size();
 }
 
-// At a snapshot or restore: decides which open pages stay hot and re-protects the rest.
-// `measure` updates heat by comparing each page with its saved copy; a restore passes false because
-// the live pages have just been restored to their saved contents.
-void SettleOpenPages(Tracker& t, bool measure)
+// At a snapshot or restore, re-protect pages that have cooled down.
+void SettleOpenPages(Tracker& t)
 {
-  constexpr u32 COOLING_INTERVAL = 4;
-  if (measure)
-    t.cooling_phase = (t.cooling_phase + 1) % COOLING_INTERVAL;
-
   t.cold_pages.clear();
   std::size_t hot_count = 0;
   for (const u32 page : t.open_pages)
   {
-    // Sample a quarter of the hot pages each time. The other pages only need the snapshot copy.
-    if (measure && !t.fault_recorded[page] && page % COOLING_INTERVAL == t.cooling_phase)
-    {
-      const u8* const pre_image = t.log->NewestPreImage(page);
-      const bool changed = pre_image && std::memcmp(pre_image, t.aliases[page], t.page_size) != 0;
-      t.heat[page] =
-          changed ? HEAT_WHILE_CHANGING :
-                    static_cast<u8>(std::max(0, t.heat[page] - static_cast<int>(COOLING_INTERVAL)));
-    }
     t.fault_recorded[page] = 0;
     if (t.heat[page] > 0)
       t.open_pages[hot_count++] = page;
@@ -590,11 +575,27 @@ u64 Snapshot()
   if (!t.log || t.paused)
     return 0;
   t.log->Reserve(t.open_pages.size() + RESERVE_PAGES);
+  constexpr u32 COOLING_INTERVAL = 4;
+  if (!t.just_resumed)
+    t.cooling_phase = (t.cooling_phase + 1) % COOLING_INTERVAL;
+  // Compare once for both heat and reuse. Keep the same staggered cooling schedule so
+  // infrequently written pages pay the same fault cost as before.
+  const u64 id = t.log->OpenReusing([&](u32 page, const u8* pre_image) {
+    if (!t.open_in[page])
+      return false;
+    const bool changed = std::memcmp(pre_image, t.aliases[page], t.page_size) != 0;
+    if (!t.fault_recorded[page] && page % COOLING_INTERVAL == t.cooling_phase)
+    {
+      t.heat[page] =
+          changed ? HEAT_WHILE_CHANGING :
+                    static_cast<u8>(std::max(0, t.heat[page] - static_cast<int>(COOLING_INTERVAL)));
+    }
+    return !changed && t.heat[page] > 0;
+  });
   if (t.just_resumed)
     t.just_resumed = false;
   else
-    SettleOpenPages(t, true);
-  const u64 id = t.log->Open();
+    SettleOpenPages(t);
   CopyHotPages(t);
   return id;
 }
@@ -631,9 +632,8 @@ bool RestoreWithDiff(
       std::memcpy(live + offset, pre_image + offset, RESTORE_BLOCK);
     }
   });
-  SettleOpenPages(t, false);
-  // Reuse the target's pre-images for pages that stay writable. CopyHotPages only needs
-  // to record pages that became hot after this snapshot.
+  SettleOpenPages(t);
+  // Keep the oldest pre-image per writable page and fill any gaps from restored RAM.
   t.log->RewindTo(id, t.open_pages);
   CopyHotPages(t);
   return true;

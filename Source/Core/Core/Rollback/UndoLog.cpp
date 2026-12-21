@@ -92,6 +92,13 @@ bool UndoLog::RewindTo(u64 id, std::span<const u32> keep_pages)
     return false;
   while (m_logs.back().id != id)
   {
+    // An unchanged page's only pre-image may have moved forward through several logs.
+    // Merge back toward the target so the oldest copy wins, as in ForEachPreImage.
+    if (!keep_pages.empty())
+    {
+      Drop(m_logs.back().id);
+      continue;
+    }
     FreeEntries(&m_logs.back());
     m_logs.pop_back();
   }
