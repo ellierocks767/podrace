@@ -74,6 +74,13 @@ frames are paced and shown, never what a frame simulates.
   time is measured and logged.
 - [ ] Presentation: no driver-side VSync queue building up behind the cap; a frame that falls a
   refresh behind is dropped rather than queued.
+- [ ] Fixed step, solo too: the four simulation calls that read the frame clock (0x453be6,
+  0x454f8b, 0x4587ff, 0x48ebd1 → 0x51f430) get the nominal 1/60 s step, as they already do
+  linked, so a slow frame never moves things further in one step.
+- [ ] Hitch catch-up: after a slow frame, run the missed steps back to back, up to the game's own
+  stall cap (0.1 s), and present only the caught-up frame, so a hitch costs no game time. Time
+  spent waiting for the partner is not made up. The pacer's no-backlog rule then counts owed
+  steps instead of dropping them. This is the same draw-without-present path rollback needs.
 - [ ] Measurement: a `latency summary` in the trace log (GPU wait, present intervals, input scan
   to present) and a comparison against the stock game on real Windows at 60, 120 and 144 Hz.
 
