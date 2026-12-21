@@ -235,6 +235,7 @@ pub fn launch(
     log: &Path,
     windowed: bool,
     resolution: Option<(u16, u16)>,
+    players: [crate::pc_input::Player; 2],
 ) -> Result<Child, String> {
     let runner = std::env::current_exe()
         .map_err(|e| format!("Couldn't locate Podrace: {e}"))?
@@ -255,6 +256,10 @@ pub fn launch(
         command.env_remove("PODRACE_WINDOWED");
     }
     command.env_remove("PODRACE_PC_RESOLUTION");
+    command.env(
+        "PODRACE_PC_INPUT",
+        players.map(crate::pc_input::Player::encode).concat(),
+    );
     if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }

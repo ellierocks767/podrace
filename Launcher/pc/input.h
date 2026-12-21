@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <xinput.h>
+
+enum { LEFT, RIGHT, UP, DOWN, JUMP, ATTACK, SPECIAL, TAG, START, ACTIONS };
+typedef struct {
+    BYTE device, code[ACTIONS];
+} Bindings;
+static Bindings players[2];
+
+// The frame payload is just one action mask per port. Never put device
+// indices, key codes, or host timestamps in a replay or synchronized input.
+static WORD frame_input[2];
+static BOOL sampled;
+
+static BYTE decode_byte(const char *text) {
+    char pair[] = {text[0], text[1], 0};
+    return (BYTE)strtoul(pair, NULL, 16);
+}
+
+static BOOL parse_input(const char *text) {
+    if (strlen(text) != 40 || strspn(text, "0123456789abcdef") != 40)
+        return FALSE;
+    for (int p = 0; p < 2; ++p) {
+        Bindings *b = &players[p];
+        b->device = decode_byte(text);
+        text += 2;
+        if (b->device > XUSER_MAX_COUNT)
+            return FALSE;
+        for (int i = 0; i < ACTIONS; ++i, text += 2) {
+            b->code[i] = decode_byte(text);
+            if (b->device && b->code[i] >= 20)
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static DWORD buttons(XINPUT_GAMEPAD pad) {
+    DWORD bits = pad.wButtons;
+    if (pad.sThumbLX < -XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
+        bits |= 1u << 16;
+    if (pad.sThumbLX > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
+        bits |= 1u << 17;
+    if (pad.sThumbLY > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
+        bits |= 1u << 18;
+    if (pad.sThumbLY < -XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
+        bits |= 1u << 19;
+    return bits;
+}
+
+static WORD actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
+    WORD mask = 0;
+    for (int i = 0; i < ACTIONS; ++i) {
+        BYTE code = b->code[i];
+        if (b->device ? (bits & (1u << code)) : (keys[code] & 0x80))
+            mask |= 1u << i;
+    }
+    if ((mask & 3) == 3)
+        mask &= ~3;
+    if ((mask & 12) == 12)
+        mask &= ~12;
+    return mask;
+}
+
+// A press and release can both arrive between two 30 Hz menu frames.
+static BYTE pressed[256];
+static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
+    if (code == HC_ACTION && removed == PM_REMOVE) {
+        const MSG *msg = (const MSG *)data;
+        if (msg->message == WM_KEYDOWN && msg->wParam < 256 && !(msg->lParam & (1 << 30)))
+            pressed[msg->wParam] = 0x80;
+    }
+    return CallNextHookEx(NULL, code, removed, data);
+}
+
+static void sample(void) {
+    static HHOOK events;
+    if (!events) {
+        events = SetWindowsHookExW(WH_GETMESSAGE, key_event, NULL, GetCurrentThreadId());
+        if (trace)
+            fprintf(stderr, "Podrace PC: sampling pads, keyboard events %d\n", events != NULL);
+    }
+    BYTE keys[256] = {0};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    BOOL focused = pid == GetCurrentProcessId();
+    if (focused) {
+        GetKeyboardState(keys);
+        for (int i = 0; i < 256; ++i)
+            keys[i] |= pressed[i];
+    }
+    memset(pressed, 0, sizeof(pressed));
+    for (int p = 0; p < 2; ++p) {
+        const Bindings *b = &players[p];
+        DWORD bits = 0;
+        XINPUT_STATE state;
+        if (focused && b->device) {
+            static BOOL connected[2];
+            BOOL ready = XInputGetState(b->device - 1, &state) == ERROR_SUCCESS;
+            if (trace && ready != connected[p])
+                fprintf(stderr, "Podrace PC: P%d controller %d %s\n", p + 1, b->device,
+                        ready ? "connected" : "disconnected");
+            connected[p] = ready;
+            if (ready)
+                bits = buttons(state.Gamepad);
+        }
+        WORD mask = actions(b, bits, keys);
+        if (trace && mask != frame_input[p])
+            fprintf(stderr, "Podrace PC: P%d actions %03x\n", p + 1, mask);
+        frame_input[p] = mask;
+    }
+}
+
+// Feed JP 1.0's own pad mapper virtual scan codes. It handles menu changes,
+// pressure, stick conversion and button edges from the game's previous pad.
+// Temporarily hide physical DirectInput devices and the user's in-game map.
+static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
+    DWORD *map = (DWORD *)0x77ad40 + port * 24;
+    DWORD saved[24];
+    DWORD *count = (DWORD *)0x3016dfc, *latch = (DWORD *)0x2f52484;
+    BYTE **keyboard = (BYTE **)0x2f52490, **active = (BYTE **)0x2f52238;
+    DWORD old_count = *count, old_latch = *latch;
+    BYTE *old_keyboard = *keyboard, *old_active = *active;
+    BYTE keys[256] = {0};
+    // Movement, cross, square, circle, triangle and start.
+    static const BYTE slots[ACTIONS] = {0, 1, 2, 3, 10, 11, 9, 8, 20};
+    static const BYTE menu[] = {0xcb, 0xcd, 0xc8, 0xd0, 0x1c};
+    memcpy(saved, map, sizeof(saved));
+    memset(map, 0xff, sizeof(saved));
+    for (int i = 0; i < ACTIONS; ++i) {
+        map[slots[i]] = 0x60 + i;
+        if (mask & (1u << i)) {
+            keys[0x60 + i] = 0x80;
+            if (i <= JUMP)
+                keys[menu[i]] = 0x80;
+        }
+    }
+    *count = 0;
+    *latch = 1;
+    *keyboard = keys;
+    pad[0x96] = 0;
+    ((void (*)(BYTE *, DWORD))0x4f9ee0)(pad, port);
+    *active = old_active;
+    *keyboard = old_keyboard;
+    *latch = old_latch;
+    *count = old_count;
+    memcpy(map, saved, sizeof(saved));
+}
+
+static int read_pad(BYTE *pad) {
+    DWORD port = ((DWORD *)pad)[1];
+    if (port > 1)
+        return 1;
+    if (!sampled) {
+        sample();
+        sampled = TRUE;
+    }
+    apply_actions(pad, port, frame_input[port]);
+    return 1;
+}

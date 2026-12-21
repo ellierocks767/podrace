@@ -74,6 +74,7 @@ pub struct Settings {
     /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
     pub pc_game: Option<PathBuf>,
     pub pc_windowed: bool,
+    pub pc_players: [crate::pc_input::Player; 2],
     pub pc_resolution: Option<(u16, u16)>,
 }
 
@@ -119,6 +120,7 @@ impl Default for Settings {
             debug_logs: false,
             pc_game: None,
             pc_windowed: false,
+            pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
         }
     }

@@ -12,6 +12,7 @@ mod export;
 mod game;
 mod net;
 mod pc;
+mod pc_input;
 mod replays;
 mod room_timer;
 mod settings;
@@ -411,13 +412,14 @@ impl App {
         self.settings.save(&self.dirs);
         let windowed = self.settings.pc_windowed;
         let resolution = self.settings.pc_resolution;
+        let players = self.settings.pc_players;
         let log = self.dirs.data.join("pc-game.log");
         let tx = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
             let _ = tx.send(Event::PcStarted(pc::launch(
-                &install, &prefix, &log, windowed, resolution,
+                &install, &prefix, &log, windowed, resolution, players,
             )));
             wake();
         });

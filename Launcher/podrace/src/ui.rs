@@ -1665,7 +1665,7 @@ impl App {
                     page_header(
                         ui,
                         "PC version",
-                        "The Japanese PC release, the one without SecuROM. It plays solo for now.",
+                        "The Japanese PC release, the one without SecuROM. Play locally with one or two players.",
                     );
                     self.banners(ui);
                     let mut start = false;
@@ -1732,7 +1732,7 @@ impl App {
                             } else if running {
                                 "Playing"
                             } else {
-                                "Play solo"
+                                "Play locally"
                             };
                             start = ui
                                 .add_enabled(
@@ -1757,6 +1757,15 @@ impl App {
                                 .wrap(),
                             );
                         }
+                    });
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        heading(ui, "PC controls");
+                        ui.add_enabled_ui(!starting && !running, |ui| {
+                            for (port, player) in self.settings.pc_players.iter_mut().enumerate() {
+                                ui.push_id(port, |ui| pc_bindings(ui, port, player));
+                            }
+                        });
                     });
                     if start {
                         self.start_pc();
@@ -2904,6 +2913,35 @@ fn list_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
             WEAK,
         );
         ui.horizontal_wrapped(add);
+    });
+}
+
+fn pc_bindings(ui: &mut egui::Ui, port: usize, player: &mut crate::pc_input::Player) {
+    use crate::pc_input::{choices, defaults, ACTIONS};
+
+    let label = format!("Player {}", port + 1);
+    list_row(ui, &label, |ui| {
+        let mut devices = vec![(None, "Keyboard".to_owned())];
+        devices.extend((1..=4).map(|n| (Some(n), format!("Controller {n} (XInput)"))));
+        combo(ui, "device", &mut player.controller, devices);
+    });
+    ui.collapsing(format!("{label} bindings"), |ui| {
+        let controller = player.controller.is_some();
+        let (bindings, reset) = if controller {
+            (&mut player.buttons, defaults(port).buttons)
+        } else {
+            (&mut player.keys, defaults(port).keys)
+        };
+        egui::Grid::new("bindings").spacing([18.0, 6.0]).show(ui, |ui| {
+            for (name, code) in ACTIONS.iter().zip(bindings.iter_mut()) {
+                ui.label(*name);
+                combo(ui, name, code, choices(controller));
+                ui.end_row();
+            }
+        });
+        if ui.button("Reset bindings").clicked() {
+            *bindings = reset;
+        }
     });
 }
 
