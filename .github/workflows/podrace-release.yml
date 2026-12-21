@@ -4,15 +4,15 @@
 # On main, check non-merge commits since the last reachable podrace-v* tag, including
 # prereleases. Publish for feat, fix, perf or security outside the ci, build, test, docs
 # and release-tooling scopes. Breaking changes and chore(release) always qualify.
-# Main still builds both packages to warm caches. A beta (prerelease) gets the next version
+# Main still builds both packages to warm caches, except after a push that only changed docs
+# (Tools/podrace/docs-only.sh). A beta (prerelease) gets the next version
 # (Tools/podrace/release-version.sh), tagging the commit podrace-vX.Y.Z. Launchers with Beta
 # releases on take it; Tools/podrace/promote-release.sh makes a beta the stable (Latest) release
 # everyone else updates to. A pushed podrace-vX.Y.Z tag does the same with its own version, as a
-# stable release. A newer push cancels the one already running, so a burst of merges ships one
-# release of the tip. Linux is published first and Windows is added after (the release job
-# below); a push that lands in that gap cancels the Windows upload, and that version can go out
-# without Windows until the next release replaces it. Run it by hand to build the packages as
-# workflow artifacts only; a manual run does not cancel a release.
+# stable release. A newer push cancels the builds already running, so a burst of merges ships one
+# release of the tip. Both platforms are published together once both are built, and a release that
+# has started publishing always finishes: the newer push's run waits for it. Run it by hand to
+# build the packages as workflow artifacts only; a manual run does not cancel a release.
 #
 # Launchers update themselves from the Latest release's packages and SHA256SUMS, or with Beta
 # releases on from the newest prerelease's (update.rs), so package names and the SHA256SUMS format
@@ -43,7 +43,9 @@ jobs:
   # across versions, so a release that changes co-op must bump it (Tools/podrace/check-link-compat.sh).
   prepare:
     runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 15
     outputs:
+      build: ${{ steps.build.outputs.build }}
       decision: ${{ steps.gate.outputs.decision }}
       version: ${{ steps.version.outputs.version }}
       emulator_from: ${{ steps.emulator.outputs.from }}
@@ -64,6 +66,21 @@ jobs:
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
           if [ "$decision" = skip ]; then
             echo "Skipping release. No releasable commits since the last podrace-v* tag." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # A docs push with nothing to release has nothing to build. If it cancelled a build that did,
+      # the gate says release here, and this run publishes it.
+      - name: Anything to build
+        id: build
+        env:
+          DECISION: ${{ steps.gate.outputs.decision }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$DECISION" = skip ] && [ -n "$(Tools/podrace/docs-only.sh "$BEFORE")" ]; then
+            echo "build=" >> "$GITHUB_OUTPUT"
+            echo "Only docs changed: no packages to build." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "build=1" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Version
@@ -123,8 +140,10 @@ jobs:
         if: github.event_name == 'push'
         run: Tools/podrace/check-link-compat.sh
 
+  # linux and windows need this job, so they are skipped with it.
   pc:
     needs: [prepare]
+    if: needs.prepare.outputs.build != ''
     runs-on: blacksmith-4vcpu-ubuntu-2204
     timeout-minutes: 10
     steps:
@@ -155,7 +174,7 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: podrace-pc
           path: ${{ runner.temp }}/pc
@@ -282,7 +301,7 @@ jobs:
           key: podrace-windows-cargo-${{ github.sha }}
           restore-keys: podrace-windows-cargo-
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: podrace-pc
           path: ${{ runner.temp }}/pc
@@ -499,18 +518,23 @@ jobs:
             ${{ runner.temp }}/out/SHA256SUMS-windows
           if-no-files-found: error
 
-  # The release goes out as soon as Linux is built, and Windows' packages join it when theirs
-  # finish. Launchers wait for their own package (update.rs), so Windows ones don't see it until then.
+  # Both platforms go out in one release, or none does. always() keeps a newer push from cancelling
+  # this job partway, and the results it checks keep it from running unless both builds succeeded.
   release:
-    if: github.event_name == 'push' && (github.ref_type == 'tag' || needs.prepare.outputs.decision == 'release')
-    needs: [prepare, linux]
+    if: >-
+      always() && github.event_name == 'push' &&
+      needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      (github.ref_type == 'tag' || needs.prepare.outputs.decision == 'release')
+    needs: [prepare, linux, windows]
     runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: podrace-linux-x64
+          pattern: podrace-*-x64
+          merge-multiple: true
           path: dist
 
       - name: Publish the release
@@ -518,34 +542,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          mv dist/SHA256SUMS-linux dist/SHA256SUMS
+          cd dist
+          # The Windows list has CRLF line endings.
+          cat SHA256SUMS-linux SHA256SUMS-windows | tr -d '\r' > SHA256SUMS
+          rm SHA256SUMS-linux SHA256SUMS-windows
+          sha256sum --check --strict SHA256SUMS
+          # Every package, and its line in SHA256SUMS: launchers look for both.
+          for package in linux-x64.zip linux-x64-update.zip windows-x64.zip windows-x64-update.zip windows-x64.msi; do
+            test -s "podrace-$VERSION-$package"
+            grep -q "  podrace-$VERSION-$package\$" SHA256SUMS
+          done
           # Main's builds are betas (prereleases), for launchers with Beta releases on; one becomes
           # the stable release with Tools/podrace/promote-release.sh. A pushed tag is stable at once.
           case "$GITHUB_REF" in
             refs/tags/*) channel=(--latest) ;;
             *) channel=(--prerelease --latest=false) ;;
           esac
-          gh release create "podrace-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          # gh uploads to a draft and publishes it last, so nobody sees a release without its files.
+          gh release create "podrace-v$VERSION" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             "${channel[@]}" --title "Podrace $VERSION" --generate-notes
-
-  release-windows:
-    needs: [prepare, release, windows]
-    runs-on: blacksmith-4vcpu-ubuntu-2604
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: podrace-windows-x64
-          path: dist
-
-      # SHA256SUMS first, so a launcher that finds its package also finds its checksum.
-      - name: Add Windows to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: podrace-v${{ needs.prepare.outputs.version }}
-        run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D sums
-          cat sums/SHA256SUMS dist/SHA256SUMS-windows > SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
-          gh release upload "$TAG" dist/podrace-*-windows-x64* --repo "$GITHUB_REPOSITORY"
