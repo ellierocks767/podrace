@@ -15,6 +15,9 @@ use crate::settings::Settings;
 use crate::Event;
 
 pub struct LinkPlan {
+    /// The launcher's run generation; this game's events carry it so a late exit from an
+    /// earlier run can't end a newer one.
+    pub generation: u64,
     pub seat: u8,
     pub me: String,
     pub peer: String,
@@ -98,7 +101,8 @@ pub enum Launch<'a> {
 /// Which game an event comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Link,
+    /// A room run, tagged with its run generation.
+    Link(u64),
     Solo,
     Replay,
 }
@@ -298,12 +302,12 @@ impl Game {
             Launch::Replay(plan) => plan.nametags,
         };
         let kind = match launch {
-            Launch::Link(_) => Kind::Link,
+            Launch::Link(plan) => Kind::Link(plan.generation),
             Launch::Solo { .. } => Kind::Solo,
             Launch::Replay(_) => Kind::Replay,
         };
         let log = logs.join(match kind {
-            Kind::Link => "podrace-run.log",
+            Kind::Link(_) => "podrace-run.log",
             Kind::Solo => "podrace-solo.log",
             Kind::Replay => "podrace-replay.log",
         });
@@ -467,8 +471,8 @@ impl Game {
                         };
                         if let Some(signal) = value.get("signal") {
                             // ICE descriptions and candidates carry addresses and session keys.
-                            if kind == Kind::Link {
-                                let _ = events.send(Event::GameSignal(signal.clone()));
+                            if let Kind::Link(generation) = kind {
+                                let _ = events.send(Event::GameSignal(generation, signal.clone()));
                                 wake();
                             }
                             continue;
@@ -727,7 +731,7 @@ mod tests {
             loop {
                 match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                     Event::GameExited(_, _) => break,
-                    Event::GameSignal(data) => signal = Some(data),
+                    Event::GameSignal(_, data) => signal = Some(data),
                     _ => {}
                 }
             }
@@ -741,6 +745,7 @@ mod tests {
         };
 
         let mut plan = LinkPlan {
+            generation: 1,
             seat: 0,
             me: "p1".into(),
             peer: "p2".into(),

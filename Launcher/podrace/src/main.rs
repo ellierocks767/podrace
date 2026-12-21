@@ -37,7 +37,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Event {
     Server(u64, ServerMsg),
     Disconnected(u64, Option<String>),
-    GameSignal(serde_json::Value),
+    /// Signalling from a run's game, tagged with its run generation.
+    GameSignal(u64, serde_json::Value),
     /// From a run's, a solo run's or a replay's game: its status and detail.
     GameStatus(game::Kind, String, String),
     /// The emulator rolled over to a fresh `.podrace` file on a new run mid-session.
@@ -832,6 +833,11 @@ impl App {
     }
 
     fn handle(&mut self, event: Event) {
+        // A game from an earlier run (stopped while a newer one started) can still report its
+        // status or exit; that must not end or relabel the current run.
+        if link_generation(&event).is_some_and(|generation| generation != self.run_generation) {
+            return;
+        }
         match event {
             Event::Server(generation, msg) if generation == self.room_generation => {
                 self.on_server(msg);
@@ -962,7 +968,7 @@ impl App {
                     self.replays = Some(list);
                 }
             }
-            Event::GameSignal(data) => {
+            Event::GameSignal(_, data) => {
                 if let Some(lobby) = &mut self.lobby {
                     if !lobby.offline {
                         lobby.room.send(ClientMsg::Signal { data });
@@ -973,7 +979,7 @@ impl App {
             }
             Event::GameReplay(kind, path) => {
                 match kind {
-                    game::Kind::Link => {
+                    game::Kind::Link(_) => {
                         if let Some(run) = &mut self.run {
                             run.replay = Some(path);
                         }
@@ -1051,7 +1057,7 @@ impl App {
                     }
                 }
             }
-            Event::GameStatus(game::Kind::Link, status, detail) => {
+            Event::GameStatus(game::Kind::Link(_), status, detail) => {
                 if status == "ended" {
                     let peer_ended = self.run.as_ref().is_some_and(|r| r.peer_ended);
                     if !peer_ended {
@@ -1081,7 +1087,7 @@ impl App {
                     }
                 }
             }
-            Event::GameExited(game::Kind::Link, code) => {
+            Event::GameExited(game::Kind::Link(_), code) => {
                 if self
                     .run
                     .as_ref()
@@ -1428,6 +1434,8 @@ impl App {
             None
         };
         let plan = LinkPlan {
+            // run_generation moves to this once the emulator starts.
+            generation: self.run_generation + 1,
             seat: port,
             me: lobby.id.clone(),
             peer: peer.id.clone(),
@@ -1580,12 +1588,24 @@ impl App {
                 resolution,
                 players,
                 &plan,
+                generation,
                 events.clone(),
                 wake.clone(),
             );
             let _ = events.send(Event::PcLinkStarted(generation, started));
             wake();
         });
+    }
+}
+
+/// The run generation a room run's game event belongs to, if it is one.
+fn link_generation(event: &Event) -> Option<u64> {
+    match event {
+        Event::GameSignal(generation, _)
+        | Event::GameStatus(game::Kind::Link(generation), ..)
+        | Event::GameReplay(game::Kind::Link(generation), _)
+        | Event::GameExited(game::Kind::Link(generation), _) => Some(*generation),
+        _ => None,
     }
 }
 
@@ -1972,6 +1992,19 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn link_events_carry_their_run_generation() {
+        use super::{game::Kind, link_generation, Event};
+        assert_eq!(link_generation(&Event::GameExited(Kind::Link(4), Some(0))), Some(4));
+        assert_eq!(
+            link_generation(&Event::GameStatus(Kind::Link(5), "ended".into(), String::new())),
+            Some(5)
+        );
+        assert_eq!(link_generation(&Event::GameSignal(6, serde_json::Value::Null)), Some(6));
+        assert_eq!(link_generation(&Event::GameExited(Kind::Solo, Some(0))), None);
+        assert_eq!(link_generation(&Event::GameExited(Kind::Replay, None)), None);
+    }
 
     #[test]
     fn reconnecting_backs_off_until_the_seat_is_given_up() {
