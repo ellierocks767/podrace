@@ -481,13 +481,14 @@ impl App {
         let windowed = self.settings.pc_windowed;
         let resolution = self.settings.pc_resolution;
         let players = self.settings.pc_players;
+        let baby_menu = self.settings.pc_baby_menu;
         let log = self.dirs.data.join("pc-game.log");
         let tx = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
             let _ = tx.send(Event::PcStarted(pc::launch(
-                &install, &prefix, &log, windowed, resolution, players,
+                &install, &prefix, &log, windowed, resolution, players, baby_menu,
             )));
             wake();
         });
@@ -531,12 +532,19 @@ impl App {
                 codes: None,
                 link: Some(podrace_proto::LINK_COMPAT),
                 player_ports: false,
-                room_settings: false,
+                room_settings: true,
             },
         }
     }
 
     fn local_room_settings(&self) -> RoomSettings {
+        if self.lobby.as_ref().is_some_and(|lobby| lobby.mode == RoomMode::Pc) {
+            // A PC room only carries the PC game's own options.
+            return RoomSettings {
+                baby_menu: self.settings.pc_baby_menu,
+                ..RoomSettings::default()
+            };
+        }
         RoomSettings {
             pause_rollback_on_dropout: self.settings.pause_rollback_on_dropout,
             dual_core: self.settings.dual_core,
@@ -551,16 +559,12 @@ impl App {
                 .lobby
                 .as_ref()
                 .is_some_and(|lobby| lobby.seat == 0 && lobby.spectator),
+            baby_menu: false,
         }
     }
 
     fn sync_host_room_settings(&mut self) {
-        if self.run.is_some()
-            || self
-                .lobby
-                .as_ref()
-                .is_none_or(|lobby| lobby.mode != RoomMode::GameCube)
-        {
+        if self.run.is_some() || self.lobby.is_none() {
             return;
         }
         let next = self.local_room_settings();
@@ -1172,7 +1176,7 @@ impl App {
                 lobby.player_ports = player_ports;
                 lobby.room_settings_sync = room_settings;
                 lobby.fast_loads_supported = fast_loads_supported;
-                if lobby.mode == RoomMode::GameCube && seat == 0 && room_settings {
+                if seat == 0 && room_settings {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
@@ -1191,7 +1195,7 @@ impl App {
                     player,
                     ready: false,
                 });
-                if lobby.mode == RoomMode::GameCube && lobby.seat == 0 && lobby.room_settings_sync {
+                if lobby.seat == 0 && lobby.room_settings_sync {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
@@ -1259,9 +1263,6 @@ impl App {
                 }
             }
             ServerMsg::RoomSettings { settings } => {
-                if lobby.mode != RoomMode::GameCube {
-                    return;
-                }
                 lobby.room_settings = settings;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
@@ -1548,6 +1549,10 @@ impl App {
             me: lobby.id.clone(),
             peer: peer.id.clone(),
             delay,
+            // Both games need the host's choice; an older partner never sees it.
+            baby_menu: lobby.room_settings_sync
+                && peer.player.room_settings
+                && lobby.room_settings.baby_menu,
         };
         self.settings.save(&self.dirs);
         self.run_generation += 1;

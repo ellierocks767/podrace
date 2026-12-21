@@ -99,6 +99,38 @@ static BOOL keep_active(void) {
     return FlushInstructionCache(GetCurrentProcess(), site, sizeof(active));
 }
 
+// Writes one patch if the bytes are stock; an exe already patched on disk
+// (lsw1-jp-patch --debug) passes as it is.
+static BOOL patch(DWORD address, const BYTE *stock, const BYTE *patched, size_t size) {
+    BYTE *site = (BYTE *)address;
+    DWORD old;
+    if (!memcmp(site, patched, size))
+        return TRUE;
+    if (memcmp(site, stock, size) || !VirtualProtect(site, size, PAGE_EXECUTE_READWRITE, &old))
+        return FALSE;
+    memcpy(site, patched, size);
+    VirtualProtect(site, size, old, &old);
+    return FlushInstructionCache(GetCurrentProcess(), site, size);
+}
+
+// Baby menu, for practice: lists "LEGO Options", the developers' debug menu, in
+// Extras by skipping its flag checks (0x45ecc4 selects it, 0x45eda9 lists it),
+// labels it ベビー メニュー, and lets cutscenes pause (0x41cd00 answers yes).
+// 1.0 strings store each character above U+00FF as 0x08 and its two bytes; the
+// label goes in .rdata's zero padding after the section's end at 0x74e66a.
+static BOOL baby_menu(void) {
+    static const BYTE label[] = {0x08, 0xd9, 0x30, 0x08, 0xd3, 0x30, 0x08, 0xfc, 0x30, 0x20, 0x08, 0xe1,
+                                 0x30, 0x08, 0xcb, 0x30, 0x08, 0xe5, 0x30, 0x08, 0xfc, 0x30, 0x00};
+    static const BYTE zero[sizeof(label)] = {0};
+    const DWORD label_at = 0x74e670, stock_label = 0x650254;
+    return patch(0x41cd00, (const BYTE[]){0x81, 0x3d, 0xd0, 0x32, 0x77, 0x00},
+                 (const BYTE[]){0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3}, 6) &&
+           patch(0x45ecc4, (const BYTE[]){0x74, 0x16}, (const BYTE[]){0x90, 0x90}, 2) &&
+           patch(0x45eda9, (const BYTE[]){0x74, 0x20}, (const BYTE[]){0x90, 0x90}, 2) &&
+           patch(label_at, zero, label, sizeof(label)) &&
+           patch(0x45edbe, (const BYTE *)&stock_label, (const BYTE *)&label_at, 4);
+}
+
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event != DLL_PROCESS_ATTACH)
@@ -135,6 +167,8 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         !redirect((BYTE *)0x454f8b, 0x51f430, fixed_step) ||
         !redirect((BYTE *)0x4587ff, 0x51f430, fixed_step) ||
         !redirect((BYTE *)0x48ebd1, 0x51f430, fixed_step))
+        return FALSE;
+    if (GetEnvironmentVariableW(L"PODRACE_PC_BABY_MENU", NULL, 0) && !baby_menu())
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';

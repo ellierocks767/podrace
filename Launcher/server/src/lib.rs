@@ -79,6 +79,7 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
         code_names,
         spectator: settings.spectator,
         nametags: settings.nametags,
+        baby_menu: settings.baby_menu,
     }
 }
 

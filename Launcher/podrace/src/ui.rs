@@ -873,6 +873,25 @@ impl App {
                                 );
                             }
                             ui.add_space(8.0);
+                        } else {
+                            // The partner's launcher has to carry the host's choice to its game.
+                            let synced = lobby.room_settings_sync
+                                && lobby.peer.as_ref().is_none_or(|peer| peer.player.room_settings);
+                            let hover = "The developers' LEGO Options debug menu, listed in Extras, \
+                                 and pausing in cutscenes, for practice. Both games get the host's choice.";
+                            if lobby.seat == 0 {
+                                ui.add_enabled(
+                                    synced,
+                                    egui::Checkbox::new(&mut self.settings.pc_baby_menu, "Baby menu"),
+                                )
+                                .on_hover_text(hover)
+                                .on_disabled_hover_text("Your partner's Podrace is too old to share it.");
+                            } else {
+                                let mut baby_menu = synced && lobby.room_settings.baby_menu;
+                                ui.add_enabled(false, egui::Checkbox::new(&mut baby_menu, "Baby menu"))
+                                    .on_disabled_hover_text(format!("{hover} The host picks it."));
+                            }
+                            ui.add_space(8.0);
                         }
                         let fast_loads_changed = !is_pc
                             && lobby.seat == 0
@@ -1857,7 +1876,13 @@ impl App {
                                 }));
                                 combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes);
                             });
-                            ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
+                                ui.checkbox(&mut self.settings.pc_baby_menu, "Baby menu").on_hover_text(
+                                    "The developers' LEGO Options debug menu, listed in Extras, \
+                                     and pausing in cutscenes, for practice. In a room the host picks it.",
+                                );
+                            });
                         });
                         ui.horizontal(|ui| {
                             let ready = matches!(checked, Some(Ok(_)));

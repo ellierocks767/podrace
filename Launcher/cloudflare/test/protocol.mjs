@@ -236,6 +236,7 @@ const tests = {
       code_names: ["Baby Menu"],
       spectator: true,
       nametags: false,
+      baby_menu: true,
     };
     host.send({ t: "set_room_settings", settings: initial });
     assert.deepEqual(await host.next(), { t: "room_settings", settings: initial });
@@ -259,7 +260,8 @@ const tests = {
     assert.equal((await guest.next()).t, "peer_ready");
     guest.send({ t: "ready", ready: true });
     assert.equal((await host.next()).t, "peer_ready");
-    // An older launcher leaves out spectator and nametags: spectator comes back off, names on.
+    // An older launcher leaves out spectator, nametags and the Baby menu: spectator and the
+    // Baby menu come back off, names on.
     const updated = {
       pause_rollback_on_dropout: false,
       dual_core: false,
@@ -268,7 +270,7 @@ const tests = {
       code_names: [],
     };
     host.send({ t: "set_room_settings", settings: updated });
-    const echoed = { ...updated, spectator: false, fast_loads: false, nametags: true };
+    const echoed = { ...updated, spectator: false, fast_loads: false, nametags: true, baby_menu: false };
     assert.deepEqual(await host.next(), { t: "room_settings", settings: echoed });
     assert.deepEqual(await guest.next(), { t: "room_settings", settings: echoed });
     host.send({ t: "start", delay: 0 });
