@@ -417,16 +417,20 @@ pub fn launch_link(
     resolution: Option<(u16, u16)>,
     players: [crate::pc_input::Player; 2],
     plan: &LinkPlan,
+    generation: u64,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
     let command = prepare_command(install, prefix, windowed, resolution, players, Some(plan))?;
-    spawn_link(command, log, events, wake)
+    spawn_link(command, log, generation, events, wake)
 }
 
+/// Spawns the runner. Its events carry `generation` (`game::Kind::Link`) so a late exit from
+/// an earlier run can't end a newer one.
 fn spawn_link(
     mut command: Command,
     log: &Path,
+    generation: u64,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
@@ -472,7 +476,7 @@ fn spawn_link(
                     };
                     if let Some(signal) = value.get("signal") {
                         // Signalling can carry addresses and session keys; keep it out of logs.
-                        let _ = events.send(Event::GameSignal(signal.clone()));
+                        let _ = events.send(Event::GameSignal(generation, signal.clone()));
                         wake();
                         continue;
                     }
@@ -493,7 +497,7 @@ fn spawn_link(
                         .unwrap_or_default()
                         .to_string();
                     let _ = events.send(Event::GameStatus(
-                        game::Kind::Link,
+                        game::Kind::Link(generation),
                         status.to_string(),
                         detail,
                     ));
@@ -510,7 +514,7 @@ fn spawn_link(
                     Err(_) => break None,
                 }
             };
-            let _ = events.send(Event::GameExited(game::Kind::Link, code));
+            let _ = events.send(Event::GameExited(game::Kind::Link(generation), code));
             wake();
         });
     }
@@ -643,7 +647,7 @@ mod tests {
         configure_env(&mut command, true, Some((1280, 720)), players, Some(&plan));
 
         let (tx, rx) = mpsc::channel();
-        let game = spawn_link(command, &log, tx, Arc::new(|| {})).unwrap();
+        let game = spawn_link(command, &log, 7, tx, Arc::new(|| {})).unwrap();
 
         let mut statuses = Vec::new();
         let mut signals = Vec::new();
@@ -653,8 +657,8 @@ mod tests {
         while exited.is_none() {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match rx.recv_timeout(left).unwrap() {
-                Event::GameSignal(data) => signals.push(data),
-                Event::GameStatus(game::Kind::Link, status, detail) => {
+                Event::GameSignal(7, data) => signals.push(data),
+                Event::GameStatus(game::Kind::Link(7), status, detail) => {
                     if status == "playing" && !sent_peer_signal {
                         sent_peer_signal = true;
                         game.signal(&serde_json::json!({"addr": "203.0.113.2:6000"}));
@@ -662,7 +666,7 @@ mod tests {
                     }
                     statuses.push((status, detail));
                 }
-                Event::GameExited(game::Kind::Link, code) => exited = Some(code),
+                Event::GameExited(game::Kind::Link(7), code) => exited = Some(code),
                 _ => {}
             }
         }
@@ -727,7 +731,7 @@ mod tests {
         std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (tx, rx) = mpsc::channel();
-        let game = spawn_link(Command::new(&fake_runner), &log, tx, Arc::new(|| {})).unwrap();
+        let game = spawn_link(Command::new(&fake_runner), &log, 3, tx, Arc::new(|| {})).unwrap();
         let start = std::time::Instant::now();
         while !std::fs::read_to_string(&game.log)
             .unwrap_or_default()
@@ -738,6 +742,6 @@ mod tests {
         }
         game.stop("stopped");
         let result = rx.recv_timeout(Duration::from_secs(7));
-        assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link, None))));
+        assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link(3), None))));
     }
 }
