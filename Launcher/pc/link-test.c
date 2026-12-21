@@ -145,6 +145,11 @@ static void reconnect_protocol(void) {
     Packet probe = peer;
     probe.flags = PKT_FLAG_RECONNECT;
     assert(accept_packet(&probe, &local, &peer, key));
+    assert(!can_advance(&local, &probe, 100, 1));
+    assert(!can_advance(&probe, &local, 100, 1));
+    assert(can_advance(&local, &peer, 100 + WINDOW, 1));
+    assert(!can_advance(&local, &peer, 100 + WINDOW + 1, 1));
+    assert(!can_advance(&local, &peer, 101, 0));
 
     // Unknown flags must be rejected.
     probe.flags = 2;
@@ -162,6 +167,9 @@ static void reconnect_protocol(void) {
     assert(!accept_packet(&probe, &local, &peer, key));
 
     // After resuming on path_id = 2, frame 101 consumes frame 99 cleanly.
+    assert(!can_advance(&local, &peer, 101, 1));
+    local.path_id = 2;
+    assert(can_advance(&local, &peer, 101, 0));
     assert(ready(&peer, 101));
     assert(delayed(&peer, 101) == 0x12);
     assert(peer.hash[99 % HISTORY] == 0xdeadbeefu);

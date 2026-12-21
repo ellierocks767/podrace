@@ -641,7 +641,7 @@ static void rewind_to(unsigned frame) {
 
 static void wait_inputs(void) {
     EnterCriticalSection(&lock);
-    while (!ready(&peer, live))
+    while (!can_advance(&local, &peer, live, FALSE))
         wait_packet();
     remote = peer;
     LeaveCriticalSection(&lock);
@@ -702,7 +702,7 @@ static void advance(WORD pads[2], BOOL save) {
 
 static void resolve(WORD pads[2], BOOL allow) {
     EnterCriticalSection(&lock);
-    while (!ready(&peer, live) && (!allow || live > peer.last + peer.delay + WINDOW))
+    while (!can_advance(&local, &peer, live, allow))
         wait_packet();
     remote = peer;
     LeaveCriticalSection(&lock);
@@ -832,7 +832,7 @@ BOOL link_settle(WORD pads[2]) {
     if (!first || verifying || (playing() && !retry) || (ready(&remote, cursor) && !retry))
         return FALSE;
     EnterCriticalSection(&lock);
-    while (!ready(&peer, cursor))
+    while (!can_advance(&local, &peer, cursor, FALSE))
         wait_packet();
     remote = peer;
     LeaveCriticalSection(&lock);

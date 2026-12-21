@@ -68,6 +68,15 @@ static int ready(const Packet *p, uint32_t frame) {
     return p->delay && (frame <= p->delay || frame - p->delay <= p->last);
 }
 
+// Probes can carry newer pads before the host has nominated a return path.
+// Keep the game stalled until both seats have acknowledged that path.
+static int can_advance(const Packet *local, const Packet *peer, uint32_t frame, int predict_ok) {
+    if (((local->flags | peer->flags) & PKT_FLAG_RECONNECT) || local->path_id != peer->path_id)
+        return 0;
+    return ready(peer, frame) ||
+           (predict_ok && peer->delay && frame <= peer->last + peer->delay + WINDOW);
+}
+
 static uint16_t delayed(const Packet *p, uint32_t frame) {
     return frame <= p->delay ? 0 : p->input[(frame - p->delay) % HISTORY];
 }
