@@ -75,9 +75,31 @@ static int trace_pad(BYTE *pad) {
 // Waiting after Present instead of before it lets the next frame's PeekMessage
 // and ReadPads sample input right before simulation and rendering, shortening
 // press-to-present latency by nearly a full refresh without changing simulation.
+// Ctrl+Shift+R in the game's window closes it for a fast restart: linked, both launchers start
+// the run again; solo, exit code 4 asks the launcher to start the game again. The combo has to
+// be let go once first, so one still held from the last reset doesn't end the next game.
+static void reset_hotkey(void) {
+    static BOOL armed;
+    BOOL down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+                (GetAsyncKeyState('R') & 0x8000);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (!down || pid != GetCurrentProcessId()) {
+        armed = TRUE;
+        return;
+    }
+    if (!armed)
+        return;
+    if (linked)
+        link_reset();
+    TerminateProcess(GetCurrentProcess(), 4);
+}
+
 static int present(int a, int b) {
-    if (!linked || !link_replaying())
+    if (!linked || !link_replaying()) {
+        reset_hotkey();
         pacing_test_hitch();
+    }
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
     present_clear_sample();

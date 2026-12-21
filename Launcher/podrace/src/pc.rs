@@ -40,6 +40,9 @@ pub const EXE_NAME: &str = "LegoStarwars.exe";
 pub const JP_SHA256: &str = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e3708ec0db2f0921b";
 
 /// True where the game runs through Wine.
+/// The exit code of the game's fast reset (Ctrl+Shift+R in hooks.c) when solo.
+pub const RESET_CODE: i32 = 4;
+
 pub const WINE: bool = !cfg!(windows);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +105,7 @@ fn named(path: &Path, name: &str) -> bool {
 }
 
 /// `name` in `dir`, in any case: the disc's names are upper or mixed case, and Linux is strict.
-fn entry(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn entry(dir: &Path, name: &str) -> Option<PathBuf> {
     let direct = dir.join(name);
     if direct.exists() {
         return Some(direct);
@@ -369,8 +372,10 @@ fn configure_env(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_command(
     install: &Install,
+    dir: &Path,
     prefix: &Path,
     windowed: bool,
     resolution: Option<(u16, u16)>,
@@ -387,7 +392,7 @@ fn prepare_command(
         Command::new(&runner)
     };
     configure_env(&mut command, windowed, resolution, players, baby_menu, link);
-    command.current_dir(&install.root);
+    command.current_dir(dir);
     Ok(command)
 }
 
@@ -401,8 +406,16 @@ pub fn launch(
     players: [crate::pc_input::Player; 2],
     baby_menu: bool,
 ) -> Result<Child, String> {
-    let mut command =
-        prepare_command(install, prefix, windowed, resolution, players, baby_menu, None)?;
+    let mut command = prepare_command(
+        install,
+        &install.root,
+        prefix,
+        windowed,
+        resolution,
+        players,
+        baby_menu,
+        None,
+    )?;
     if let Some(parent) = log.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -424,10 +437,13 @@ pub fn launch(
         .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))
 }
 
-/// Starts the game in link mode for a room run, piping stdin/stdout to relay `lk` lines.
+/// Starts the game in link mode for a room run from `run_dir` with `saves`, the host's
+/// (crate::pc_saves), piping stdin/stdout to relay `lk` lines.
 #[allow(clippy::too_many_arguments)]
 pub fn launch_link(
     install: &Install,
+    run_dir: &Path,
+    saves: &crate::pc_saves::Saves,
     prefix: &Path,
     log: &Path,
     windowed: bool,
@@ -438,8 +454,10 @@ pub fn launch_link(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
+    crate::pc_saves::prepare(run_dir, install, saves)?;
     let command = prepare_command(
         install,
+        run_dir,
         prefix,
         windowed,
         resolution,

@@ -616,6 +616,7 @@ impl App {
         let is_pc = self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc);
         let options_before = self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads));
         let mut send = Vec::new();
+        let mut start_run = false;
         let dolphin_open = !is_pc && self.dolphin_open(ui.ctx());
         let peer_problem = {
             let lobby = self.lobby.as_ref().unwrap();
@@ -998,12 +999,7 @@ impl App {
                                 .inner
                                 .clicked();
                         }
-                        if start {
-                            send.push(ClientMsg::Start {
-                                delay: self.settings.delay,
-                                swapped: if is_pc { false } else { lobby.swapped },
-                            });
-                        }
+                        start_run |= start;
                     }
                 });
 
@@ -1057,6 +1053,9 @@ impl App {
             for msg in send {
                 lobby.room.send(msg);
             }
+        }
+        if start_run {
+            self.start_room_run();
         }
         if leave {
             self.leave();
@@ -1932,6 +1931,17 @@ impl App {
                                 ui.spinner();
                             }
                         });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Ctrl+Shift+R in the game restarts it quickly. In a room both \
+                                     games restart, linked again, from the host's saves.",
+                                )
+                                .small()
+                                .color(WEAK),
+                            )
+                            .wrap(),
+                        );
                         if pc::WINE {
                             ui.add(
                                 egui::Label::new(

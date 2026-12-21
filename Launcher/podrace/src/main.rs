@@ -13,6 +13,7 @@ mod game;
 mod net;
 mod pc;
 mod pc_input;
+mod pc_saves;
 mod replays;
 mod room_timer;
 mod settings;
@@ -126,6 +127,11 @@ struct Lobby {
     held_signals: Vec<serde_json::Value>,
     /// The host's seat was given up mid-run: leave the room once the run ends.
     host_gone: bool,
+    /// PC: the saves the host sent for the next run (pc_saves), on the guest.
+    host_saves: Option<pc_saves::Saves>,
+    /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
+    /// game has closed and the host starts the next run.
+    restart: bool,
 }
 
 struct Reconnect {
@@ -440,16 +446,21 @@ impl App {
 
     /// Whether the PC game is still running.
     fn pc_running(&mut self, ctx: &egui::Context) -> bool {
-        let running = self
-            .pc_game
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if running {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        } else {
-            self.pc_game = None;
+        let exited = match self.pc_game.as_mut().map(|child| child.try_wait()) {
+            Some(Ok(None)) => {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                return true;
+            }
+            Some(Ok(Some(status))) => status.code(),
+            _ => None,
+        };
+        self.pc_game = None;
+        // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again.
+        if exited == Some(pc::RESET_CODE) {
+            self.start_pc();
+            ctx.request_repaint();
         }
-        running
+        false
     }
 
     /// Starts the PC game solo, off the UI thread: Wine's first run sets up its prefix.
@@ -700,6 +711,8 @@ impl App {
             reconnect: None,
             held_signals: Vec::new(),
             host_gone: false,
+            host_saves: None,
+            restart: false,
         });
     }
 
@@ -1070,7 +1083,16 @@ impl App {
                             });
                         }
                     }
-                    self.log.push(if detail == "stopped" {
+                    let reset = detail == "reset"
+                        && self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc && !r.peer_ended);
+                    if reset {
+                        if let Some(lobby) = &mut self.lobby {
+                            lobby.restart = true;
+                        }
+                    }
+                    self.log.push(if reset {
+                        "You reset the run.".to_string()
+                    } else if detail == "stopped" {
                         "You stopped the run.".to_string()
                     } else {
                         format!("Run over: {detail}.")
@@ -1097,6 +1119,10 @@ impl App {
                     .is_some_and(|run| run.mode == RoomMode::GameCube)
                 {
                     self.after_run();
+                }
+                let pc_run = self.run.as_ref().is_some_and(|run| run.mode == RoomMode::Pc);
+                if pc_run && self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+                    self.keep_host_saves();
                 }
                 if let Some(run) = self.run.take() {
                     if let Some(path) = run.replay {
@@ -1135,6 +1161,8 @@ impl App {
                 } else if self.lobby.as_ref().is_some_and(|l| l.host_gone) {
                     self.leave();
                     self.notice = Some("The host closed the room.".into());
+                } else if pc_run && self.lobby.as_ref().is_some_and(|l| l.restart) {
+                    self.ready_to_restart();
                 }
             }
         }
@@ -1250,6 +1278,7 @@ impl App {
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = ready;
                 }
+                self.restart_if_ready();
             }
             ServerMsg::PlayerPorts { swapped } => {
                 if lobby.mode != RoomMode::GameCube {
@@ -1275,6 +1304,7 @@ impl App {
                 fast_loads,
             } => {
                 lobby.ready = false;
+                lobby.restart = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
@@ -1286,7 +1316,13 @@ impl App {
                     .as_ref()
                     .map(|p| p.player.name.clone())
                     .unwrap_or_default();
-                let why = if reason == "stopped" {
+                let reset = reason == "reset" && lobby.mode == RoomMode::Pc;
+                if reset {
+                    lobby.restart = true;
+                }
+                let why = if reset {
+                    format!("{name} reset the run")
+                } else if reason == "stopped" {
                     format!("{name} stopped the run")
                 } else {
                     format!("{name}'s game ended: {reason}")
@@ -1307,13 +1343,27 @@ impl App {
                         run.stop(&why);
                     }
                     Some(_) => {}
-                    None => self.log.push(format!("{why}.")),
+                    None => {
+                        self.log.push(format!("{why}."));
+                        if reset {
+                            self.ready_to_restart();
+                        }
+                    }
                 }
             }
-            ServerMsg::Signal { data } => match self.run.as_ref().and_then(|r| r.game.as_ref()) {
-                Some(game) => game.signal(&data),
-                None => self.pending_signals.push(data),
-            },
+            ServerMsg::Signal { data } => {
+                if let Some(saves) = pc_saves::from_message(&data) {
+                    if lobby.seat != 0 {
+                        // Without them the games would start apart; the run refuses to start.
+                        lobby.host_saves = saves.inspect_err(|why| self.log.push(why.clone())).ok();
+                    }
+                    return;
+                }
+                match self.run.as_ref().and_then(|r| r.game.as_ref()) {
+                    Some(game) => game.signal(&data),
+                    None => self.pending_signals.push(data),
+                }
+            }
             ServerMsg::Chat { text } => {
                 let name = lobby
                     .peer
@@ -1508,6 +1558,56 @@ impl App {
         self.pending_signals.clear();
     }
 
+    /// The host, starting a PC run: the guest's game boots from the host's saves (pc_saves), so
+    /// they go just before Start, over the relay that keeps them in order.
+    fn start_room_run(&mut self) {
+        let Some(lobby) = &self.lobby else { return };
+        if lobby.mode == RoomMode::Pc {
+            let saves = match self.pc_install().cloned() {
+                Some(Ok(install)) => pc_saves::host(&self.dirs.data, &install.root),
+                _ => pc_saves::Saves::new(),
+            };
+            let Some(lobby) = &self.lobby else { return };
+            lobby.room.send(ClientMsg::Signal {
+                data: pc_saves::to_message(&saves),
+            });
+        }
+        let Some(lobby) = &self.lobby else { return };
+        lobby.room.send(ClientMsg::Start {
+            delay: self.settings.delay,
+            swapped: if lobby.mode == RoomMode::Pc { false } else { lobby.swapped },
+        });
+    }
+
+    /// After the host's PC run, its saves go back where its next run starts from.
+    fn keep_host_saves(&mut self) {
+        let Some(Ok(install)) = self.pc_install().cloned() else { return };
+        let run_dir = pc_saves::run_dir(&self.dirs.data);
+        if let Err(e) = pc_saves::keep(&run_dir, &self.dirs.data, &install.root) {
+            self.log.push(format!("Couldn't keep your co-op saves: {e}"));
+        }
+    }
+
+    /// A reset's game has closed: ready up again, and the host starts once both are.
+    fn ready_to_restart(&mut self) {
+        let Some(lobby) = &mut self.lobby else { return };
+        lobby.ready = true;
+        lobby.room.send(ClientMsg::Ready {
+            ready: true,
+            swapped: false,
+        });
+        self.restart_if_ready();
+    }
+
+    fn restart_if_ready(&mut self) {
+        let Some(lobby) = &mut self.lobby else { return };
+        let both = lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
+        if lobby.restart && lobby.seat == 0 && both && self.run.is_none() {
+            lobby.restart = false;
+            self.start_room_run();
+        }
+    }
+
     fn start_pc_run(&mut self, delay: u8, run: String) {
         let install = match self.pc_install().cloned() {
             Some(Ok(install)) => install,
@@ -1540,6 +1640,20 @@ impl App {
             self.error = Some(why);
             return;
         }
+        let saves = if self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+            Some(pc_saves::host(&self.dirs.data, &install.root))
+        } else {
+            self.lobby.as_mut().and_then(|l| l.host_saves.take())
+        };
+        let Some(saves) = saves else {
+            if let Some(lobby) = &self.lobby {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "the host's saves didn't arrive".into(),
+                });
+            }
+            self.error = Some("The host's saves didn't arrive. Try starting again.".into());
+            return;
+        };
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
         let plan = pc::LinkPlan {
@@ -1582,11 +1696,14 @@ impl App {
         let resolution = self.settings.pc_resolution;
         let players = self.settings.pc_players;
         let log = self.dirs.data.join("pc-run.log");
+        let run_dir = pc_saves::run_dir(&self.dirs.data);
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let started = pc::launch_link(
                 &install,
+                &run_dir,
+                &saves,
                 &prefix,
                 &log,
                 windowed,

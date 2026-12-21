@@ -81,6 +81,8 @@ static void timeout_end(const char *detail) {
     TerminateProcess(GetCurrentProcess(), 3);
 }
 
+void link_reset(void) { timeout_end("reset"); }
+
 static void line(const char *text) {
     DWORD written;
     if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, (DWORD)strlen(text), &written, NULL) ||
