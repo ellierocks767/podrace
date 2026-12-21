@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 /// Bumped for incompatible protocol changes. A server refuses launchers of another protocol.
 pub const PROTOCOL: u32 = 1;
 
-/// What the two games run in co-op: the emulator, its game data (Data/Sys) and what the launcher
-/// tells it (podrace/src/game.rs). Two launchers that send the same number can run together
-/// whatever their versions, so a release that leaves co-op as it was keeps playing with the one
-/// before it. Bump it with any change to those; the release workflow checks
-/// (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 73;
+/// What the two games run in co-op: the emulator, its game data (Data/Sys), what the launcher
+/// tells it (podrace/src/game.rs) and the code it puts in the PC game (pc). Two launchers that
+/// send the same number can run together whatever their versions, so a release that leaves co-op
+/// as it was keeps playing with the one before it. Bump it with any change to those; the release
+/// workflow checks (Tools/podrace/check-link-compat.sh).
+pub const LINK_COMPAT: u32 = 74;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;

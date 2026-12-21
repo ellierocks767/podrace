@@ -10,7 +10,8 @@
 # ones below: docs, art, CI and release tools (the workflows and Tools/podrace-package-linux.sh, like
 # the workflow that holds Windows' build switches), the Podrace Dolphin window, unit tests, the MSVC
 # precompiled header (build speed only) and the launcher, except Launcher/podrace/src/game.rs,
-# which sets up the emulator for a run.
+# which sets up the emulator for a run, and Launcher/pc, which runs inside the PC game. Its tests
+# and test script are not co-op.
 set -euo pipefail
 
 ref=${2:-HEAD}
@@ -45,6 +46,8 @@ game_source() {
 
 changed=$(
   git diff --name-only "$prev" "$ref" | { grep -v -E "$not_co_op" || true; }
+  git diff --name-only "$prev" "$ref" -- Launcher/pc |
+    { grep -v -E '(-test\.c|\.py|\.md)$' || true; }
   if [ -n "$(git diff --name-only "$prev" "$ref" -- "$game")" ]; then
     if ! old_game=$(game_source "$prev") ||
        ! new_game=$(game_source "$ref") ||
