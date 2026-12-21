@@ -1703,6 +1703,12 @@ impl App {
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
                     heading(ui, "Copy or reset");
+                    ui.label(
+                        RichText::new("Copying brings Dolphin's ports 1 and 2 into the setup above. A port Dolphin \
+                             doesn't play keeps what it has here, and port 1 always keeps keys.")
+                            .color(WEAK),
+                    );
+                    ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         if let Some(dir) = controls::dolphin_config_dirs().into_iter().next() {
                             if ui
@@ -1740,7 +1746,7 @@ impl App {
                     });
                     ui.label(
                         RichText::new("For analog triggers, dead zones or anything else, use Podrace Dolphin \
-                             (Settings → All options): Controllers, then Configure for port 1 or 2. Mappings are in \
+                             (Settings, then All options): Controllers, then Configure for port 1 or 2. Mappings are in \
                              Dolphin's GCPadNew.ini and Hotkeys.ini (General/Reset).")
                             .small()
                             .color(FAINT),
@@ -1762,6 +1768,7 @@ impl App {
 
     fn import_controls(&mut self, dir: &std::path::Path) {
         self.binding = None;
+        self.controls_port = 1;
         match controls::import_from_dolphin(&self.dirs.user, dir) {
             Ok(note) => self.notice = Some(self.controls_saved(&note)),
             Err(e) => self.error = Some(format!("Couldn't copy them: {e}")),
@@ -1800,10 +1807,12 @@ impl App {
             .any(|b| !b.is_empty())
             .then_some(other.gamepad)
             .filter(|_| other.device != controls::PortDevice::Unplugged);
+        let shared_keys = controls::shared_keys(&user, port);
         let view = PortView {
             port,
             bindings: &bindings,
             other_gamepad,
+            shared_keys,
             adapter: AdapterSeen::of(self.adapter.as_ref()),
             waiting: self.binding,
         };
@@ -2859,6 +2868,8 @@ struct PortView<'a> {
     bindings: &'a controls::PortBindings,
     /// The other port's gamepad, when it has gamepad buttons.
     other_gamepad: Option<u8>,
+    /// Keys the other port has too, so one press moves both players.
+    shared_keys: Vec<String>,
     adapter: AdapterSeen,
     /// The input listening for a key.
     waiting: Option<&'static str>,
@@ -2867,7 +2878,7 @@ struct PortView<'a> {
 /// The Controllers card: ports 1 and 2, each played by a GameCube controller on the adapter when
 /// one is in that port, else by the keys and gamepad buttons set here.
 fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<PortAction> {
-    let PortView { port, bindings, other_gamepad, adapter, waiting } = view;
+    let PortView { port, bindings, other_gamepad, shared_keys, adapter, waiting } = view;
     let mut action = None;
     card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -2936,6 +2947,16 @@ fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<PortAction> {
                         "Port {} uses gamepad {} too: pick another so each player has their own.",
                         3 - port,
                         gamepad + 1
+                    ))
+                    .color(BAD),
+                );
+            }
+            if !shared_keys.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Port {} uses {} too: one press moves both players. Give each port its own keys.",
+                        3 - port,
+                        shared_keys.join(", ")
                     ))
                     .color(BAD),
                 );
@@ -4017,6 +4038,7 @@ mod tests {
                         port: 1,
                         bindings: &bindings,
                         other_gamepad: Some(1),
+                        shared_keys: vec!["M".into(), "P".into()],
                         adapter: AdapterSeen::Missing,
                         waiting: Some("Buttons/Start"),
                     },
@@ -4034,6 +4056,7 @@ mod tests {
                         port: 2,
                         bindings: &bindings,
                         other_gamepad: Some(0),
+                        shared_keys: Vec::new(),
                         adapter: AdapterSeen::Found,
                         waiting: None,
                     },

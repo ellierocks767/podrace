@@ -178,48 +178,167 @@ pub fn dolphin_config_dirs() -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, d)| d).collect()
 }
 
-/// Dolphin.ini's number for a standard controller in a port (SI_Device.h).
+/// Dolphin.ini's numbers for what's plugged into a port (SI_Device.h).
 const SIDEVICE_GC_CONTROLLER: &str = "6";
+const SIDEVICE_WIIU_ADAPTER: &str = "12";
 
-/// Copies Dolphin's GameCube controller mapping (and its hotkeys, keeping Reset bound) here.
-pub fn import_from_dolphin(user: &Path, from: &Path) -> std::io::Result<String> {
-    let config = config_dir(user);
-    std::fs::create_dir_all(&config)?;
-    std::fs::copy(from.join("GCPadNew.ini"), config.join("GCPadNew.ini"))?;
-    let mut note = format!(
-        "Copied the GameCube controller mapping from {}.",
-        from.display()
-    );
-    match port_bindings(user, 1).device {
-        PortDevice::Keyboard => {}
-        PortDevice::Unplugged => note.push_str(" Dolphin's port 1 had nothing mapped: set it up below."),
-        PortDevice::Gamepad(_) => note.push_str(" Dolphin's port 1 is a gamepad: set keys below to play on the keyboard too."),
-        PortDevice::Other(device) => note.push_str(&format!(
-            " Dolphin's port 1 uses {device}, not the keyboard: set keys below to play on the keyboard too."
-        )),
+/// What a Dolphin plugs into a port, by Dolphin.ini's number, with Dolphin's defaults (a
+/// controller in port 1, nothing in the others). None when there's no Dolphin.ini to say.
+fn dolphin_si_device(from: &Path, port: u8) -> Option<String> {
+    let ini = std::fs::read_to_string(from.join("Dolphin.ini")).ok()?;
+    let key = format!("SIDevice{}", port - 1);
+    let default = if port == 1 { SIDEVICE_GC_CONTROLLER } else { "0" };
+    Some(ini.lines().find_map(|l| value(l, &key)).unwrap_or(default).to_string())
+}
+
+/// An SDL gamepad named by its number alone: `` `SDL/0/Xbox Controller:Button S` `` is
+/// `` `SDL/0/*:Button S` ``, so another make of gamepad plays it too and the Gamepad picker moves it.
+fn any_sdl_gamepad(alternative: &str) -> String {
+    let named = alternative
+        .strip_prefix('`')
+        .and_then(|a| a.strip_suffix('`'))
+        .filter(|inner| !inner.contains('`'))
+        .and_then(|inner| inner.rsplit_once(':'))
+        .and_then(|(device, control)| Some((sdl_index(device)?, control)));
+    match named {
+        Some((n, control)) => format!("`SDL/{n}/*:{control}`"),
+        None => alternative.to_string(),
     }
-    // Dolphin keeps a mapping for every port, plugged in or not: port 2's comes along only when
-    // Dolphin plugs a standard controller into it.
-    let port_two = std::fs::read_to_string(from.join("Dolphin.ini")).is_ok_and(|ini| {
-        ini.lines().any(|l| value(l, "SIDevice1") == Some(SIDEVICE_GC_CONTROLLER))
-    });
-    if port_two && section(&read_pad(user), 2).is_some() {
-        note.push_str(" Port 2's mapping came along too.");
-    } else {
-        reset_port(user, 2)?;
+}
+
+/// Swaps a port's device, naming its bare alternatives for the old one so they keep their meaning.
+fn change_device(body: &mut Vec<String>, new: Option<String>) {
+    if let Some(old) = device(body).map(str::to_string) {
+        for line in body.iter_mut() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            if k.trim() == "Device" {
+                continue;
+            }
+            let alts: Vec<String> = alternatives(v).into_iter().map(|a| qualify(a, &old)).collect();
+            *line = format!("{} = {}", k.trim(), alts.join(" | "));
+        }
+    }
+    body.retain(|l| value(l, "Device").is_none());
+    if let Some(new) = new {
+        body.insert(0, format!("Device = {new}"));
+    }
+}
+
+/// Podrace's default keys on a port that has none, so the keyboard plays it too.
+fn add_default_keys(body: &mut Vec<String>) {
+    for line in platform_keys(include_str!("../assets/GCPad1.ini")).lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let keys: Vec<&str> = alternatives(v).into_iter().filter(|a| keyboard_key(a, true).is_some()).collect();
+        if !keys.is_empty() {
+            rewrite_inputs(body, k.trim(), |_, _| true, Some(keys.join(" | ")), true);
+        }
+    }
+}
+
+/// How a port came over from Dolphin, for the note.
+fn adopt_port(body: &mut Vec<String>, port: u8) -> String {
+    for line in body.iter_mut() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let k = k.trim().to_string();
+        if k == "Device" {
+            if let Some(n) = sdl_index(v.trim()) {
+                *line = format!("Device = SDL/{n}/*");
+            }
+        } else if PAD_INPUTS.iter().any(|p| p.key == k) {
+            let alts: Vec<String> = alternatives(v).into_iter().map(any_sdl_gamepad).collect();
+            *line = format!("{k} = {}", alts.join(" | "));
+        }
+    }
+    let before = body_bindings(body, port);
+    let has_keys = before.keys.values().any(|k| !k.is_empty());
+    let has_buttons = before.buttons.values().any(|b| !b.is_empty());
+    let mut what = match (&before.device, has_keys, has_buttons) {
+        (PortDevice::Other(name), _, _) => format!("Dolphin's {name}"),
+        (_, true, true) => format!("Dolphin's keys and gamepad {}", before.gamepad + 1),
+        (_, true, false) => "Dolphin's keys".to_string(),
+        (_, false, true) => format!("Dolphin's gamepad {}", before.gamepad + 1),
+        (_, false, false) => "Dolphin's mapping".to_string(),
+    };
+    // Port 1 is always the keyboard, so it's always plugged in.
+    if port == 1 && before.device != PortDevice::Keyboard {
+        change_device(body, Some(keyboard_device().to_string()));
+    }
+    if port == 1 && !has_keys {
+        add_default_keys(body);
+        what.push_str(", with Podrace's keys so the keyboard plays it too");
+    }
+    what
+}
+
+/// Copies Dolphin's GameCube controller mapping for ports 1 and 2 (and its hotkeys, keeping Reset
+/// bound) into the Controls page's setup. A port Dolphin doesn't play (unplugged, on the GameCube
+/// adapter, or with nothing mapped) keeps what it had here.
+pub fn import_from_dolphin(user: &Path, from: &Path) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(from.join("GCPadNew.ini"))?;
+    let dolphin: Vec<String> = text.lines().map(str::to_string).collect();
+    ensure_defaults(user)?;
+    let mut note = format!("Copied from {}.", from.display());
+    for port in 1..=2u8 {
+        let mut body = section(&dolphin, port).map(|r| dolphin[r].to_vec()).unwrap_or_default();
+        let kept = match dolphin_si_device(from, port).as_deref() {
+            Some(SIDEVICE_WIIU_ADAPTER) => Some("Dolphin plays it on the GameCube adapter, which Podrace uses on its own"),
+            Some(d) if d != SIDEVICE_GC_CONTROLLER => Some("Dolphin's isn't plugged in"),
+            _ if device(&body).is_none() => Some("Dolphin's has nothing mapped"),
+            _ => None,
+        };
+        match kept {
+            Some(why) => note.push_str(&format!(" Port {port} stays as it was: {why}.")),
+            None => {
+                let what = adopt_port(&mut body, port);
+                edit_port(user, port, |b| *b = body)?;
+                note.push_str(&format!(" Port {port}: {what}."));
+            }
+        }
+    }
+    let shared = shared_keys(user, 1);
+    if !shared.is_empty() {
+        note.push_str(&format!(
+            " Both ports use {}: give each port its own keys below.",
+            shared.join(", ")
+        ));
     }
     if let Ok(hotkeys) = std::fs::read_to_string(from.join("Hotkeys.ini")) {
         let reset_bound = hotkeys
             .lines()
             .any(|l| l.trim_start().starts_with("General/Reset") && l.contains('='));
         if reset_bound {
-            std::fs::write(config.join("Hotkeys.ini"), hotkeys)?;
+            std::fs::write(config_dir(user).join("Hotkeys.ini"), hotkeys)?;
             note.push_str(" Your Dolphin Reset hotkey came along too.");
         } else {
             note.push_str(" Dolphin had no Reset hotkey, so Podrace's (Ctrl+Shift+R) stays.");
         }
     }
     Ok(note)
+}
+
+/// Keys a port shares with the other one while both are plugged in, so one press moves both
+/// players.
+pub fn shared_keys(user: &Path, port: u8) -> Vec<String> {
+    let (this, other) = (port_bindings(user, port), port_bindings(user, 3 - port));
+    if this.device == PortDevice::Unplugged || other.device == PortDevice::Unplugged {
+        return Vec::new();
+    }
+    let mut shared: Vec<String> = this
+        .keys
+        .values()
+        .flatten()
+        .filter(|key| other.keys.values().flatten().any(|k| k == *key))
+        .cloned()
+        .collect();
+    shared.sort();
+    shared.dedup();
+    shared
 }
 
 /// The Reset hotkey's binding as written in Hotkeys.ini, for display: `@(Ctrl+Shift+R)` reads as
@@ -673,22 +792,7 @@ fn settle_device(body: &mut Vec<String>, port: u8) {
     if new == old || same_keyboard {
         return;
     }
-    if let Some(old) = &old {
-        for line in body.iter_mut() {
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            if k.trim() == "Device" {
-                continue;
-            }
-            let alts: Vec<String> = alternatives(v).into_iter().map(|a| qualify(a, old)).collect();
-            *line = format!("{} = {}", k.trim(), alts.join(" | "));
-        }
-    }
-    body.retain(|l| value(l, "Device").is_none());
-    if let Some(new) = new {
-        body.insert(0, format!("Device = {new}"));
-    }
+    change_device(body, new);
 }
 
 /// Binds `name` (the emulator's name for a key) to one of PAD_INPUTS on a port, in place of its
@@ -1048,15 +1152,80 @@ mod tests {
         )
         .unwrap();
         std::fs::write(from.join("Dolphin.ini"), "[Core]\nSIDevice0 = 6\nSIDevice1 = 0\n").unwrap();
-        import_from_dolphin(&user, &from).unwrap();
+        let note = import_from_dolphin(&user, &from).unwrap();
+        assert!(note.contains("Port 2 stays as it was"), "{note}");
         assert_eq!(keys(&user, 1, "Buttons/A"), ["X"]);
         assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
+        // Players reported a keyboard on Dolphin's port 2 that never reached the game.
         std::fs::write(from.join("Dolphin.ini"), "[Core]\nSIDevice1 = 6\n").unwrap();
         let note = import_from_dolphin(&user, &from).unwrap();
-        assert!(note.contains("Port 2"), "{note}");
+        assert!(note.contains("Port 2: Dolphin's keys."), "{note}");
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Keyboard);
         assert_eq!(keys(&user, 2, "Buttons/A"), ["M"]);
+        // A GCPadNew.ini on its own keeps port 2 too.
+        std::fs::remove_file(from.join("Dolphin.ini")).unwrap();
+        reset_defaults(&user).unwrap();
+        import_from_dolphin(&user, &from).unwrap();
+        assert_eq!(keys(&user, 2, "Buttons/A"), ["M"]);
+        // A port 2 with no device stays as it was.
+        reset_defaults(&user).unwrap();
+        std::fs::write(from.join("GCPadNew.ini"), "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\n[GCPad2]\nDevice = \n").unwrap();
+        import_from_dolphin(&user, &from).unwrap();
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
         std::fs::remove_dir_all(&user).unwrap();
         std::fs::remove_dir_all(&dolphin).unwrap();
+    }
+
+    #[test]
+    fn a_dolphin_gamepad_comes_over_as_the_pages_gamepad_with_keys_on_port_one() {
+        let user = temp_user("import-gamepad");
+        let dolphin = temp_user("import-gamepad-dolphin");
+        let from = config_dir(&dolphin);
+        std::fs::write(
+            from.join("GCPadNew.ini"),
+            "[GCPad1]\nDevice = SDL/0/Xbox Series X Controller\nButtons/A = `Button E`\nMain Stick/Dead Zone = 12.0\n\
+             [GCPad2]\nDevice = SDL/1/DualSense Wireless Controller\nButtons/A = `Button S`\n\
+             [GCPad3]\nDevice = DInput/0/Keyboard Mouse\n",
+        )
+        .unwrap();
+        std::fs::write(from.join("Dolphin.ini"), "[Core]\nSIDevice0 = 6\nSIDevice1 = 6\n").unwrap();
+        let note = import_from_dolphin(&user, &from).unwrap();
+        assert!(note.contains("Port 1: Dolphin's gamepad 1, with Podrace's keys"), "{note}");
+        assert!(note.contains("Port 2: Dolphin's gamepad 2."), "{note}");
+        let one = port_bindings(&user, 1);
+        assert_eq!(one.device, PortDevice::Keyboard);
+        assert_eq!(one.buttons["Buttons/A"], ["Button E"]);
+        assert_eq!(one.keys["Buttons/A"], ["X"]);
+        assert_eq!(pad_line_in(&user, 1, "Buttons/A"), "Buttons/A = `X` | `SDL/0/*:Button E`");
+        assert_eq!(pad_line_in(&user, 1, "Main Stick/Dead Zone"), "Main Stick/Dead Zone = 12.0");
+        let two = port_bindings(&user, 2);
+        assert_eq!(two.device, PortDevice::Gamepad(1));
+        assert_eq!(two.buttons["Buttons/A"], ["Button S"]);
+        // Only ports 1 and 2 come over.
+        assert!(section(&read_pad(&user), 3).is_none());
+        // A port Dolphin plays on the adapter keeps Podrace's, and keys on both ports are named.
+        reset_defaults(&user).unwrap();
+        set_key(&user, 2, "Buttons/A", Some("X")).unwrap();
+        std::fs::write(from.join("Dolphin.ini"), "[Core]\nSIDevice0 = 12\nSIDevice1 = 0\n").unwrap();
+        let note = import_from_dolphin(&user, &from).unwrap();
+        assert!(note.contains("Port 1 stays as it was: Dolphin plays it on the GameCube adapter"), "{note}");
+        assert!(note.contains("Both ports use X"), "{note}");
+        assert_eq!(keys(&user, 1, "Buttons/A"), ["X"]);
+        std::fs::remove_dir_all(&user).unwrap();
+        std::fs::remove_dir_all(&dolphin).unwrap();
+    }
+
+    /// A mapping copied from Dolphin before port 2 could be set up keeps its port 2, which the
+    /// emulator now plays.
+    #[test]
+    fn an_earlier_copy_keeps_its_keyboard_port_two() {
+        let user = temp_user("earlier-copy");
+        let copied = "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `X`\n[GCPad2]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `M`\n";
+        std::fs::write(config_dir(&user).join("GCPadNew.ini"), copied).unwrap();
+        ensure_defaults(&user).unwrap();
+        assert_eq!(std::fs::read_to_string(config_dir(&user).join("GCPadNew.ini")).unwrap(), copied);
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Keyboard);
+        std::fs::remove_dir_all(&user).unwrap();
     }
 
     #[test]
