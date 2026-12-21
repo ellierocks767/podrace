@@ -149,7 +149,8 @@ static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
 }
 
 static void sample_frame(void) {
-    sample();
+    if (!linked || !link_replaying())
+        sample();
     if (linked)
         link_frame(frame_input);
     sampled = TRUE;

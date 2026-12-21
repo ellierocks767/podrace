@@ -45,24 +45,31 @@ Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and 
 These local controls are independent of Dolphin and the game's own binding menu.
 
 In a PC room the host uses Player 1's bindings and the guest uses Player 2's. Press Start
-to join as Player 2 in the diner. Both games wait for both players' inputs. **Auto** picks
-an initial delay of 1–6 frames from the round-trip time. The link uses direct IPv4 UDP with
-STUN and hole punching. There is no relay or rollback yet. Linked games skip the opening
-movies and load assets synchronously to stay in sync.
+to join as Player 2 in the diner. **Auto** uses one frame of input delay during rollback.
+Each game repeats the last remote input for up to eight steps and replays from the first
+wrong prediction when the real input arrives. A fixed delay of 1–6 frames still works.
+The link uses direct IPv4 UDP with STUN and hole punching. There is no relay.
+
+Both games wait for real inputs in menus, cutscenes and room transitions. Linked games skip
+the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0` on either
+seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
+from the round-trip time.
 
 For a development build, put LLVM-MinGW on PATH and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. The same 32-bit runner and DLL work on Windows
 and Wine. Release packages include both. Set `PODRACE_PC_TRACE=1` to record the back buffer size
 when overriding the display, action changes, average frame rates and linked state hashes in
-`pc-game.log`. To test the packet history, STUN decoder, input and pacing without a game,
-run these commands from `Launcher/`. The pacing test requires at least two seconds for 120 intervals.
+`pc-game.log`. The trace also reports the mean bytes per snapshot, save and restore times
+and wall time per replayed step, including restoration. To test the packet history, STUN
+decoder, snapshots, input and pacing without a game, run these commands from `Launcher/`.
 
 ```sh
 cc -O2 pc/link-test.c -o target/link-test && target/link-test
-for test in input pacing; do
-  i686-w64-mingw32-clang -O2 "pc/$test-test.c" pc/link.c -lws2_32 -liphlpapi -lbcrypt \
-    -lwinmm -lxinput9_1_0 -o "target/$test-test.exe" && wine "target/$test-test.exe"
-done
+i686-w64-mingw32-clang -O2 pc/snapshot-test.c -o target/snapshot-test.exe
+i686-w64-mingw32-clang -O2 pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm -o target/pacing-test.exe
+i686-w64-mingw32-clang -O2 pc/input-test.c pc/link.c pc/snapshot.c pc/effects.c pc/pacing.c \
+  pc/present.c -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -o target/input-test.exe
+wine target/snapshot-test.exe && wine target/input-test.exe && wine target/pacing-test.exe
 ```
 
 To check a linked pair under Wine, run
@@ -70,6 +77,27 @@ To check a linked pair under Wine, run
 It uses a temporary prefix and two separate game directories, relays the runners' signals,
 and checks both players move in Episode I's first level with matching hashes. Pass
 `--delay 3` to test a fixed delay.
+
+For the rollback test, use the stock Japanese 1.0 executable. The tour starts a new game,
+joins Player 2 and uses scripted room requests to reach Negotiations and Invasion of Naboo
+from the diner. It checks movement and confirmed hashes in all three areas. The UDP proxy
+adds 60 ms **each way** and drops 1% of packets. Run both commands to exercise ordinary
+prediction and the more expensive rolling sync test.
+
+```sh
+python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --tour --latency 60 --loss 1
+python3 pc/pair.py /path/to/LegoStarwars.exe target/debug --tour --latency 60 --loss 1 --synctest 8
+```
+
+`--synctest 8` sets `PODRACE_PC_SYNCTEST=8`. On every eligible step with eight snapshots
+in the current room, each game restores eight steps back and verifies every intermediate
+hash against the original inputs before applying corrections. It runs the game's draw and
+swap code for RNG and pad state while skipping redundant GPU draws and presentation.
+The check covers both RNG streams, room and mode flags, and each player's position, flags,
+action and health. A sync test mismatch fails the test. A confirmed peer mismatch in a
+normal game disables prediction and retries from the last matching snapshot if it is
+still in the current room's history. Neither path transfers raw process memory to the peer.
+Lockstep keeps the level running but cannot repair persistent differences outside that history.
 
 ## Playing a run
 
