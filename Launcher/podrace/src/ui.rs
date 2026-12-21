@@ -2949,92 +2949,105 @@ fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<PortAction> {
                 .color(WEAK),
             );
             ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(28.0, 14.0);
-                for group in ["Buttons", "Control stick", "C-stick", "D-pad"] {
-                    ui.vertical(|ui| {
-                        ui.set_width(268.0);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let name = if group == "Control stick" { "Stick" } else { group };
-                            for (text, width) in [(name, 44.0), ("Key", 106.0), ("Gamepad", 106.0)] {
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
-                                ui.painter().text(
-                                    rect.left_center(),
-                                    Align2::LEFT_CENTER,
-                                    text,
-                                    FontId::proportional(12.0),
-                                    FAINT,
-                                );
-                            }
-                        });
-                        for input in controls::PAD_INPUTS.iter().filter(|p| p.group == group) {
+            // Four groups to a row when they fit, else two, so a row never holds one alone.
+            const GROUP: f32 = 268.0;
+            const GAP: f32 = 28.0;
+            let room = ui.available_width();
+            let per_row = if room >= 4.0 * GROUP + 3.0 * GAP {
+                4
+            } else if room >= 2.0 * GROUP + GAP {
+                2
+            } else {
+                1
+            };
+            for row in ["Buttons", "Control stick", "C-stick", "D-pad"].chunks(per_row) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(GAP, 14.0);
+                    for &group in row {
+                        ui.vertical(|ui| {
+                            ui.set_width(GROUP);
+                            ui.spacing_mut().item_spacing.y = 6.0;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), Sense::hover());
-                                ui.painter().text(
-                                    rect.left_center(),
-                                    Align2::LEFT_CENTER,
-                                    input.label,
-                                    FontId::proportional(14.0),
-                                    WEAK,
-                                );
-                                let listening = waiting == Some(input.key);
-                                let keys = bindings.keys.get(input.key).map(|k| k.join(" / ")).unwrap_or_default();
-                                let text = if listening {
-                                    RichText::new("Press key…").color(INK)
-                                } else if keys.is_empty() {
-                                    RichText::new("None").color(FAINT)
-                                } else {
-                                    RichText::new(keys).color(TEXT)
-                                };
-                                let mut button = egui::Button::new(text).min_size(Vec2::new(106.0, 22.0));
-                                if listening {
-                                    button = button.fill(ACCENT);
-                                }
-                                let response = ui.add(button);
-                                if response.clicked() {
-                                    action = Some(PortAction::Bind(input.key));
-                                    // Leave Enter and Space to the binding, not this button.
-                                    response.surrender_focus();
-                                }
-                                if response.secondary_clicked() {
-                                    action = Some(PortAction::Clear(input.key));
-                                }
-                                let buttons: Vec<String> = bindings
-                                    .buttons
-                                    .get(input.key)
-                                    .map(|b| b.iter().map(|c| controls::gamepad_label(c)).collect())
-                                    .unwrap_or_default();
-                                let text = if buttons.is_empty() {
-                                    RichText::new("None").color(FAINT)
-                                } else {
-                                    RichText::new(buttons.join(" / ")).color(TEXT)
-                                };
-                                let (response, _) = egui::containers::menu::MenuButton::from_button(
-                                    egui::Button::new(text).min_size(Vec2::new(106.0, 22.0)),
-                                )
-                                .ui(ui, |ui| {
-                                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                                        if ui.button("None").clicked() {
-                                            action = Some(PortAction::Button(input.key, None));
-                                        }
-                                        for (control, _, long) in controls::GAMEPAD_CONTROLS {
-                                            if ui.button(*long).clicked() {
-                                                action = Some(PortAction::Button(input.key, Some(control)));
-                                            }
-                                        }
-                                    });
-                                });
-                                if response.secondary_clicked() {
-                                    action = Some(PortAction::Button(input.key, None));
+                                let name = if group == "Control stick" { "Stick" } else { group };
+                                for (text, width) in [(name, 44.0), ("Key", 106.0), ("Gamepad", 106.0)] {
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
+                                    ui.painter().text(
+                                        rect.left_center(),
+                                        Align2::LEFT_CENTER,
+                                        text,
+                                        FontId::proportional(12.0),
+                                        FAINT,
+                                    );
                                 }
                             });
-                        }
-                    });
-                }
-            });
+                            for input in controls::PAD_INPUTS.iter().filter(|p| p.group == group) {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 22.0), Sense::hover());
+                                    ui.painter().text(
+                                        rect.left_center(),
+                                        Align2::LEFT_CENTER,
+                                        input.label,
+                                        FontId::proportional(14.0),
+                                        WEAK,
+                                    );
+                                    let listening = waiting == Some(input.key);
+                                    let keys = bindings.keys.get(input.key).map(|k| k.join(" / ")).unwrap_or_default();
+                                    let text = if listening {
+                                        RichText::new("Press key…").color(INK)
+                                    } else if keys.is_empty() {
+                                        RichText::new("None").color(FAINT)
+                                    } else {
+                                        RichText::new(keys).color(TEXT)
+                                    };
+                                    let mut button = egui::Button::new(text).min_size(Vec2::new(106.0, 22.0));
+                                    if listening {
+                                        button = button.fill(ACCENT);
+                                    }
+                                    let response = ui.add(button);
+                                    if response.clicked() {
+                                        action = Some(PortAction::Bind(input.key));
+                                        // Leave Enter and Space to the binding, not this button.
+                                        response.surrender_focus();
+                                    }
+                                    if response.secondary_clicked() {
+                                        action = Some(PortAction::Clear(input.key));
+                                    }
+                                    let buttons: Vec<String> = bindings
+                                        .buttons
+                                        .get(input.key)
+                                        .map(|b| b.iter().map(|c| controls::gamepad_label(c)).collect())
+                                        .unwrap_or_default();
+                                    let text = if buttons.is_empty() {
+                                        RichText::new("None").color(FAINT)
+                                    } else {
+                                        RichText::new(buttons.join(" / ")).color(TEXT)
+                                    };
+                                    let (response, _) = egui::containers::menu::MenuButton::from_button(
+                                        egui::Button::new(text).min_size(Vec2::new(106.0, 22.0)),
+                                    )
+                                    .ui(ui, |ui| {
+                                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                            if ui.button("None").clicked() {
+                                                action = Some(PortAction::Button(input.key, None));
+                                            }
+                                            for (control, _, long) in controls::GAMEPAD_CONTROLS {
+                                                if ui.button(*long).clicked() {
+                                                    action = Some(PortAction::Button(input.key, Some(control)));
+                                                }
+                                            }
+                                        });
+                                    });
+                                    if response.secondary_clicked() {
+                                        action = Some(PortAction::Button(input.key, None));
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            }
             ui.add_space(8.0);
             if ui.button(format!("Reset port {port}")).clicked() {
                 action = Some(PortAction::Reset);
