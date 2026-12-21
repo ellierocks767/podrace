@@ -2,7 +2,7 @@
 //! without SecuROM. The PC page checks the player's install and starts it. Rollback co-op for it
 //! follows Cantina's runner (GGPO over the game's own frame loop), which this does not have yet.
 //!
-//! On Windows the game starts directly. Elsewhere it starts through Wine in Podrace's own prefix,
+//! On Windows the runner starts natively. Elsewhere it starts through Wine in Podrace's own prefix,
 //! `<data>/pc-wine` (or `$PODRACE_WINEPREFIX`), never a prefix the game is installed in, as
 //! Cantina does for The Complete Saga. Nothing here writes into the install.
 
@@ -215,13 +215,30 @@ fn ensure_prefix(prefix: &Path) -> Result<(), String> {
 }
 
 /// Starts the game from its own folder, as its shortcut does. `log` gets Wine's output.
-pub fn launch(install: &Install, prefix: &Path, log: &Path) -> Result<Child, String> {
+pub fn launch(
+    install: &Install,
+    prefix: &Path,
+    log: &Path,
+    windowed: bool,
+) -> Result<Child, String> {
+    let runner = std::env::current_exe()
+        .map_err(|e| format!("Couldn't locate Podrace: {e}"))?
+        .with_file_name("podrace-pc.exe");
+    if !runner.is_file() || !runner.with_extension("dll").is_file() {
+        return Err("Missing PC runner or DLL. Reinstall Podrace with its PC components.".into());
+    }
+    check(&install.root).map_err(|e| e.to_string())?;
     let mut command = if WINE {
         ensure_prefix(prefix)?;
-        wine_command(&install.exe, prefix)
+        wine_command(&runner, prefix)
     } else {
-        Command::new(&install.exe)
+        Command::new(&runner)
     };
+    if windowed {
+        command.env("PODRACE_WINDOWED", "1");
+    } else {
+        command.env_remove("PODRACE_WINDOWED");
+    }
     let out = File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     let err = out
         .try_clone()

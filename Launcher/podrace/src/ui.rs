@@ -1715,6 +1715,9 @@ impl App {
                             });
                         });
                         ui.add(egui::Separator::default().spacing(10.0));
+                        ui.add_enabled_ui(!starting && !running, |ui| {
+                            ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
+                        });
                         ui.horizontal(|ui| {
                             let ready = matches!(checked, Some(Ok(_)));
                             let label = if starting {
