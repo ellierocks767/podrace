@@ -8,7 +8,10 @@
 // simulation ranges. In particular skip the CRT at 789da0 and 33afce0,
 // loader (78afc0), renderer scratch, audio lock (2c1c028), DirectSound
 // manager (2e14cf0), physical DirectInput state and file handles. Rewind
-// the two logical pads, including button edges, at 2f52340.
+// the two logical pads, including button edges, at 2f52340, and the pad
+// mapper's latch at 2f52130, which it sets when the menu mode changes and
+// clears once the pads are released. Without it, replaying from the frame
+// after an unpause opens the pause menu again.
 typedef struct {
     BYTE *base;
     unsigned size;
@@ -19,9 +22,9 @@ typedef struct {
 #define REGION(start, end) {JP_DATA(start), (end) - (start)}
 static const Range image[] = {
     REGION(0x74f000, 0x775aa0),   REGION(0x775aa4, 0x77c000),   REGION(0x78aff0, 0x7a5380),
-    REGION(0x2c1b588, 0x2c1c028), REGION(0x2f52340, 0x2f52480), REGION(0x2f53ae4, 0x2f53d00),
-    REGION(0x3289a78, 0x32ed530), REGION(0x32ed540, 0x3363bb8), REGION(0x3368460, 0x3385d20),
-    REGION(0x3387000, 0x33afce0),
+    REGION(0x2c1b588, 0x2c1c028), REGION(0x2f52130, 0x2f52134), REGION(0x2f52340, 0x2f52480),
+    REGION(0x2f53ae4, 0x2f53d00), REGION(0x3289a78, 0x32ed530), REGION(0x32ed540, 0x3363bb8),
+    REGION(0x3368460, 0x3385d20), REGION(0x3387000, 0x33afce0),
 };
 
 enum { PAGE = 4096, SLOTS = 2 * WINDOW + 1 };
