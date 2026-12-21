@@ -28,6 +28,8 @@ static HWND window;
 static BOOL use_window, borderless, trace;
 static UINT width, height;
 
+#include "input.h"
+
 static void configure(D3DPRESENT_PARAMETERS *display) {
     if (width && height) {
         display->BackBufferWidth = width;
@@ -153,6 +155,7 @@ static LONGLONG now(void) {
 }
 
 __attribute__((used)) static void pace(void) {
+    sampled = FALSE;
     if (!deadline)
         timeBeginPeriod(1);
     LONGLONG current = now();
@@ -182,6 +185,19 @@ __attribute__((naked)) static void present(void) {
     __asm__("call _pace\n movl $0x51f160, %eax\n jmp *%eax");
 }
 
+static BOOL redirect(BYTE *site, DWORD target, void *hook) {
+    DWORD displacement, protection;
+    memcpy(&displacement, site + 1, 4);
+    if (*site != 0xe8 || (DWORD)(site + 5) + displacement != target ||
+        !VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &protection))
+        return FALSE;
+    displacement = (DWORD)hook - (DWORD)(site + 5);
+    memcpy(site + 1, &displacement, 4);
+    VirtualProtect(site, 5, protection, &protection);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    return TRUE;
+}
+
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
     if (event != DLL_PROCESS_ATTACH)
@@ -209,12 +225,12 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     QueryPerformanceFrequency(&frequency);
     ticks = frequency.QuadPart;
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
-    DWORD protection;
-    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &protection))
+    char input[41];
+    DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));
+    if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
-    DWORD displacement = (DWORD)present - (DWORD)(site + 5);
-    memcpy(site + 1, &displacement, 4);
-    VirtualProtect(site, 5, protection, &protection);
-    FlushInstructionCache(GetCurrentProcess(), site, 5);
-    return TRUE;
+    if (n && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
+              !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))
+        return FALSE;
+    return redirect(site, 0x51f160, present);
 }

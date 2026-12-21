@@ -5,4 +5,4 @@ out=$(cd "$1" && pwd)
 cd "$(dirname "$0")"
 cc=i686-w64-mingw32-clang
 "$cc" -O2 -Wall -Wextra -Werror -municode runner.c -o "$out/podrace-pc.exe"
-"$cc" -O2 -Wall -Wextra -Werror -shared hooks.c -lwinmm -o "$out/podrace-pc.dll"
+"$cc" -O2 -Wall -Wextra -Werror -shared hooks.c -lwinmm -lxinput9_1_0 -o "$out/podrace-pc.dll"

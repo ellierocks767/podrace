@@ -25,7 +25,7 @@ frame-for-frame identical.
 
 ## PC version
 
-Select the Japanese 1.0 game folder on **PC version** and choose **Play solo**. On Linux,
+Select the Japanese 1.0 game folder on **PC version** and choose **Play locally**. On Linux,
 install Wine first. Podrace keeps its own prefix under its data directory in `pc-wine`.
 **Resolution** sets the Direct3D back buffer size. **Game default** leaves the size alone.
 On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio
@@ -35,13 +35,23 @@ The launcher saves these settings separately from Dolphin's graphics settings.
 **Windowed** asks the game to create a windowed Direct3D 9 device. The frame limit is 60 fps
 in either mode. The game can run slower, including during movies and menus.
 
+In **PC controls**, choose Keyboard or an XInput controller slot for each player.
+Expand a player's bindings to change individual actions. Keyboard and controller bindings
+are saved separately. The left stick uses digital directions with a dead zone.
+By default Player 1 moves with WASD, jumps and confirms with J, attacks with K, uses the
+Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and numpad
+1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
+These local controls are independent of Dolphin and the game's own binding menu.
+PC room play and rollback are still pending.
+
 For a development build, put LLVM-MinGW on PATH and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. The same 32-bit runner and DLL work on Windows
 and Wine. Release packages include both. Set `PODRACE_PC_TRACE=1` to record the back buffer size
-when overriding the display and average frame rates in `pc-game.log`. To test pacing without a
+when overriding the display, action changes and average frame rates in `pc-game.log`. To test pacing without a
 game or graphics device, compile
-`i686-w64-mingw32-clang -O2 pc/pacing-test.c -lwinmm -o pacing-test.exe` and run it
-under Wine. It fails if 120 intervals take less than two seconds.
+`i686-w64-mingw32-clang -O2 pc/pacing-test.c -lwinmm -lxinput9_1_0 -o pacing-test.exe` and run it
+under Wine. It fails if 120 intervals take less than two seconds. Build and run
+`pc/input-test.c` the same way to check device decoding and action masks.
 
 ## Playing a run
 
