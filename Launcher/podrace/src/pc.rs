@@ -1,6 +1,6 @@
 //! The PC version: the Japanese release of LEGO Star Wars: The Video Game, the one PC build
-//! without SecuROM. The PC page checks the player's install and starts it. Rollback co-op for it
-//! follows Cantina's runner (GGPO over the game's own frame loop), which this does not have yet.
+//! without SecuROM. The PC page checks the player's install, plays it solo, or runs it linked in
+//! a Podrace room over the `lk` stdin/stdout protocol (docs/pc-release-plan.md).
 //!
 //! On Windows the runner starts natively. Elsewhere it starts through Wine in Podrace's own prefix,
 //! `<data>/pc-wine` (or `$PODRACE_WINEPREFIX`), never a prefix the game is installed in, as
@@ -8,11 +8,16 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+
+use crate::{game, Event};
 
 /// Resolutions offered by the launcher. None keeps the game's display mode.
 pub const RESOLUTIONS: &[(u16, u16)] = &[
@@ -178,11 +183,99 @@ fn wine_command(program: &Path, prefix: &Path) -> Command {
     command
 }
 
+/// Co-op link settings passed to `podrace-pc.exe` on room Start (docs/pc-release-plan.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkPlan {
+    pub seat: u8,
+    pub run: String,
+    pub me: String,
+    pub peer: String,
+    pub delay: u8,
+}
+
+/// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
+/// `game::Game` does for the emulator.
+pub struct LinkedGame {
+    child: Arc<Mutex<Child>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pub log: PathBuf,
+}
+
+impl LinkedGame {
+    /// Hands the PC runner a signal from the other player's game.
+    pub fn signal(&self, data: &serde_json::Value) {
+        let line = format!("lk {}\n", serde_json::json!({ "signal": data }));
+        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+            let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+    }
+
+    /// Asks the PC runner to end the run and close, killing it if it hasn't exited within a few
+    /// seconds.
+    pub fn stop(&self, reason: &str) {
+        let line = format!("lk {}\n", serde_json::json!({ "stop": reason }));
+        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+            let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+        let child = self.child.clone();
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(100));
+                if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
+                    return;
+                }
+            }
+            let _ = child.lock().unwrap().kill();
+        });
+    }
+}
+
+const LINK_VARS: [&str; 6] = [
+    "PODRACE_PC_LINK",
+    "PODRACE_PC_SEAT",
+    "PODRACE_PC_RUN",
+    "PODRACE_PC_ME",
+    "PODRACE_PC_PEER",
+    "PODRACE_PC_DELAY",
+];
+
+/// The PC runner executable: `$PODRACE_PC_RUNNER`, or `podrace-pc.exe` beside the launcher.
+pub fn find_runner() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("PODRACE_PC_RUNNER").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!("PC runner {} doesn't exist.", path.display()));
+    }
+    let runner = std::env::current_exe()
+        .map_err(|e| format!("Couldn't locate Podrace: {e}"))?
+        .with_file_name("podrace-pc.exe");
+    if !runner.is_file() || !runner.with_extension("dll").is_file() {
+        return Err("Missing PC runner or DLL. Reinstall Podrace with its PC components.".into());
+    }
+    Ok(runner)
+}
+
+fn needs_wine(runner: &Path) -> bool {
+    WINE && runner
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
 /// Why this computer can't start the game, if it can't: on Linux, no Wine, or a prefix that
 /// holds the install.
 pub fn blocker(prefix: &Path, install: &Install) -> Option<String> {
     if !WINE {
         return None;
+    }
+    if let Ok(runner) = find_runner() {
+        if !needs_wine(&runner) {
+            return None;
+        }
     }
     if install.root.starts_with(prefix) {
         return Some(format!(
@@ -228,28 +321,13 @@ fn ensure_prefix(prefix: &Path) -> Result<(), String> {
     std::fs::write(&marker, b"").map_err(|e| format!("Couldn't write {}: {e}", marker.display()))
 }
 
-/// Starts the game from its own folder, as its shortcut does. `log` gets Wine's output.
-pub fn launch(
-    install: &Install,
-    prefix: &Path,
-    log: &Path,
+fn configure_env(
+    command: &mut Command,
     windowed: bool,
     resolution: Option<(u16, u16)>,
     players: [crate::pc_input::Player; 2],
-) -> Result<Child, String> {
-    let runner = std::env::current_exe()
-        .map_err(|e| format!("Couldn't locate Podrace: {e}"))?
-        .with_file_name("podrace-pc.exe");
-    if !runner.is_file() || !runner.with_extension("dll").is_file() {
-        return Err("Missing PC runner or DLL. Reinstall Podrace with its PC components.".into());
-    }
-    check(&install.root).map_err(|e| e.to_string())?;
-    let mut command = if WINE {
-        ensure_prefix(prefix)?;
-        wine_command(&runner, prefix)
-    } else {
-        Command::new(&runner)
-    };
+    link: Option<&LinkPlan>,
+) {
     if windowed {
         command.env("PODRACE_WINDOWED", "1");
     } else {
@@ -263,17 +341,175 @@ pub fn launch(
     if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
+    for var in LINK_VARS {
+        command.env_remove(var);
+    }
+    if let Some(plan) = link {
+        command
+            .env("PODRACE_PC_LINK", "1")
+            .env("PODRACE_PC_SEAT", plan.seat.to_string())
+            .env("PODRACE_PC_RUN", &plan.run)
+            .env("PODRACE_PC_ME", &plan.me)
+            .env("PODRACE_PC_PEER", &plan.peer)
+            .env("PODRACE_PC_DELAY", plan.delay.to_string());
+    }
+}
+
+fn prepare_command(
+    install: &Install,
+    prefix: &Path,
+    windowed: bool,
+    resolution: Option<(u16, u16)>,
+    players: [crate::pc_input::Player; 2],
+    link: Option<&LinkPlan>,
+) -> Result<Command, String> {
+    let runner = find_runner()?;
+    check(&install.root).map_err(|e| e.to_string())?;
+    let mut command = if needs_wine(&runner) {
+        ensure_prefix(prefix)?;
+        wine_command(&runner, prefix)
+    } else {
+        Command::new(&runner)
+    };
+    configure_env(&mut command, windowed, resolution, players, link);
+    command.current_dir(&install.root);
+    Ok(command)
+}
+
+/// Starts the game solo from its own folder, as its shortcut does. `log` gets Wine's output.
+pub fn launch(
+    install: &Install,
+    prefix: &Path,
+    log: &Path,
+    windowed: bool,
+    resolution: Option<(u16, u16)>,
+    players: [crate::pc_input::Player; 2],
+) -> Result<Child, String> {
+    let mut command = prepare_command(install, prefix, windowed, resolution, players, None)?;
     let out = File::create(log).map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     let err = out
         .try_clone()
         .map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     command
-        .current_dir(&install.root)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
         .spawn()
         .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))
+}
+
+/// Starts the game in link mode for a room run, piping stdin/stdout to relay `lk` lines.
+#[allow(clippy::too_many_arguments)]
+pub fn launch_link(
+    install: &Install,
+    prefix: &Path,
+    log: &Path,
+    windowed: bool,
+    resolution: Option<(u16, u16)>,
+    players: [crate::pc_input::Player; 2],
+    plan: &LinkPlan,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<LinkedGame, String> {
+    let command = prepare_command(install, prefix, windowed, resolution, players, Some(plan))?;
+    spawn_link(command, log, events, wake)
+}
+
+fn spawn_link(
+    mut command: Command,
+    log: &Path,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<LinkedGame, String> {
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let child = Arc::new(Mutex::new(child));
+    let log_file = Arc::new(Mutex::new(File::create(log).ok()));
+
+    {
+        let log_file = log_file.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        });
+    }
+    {
+        let child = child.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let message = if let Some(json) = line.strip_prefix("lk ") {
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+                        continue;
+                    };
+                    if let Some(signal) = value.get("signal") {
+                        // Signalling can carry addresses and session keys; keep it out of logs.
+                        let _ = events.send(Event::GameSignal(signal.clone()));
+                        wake();
+                        continue;
+                    }
+                    Some(value)
+                } else {
+                    None
+                };
+                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                    let _ = writeln!(file, "{line}");
+                }
+                let Some(value) = message else {
+                    continue;
+                };
+                if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
+                    let detail = value
+                        .get("detail")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let _ = events.send(Event::GameStatus(
+                        game::Kind::Link,
+                        status.to_string(),
+                        detail,
+                    ));
+                    wake();
+                }
+            }
+            // EOF can arrive before the process exits. Leave the child available to Stop while
+            // waiting for it to finish.
+            let code = loop {
+                let status = child.lock().unwrap().try_wait();
+                match status {
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                    Ok(Some(status)) => break status.code(),
+                    Err(_) => break None,
+                }
+            };
+            let _ = events.send(Event::GameExited(game::Kind::Link, code));
+            wake();
+        });
+    }
+    Ok(LinkedGame {
+        child,
+        stdin,
+        log: log.to_path_buf(),
+    })
 }
 
 #[cfg(test)]
@@ -328,5 +564,171 @@ mod tests {
             check_against(dir.path(), JP_SHA256),
             Err(InstallError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn solo_env_clears_link_vars_and_keeps_display_and_input() {
+        let players = std::array::from_fn(crate::pc_input::defaults);
+        let mut command = Command::new("podrace-pc.exe");
+        configure_env(&mut command, true, Some((1280, 720)), players, None);
+        let env = |key: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(env("PODRACE_WINDOWED"), Some(Some("1".into())));
+        assert_eq!(env("PODRACE_PC_RESOLUTION"), Some(Some("1280x720".into())));
+        assert_eq!(
+            env("PODRACE_PC_INPUT"),
+            Some(Some(players.map(crate::pc_input::Player::encode).concat()))
+        );
+        for var in LINK_VARS {
+            assert_eq!(env(var), Some(None), "{var} should be cleared for solo");
+        }
+    }
+
+    // The fake PC runner is a shell script.
+    #[cfg(unix)]
+    #[test]
+    fn link_runner_receives_env_relays_lk_lines_without_logging_signals_and_stops() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_runner = dir.path().join("fake-pc-runner.sh");
+        let inbox_file = dir.path().join("stdin.txt");
+        let log = dir.path().join("pc-run.log");
+        std::fs::write(
+            &fake_runner,
+            format!(
+                "#!/bin/sh\n\
+                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s\\n' \\\n\
+                   \"$PODRACE_PC_LINK\" \"$PODRACE_PC_SEAT\" \"$PODRACE_PC_RUN\" \\\n\
+                   \"$PODRACE_PC_ME\" \"$PODRACE_PC_PEER\" \"$PODRACE_PC_DELAY\" \\\n\
+                   \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\"\n\
+                 printf 'lk {{\"status\":\"connecting\",\"detail\":\"udp\"}}\\n'\n\
+                 printf 'lk {{\"signal\":{{\"addr\":\"198.51.100.1:5000\",\"secret\":\"top-secret\"}}}}\\n'\n\
+                 printf 'lk {{\"status\":\"playing\"}}\\n'\n\
+                 while IFS= read -r line; do\n\
+                   printf '%s\\n' \"$line\" >> \"{}\"\n\
+                   case \"$line\" in\n\
+                     *'\"stop\"'*) printf 'lk {{\"status\":\"ended\",\"detail\":\"stopped\"}}\\n'; exit 0 ;;\n\
+                   esac\n\
+                 done\n",
+                inbox_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let players = std::array::from_fn(crate::pc_input::defaults);
+        let plan = LinkPlan {
+            seat: 1,
+            run: "run-42".into(),
+            me: "me-1111".into(),
+            peer: "peer-2222".into(),
+            delay: 3,
+        };
+        let mut command = Command::new(&fake_runner);
+        configure_env(&mut command, true, Some((1280, 720)), players, Some(&plan));
+
+        let (tx, rx) = mpsc::channel();
+        let game = spawn_link(command, &log, tx, Arc::new(|| {})).unwrap();
+
+        let mut statuses = Vec::new();
+        let mut signals = Vec::new();
+        let mut sent_peer_signal = false;
+        let mut exited = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while exited.is_none() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left).unwrap() {
+                Event::GameSignal(data) => signals.push(data),
+                Event::GameStatus(game::Kind::Link, status, detail) => {
+                    if status == "playing" && !sent_peer_signal {
+                        sent_peer_signal = true;
+                        game.signal(&serde_json::json!({"addr": "203.0.113.2:6000"}));
+                        game.stop("stopped");
+                    }
+                    statuses.push((status, detail));
+                }
+                Event::GameExited(game::Kind::Link, code) => exited = Some(code),
+                _ => {}
+            }
+        }
+
+        assert_eq!(exited, Some(Some(0)));
+        assert_eq!(
+            signals,
+            vec![serde_json::json!({"addr": "198.51.100.1:5000", "secret": "top-secret"})]
+        );
+        assert_eq!(
+            statuses,
+            vec![
+                ("connecting".into(), "udp".into()),
+                ("playing".into(), String::new()),
+                ("ended".into(), "stopped".into()),
+            ]
+        );
+
+        let log_text = std::fs::read_to_string(&log).unwrap();
+        let expected_in = players.map(crate::pc_input::Player::encode).concat();
+        assert!(
+            log_text.contains(&format!(
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1280x720 IN={expected_in}\n"
+            )),
+            "unexpected log:\n{log_text}"
+        );
+        assert!(log_text.contains(r#"lk {"status":"playing"}"#));
+        assert!(
+            !log_text.contains("top-secret") && !log_text.contains("198.51.100.1"),
+            "signal leaked into log:\n{log_text}"
+        );
+
+        let received = std::fs::read_to_string(&inbox_file).unwrap();
+        let lines: Vec<&str> = received.lines().collect();
+        assert_eq!(lines.len(), 2, "expected signal and stop lines: {received:?}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(lines[0].strip_prefix("lk ").unwrap())
+                .unwrap(),
+            serde_json::json!({"signal": {"addr": "203.0.113.2:6000"}})
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(lines[1].strip_prefix("lk ").unwrap())
+                .unwrap(),
+            serde_json::json!({"stop": "stopped"})
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_kills_pc_runner_that_closes_stdout_before_exiting() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_runner = dir.path().join("hang-runner.sh");
+        let log = dir.path().join("pc-hang.log");
+        std::fs::write(
+            &fake_runner,
+            "#!/bin/sh\nexec 1>&-\nprintf 'stdout closed\\n' >&2\nexec sleep 9\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let game = spawn_link(Command::new(&fake_runner), &log, tx, Arc::new(|| {})).unwrap();
+        let start = std::time::Instant::now();
+        while !std::fs::read_to_string(&game.log)
+            .unwrap_or_default()
+            .contains("stdout closed")
+        {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        game.stop("stopped");
+        let result = rx.recv_timeout(Duration::from_secs(7));
+        assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link, None))));
     }
 }

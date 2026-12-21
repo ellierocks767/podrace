@@ -10,8 +10,8 @@ use crate::art;
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
-    adapter, controls, describe_path, disc, game, open_path, open_url, pc, replays, update, App, Page,
-    VERSION,
+    adapter, controls, describe_path, disc, game, open_path, open_url, pc, replays, update, App,
+    Page, RoomMode, VERSION,
 };
 
 /// The gold of the game's studs and menus.
@@ -158,8 +158,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.settings.save(&self.dirs);
         self.codes.save(&self.dirs);
-        if let Some(run) = &self.run {
-            run.game.stop("the other player closed Podrace");
+        if let Some(run) = &mut self.run {
+            run.stop("the other player closed Podrace");
         }
         if let Some(playback) = &self.playback {
             playback.game.kill();
@@ -198,7 +198,16 @@ impl App {
             (
                 Page::Pc,
                 "PC version",
-                (self.pc_starting || self.pc_game.is_some()).then(|| "playing".to_string()),
+                if self.pc_starting
+                    || self.pc_game.is_some()
+                    || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc)
+                {
+                    Some("playing".to_string())
+                } else if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
+                    Some("in room".to_string())
+                } else {
+                    None
+                },
             ),
         ];
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -354,7 +363,11 @@ impl App {
     }
 
     fn play_page(&mut self, ui: &mut egui::Ui) {
-        if self.lobby.is_some() {
+        if self
+            .lobby
+            .as_ref()
+            .is_some_and(|l| l.mode == RoomMode::GameCube)
+        {
             self.lobby_view(ui);
         } else {
             self.home_view(ui);
@@ -362,14 +375,33 @@ impl App {
     }
 
     fn home_view(&mut self, ui: &mut egui::Ui) {
+        let mut go_pc = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
                     self.banners(ui);
+                    if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
+                        banner_frame(ACCENT).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "You're currently in a PC room. Leave it before starting a GameCube room.",
+                                    )
+                                    .color(TEXT),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("Go to PC room").clicked() {
+                                        go_pc = true;
+                                    }
+                                });
+                            });
+                        });
+                    }
                     ui.columns(2, |cols| {
-                        self.host_card(&mut cols[0]);
-                        self.join_card(&mut cols[1]);
+                        self.host_card(&mut cols[0], RoomMode::GameCube);
+                        self.join_card(&mut cols[1], RoomMode::GameCube);
                     });
                     ui.add_space(4.0);
                     self.solo_card(ui);
@@ -377,9 +409,12 @@ impl App {
                     self.setup_card(ui);
                 });
             });
+        if go_pc {
+            self.page = Page::Pc;
+        }
     }
 
-    fn host_card(&mut self, ui: &mut egui::Ui) {
+    fn host_card(&mut self, ui: &mut egui::Ui, mode: RoomMode) {
         card(ui, |ui| {
             ui.set_min_height(190.0);
             game_text(ui, "Host a room", 36.0, 0.0, TEXT);
@@ -392,7 +427,7 @@ impl App {
                 )
                 .clicked()
             {
-                self.connect(None);
+                self.connect(mode, None);
             }
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -416,7 +451,7 @@ impl App {
         });
     }
 
-    fn join_card(&mut self, ui: &mut egui::Ui) {
+    fn join_card(&mut self, ui: &mut egui::Ui, mode: RoomMode) {
         card(ui, |ui| {
             ui.set_min_height(190.0);
             game_text(ui, "Join a room", 36.0, 0.0, TEXT);
@@ -445,7 +480,7 @@ impl App {
                 match normalize_code(&self.join_code) {
                     Some(code) => {
                         let host_here = std::mem::replace(&mut self.host_here, false);
-                        self.connect(Some(code));
+                        self.connect(mode, Some(code));
                         self.host_here = host_here;
                     }
                     None => self.error = Some("A room code is four letters.".into()),
@@ -554,9 +589,10 @@ impl App {
     fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
         let mut open_codes = false;
+        let is_pc = self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc);
         let options_before = self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads));
         let mut send = Vec::new();
-        let dolphin_open = self.dolphin_open(ui.ctx());
+        let dolphin_open = !is_pc && self.dolphin_open(ui.ctx());
         let peer_problem = {
             let lobby = self.lobby.as_ref().unwrap();
             lobby
@@ -588,8 +624,13 @@ impl App {
                             }
                             Some(code) => {
                                 ui.label(
-                                    RichText::new(if my_seat == 0 { "Your room code" } else { "Room" })
-                                        .color(WEAK),
+                                    RichText::new(match (is_pc, my_seat == 0) {
+                                        (true, true) => "Your PC room code",
+                                        (true, false) => "PC room",
+                                        (false, true) => "Your room code",
+                                        (false, false) => "Room",
+                                    })
+                                    .color(WEAK),
                                 );
                                 ui.add_space(-6.0);
                                 ui.horizontal(|ui| {
@@ -620,7 +661,7 @@ impl App {
                 ui.add_space(8.0);
 
                 self.banners(ui);
-                if !in_run {
+                if !in_run && !is_pc {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut self.settings.save_replays, "Save replays")
                             .on_hover_text("Save each run as a single replay file.");
@@ -633,14 +674,16 @@ impl App {
                 let lobby = self.lobby.as_mut().unwrap();
                 // Spectator mode: the host plays ports 1 and 2 and the guest watches, so the ports
                 // don't swap.
-                let spectate = self
-                    .run
-                    .as_ref()
-                    .map_or(synced_settings && lobby.room_settings.spectator, |run| run.spectate);
+                let spectate = !is_pc
+                    && self
+                        .run
+                        .as_ref()
+                        .map_or(synced_settings && lobby.room_settings.spectator, |run| run.spectate);
                 let watcher_left = self.run.as_ref().is_some_and(|run| run.watcher_left);
-                let swapped = !spectate && self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
+                let swapped =
+                    !is_pc && !spectate && self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
 
-                if !in_run && lobby.player_ports && lobby.seat == 0 && !spectate {
+                if !in_run && !is_pc && lobby.player_ports && lobby.seat == 0 && !spectate {
                     let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
                     if ui
                         .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
@@ -709,7 +752,7 @@ impl App {
                             (true, _) => Ports::Watching,
                             (false, i) => Ports::One(i as u8),
                         };
-                        player_card(ui, ports, seat, &name, you, status, codes.as_deref());
+                        player_card(ui, ports, seat, &name, you, status, codes.as_deref(), !is_pc);
                     }
                     None => empty_seat_card(
                         ui,
@@ -740,6 +783,13 @@ impl App {
                                 ACCENT,
                                 format!("Preparing shaders ({}), first time only…", run.detail),
                             ),
+                            "connecting" if run.playing => {
+                                (BAD, "Lost the link, reconnecting…".to_string())
+                            }
+                            "connecting" if !run.detail.is_empty() => {
+                                (ACCENT, format!("Connecting… {}", run.detail))
+                            }
+                            "connecting" => (ACCENT, "Connecting to your partner…".to_string()),
                             // The spectate host plays on without its watcher.
                             "linking" | "playing" if run.spectate && lobby.seat == 0 && run.watcher_left => {
                                 (GOOD, "Playing! Your watcher left.".to_string())
@@ -759,8 +809,12 @@ impl App {
                             "playing" if run.spectate && lobby.seat != 0 => {
                                 (GOOD, format!("Watching! {}", describe_path(&run.path)))
                             }
+                            "playing" if run.path.is_empty() && !run.detail.is_empty() => {
+                                (GOOD, format!("Playing! {}", run.detail))
+                            }
                             "playing" if run.path.is_empty() => (GOOD, "Playing!".to_string()),
                             "playing" => (GOOD, format!("Playing! {}", describe_path(&run.path))),
+                            "ended" if run.detail.is_empty() => (BAD, "Run over.".to_string()),
                             "ended" => (BAD, format!("Run over: {}", run.detail)),
                             other => (ACCENT, other.to_string()),
                         };
@@ -771,8 +825,7 @@ impl App {
                                     .add_enabled(!run.stopping, egui::Button::new("Stop the game"))
                                     .clicked()
                                 {
-                                    run.stopping = true;
-                                    run.game.stop("stopped");
+                                    run.stop("stopped");
                                 }
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(egui::Label::new(RichText::new(text).size(17.0).color(TEXT)).wrap());
@@ -780,46 +833,49 @@ impl App {
                             });
                         });
                     } else {
-                        if lobby.seat == 0 || !synced_settings {
-                            let manage_codes = room_run_options(
-                                ui,
-                                (lobby.seat == 0 && synced_settings).then_some(&mut lobby.spectator),
-                                &mut self.settings.pause_rollback_on_dropout,
-                                &mut self.settings.dual_core,
-                                &mut self.settings.room_timer,
-                                (lobby.seat == 0 && lobby.fast_loads_supported && synced_settings)
-                                    .then_some(&mut lobby.fast_loads),
-                                true,
-                                synced_settings,
-                                if synced_settings {
-                                    Some(lobby.room_settings.code_names.as_slice())
-                                } else {
-                                    None
-                                },
-                            );
-                            if manage_codes {
-                                open_codes = true;
+                        if !is_pc {
+                            if lobby.seat == 0 || !synced_settings {
+                                let manage_codes = room_run_options(
+                                    ui,
+                                    (lobby.seat == 0 && synced_settings).then_some(&mut lobby.spectator),
+                                    &mut self.settings.pause_rollback_on_dropout,
+                                    &mut self.settings.dual_core,
+                                    &mut self.settings.room_timer,
+                                    (lobby.seat == 0 && lobby.fast_loads_supported && synced_settings)
+                                        .then_some(&mut lobby.fast_loads),
+                                    true,
+                                    synced_settings,
+                                    if synced_settings {
+                                        Some(lobby.room_settings.code_names.as_slice())
+                                    } else {
+                                        None
+                                    },
+                                );
+                                if manage_codes {
+                                    open_codes = true;
+                                }
+                            } else {
+                                let mut pause = lobby.room_settings.pause_rollback_on_dropout;
+                                let mut dual = lobby.room_settings.dual_core;
+                                let mut room_timer = lobby.room_settings.room_timer;
+                                let mut fast_loads = lobby.room_settings.fast_loads;
+                                let mut spectator = lobby.room_settings.spectator;
+                                room_run_options(
+                                    ui,
+                                    Some(&mut spectator),
+                                    &mut pause,
+                                    &mut dual,
+                                    &mut room_timer,
+                                    lobby.fast_loads_supported.then_some(&mut fast_loads),
+                                    false,
+                                    true,
+                                    Some(lobby.room_settings.code_names.as_slice()),
+                                );
                             }
-                        } else {
-                            let mut pause = lobby.room_settings.pause_rollback_on_dropout;
-                            let mut dual = lobby.room_settings.dual_core;
-                            let mut room_timer = lobby.room_settings.room_timer;
-                            let mut fast_loads = lobby.room_settings.fast_loads;
-                            let mut spectator = lobby.room_settings.spectator;
-                            room_run_options(
-                                ui,
-                                Some(&mut spectator),
-                                &mut pause,
-                                &mut dual,
-                                &mut room_timer,
-                                lobby.fast_loads_supported.then_some(&mut fast_loads),
-                                false,
-                                true,
-                                Some(lobby.room_settings.code_names.as_slice()),
-                            );
+                            ui.add_space(8.0);
                         }
-                        ui.add_space(8.0);
-                        let fast_loads_changed = lobby.seat == 0
+                        let fast_loads_changed = !is_pc
+                            && lobby.seat == 0
                             && lobby.fast_loads != lobby.room_settings.fast_loads;
                         let can_ready = !fast_loads_changed && lobby.peer.is_some() && peer_problem.is_none();
                         let both_ready = !fast_loads_changed && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
@@ -841,7 +897,10 @@ impl App {
                                 .clicked()
                             {
                                 lobby.ready = !lobby.ready;
-                                send.push(ClientMsg::Ready { ready: lobby.ready, swapped: lobby.swapped });
+                                send.push(ClientMsg::Ready {
+                                    ready: lobby.ready,
+                                    swapped: if is_pc { false } else { lobby.swapped },
+                                });
                             }
                             if lobby.seat == 0 && !spectate {
                                 ui.add_space(12.0);
@@ -857,12 +916,14 @@ impl App {
                                             },
                                         ),
                                     )
-                                    .on_hover_text(
+                                    .on_hover_text(if is_pc {
+                                        "Frames between a press and the game seeing it. Auto adapts to the link; pick 1–6 to hold it there for both of you."
+                                    } else {
                                         "Frames between a press and the game seeing it. Lower feels sharper \
                                          but rolls back more on a long link. Auto starts at 2 and each game \
                                          adjusts it to the link as you play, up to 6. Pick a number to \
-                                         hold it there for both of you.",
-                                    );
+                                         hold it there for both of you."
+                                    });
                                 });
                             }
                             if lobby.seat == 0 {
@@ -895,7 +956,10 @@ impl App {
                                 .clicked();
                         }
                         if start {
-                            send.push(ClientMsg::Start { delay: self.settings.delay, swapped: lobby.swapped });
+                            send.push(ClientMsg::Start {
+                                delay: self.settings.delay,
+                                swapped: if is_pc { false } else { lobby.swapped },
+                            });
                         }
                     }
                 });
@@ -981,10 +1045,19 @@ impl App {
                      rewrites the game's own code while you play can desync a run.",
                     WEAK,
                 );
-                let in_run = self.run.is_some();
-                let (locked, lock_note) = match &self.lobby {
+                let in_gc_run = self
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| r.mode == RoomMode::GameCube);
+                let gc_lobby = self
+                    .lobby
+                    .as_ref()
+                    .filter(|l| l.mode == RoomMode::GameCube);
+                let (locked, lock_note) = match gc_lobby {
                     None => (false, None),
-                    Some(_) if in_run => (true, Some("Stop the game first to change your codes.")),
+                    Some(_) if in_gc_run => {
+                        (true, Some("Stop the game first to change your codes."))
+                    }
                     Some(lobby) if lobby.seat == 0 && lobby.room_settings_sync => (false, None),
                     Some(lobby) if lobby.seat != 0 && lobby.room_settings_sync => (
                         true,
@@ -1264,11 +1337,17 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let dolphin_open = self.dolphin_open(ui.ctx());
-        // Not while a run uses the emulator data, or once you're ready for one.
-        let busy = self.run.is_some()
+        // Not while a GameCube run uses the emulator data, or once you're ready for one.
+        let busy = self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.mode == RoomMode::GameCube)
             || self.solo.is_some()
             || self.playback.is_some()
-            || self.lobby.as_ref().is_some_and(|l| l.ready);
+            || self
+                .lobby
+                .as_ref()
+                .is_some_and(|l| l.mode == RoomMode::GameCube && l.ready);
         let mut open_dolphin = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1655,9 +1734,20 @@ impl App {
     }
 
     fn pc_page(&mut self, ui: &mut egui::Ui) {
+        if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
+            self.lobby_view(ui);
+            return;
+        }
         let running = self.pc_running(ui.ctx());
         let starting = self.pc_starting;
         let checked = self.pc_install().cloned();
+        let in_gc_room = self
+            .lobby
+            .as_ref()
+            .is_some_and(|l| l.mode == RoomMode::GameCube);
+        let mut go_play = false;
+        let mut go_settings = false;
+        let mut start = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1665,14 +1755,44 @@ impl App {
                     page_header(
                         ui,
                         "PC version",
-                        "The Japanese PC release, the one without SecuROM. Play locally with one or two players.",
+                        "The Japanese PC release, the one without SecuROM. Open a room for co-op, or play locally.",
                     );
                     self.banners(ui);
-                    let mut start = false;
+                    if in_gc_room {
+                        banner_frame(ACCENT).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "You're currently in a GameCube room. Leave it before starting a PC room.",
+                                    )
+                                    .color(TEXT),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("Go to GameCube room").clicked() {
+                                        go_play = true;
+                                    }
+                                });
+                            });
+                        });
+                    }
+                    ui.columns(2, |cols| {
+                        self.host_card(&mut cols[0], RoomMode::Pc);
+                        self.join_card(&mut cols[1], RoomMode::Pc);
+                    });
+                    ui.add_space(4.0);
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         heading(ui, "Your PC game");
                         ui.spacing_mut().item_spacing.y = 6.0;
+                        list_row(ui, "Your name", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.name)
+                                    .hint_text("What your partner sees")
+                                    .desired_width(ui.available_width().min(260.0))
+                                    .char_limit(24),
+                            );
+                        });
                         list_row(ui, "Game folder", |ui| {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -1714,6 +1834,20 @@ impl App {
                                 }
                             });
                         });
+                        list_row(ui, "Room server", |ui| {
+                            let server = if self.host_here {
+                                format!("This computer, port {}", self.settings.host_port)
+                            } else if self.settings.server.trim().is_empty() {
+                                "Podrace's own server".to_string()
+                            } else {
+                                self.settings.server().to_string()
+                            };
+                            ui.label(RichText::new(server).color(TEXT))
+                                .on_hover_text(self.settings.server());
+                            if ui.link("Change").clicked() {
+                                go_settings = true;
+                            }
+                        });
                         ui.add(egui::Separator::default().spacing(10.0));
                         ui.add_enabled_ui(!starting && !running, |ui| {
                             row(ui, "Resolution", |ui| {
@@ -1736,7 +1870,7 @@ impl App {
                             };
                             start = ui
                                 .add_enabled(
-                                    ready && !starting && !running,
+                                    ready && !starting && !running && !in_gc_room,
                                     big_button(label, true).min_size(Vec2::new(180.0, 42.0)),
                                 )
                                 .clicked();
@@ -1767,27 +1901,17 @@ impl App {
                             }
                         });
                     });
-                    if start {
-                        self.start_pc();
-                    }
-                    card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        heading(ui, "Co-op");
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "Rollback co-op on PC runs the game's own frame loop through \
-                                     GGPO, the way Cantina plays The Complete Saga. It isn't in \
-                                     this build yet. To play together, use Play with the \
-                                     GameCube disc.",
-                                )
-                                .color(WEAK),
-                            )
-                            .wrap(),
-                        );
-                    });
                 });
             });
+        if start {
+            self.start_pc();
+        }
+        if go_play {
+            self.page = Page::Play;
+        }
+        if go_settings {
+            self.page = Page::Settings;
+        }
     }
 
     fn controls_page(&mut self, ui: &mut egui::Ui) {
@@ -3502,6 +3626,7 @@ fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn player_card(
     ui: &mut egui::Ui,
     ports: Ports,
@@ -3510,6 +3635,7 @@ fn player_card(
     you: bool,
     status: (&str, bool),
     codes: Option<&str>,
+    show_codes: bool,
 ) {
     card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -3541,12 +3667,14 @@ fn player_card(
                     let (text, ok) = status;
                     dot(ui, if ok { GOOD } else { FAINT });
                     ui.label(RichText::new(text).color(if ok { GOOD } else { WEAK }));
-                    let codes = match codes.and_then(|c| c.split(':').next()) {
-                        None => "no codes".to_string(),
-                        Some("1") => "1 code".to_string(),
-                        Some(n) => format!("{n} codes"),
-                    };
-                    ui.label(RichText::new(format!("·  {codes}")).color(WEAK));
+                    if show_codes {
+                        let codes = match codes.and_then(|c| c.split(':').next()) {
+                            None => "no codes".to_string(),
+                            Some("1") => "1 code".to_string(),
+                            Some(n) => format!("{n} codes"),
+                        };
+                        ui.label(RichText::new(format!("·  {codes}")).color(WEAK));
+                    }
                 });
             });
         });
@@ -4370,8 +4498,8 @@ mod tests {
                         (Ports::One(0), Ports::One(1))
                     };
                     ui.columns(2, |cols| {
-                        player_card(&mut cols[0], host, 0, "ellie", editable, ("Not ready", false), Some("2:synced"));
-                        player_card(&mut cols[1], guest, 1, "partner", !editable, ("Ready", true), Some("2:synced"));
+                        player_card(&mut cols[0], host, 0, "ellie", editable, ("Not ready", false), Some("2:synced"), true);
+                        player_card(&mut cols[1], guest, 1, "partner", !editable, ("Ready", true), Some("2:synced"), true);
                     });
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());

@@ -353,6 +353,47 @@ const tests = {
     await host.closes();
   },
 
+  async "mixed GameCube and PC players cannot start"() {
+    const pcPlayer = (name) => ({ ...player(name), game: "pc-jp-1.0", revision: null, codes: null });
+    const host = await client({ room: null, player: player("GCHost") });
+    const { room } = await host.next();
+    const guest = await client({ room, player: pcPlayer("PCGuest") });
+    await guest.next();
+    await guest.next();
+    await host.next();
+    host.send({ t: "ready", ready: true });
+    assert.equal((await guest.next()).t, "peer_ready");
+    guest.send({ t: "ready", ready: true });
+    assert.equal((await host.next()).t, "peer_ready");
+    host.send({ t: "start", delay: 2 });
+    assert.deepEqual(await host.next(), {
+      t: "error",
+      message: "Both players must run the same game (GameCube vs PC).",
+    });
+    await guest.quiet();
+    guest.close();
+    host.close();
+
+    // Two PC players start cleanly.
+    const pcHost = await client({ room: null, player: pcPlayer("PCHost") });
+    const pcJoined = await pcHost.next();
+    const pcGuest = await client({ room: pcJoined.room, player: pcPlayer("PCGuest") });
+    await pcGuest.next();
+    await pcGuest.next();
+    await pcHost.next();
+    pcHost.send({ t: "ready", ready: true });
+    assert.equal((await pcGuest.next()).t, "peer_ready");
+    pcGuest.send({ t: "ready", ready: true });
+    assert.equal((await pcHost.next()).t, "peer_ready");
+    pcHost.send({ t: "start", delay: 2 });
+    const started = await pcHost.next();
+    assert.equal(started.t, "start");
+    assert.equal(started.delay, 2);
+    assert.deepEqual(await pcGuest.next(), started);
+    pcGuest.close();
+    pcHost.close();
+  },
+
   async "full room"() {
     const a = await client({ room: null, player: player("A") });
     const { room } = await a.next();

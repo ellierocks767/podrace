@@ -33,6 +33,9 @@ pub const MAX_CODE_NAME_CHARS: usize = 80;
 pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
 pub const CODE_LEN: usize = 4;
 
+/// `PlayerInfo.game` for the Japanese 1.0 PC release of LEGO Star Wars.
+pub const PC_JP_1_0: &str = "pc-jp-1.0";
+
 /// Default port of a room server.
 pub const DEFAULT_PORT: u16 = 47_800;
 
@@ -42,7 +45,8 @@ pub struct PlayerInfo {
     /// The launcher's version, shown to the other player. Launchers before 0.1.5 send no `link` and
     /// need the same version as their partner's.
     pub version: String,
-    /// The game disc's ID and revision ("GL5E4F", 0), when the launcher could read them.
+    /// The game this player runs: a GameCube disc ID ("GL5E4F") when read, or `"pc-jp-1.0"` from
+    /// the PC page. Older launchers that couldn't read a disc send `None`.
     pub game: Option<String>,
     pub revision: Option<u8>,
     /// The Gecko codes this player runs with: their count and a hash of the enabled codes
@@ -103,6 +107,21 @@ impl PlayerInfo {
         match (self.link, other.link) {
             (Some(a), Some(b)) => a == b,
             _ => self.version == other.version,
+        }
+    }
+
+    /// True when this player is in a PC room rather than a GameCube room.
+    pub fn is_pc(&self) -> bool {
+        self.game.as_deref().is_some_and(|g| g.starts_with("pc-"))
+    }
+
+    /// The two players run the same game. Launchers that send no `game` are older GameCube
+    /// launchers, so they still match another GameCube player, never a PC player.
+    pub fn same_game(&self, other: &PlayerInfo) -> bool {
+        match (self.game.as_deref(), other.game.as_deref()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => !self.is_pc() && !other.is_pc(),
         }
     }
 }
@@ -268,6 +287,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.link, None);
+    }
+
+    #[test]
+    fn games() {
+        let player = |game: Option<&str>| PlayerInfo {
+            name: "x".into(),
+            version: "0.7.0".into(),
+            game: game.map(str::to_string),
+            revision: None,
+            codes: None,
+            link: Some(LINK_COMPAT),
+            player_ports: false,
+            room_settings: false,
+        };
+        let gc = player(Some("GL5E4F"));
+        let gc_pal = player(Some("GL5P4F"));
+        let pc = player(Some(PC_JP_1_0));
+        let old_gc = player(None);
+
+        assert!(!gc.is_pc());
+        assert!(!old_gc.is_pc());
+        assert!(pc.is_pc());
+
+        assert!(gc.same_game(&gc));
+        assert!(pc.same_game(&pc));
+        assert!(!gc.same_game(&pc));
+        assert!(!pc.same_game(&gc));
+        assert!(!gc.same_game(&gc_pal));
+        // Older launchers without `game` are GameCube launchers: compatible with GC, never PC.
+        assert!(gc.same_game(&old_gc));
+        assert!(old_gc.same_game(&gc));
+        assert!(old_gc.same_game(&old_gc));
+        assert!(!pc.same_game(&old_gc));
+        assert!(!old_gc.same_game(&pc));
     }
 
     #[test]

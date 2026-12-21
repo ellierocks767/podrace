@@ -49,8 +49,44 @@ pub enum Event {
     Adapter(adapter::Status),
     /// A change to the adapter's rate finished.
     AdapterApplied(adapter::Change, Result<adapter::Applied, String>),
-    /// The PC game started, or why it couldn't.
+    /// The PC game started solo, or why it couldn't.
     PcStarted(Result<std::process::Child, String>),
+    /// A linked PC game finished starting off the UI thread, or why it couldn't.
+    PcLinkStarted(u64, Result<pc::LinkedGame, String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RoomMode {
+    GameCube,
+    Pc,
+}
+
+enum RunningGame {
+    Emulator(Game),
+    Pc(pc::LinkedGame),
+}
+
+impl RunningGame {
+    fn signal(&self, data: &serde_json::Value) {
+        match self {
+            Self::Emulator(game) => game.signal(data),
+            Self::Pc(game) => game.signal(data),
+        }
+    }
+
+    fn stop(&self, reason: &str) {
+        match self {
+            Self::Emulator(game) => game.stop(reason),
+            Self::Pc(game) => game.stop(reason),
+        }
+    }
+
+    fn log(&self) -> &std::path::Path {
+        match self {
+            Self::Emulator(game) => &game.log,
+            Self::Pc(game) => &game.log,
+        }
+    }
 }
 
 struct Peer {
@@ -61,6 +97,7 @@ struct Peer {
 }
 
 struct Lobby {
+    mode: RoomMode,
     room: net::Room,
     code: Option<String>,
     seat: u8,
@@ -127,7 +164,10 @@ impl Reconnect {
 }
 
 struct Run {
-    game: Game,
+    generation: u64,
+    mode: RoomMode,
+    /// None while a linked PC game is still starting off the UI thread (Wine prefix setup).
+    game: Option<RunningGame>,
     swapped: bool,
     /// Spectator mode: the host plays both ports and the guest watches.
     spectate: bool,
@@ -135,6 +175,8 @@ struct Run {
     detail: String,
     /// Podrace asked the game to stop.
     stopping: bool,
+    /// Pending stop reason if stop was requested before `game` finished spawning.
+    stop_reason: Option<String>,
     /// Both games have exchanged inputs.
     playing: bool,
     /// The other player's game ended first.
@@ -145,6 +187,16 @@ struct Run {
     path: String,
     /// The replay file the run is saved in.
     replay: Option<std::path::PathBuf>,
+}
+
+impl Run {
+    fn stop(&mut self, reason: &str) {
+        self.stopping = true;
+        self.stop_reason = Some(reason.to_string());
+        if let Some(game) = &self.game {
+            game.stop(reason);
+        }
+    }
 }
 
 /// A solo run: the game for one player, with no room or link.
@@ -199,6 +251,7 @@ struct App {
     hosted: Option<tokio::runtime::Runtime>,
     lobby: Option<Lobby>,
     room_generation: u64,
+    run_generation: u64,
     run: Option<Run>,
     pending_signals: Vec<serde_json::Value>,
     log: Vec<String>,
@@ -287,6 +340,7 @@ impl App {
             hosted: None,
             lobby: None,
             room_generation: 0,
+            run_generation: 0,
             run: None,
             pending_signals: Vec::new(),
             log: Vec::new(),
@@ -400,6 +454,19 @@ impl App {
 
     /// Starts the PC game solo, off the UI thread: Wine's first run sets up its prefix.
     fn start_pc(&mut self) {
+        self.error = None;
+        if self.lobby.is_some() || self.run.is_some() {
+            self.error = Some("Leave the room first.".into());
+            return;
+        }
+        if self.solo.is_some() {
+            self.error = Some("Close your solo run first.".into());
+            return;
+        }
+        if self.playback.is_some() {
+            self.error = Some("Close the replay first.".into());
+            return;
+        }
         let Some(Ok(install)) = self.pc_install().cloned() else {
             return;
         };
@@ -443,16 +510,28 @@ impl App {
         }
     }
 
-    fn player(&self) -> PlayerInfo {
-        PlayerInfo {
-            name: self.settings.name.trim().to_string(),
-            version: VERSION.to_string(),
-            game: self.disc_id.as_ref().map(|d| d.game.clone()),
-            revision: self.disc_id.as_ref().map(|d| d.revision),
-            codes: self.codes.hash(),
-            link: Some(podrace_proto::LINK_COMPAT),
-            player_ports: true,
-            room_settings: true,
+    fn player_for(&self, mode: RoomMode) -> PlayerInfo {
+        match mode {
+            RoomMode::GameCube => PlayerInfo {
+                name: self.settings.name.trim().to_string(),
+                version: VERSION.to_string(),
+                game: self.disc_id.as_ref().map(|d| d.game.clone()),
+                revision: self.disc_id.as_ref().map(|d| d.revision),
+                codes: self.codes.hash(),
+                link: Some(podrace_proto::LINK_COMPAT),
+                player_ports: true,
+                room_settings: true,
+            },
+            RoomMode::Pc => PlayerInfo {
+                name: self.settings.name.trim().to_string(),
+                version: VERSION.to_string(),
+                game: Some(podrace_proto::PC_JP_1_0.to_string()),
+                revision: None,
+                codes: None,
+                link: Some(podrace_proto::LINK_COMPAT),
+                player_ports: false,
+                room_settings: false,
+            },
         }
     }
 
@@ -475,7 +554,12 @@ impl App {
     }
 
     fn sync_host_room_settings(&mut self) {
-        if self.run.is_some() {
+        if self.run.is_some()
+            || self
+                .lobby
+                .as_ref()
+                .is_none_or(|lobby| lobby.mode != RoomMode::GameCube)
+        {
             return;
         }
         let next = self.local_room_settings();
@@ -493,7 +577,8 @@ impl App {
 
     fn uses_synced_room_settings(&self) -> bool {
         self.lobby.as_ref().is_some_and(|lobby| {
-            lobby.room_settings_sync
+            lobby.mode == RoomMode::GameCube
+                && lobby.room_settings_sync
                 && lobby
                     .peer
                     .as_ref()
@@ -501,11 +586,26 @@ impl App {
         })
     }
 
-    fn ready_to_connect(&self) -> Result<(), String> {
+    fn ready_to_connect(&mut self, mode: RoomMode) -> Result<(), String> {
         if self.settings.name.trim().is_empty() {
             return Err("Enter your name.".into());
         }
-        self.ready_to_play()
+        match mode {
+            RoomMode::GameCube => self.ready_to_play(),
+            RoomMode::Pc => {
+                let install = match self.pc_install().cloned() {
+                    Some(Ok(install)) => install,
+                    Some(Err(why)) => return Err(why.to_string()),
+                    None => return Err("Choose your PC game folder first.".into()),
+                };
+                pc::find_runner()?;
+                let prefix = pc::prefix(&self.dirs.data);
+                if let Some(why) = pc::blocker(&prefix, &install) {
+                    return Err(why);
+                }
+                Ok(())
+            }
+        }
     }
 
     /// The disc and the emulator are there to start the game.
@@ -529,8 +629,12 @@ impl App {
         Ok(())
     }
 
-    fn connect(&mut self, room: Option<String>) {
+    fn connect(&mut self, mode: RoomMode, room: Option<String>) {
         self.error = None;
+        if self.lobby.is_some() {
+            self.error = Some("Leave your current room first.".into());
+            return;
+        }
         if self.playback.is_some() {
             self.error = Some("Close the replay first.".into());
             return;
@@ -539,7 +643,11 @@ impl App {
             self.error = Some("Close your solo run first.".into());
             return;
         }
-        if let Err(e) = self.ready_to_connect() {
+        if self.pc_starting || self.pc_game.is_some() {
+            self.error = Some("Close the PC game first.".into());
+            return;
+        }
+        if let Err(e) = self.ready_to_connect(mode) {
             self.error = Some(e);
             return;
         }
@@ -558,7 +666,7 @@ impl App {
         let room_conn = net::connect(
             url.clone(),
             room,
-            self.player(),
+            self.player_for(mode),
             None,
             self.room_generation,
             self.events_tx.clone(),
@@ -567,6 +675,7 @@ impl App {
         self.log.clear();
         let initial_settings = self.local_room_settings();
         self.lobby = Some(Lobby {
+            mode,
             room: room_conn,
             code: None,
             seat: 0,
@@ -592,7 +701,8 @@ impl App {
 
     /// Offline mid-run with a seat the server holds: try to take it back when it's time.
     fn reconnect_room(&mut self, ctx: &egui::Context) {
-        let player = self.player();
+        let mode = self.lobby.as_ref().map_or(RoomMode::GameCube, |l| l.mode);
+        let player = self.player_for(mode);
         let Some(lobby) = &mut self.lobby else { return };
         let Some(reconnect) = &lobby.reconnect else {
             return;
@@ -640,8 +750,8 @@ impl App {
     }
 
     fn leave(&mut self) {
-        if let Some(run) = &self.run {
-            run.game.stop("the other player left the room");
+        if let Some(run) = &mut self.run {
+            run.stop("the other player left the room");
         }
         self.lobby = None;
         self.pending_signals.clear();
@@ -651,46 +761,10 @@ impl App {
     }
 
     fn compatible(&self, peer: &PlayerInfo) -> Result<(), String> {
-        let mine = self.player();
-        if !peer.same_co_op(&mine) {
-            return Err(format!(
-                "{} runs Podrace {}, you run {VERSION}: the two can't run together. Update to the newest release.",
-                peer.name, peer.version
-            ));
-        }
-        if peer.game.as_deref() != Some(disc::LSW1) {
-            return Err(format!("{}'s disc isn't LEGO Star Wars (USA).", peer.name));
-        }
-        if peer.revision != mine.revision {
-            return Err(format!(
-                "{} has disc revision {}, you have {}.",
-                peer.name,
-                peer.revision.unwrap_or(0),
-                mine.revision.unwrap_or(0)
-            ));
-        }
-        // When the room server and both launchers support host-authoritative room settings, the
-        // host's Gecko codes apply automatically for the guest.
-        if !(self.lobby.as_ref().is_some_and(|l| l.room_settings_sync) && peer.room_settings)
-            && peer.codes != mine.codes
-        {
-            let count = |c: &Option<String>| match c {
-                None => "no codes".to_string(),
-                Some(c) => match c.split(':').next() {
-                    Some("1") => "1 code".to_string(),
-                    Some(n) => format!("{n} codes"),
-                    None => "codes".to_string(),
-                },
-            };
-            return Err(format!(
-                "Your Gecko codes differ: {} has {} on, you have {}. Turn on the same codes, \
-                 or the games would play differently.",
-                peer.name,
-                count(&peer.codes),
-                count(&mine.codes)
-            ));
-        }
-        Ok(())
+        let mode = self.lobby.as_ref().map_or(RoomMode::GameCube, |l| l.mode);
+        let mine = self.player_for(mode);
+        let sync = self.lobby.as_ref().is_some_and(|l| l.room_settings_sync);
+        compatible_players(&mine, peer, sync)
     }
 
     fn load_replays(&mut self) {
@@ -805,6 +879,36 @@ impl App {
                 match started {
                     Ok(child) => self.pc_game = Some(child),
                     Err(why) => self.error = Some(why),
+                }
+            }
+            Event::PcLinkStarted(generation, started) => match started {
+                Ok(game) => match &mut self.run {
+                    Some(run) if run.generation == generation => {
+                        if run.stopping {
+                            game.stop(run.stop_reason.as_deref().unwrap_or("stopped"));
+                        } else {
+                            for data in self.pending_signals.drain(..) {
+                                game.signal(&data);
+                            }
+                        }
+                        run.game = Some(RunningGame::Pc(game));
+                    }
+                    _ => game.stop("stopped"),
+                },
+                Err(why) => {
+                    if self.run.as_ref().is_some_and(|r| r.generation == generation) {
+                        if let Some(run) = self.run.take() {
+                            if !run.peer_ended {
+                                if let Some(lobby) = &self.lobby {
+                                    lobby.room.send(ClientMsg::Ended {
+                                        reason: "couldn't start the PC game".into(),
+                                    });
+                                }
+                            }
+                        }
+                        self.pending_signals.clear();
+                        self.error = Some(why);
+                    }
                 }
             }
             Event::Adapter(status) => {
@@ -978,7 +1082,11 @@ impl App {
                 }
             }
             Event::GameExited(game::Kind::Link, code) => {
-                if self.run.is_some() {
+                if self
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.mode == RoomMode::GameCube)
+                {
                     self.after_run();
                 }
                 if let Some(run) = self.run.take() {
@@ -986,11 +1094,15 @@ impl App {
                         self.finish_replay(path);
                     }
                     if run.status != "ended" {
+                        let what = match run.mode {
+                            RoomMode::GameCube => "the emulator",
+                            RoomMode::Pc => "the game",
+                        };
                         let reason = match code {
                             _ if run.stopping => "stopped".to_string(),
                             Some(0) => "the game was closed".to_string(),
-                            Some(code) => format!("the emulator stopped (code {code})"),
-                            None => "the emulator crashed".to_string(),
+                            Some(code) => format!("{what} stopped (code {code})"),
+                            None => format!("{what} crashed"),
                         };
                         if !run.peer_ended {
                             if let Some(lobby) = &self.lobby {
@@ -999,10 +1111,13 @@ impl App {
                                 });
                             }
                         }
-                        self.log.push(format!(
-                            "Run over: {reason}. Log: {}",
-                            run.game.log.display()
-                        ));
+                        match run.game.as_ref() {
+                            Some(game) => self.log.push(format!(
+                                "Run over: {reason}. Log: {}",
+                                game.log().display()
+                            )),
+                            None => self.log.push(format!("Run over: {reason}.")),
+                        }
                     }
                 }
                 if self.lobby.as_ref().is_some_and(|l| l.offline) {
@@ -1051,7 +1166,7 @@ impl App {
                 lobby.player_ports = player_ports;
                 lobby.room_settings_sync = room_settings;
                 lobby.fast_loads_supported = fast_loads_supported;
-                if seat == 0 && room_settings {
+                if lobby.mode == RoomMode::GameCube && seat == 0 && room_settings {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
@@ -1070,7 +1185,7 @@ impl App {
                     player,
                     ready: false,
                 });
-                if lobby.seat == 0 && lobby.room_settings_sync {
+                if lobby.mode == RoomMode::GameCube && lobby.seat == 0 && lobby.room_settings_sync {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
@@ -1128,6 +1243,9 @@ impl App {
                 }
             }
             ServerMsg::PlayerPorts { swapped } => {
+                if lobby.mode != RoomMode::GameCube {
+                    return;
+                }
                 lobby.swapped = swapped;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
@@ -1135,6 +1253,9 @@ impl App {
                 }
             }
             ServerMsg::RoomSettings { settings } => {
+                if lobby.mode != RoomMode::GameCube {
+                    return;
+                }
                 lobby.room_settings = settings;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
@@ -1176,16 +1297,15 @@ impl App {
                     }
                     // Ours ends too, saying why: the games can't go on apart.
                     Some(run) if run.status != "ended" && !run.stopping => {
-                        run.stopping = true;
                         run.peer_ended = true;
-                        run.game.stop(&why);
+                        run.stop(&why);
                     }
                     Some(_) => {}
                     None => self.log.push(format!("{why}.")),
                 }
             }
-            ServerMsg::Signal { data } => match &self.run {
-                Some(run) => run.game.signal(&data),
+            ServerMsg::Signal { data } => match self.run.as_ref().and_then(|r| r.game.as_ref()) {
+                Some(game) => game.signal(&data),
                 None => self.pending_signals.push(data),
             },
             ServerMsg::Chat { text } => {
@@ -1201,11 +1321,31 @@ impl App {
     }
 
     fn start_run(&mut self, delay: u8, run: String, swapped: bool, fast_loads: bool) {
-        let Some(lobby) = &self.lobby else { return };
-        let Some(peer) = &lobby.peer else { return };
+        let Some((mode, peer_player)) = self
+            .lobby
+            .as_ref()
+            .and_then(|l| l.peer.as_ref().map(|p| (l.mode, p.player.clone())))
+        else {
+            return;
+        };
         if self.run.is_some() {
             return;
         }
+        if let Err(why) = self.compatible(&peer_player) {
+            if let Some(lobby) = &self.lobby {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "incompatible game".into(),
+                });
+            }
+            self.error = Some(why);
+            return;
+        }
+        if mode == RoomMode::Pc {
+            self.start_pc_run(delay, run);
+            return;
+        }
+        let Some(lobby) = &self.lobby else { return };
+        let Some(peer) = &lobby.peer else { return };
         let synced = self.uses_synced_room_settings();
         // Spectator mode keeps the host on port 1 (and 2): a swap doesn't apply.
         let spectate = synced && lobby.room_settings.spectator;
@@ -1329,13 +1469,17 @@ impl App {
                     (false, _, 0) => "Run started with adaptive input delay.".to_string(),
                     (false, _, _) => format!("Run started with input delay {delay}."),
                 });
+                self.run_generation += 1;
                 self.run = Some(Run {
-                    game,
+                    generation: self.run_generation,
+                    mode: RoomMode::GameCube,
+                    game: Some(RunningGame::Emulator(game)),
                     swapped,
                     spectate,
                     status: "starting".into(),
                     detail: String::new(),
                     stopping: false,
+                    stop_reason: None,
                     playing: false,
                     peer_ended: false,
                     watcher_left: false,
@@ -1355,6 +1499,162 @@ impl App {
         }
         self.pending_signals.clear();
     }
+
+    fn start_pc_run(&mut self, delay: u8, run: String) {
+        let install = match self.pc_install().cloned() {
+            Some(Ok(install)) => install,
+            Some(Err(why)) => {
+                if let Some(lobby) = &self.lobby {
+                    lobby.room.send(ClientMsg::Ended {
+                        reason: "PC game install isn't ready".into(),
+                    });
+                }
+                self.error = Some(why.to_string());
+                return;
+            }
+            None => {
+                if let Some(lobby) = &self.lobby {
+                    lobby.room.send(ClientMsg::Ended {
+                        reason: "PC game folder isn't chosen".into(),
+                    });
+                }
+                self.error = Some("Choose your PC game folder first.".into());
+                return;
+            }
+        };
+        let prefix = pc::prefix(&self.dirs.data);
+        if let Some(why) = pc::blocker(&prefix, &install) {
+            if let Some(lobby) = &self.lobby {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "couldn't start the PC game".into(),
+                });
+            }
+            self.error = Some(why);
+            return;
+        }
+        let Some(lobby) = &self.lobby else { return };
+        let Some(peer) = &lobby.peer else { return };
+        let plan = pc::LinkPlan {
+            seat: lobby.seat,
+            run,
+            me: lobby.id.clone(),
+            peer: peer.id.clone(),
+            delay,
+        };
+        self.settings.save(&self.dirs);
+        self.run_generation += 1;
+        let generation = self.run_generation;
+        self.log.push(if delay == 0 {
+            "Run started with adaptive input delay.".to_string()
+        } else {
+            format!("Run started with input delay {delay}.")
+        });
+        self.run = Some(Run {
+            generation,
+            mode: RoomMode::Pc,
+            game: None,
+            swapped: false,
+            spectate: false,
+            status: "starting".into(),
+            detail: String::new(),
+            stopping: false,
+            stop_reason: None,
+            playing: false,
+            peer_ended: false,
+            watcher_left: false,
+            path: String::new(),
+            replay: None,
+        });
+        let windowed = self.settings.pc_windowed;
+        let resolution = self.settings.pc_resolution;
+        let players = self.settings.pc_players;
+        let log = self.dirs.data.join("pc-run.log");
+        let events = self.events_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let started = pc::launch_link(
+                &install,
+                &prefix,
+                &log,
+                windowed,
+                resolution,
+                players,
+                &plan,
+                events.clone(),
+                wake.clone(),
+            );
+            let _ = events.send(Event::PcLinkStarted(generation, started));
+            wake();
+        });
+    }
+}
+
+fn compatible_players(
+    mine: &PlayerInfo,
+    peer: &PlayerInfo,
+    room_settings_sync: bool,
+) -> Result<(), String> {
+    if !peer.same_co_op(mine) {
+        return Err(format!(
+            "{} runs Podrace {}, you run {}: the two can't run together. Update to the newest release.",
+            peer.name, peer.version, mine.version
+        ));
+    }
+    if mine.is_pc() {
+        if peer.game.as_deref() != Some(podrace_proto::PC_JP_1_0) {
+            return Err(if peer.is_pc() {
+                format!(
+                    "{} is running a different PC build ({}) than yours ({}).",
+                    peer.name,
+                    peer.game.as_deref().unwrap_or("unknown"),
+                    podrace_proto::PC_JP_1_0
+                )
+            } else {
+                format!(
+                    "{} is playing the GameCube version, not the PC version. Both players must use the same version.",
+                    peer.name
+                )
+            });
+        }
+        return Ok(());
+    }
+    if peer.is_pc() {
+        return Err(format!(
+            "{} is playing the PC version, not the GameCube version. Both players must use the same version.",
+            peer.name
+        ));
+    }
+    if peer.game.as_deref() != Some(disc::LSW1) {
+        return Err(format!("{}'s disc isn't LEGO Star Wars (USA).", peer.name));
+    }
+    if peer.revision != mine.revision {
+        return Err(format!(
+            "{} has disc revision {}, you have {}.",
+            peer.name,
+            peer.revision.unwrap_or(0),
+            mine.revision.unwrap_or(0)
+        ));
+    }
+    // When the room server and both launchers support host-authoritative room settings, the
+    // host's Gecko codes apply automatically for the guest.
+    if !(room_settings_sync && peer.room_settings) && peer.codes != mine.codes {
+        let count = |c: &Option<String>| match c {
+            None => "no codes".to_string(),
+            Some(c) => match c.split(':').next() {
+                Some("1") => "1 code".to_string(),
+                Some(n) => format!("{n} codes"),
+                None => "codes".to_string(),
+            },
+        };
+        return Err(format!(
+            "Your Gecko codes differ: {} has {} on, you have {}. Turn on the same codes, \
+             or the games would play differently.",
+            peer.name,
+            count(&peer.codes),
+            count(&mine.codes)
+        ));
+    }
+    Ok(())
 }
 
 impl App {
@@ -1691,5 +1991,60 @@ mod tests {
             until: Instant::now() + Duration::from_secs(3),
         };
         assert!(late.next().is_none());
+    }
+
+    #[test]
+    fn lobby_compatibility_refuses_gamecube_vs_pc_and_ignores_gc_settings_on_pc() {
+        use podrace_proto::{PlayerInfo, LINK_COMPAT, PC_JP_1_0};
+
+        let gc = |name: &str, rev: Option<u8>, codes: Option<&str>| PlayerInfo {
+            name: name.into(),
+            version: "0.7.0".into(),
+            game: Some(crate::disc::LSW1.into()),
+            revision: rev,
+            codes: codes.map(str::to_string),
+            link: Some(LINK_COMPAT),
+            player_ports: true,
+            room_settings: true,
+        };
+        let pc = |name: &str| PlayerInfo {
+            name: name.into(),
+            version: "0.7.0".into(),
+            game: Some(PC_JP_1_0.into()),
+            revision: None,
+            codes: None,
+            link: Some(LINK_COMPAT),
+            player_ports: false,
+            room_settings: false,
+        };
+        let old_gc = PlayerInfo {
+            name: "Legacy".into(),
+            version: "0.7.0".into(),
+            game: None,
+            revision: None,
+            codes: None,
+            link: Some(LINK_COMPAT),
+            player_ports: false,
+            room_settings: false,
+        };
+
+        assert!(super::compatible_players(&pc("Host"), &pc("Guest"), false).is_ok());
+        assert!(super::compatible_players(&gc("Host", Some(0), None), &gc("Guest", Some(0), None), true).is_ok());
+
+        let gc_sees_pc =
+            super::compatible_players(&gc("Host", Some(0), None), &pc("Guest"), true).unwrap_err();
+        assert!(gc_sees_pc.contains("PC version"), "got: {gc_sees_pc}");
+
+        let pc_sees_gc =
+            super::compatible_players(&pc("Host"), &gc("Guest", Some(0), Some("1:abc")), false)
+                .unwrap_err();
+        assert!(pc_sees_gc.contains("GameCube version"), "got: {pc_sees_gc}");
+
+        let pc_sees_old = super::compatible_players(&pc("Host"), &old_gc, false).unwrap_err();
+        assert!(pc_sees_old.contains("GameCube version"), "got: {pc_sees_old}");
+
+        let mut old_pc = pc("OldPC");
+        old_pc.link = Some(LINK_COMPAT - 1);
+        assert!(super::compatible_players(&pc("Host"), &old_pc, false).is_err());
     }
 }
