@@ -74,6 +74,7 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
 }
 
 static void sample(void) {
+    present_note_sample();
     static HHOOK events;
     if (!events) {
         events = SetWindowsHookExW(WH_GETMESSAGE, key_event, NULL, GetCurrentThreadId());
