@@ -231,6 +231,8 @@ struct App {
     ask_share_shaders: bool,
     /// The GameCube input waiting for a key press on the Controls page (its GCPadNew.ini key).
     binding: Option<&'static str>,
+    /// The port the Controls page shows.
+    controls_port: u8,
 }
 
 impl App {
@@ -298,6 +300,7 @@ impl App {
             adapter_choice: None,
             ask_share_shaders: false,
             binding: None,
+            controls_port: 1,
         }
     }
 

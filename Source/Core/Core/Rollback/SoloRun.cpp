@@ -12,6 +12,7 @@
 #include <picojson.h>
 
 #include "Common/Logging/Log.h"
+#include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/PadCodec.h"
@@ -21,6 +22,7 @@
 #include "Core/Rollback/RamWatch.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/GCAdapter.h"
 
 namespace Rollback::SoloRun
@@ -171,18 +173,34 @@ void OnBoundary(Core::System& system, const GCPadStatus& local, bool reset)
 
 Orca::Net::Pad PortTwoPad()
 {
-  const bool adapter =
-      UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr) && GCAdapter::DeviceConnected(1);
+  const bool on_adapter = UsesLocalGameCubeAdapter() && GCAdapter::IsDetected(nullptr);
+  const bool adapter = on_adapter && GCAdapter::DeviceConnected(1);
   GCPadStatus pad;
   if (adapter)
-    pad = GCAdapter::Input(1);
-  const bool plugged = adapter && pad.isConnected;
-  static int s_last_logged = -1;
-  if (s_last_logged != static_cast<int>(plugged))
   {
-    s_last_logged = static_cast<int>(plugged);
+    pad = GCAdapter::Input(1);
+  }
+  else
+  {
+    // Dolphin's port 2 mapping (GCPadNew.ini [GCPad2]), plugged only while its device is. Port 1
+    // already updated the inputs this frame unless it played on the adapter.
+    if (on_adapter && GCAdapter::DeviceConnected(0))
+    {
+      g_controller_interface.SetCurrentInputChannel(ciface::InputChannel::SerialInterface);
+      g_controller_interface.UpdateInput();
+    }
+    pad = ::Pad::GetStatus(1);
+  }
+  const bool plugged = pad.isConnected;
+  static int s_last_logged = -1;
+  const int source = plugged ? (adapter ? 1 : 2) : 0;
+  if (s_last_logged != source)
+  {
+    s_last_logged = source;
     NOTICE_LOG_FMT(ROLLBACK, "Port 2 is {}",
-                   plugged ? "the GameCube adapter's port 2" : "unplugged");
+                   source == 1 ? "the GameCube adapter's port 2" :
+                   source == 2 ? "Dolphin's port 2 mapping" :
+                                 "unplugged");
   }
   return plugged ? Orca::Net::EncodePad(pad) : Orca::Net::UNPLUGGED_PAD;
 }

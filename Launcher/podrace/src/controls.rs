@@ -14,6 +14,7 @@ fn keyboard_device() -> &'static str {
     }
 }
 
+/// The old stock mapping: port 1 only, with macOS's key names everywhere.
 fn bundled_pad() -> String {
     format!(
         "[GCPad1]\nDevice = {}\n{}",
@@ -24,21 +25,55 @@ fn bundled_pad() -> String {
 
 /// The bundled mapping names keys the way macOS's Quartz backend does. Dolphin matches key names
 /// exactly, so the other platforms get their own backend's names.
-fn default_pad() -> String {
-    let pad = bundled_pad();
+fn platform_keys(text: &str) -> String {
     if cfg!(target_os = "linux") {
         // XInput2 uses XKeysymToString, which names the arrows Up, Down, Left and Right.
-        pad.replace(" Arrow`", "`")
+        text.replace(" Arrow`", "`")
     } else if cfg!(windows) {
         // DirectInput's names: RETURN, UP, DOWN, LEFT and RIGHT.
-        pad.replace("`Return`", "`RETURN`")
+        text.replace("`Return`", "`RETURN`")
             .replace("`Up Arrow`", "`UP`")
             .replace("`Down Arrow`", "`DOWN`")
             .replace("`Left Arrow`", "`LEFT`")
             .replace("`Right Arrow`", "`RIGHT`")
     } else {
-        pad
+        text.to_string()
     }
+}
+
+/// Podrace's gamepad buttons, on a gamepad (0 is the first), without the keyboard.
+fn gamepad_layout(gamepad: u8) -> String {
+    let mut layout = String::new();
+    for line in include_str!("../assets/GCPad1.ini").lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let pad: Vec<&str> = alternatives(v).into_iter().filter(|a| a.starts_with("`SDL/0/")).collect();
+        if !pad.is_empty() {
+            let pad = pad.join(" | ").replace("`SDL/0/", &format!("`SDL/{gamepad}/"));
+            layout.push_str(&format!("{} = {pad}\n", k.trim()));
+        }
+    }
+    layout
+}
+
+/// A port's default body. Port 1 is the keyboard and the first gamepad. Port 2 is the second
+/// gamepad, plugged in only while it's connected.
+fn default_port(port: u8) -> String {
+    if port == 1 {
+        format!(
+            "Device = {}\n{}",
+            keyboard_device(),
+            platform_keys(include_str!("../assets/GCPad1.ini"))
+        )
+    } else {
+        let gamepad = port - 1;
+        format!("Device = SDL/{gamepad}/*\n{}", gamepad_layout(gamepad))
+    }
+}
+
+fn default_pad() -> String {
+    format!("[GCPad1]\n{}[GCPad2]\n{}", default_port(1), default_port(2))
 }
 
 /// Ctrl+Shift+R, written the way Dolphin writes its own modifier hotkeys. A chord and no gamepad
@@ -62,7 +97,8 @@ pub fn config_dir(user: &Path) -> PathBuf {
     user.join("Config")
 }
 
-/// Writes missing defaults and repairs the old stock Linux arrow mappings and the old stock Reset.
+/// Writes missing defaults, adds port 2 to a mapping without it, and repairs the old stock key
+/// names and the old stock Reset.
 pub fn ensure_defaults(user: &Path) -> std::io::Result<()> {
     let config = config_dir(user);
     std::fs::create_dir_all(&config)?;
@@ -72,9 +108,18 @@ pub fn ensure_defaults(user: &Path) -> std::io::Result<()> {
             std::fs::write(&pad, default_pad())?;
         }
         // The stock mapping used macOS's key names everywhere, which left Start and the arrows
-        // unbound on Linux and Windows.
-        Ok(existing) if existing == bundled_pad().as_bytes() && bundled_pad() != default_pad() => {
+        // unbound on Linux and Windows, and had no port 2.
+        Ok(existing) if existing == bundled_pad().as_bytes() => {
             std::fs::write(&pad, default_pad())?;
+        }
+        // Before port 2 could be set up, a mapping had port 1 only.
+        Ok(existing) if section(&read_pad(user), 2).is_none() => {
+            let mut text = String::from_utf8_lossy(&existing).into_owned();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("[GCPad2]\n{}", default_port(2)));
+            std::fs::write(&pad, text)?;
         }
         _ => {}
     }
@@ -133,6 +178,9 @@ pub fn dolphin_config_dirs() -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, d)| d).collect()
 }
 
+/// Dolphin.ini's number for a standard controller in a port (SI_Device.h).
+const SIDEVICE_GC_CONTROLLER: &str = "6";
+
 /// Copies Dolphin's GameCube controller mapping (and its hotkeys, keeping Reset bound) here.
 pub fn import_from_dolphin(user: &Path, from: &Path) -> std::io::Result<String> {
     let config = config_dir(user);
@@ -142,16 +190,23 @@ pub fn import_from_dolphin(user: &Path, from: &Path) -> std::io::Result<String> 
         "Copied the GameCube controller mapping from {}.",
         from.display()
     );
-    let lines = read_pad(user);
-    let device = port_one(&lines)
-        .and_then(|body| lines[body].iter().find_map(|l| value(l, "Device")).map(str::to_string));
-    match device {
-        Some(device) if is_keyboard_device(&device) => {}
-        Some(device) => note.push_str(&format!(
-            " Dolphin's port 1 uses {}, not the keyboard: set keys below to play on the keyboard too.",
-            device.rsplit('/').next().unwrap_or(&device)
+    match port_bindings(user, 1).device {
+        PortDevice::Keyboard => {}
+        PortDevice::Unplugged => note.push_str(" Dolphin's port 1 had nothing mapped: set it up below."),
+        PortDevice::Gamepad(_) => note.push_str(" Dolphin's port 1 is a gamepad: set keys below to play on the keyboard too."),
+        PortDevice::Other(device) => note.push_str(&format!(
+            " Dolphin's port 1 uses {device}, not the keyboard: set keys below to play on the keyboard too."
         )),
-        None => note.push_str(" Dolphin's port 1 had nothing mapped: set keys below."),
+    }
+    // Dolphin keeps a mapping for every port, plugged in or not: port 2's comes along only when
+    // Dolphin plugs a standard controller into it.
+    let port_two = std::fs::read_to_string(from.join("Dolphin.ini")).is_ok_and(|ini| {
+        ini.lines().any(|l| value(l, "SIDevice1") == Some(SIDEVICE_GC_CONTROLLER))
+    });
+    if port_two && section(&read_pad(user), 2).is_some() {
+        note.push_str(" Port 2's mapping came along too.");
+    } else {
+        reset_port(user, 2)?;
     }
     if let Ok(hotkeys) = std::fs::read_to_string(from.join("Hotkeys.ini")) {
         let reset_bound = hotkeys
@@ -374,9 +429,10 @@ fn keyboard_key(alternative: &str, keyboard_port: bool) -> Option<&str> {
     }
 }
 
-/// Port 1's section of GCPadNew.ini as (line index range of its body).
-fn port_one(lines: &[String]) -> Option<std::ops::Range<usize>> {
-    let start = lines.iter().position(|l| l.trim() == "[GCPad1]")? + 1;
+/// The section of GCPadNew.ini for a port (1 to 4), as the line range of its body.
+fn section(lines: &[String], port: u8) -> Option<std::ops::Range<usize>> {
+    let header = format!("[GCPad{port}]");
+    let start = lines.iter().position(|l| l.trim() == header)? + 1;
     let end = lines[start..]
         .iter()
         .position(|l| l.trim_start().starts_with('['))
@@ -397,69 +453,154 @@ fn read_pad(user: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The keyboard keys bound to each of PAD_INPUTS on port 1, by its GCPadNew.ini key.
-pub fn keyboard_bindings(user: &Path) -> std::collections::HashMap<&'static str, Vec<String>> {
-    let lines = read_pad(user);
-    let mut keys = std::collections::HashMap::new();
-    let Some(body) = port_one(&lines) else {
-        return keys;
-    };
-    let body = &lines[body];
-    let keyboard_port = body
-        .iter()
-        .find_map(|l| value(l, "Device"))
-        .is_some_and(is_keyboard_device);
-    for input in PAD_INPUTS {
-        let bound: Vec<String> = body
-            .iter()
-            .find_map(|l| value(l, input.key))
-            .map(|v| {
-                alternatives(v)
-                    .into_iter()
-                    .filter_map(|a| keyboard_key(a, keyboard_port))
-                    .map(key_label)
-                    .collect()
-            })
-            .unwrap_or_default();
-        keys.insert(input.key, bound);
-    }
-    keys
-}
-
-/// Binds `name` (the emulator's name for a key) to one of PAD_INPUTS on port 1, in place of its
-/// keyboard keys, or with None, clears them. Its gamepad buttons stay. A key bound elsewhere on
-/// the port moves here.
-pub fn set_key(user: &Path, input: &str, name: Option<&str>) -> std::io::Result<()> {
+fn write_pad(user: &Path, lines: &[String]) -> std::io::Result<()> {
     let config = config_dir(user);
     std::fs::create_dir_all(&config)?;
+    let mut text = lines.join("\n");
+    text.push('\n');
+    std::fs::write(config.join("GCPadNew.ini"), text)
+}
+
+/// Edits a port's section in place, adding it when it's missing.
+fn edit_port(user: &Path, port: u8, edit: impl FnOnce(&mut Vec<String>)) -> std::io::Result<()> {
     let mut lines = read_pad(user);
-    if port_one(&lines).is_none() {
-        lines.push("[GCPad1]".into());
-    }
-    let body = port_one(&lines).expect("port 1 was just added");
-    let device_line = lines[body.clone()]
-        .iter()
-        .position(|l| value(l, "Device").is_some())
-        .map(|n| body.start + n);
-    let keyboard_port = match device_line {
-        Some(n) => value(&lines[n], "Device").is_some_and(is_keyboard_device),
+    let range = match section(&lines, port) {
+        Some(range) => range,
         None => {
-            // A port with no device is a fresh one: make it the keyboard's.
-            lines.insert(body.start, format!("Device = {}", keyboard_device()));
-            true
+            lines.push(format!("[GCPad{port}]"));
+            lines.len()..lines.len()
         }
     };
-    let body = port_one(&lines).expect("port 1 is there");
-    let new = name.map(|name| {
-        if keyboard_port {
-            format!("`{name}`")
-        } else {
-            format!("`{}:{name}`", keyboard_device())
-        }
-    });
+    let mut body = lines[range.clone()].to_vec();
+    edit(&mut body);
+    lines.splice(range, body);
+    write_pad(user, &lines)
+}
+
+/// A port's Device, None when it has none (the port is unplugged).
+fn device(body: &[String]) -> Option<&str> {
+    body.iter()
+        .find_map(|l| value(l, "Device"))
+        .filter(|d| !d.is_empty())
+}
+
+/// The gamepad a device names: `SDL/1/*` is the second (1).
+fn sdl_index(device: &str) -> Option<u8> {
+    device.strip_prefix("SDL/")?.split('/').next()?.parse().ok()
+}
+
+/// The gamepad control an alternative names, with its gamepad: `` `SDL/0/*:Button S` `` on any
+/// port, or `` `Button S` `` on a port whose device is a gamepad.
+fn gamepad_control<'a>(alternative: &'a str, port_device: Option<&str>) -> Option<(u8, &'a str)> {
+    let inner = alternative.strip_prefix('`')?.strip_suffix('`')?;
+    if inner.contains('`') {
+        return None;
+    }
+    match inner.rsplit_once(':') {
+        Some((device, control)) if device.contains('/') => Some((sdl_index(device)?, control)),
+        _ => Some((sdl_index(port_device?)?, inner)),
+    }
+}
+
+/// What plays a port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortDevice {
+    /// The keyboard: always plugged in.
+    Keyboard,
+    /// A gamepad (0 is the first): plugged in while it's connected.
+    Gamepad(u8),
+    /// A device from Dolphin's own setup, by its name.
+    Other(String),
+    /// Nothing: the port is unplugged.
+    Unplugged,
+}
+
+fn port_device(device: Option<&str>) -> PortDevice {
+    match device {
+        None => PortDevice::Unplugged,
+        Some(d) if is_keyboard_device(d) => PortDevice::Keyboard,
+        Some(d) => match sdl_index(d) {
+            Some(n) => PortDevice::Gamepad(n),
+            None => PortDevice::Other(d.rsplit('/').next().unwrap_or(d).to_string()),
+        },
+    }
+}
+
+/// A port's mapping as the Controls page shows it.
+pub struct PortBindings {
+    pub device: PortDevice,
+    /// The gamepad its gamepad buttons are on (0 is the first).
+    pub gamepad: u8,
+    /// Each of PAD_INPUTS' keyboard keys, as people read them, by its GCPadNew.ini key.
+    pub keys: std::collections::HashMap<&'static str, Vec<String>>,
+    /// Each of PAD_INPUTS' gamepad controls, by SDL's names ("Button S").
+    pub buttons: std::collections::HashMap<&'static str, Vec<String>>,
+}
+
+/// The gamepad a port's buttons are on: the one they name, else its device's, else the port's own
+/// (port 1 the first gamepad, port 2 the second).
+fn body_gamepad(body: &[String], port: u8) -> u8 {
+    let device = device(body);
+    body.iter()
+        .filter(|l| value(l, "Device").is_none())
+        .filter_map(|l| l.split_once('=').map(|(_, v)| v))
+        .flat_map(alternatives)
+        .find_map(|a| gamepad_control(a, device).map(|(n, _)| n))
+        .or_else(|| device.and_then(sdl_index))
+        .unwrap_or(port.saturating_sub(1))
+}
+
+fn body_bindings(body: &[String], port: u8) -> PortBindings {
+    let dev = device(body);
+    let keyboard_port = dev.is_some_and(is_keyboard_device);
+    let gamepad = body_gamepad(body, port);
+    let mut keys = std::collections::HashMap::new();
+    let mut buttons = std::collections::HashMap::new();
+    for input in PAD_INPUTS {
+        let alts: Vec<&str> = body
+            .iter()
+            .find_map(|l| value(l, input.key))
+            .map(alternatives)
+            .unwrap_or_default();
+        keys.insert(
+            input.key,
+            alts.iter()
+                .filter_map(|a| keyboard_key(a, keyboard_port))
+                .map(key_label)
+                .collect(),
+        );
+        buttons.insert(
+            input.key,
+            alts.iter()
+                .filter(|a| keyboard_key(a, keyboard_port).is_none())
+                .filter_map(|a| gamepad_control(a, dev))
+                .filter(|(n, _)| *n == gamepad)
+                .map(|(_, c)| c.to_string())
+                .collect(),
+        );
+    }
+    PortBindings { device: port_device(dev), gamepad, keys, buttons }
+}
+
+/// Port 1's or port 2's mapping.
+pub fn port_bindings(user: &Path, port: u8) -> PortBindings {
+    let lines = read_pad(user);
+    let body = section(&lines, port).map(|r| lines[r].to_vec()).unwrap_or_default();
+    body_bindings(&body, port)
+}
+
+/// Rewrites one of PAD_INPUTS' lines, keeping the alternatives `keep` allows, then adding `new`
+/// (first, or last); a line the port didn't have yet is added.
+fn rewrite_inputs(
+    body: &mut Vec<String>,
+    input: &str,
+    keep: impl Fn(&str, &str) -> bool,
+    new: Option<String>,
+    first: bool,
+) {
     let mut found = false;
-    for i in body.clone() {
-        let Some((k, v)) = lines[i].split_once('=') else {
+    for line in body.iter_mut() {
+        let Some((k, v)) = line.split_once('=') else {
             continue;
         };
         let k = k.trim().to_string();
@@ -468,21 +609,224 @@ pub fn set_key(user: &Path, input: &str, name: Option<&str>) -> std::io::Result<
         }
         let mut kept: Vec<String> = alternatives(v)
             .into_iter()
-            .filter(|a| keyboard_key(a, keyboard_port).is_none_or(|key| Some(key) != name && k != input))
+            .filter(|a| keep(&k, a))
             .map(str::to_string)
             .collect();
         if k == input {
-            kept.splice(0..0, new.clone());
             found = true;
+            if let Some(new) = &new {
+                if first {
+                    kept.insert(0, new.clone());
+                } else {
+                    kept.push(new.clone());
+                }
+            }
         }
-        lines[i] = format!("{k} = {}", kept.join(" | "));
+        *line = format!("{k} = {}", kept.join(" | "));
     }
     if let (false, Some(new)) = (found, new) {
-        lines.insert(body.end, format!("{input} = {new}"));
+        let end = body
+            .iter()
+            .rposition(|l| !l.trim().is_empty())
+            .map_or(body.len(), |n| n + 1);
+        body.insert(end, format!("{input} = {new}"));
     }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    std::fs::write(config.join("GCPadNew.ini"), text)
+}
+
+/// A bare alternative (`` `X` ``) named for `device` (`` `DInput/0/Keyboard Mouse:X` ``), so it
+/// keeps its meaning when the port's device changes. Anything else stays as written.
+fn qualify(alternative: &str, device: &str) -> String {
+    match alternative.strip_prefix('`').and_then(|a| a.strip_suffix('`')) {
+        Some(inner) if !inner.contains('`') && !inner.contains(':') => format!("`{device}:{inner}`"),
+        None if alternative.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+            format!("`{device}:{alternative}`")
+        }
+        _ => alternative.to_string(),
+    }
+}
+
+/// Picks a port's device from what it's bound to. Port 1 is always the keyboard, so it's always
+/// plugged in. Port 2 is the keyboard when it has keys, else its gamepad, plugged in while that's
+/// connected, else nothing. A device from Dolphin's own setup stays.
+fn settle_device(body: &mut Vec<String>, port: u8) {
+    let old = device(body).map(str::to_string);
+    if let PortDevice::Other(_) = port_device(old.as_deref()) {
+        return;
+    }
+    let bindings = body_bindings(body, port);
+    let has_keys = bindings.keys.values().any(|k| !k.is_empty());
+    let has_buttons = body
+        .iter()
+        .filter(|l| value(l, "Device").is_none())
+        .filter_map(|l| l.split_once('=').map(|(_, v)| v))
+        .flat_map(alternatives)
+        .any(|a| gamepad_control(a, old.as_deref()).is_some() && keyboard_key(a, false).is_none());
+    let new = if port == 1 || has_keys {
+        Some(keyboard_device().to_string())
+    } else if has_buttons {
+        Some(format!("SDL/{}/*", bindings.gamepad))
+    } else {
+        None
+    };
+    // Any backend's keyboard (Dolphin's own, from another session type) is still the keyboard.
+    let same_keyboard = new.as_deref().is_some_and(is_keyboard_device) && old.as_deref().is_some_and(is_keyboard_device);
+    if new == old || same_keyboard {
+        return;
+    }
+    if let Some(old) = &old {
+        for line in body.iter_mut() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            if k.trim() == "Device" {
+                continue;
+            }
+            let alts: Vec<String> = alternatives(v).into_iter().map(|a| qualify(a, old)).collect();
+            *line = format!("{} = {}", k.trim(), alts.join(" | "));
+        }
+    }
+    body.retain(|l| value(l, "Device").is_none());
+    if let Some(new) = new {
+        body.insert(0, format!("Device = {new}"));
+    }
+}
+
+/// Binds `name` (the emulator's name for a key) to one of PAD_INPUTS on a port, in place of its
+/// keyboard keys, or with None, clears them. Its gamepad buttons stay. A key bound elsewhere on
+/// the port moves here.
+pub fn set_key(user: &Path, port: u8, input: &str, name: Option<&str>) -> std::io::Result<()> {
+    edit_port(user, port, |body| {
+        if name.is_some() && device(body).is_none() {
+            // A key plugs the port in as the keyboard's.
+            body.retain(|l| value(l, "Device").is_none());
+            body.insert(0, format!("Device = {}", keyboard_device()));
+        }
+        let keyboard_port = device(body).is_some_and(is_keyboard_device);
+        let new = name.map(|name| {
+            if keyboard_port {
+                format!("`{name}`")
+            } else {
+                format!("`{}:{name}`", keyboard_device())
+            }
+        });
+        rewrite_inputs(
+            body,
+            input,
+            |k, a| keyboard_key(a, keyboard_port).is_none_or(|key| Some(key) != name && k != input),
+            new,
+            true,
+        );
+        settle_device(body, port);
+    })
+}
+
+/// Binds a gamepad control (SDL's name, "Button S") to one of PAD_INPUTS on a port, on the port's
+/// gamepad, in place of its gamepad controls, or with None, clears them. Its keys stay. A control
+/// bound elsewhere on the port moves here.
+pub fn set_button(user: &Path, port: u8, input: &str, control: Option<&str>) -> std::io::Result<()> {
+    edit_port(user, port, |body| {
+        let dev = device(body).map(str::to_string);
+        let keyboard_port = dev.as_deref().is_some_and(is_keyboard_device);
+        let gamepad = body_gamepad(body, port);
+        let new = control.map(|c| format!("`SDL/{gamepad}/*:{c}`"));
+        rewrite_inputs(
+            body,
+            input,
+            |k, a| {
+                if keyboard_key(a, keyboard_port).is_some() {
+                    return true;
+                }
+                match gamepad_control(a, dev.as_deref()) {
+                    Some((n, c)) if n == gamepad => k != input && Some(c) != control,
+                    _ => true,
+                }
+            },
+            new,
+            false,
+        );
+        settle_device(body, port);
+    })
+}
+
+/// Moves a port's gamepad buttons to another gamepad (0 is the first). A port with none gets
+/// Podrace's gamepad layout on it.
+pub fn set_gamepad(user: &Path, port: u8, gamepad: u8) -> std::io::Result<()> {
+    edit_port(user, port, |body| {
+        let dev = device(body).map(str::to_string);
+        let has_buttons = body
+            .iter()
+            .filter(|l| value(l, "Device").is_none())
+            .filter_map(|l| l.split_once('=').map(|(_, v)| v))
+            .flat_map(alternatives)
+            .any(|a| gamepad_control(a, dev.as_deref()).is_some() && keyboard_key(a, false).is_none());
+        if has_buttons {
+            let old = format!("SDL/{}/", body_gamepad(body, port));
+            let new = format!("SDL/{gamepad}/");
+            for line in body.iter_mut() {
+                *line = line.replace(&old, &new);
+            }
+        } else {
+            for line in gamepad_layout(gamepad).lines() {
+                let (k, v) = line.split_once(" = ").expect("the layout's lines are keys");
+                match body.iter_mut().find(|l| value(l, k).is_some()) {
+                    Some(l) if value(l, k).is_some_and(str::is_empty) => *l = line.to_string(),
+                    Some(l) => l.push_str(&format!(" | {v}")),
+                    None => body.push(line.to_string()),
+                }
+            }
+        }
+        settle_device(body, port);
+    })
+}
+
+/// Puts one port back to Podrace's default.
+pub fn reset_port(user: &Path, port: u8) -> std::io::Result<()> {
+    edit_port(user, port, |body| {
+        *body = default_port(port).lines().map(str::to_string).collect();
+    })
+}
+
+/// A gamepad control the Controls page offers: SDL's name, a short label and a long one.
+pub const GAMEPAD_CONTROLS: &[(&str, &str, &str)] = &[
+    ("Button S", "South", "South face button (Xbox A, PlayStation Cross)"),
+    ("Button E", "East", "East face button (Xbox B, PlayStation Circle)"),
+    ("Button W", "West", "West face button (Xbox X, PlayStation Square)"),
+    ("Button N", "North", "North face button (Xbox Y, PlayStation Triangle)"),
+    ("Shoulder L", "LB", "Left bumper (LB, L1)"),
+    ("Shoulder R", "RB", "Right bumper (RB, R1)"),
+    ("Trigger L", "LT", "Left trigger (LT, L2)"),
+    ("Trigger R", "RT", "Right trigger (RT, R2)"),
+    ("Start", "Start", "Start (Menu, Options)"),
+    ("Back", "Back", "Back (View, Share, Select)"),
+    ("Guide", "Guide", "Guide (Xbox, PS button)"),
+    ("Thumb L", "L3", "Left stick press (L3)"),
+    ("Thumb R", "R3", "Right stick press (R3)"),
+    ("Pad N", "D-pad Up", "D-pad up"),
+    ("Pad S", "D-pad Down", "D-pad down"),
+    ("Pad W", "D-pad Left", "D-pad left"),
+    ("Pad E", "D-pad Right", "D-pad right"),
+    ("Left Y+", "LS Up", "Left stick up"),
+    ("Left Y-", "LS Down", "Left stick down"),
+    ("Left X-", "LS Left", "Left stick left"),
+    ("Left X+", "LS Right", "Left stick right"),
+    ("Right Y+", "RS Up", "Right stick up"),
+    ("Right Y-", "RS Down", "Right stick down"),
+    ("Right X-", "RS Left", "Right stick left"),
+    ("Right X+", "RS Right", "Right stick right"),
+    ("Paddle 1", "Paddle 1", "Paddle 1 (upper right)"),
+    ("Paddle 2", "Paddle 2", "Paddle 2 (upper left)"),
+    ("Paddle 3", "Paddle 3", "Paddle 3 (lower right)"),
+    ("Paddle 4", "Paddle 4", "Paddle 4 (lower left)"),
+    ("Misc 1", "Misc", "Share or capture button"),
+    ("Touchpad", "Touchpad", "Touchpad press"),
+];
+
+/// A gamepad control for people: "Button S" reads as South.
+pub fn gamepad_label(control: &str) -> String {
+    GAMEPAD_CONTROLS
+        .iter()
+        .find(|c| c.0 == control)
+        .map_or_else(|| control.to_string(), |c| c.1.to_string())
 }
 
 #[cfg(test)]
@@ -496,11 +840,24 @@ mod tests {
         user
     }
 
+    /// Port 1's line for `key`.
     fn pad_line(user: &Path, key: &str) -> String {
-        read_pad(user)
-            .into_iter()
-            .find(|l| value(l, key).is_some())
+        pad_line_in(user, 1, key)
+    }
+
+    fn pad_line_in(user: &Path, port: u8, key: &str) -> String {
+        let lines = read_pad(user);
+        section(&lines, port)
+            .and_then(|r| lines[r].iter().find(|l| value(l, key).is_some()).cloned())
             .unwrap_or_default()
+    }
+
+    fn keys(user: &Path, port: u8, input: &str) -> Vec<String> {
+        port_bindings(user, port).keys[input].clone()
+    }
+
+    fn buttons(user: &Path, port: u8, input: &str) -> Vec<String> {
+        port_bindings(user, port).buttons[input].clone()
     }
 
     /// Dolphin matches key names exactly, so every key in the default must be one this platform's
@@ -508,7 +865,7 @@ mod tests {
     #[test]
     fn default_keys_use_this_platforms_names() {
         let names: Vec<&str> = KEYS.iter().map(platform_name).chain(["Shift", "Ctrl"]).collect();
-        for line in default_pad().lines().skip(2) {
+        for line in default_pad().lines().filter(|l| !l.starts_with('[') && value(l, "Device").is_none()) {
             let (_, v) = line.split_once('=').unwrap();
             for key in alternatives(v).into_iter().filter_map(|a| keyboard_key(a, true)) {
                 if !key.contains(':') {
@@ -519,14 +876,45 @@ mod tests {
     }
 
     #[test]
+    fn port_two_is_the_second_gamepad_and_has_no_keys() {
+        let user = temp_user("port-two");
+        reset_defaults(&user).unwrap();
+        let two = port_bindings(&user, 2);
+        assert_eq!(two.device, PortDevice::Gamepad(1));
+        assert_eq!(two.gamepad, 1);
+        assert!(two.keys.values().all(Vec::is_empty));
+        assert_eq!(two.buttons["Buttons/A"], ["Button S"]);
+        assert_eq!(two.buttons["Main Stick/Modifier"], Vec::<String>::new());
+        let one = port_bindings(&user, 1);
+        assert_eq!(one.device, PortDevice::Keyboard);
+        assert_eq!(one.gamepad, 0);
+        assert_eq!(one.buttons["Buttons/A"], ["Button S"]);
+        std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
     fn the_old_stock_mapping_moves_to_this_platforms_names() {
         let user = temp_user("stock-pad");
         std::fs::write(config_dir(&user).join("GCPadNew.ini"), bundled_pad()).unwrap();
         ensure_defaults(&user).unwrap();
-        let bindings = keyboard_bindings(&user);
-        assert_eq!(bindings["Buttons/Start"], ["Enter"]);
-        assert_eq!(bindings["Main Stick/Up"], ["Up"]);
-        assert_eq!(bindings["Main Stick/Modifier"], ["Shift"]);
+        assert_eq!(keys(&user, 1, "Buttons/Start"), ["Enter"]);
+        assert_eq!(keys(&user, 1, "Main Stick/Up"), ["Up"]);
+        assert_eq!(keys(&user, 1, "Main Stick/Modifier"), ["Shift"]);
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
+        std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn a_mapping_without_port_two_gets_it_and_keeps_port_one() {
+        let user = temp_user("add-port-two");
+        let own = "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `M`";
+        std::fs::write(config_dir(&user).join("GCPadNew.ini"), own).unwrap();
+        ensure_defaults(&user).unwrap();
+        let text = std::fs::read_to_string(config_dir(&user).join("GCPadNew.ini")).unwrap();
+        assert!(text.starts_with(&format!("{own}\n[GCPad2]\nDevice = SDL/1/*\n")), "{text}");
+        // Once is enough.
+        ensure_defaults(&user).unwrap();
+        assert_eq!(std::fs::read_to_string(config_dir(&user).join("GCPadNew.ini")).unwrap(), text);
         std::fs::remove_dir_all(&user).unwrap();
     }
 
@@ -535,16 +923,80 @@ mod tests {
         let user = temp_user("bind");
         reset_defaults(&user).unwrap();
         // Z is B's key: it moves to A, and B is left with only its gamepad button.
-        set_key(&user, "Buttons/A", Some("Z")).unwrap();
+        set_key(&user, 1, "Buttons/A", Some("Z")).unwrap();
         assert_eq!(pad_line(&user, "Buttons/A"), "Buttons/A = `Z` | `SDL/0/*:Button S`");
         assert_eq!(pad_line(&user, "Buttons/B"), "Buttons/B = `SDL/0/*:Button W`");
-        assert_eq!(keyboard_bindings(&user)["Buttons/B"], Vec::<String>::new());
-        set_key(&user, "Buttons/A", None).unwrap();
+        assert_eq!(keys(&user, 1, "Buttons/B"), Vec::<String>::new());
+        set_key(&user, 1, "Buttons/A", None).unwrap();
         assert_eq!(pad_line(&user, "Buttons/A"), "Buttons/A = `SDL/0/*:Button S`");
         // An input that wasn't in the file gets a line.
-        set_key(&user, "Main Stick/Modifier", None).unwrap();
-        set_key(&user, "D-Pad/Up", Some("Shift")).unwrap();
-        assert_eq!(keyboard_bindings(&user)["D-Pad/Up"], ["Shift"]);
+        set_key(&user, 1, "Main Stick/Modifier", None).unwrap();
+        set_key(&user, 1, "D-Pad/Up", Some("Shift")).unwrap();
+        assert_eq!(keys(&user, 1, "D-Pad/Up"), ["Shift"]);
+        // Port 2 is left alone.
+        assert_eq!(std::fs::read_to_string(config_dir(&user).join("GCPadNew.ini")).unwrap().split("[GCPad2]\n").nth(1).unwrap(), default_port(2));
+        std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn a_gamepad_button_keeps_the_keys_and_moves_from_where_it_was() {
+        let user = temp_user("button");
+        reset_defaults(&user).unwrap();
+        // Button W is B's: it moves to A, after A's key.
+        set_button(&user, 1, "Buttons/A", Some("Button W")).unwrap();
+        assert_eq!(pad_line(&user, "Buttons/A"), "Buttons/A = `X` | `SDL/0/*:Button W`");
+        assert_eq!(pad_line(&user, "Buttons/B"), "Buttons/B = `Z`");
+        set_button(&user, 1, "Main Stick/Modifier", Some("Thumb L")).unwrap();
+        assert_eq!(buttons(&user, 1, "Main Stick/Modifier"), ["Thumb L"]);
+        set_button(&user, 1, "Buttons/A", None).unwrap();
+        assert_eq!(pad_line(&user, "Buttons/A"), "Buttons/A = `X`");
+        std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn port_two_plugs_in_by_what_it_is_bound_to() {
+        let user = temp_user("port-two-device");
+        reset_defaults(&user).unwrap();
+        // A key makes it the keyboard's, always plugged in; its gamepad buttons stay on gamepad 2.
+        set_key(&user, 2, "Buttons/Start", Some("P")).unwrap();
+        let two = port_bindings(&user, 2);
+        assert_eq!(two.device, PortDevice::Keyboard);
+        assert_eq!(two.keys["Buttons/Start"], ["P"]);
+        assert_eq!(two.buttons["Buttons/Start"], ["Start"]);
+        assert_eq!(two.gamepad, 1);
+        // Without keys it's the gamepad's again.
+        set_key(&user, 2, "Buttons/Start", None).unwrap();
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
+        // Another gamepad moves every button, and the device with them.
+        set_gamepad(&user, 2, 2).unwrap();
+        let two = port_bindings(&user, 2);
+        assert_eq!(two.device, PortDevice::Gamepad(2));
+        assert_eq!(two.buttons["Buttons/A"], ["Button S"]);
+        assert_eq!(pad_line_in(&user, 2, "Triggers/L-Analog"), "Triggers/L-Analog = `SDL/2/*:Trigger L`");
+        // With nothing bound it's unplugged.
+        for input in PAD_INPUTS {
+            set_button(&user, 2, input.key, None).unwrap();
+        }
+        let lines = read_pad(&user);
+        let body = &lines[section(&lines, 2).unwrap()];
+        assert_eq!(device(body), Some("SDL/2/*"), "the analog triggers still name it");
+        std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn a_gamepad_for_a_port_without_one_brings_the_layout() {
+        let user = temp_user("layout");
+        std::fs::write(
+            config_dir(&user).join("GCPadNew.ini"),
+            "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `X`\n[GCPad2]\n",
+        )
+        .unwrap();
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Unplugged);
+        set_gamepad(&user, 1, 3).unwrap();
+        assert_eq!(pad_line(&user, "Buttons/A"), "Buttons/A = `X` | `SDL/3/*:Button S`");
+        assert_eq!(buttons(&user, 1, "C-Stick/Up"), ["Right Y+"]);
+        assert_eq!(port_bindings(&user, 1).device, PortDevice::Keyboard);
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Unplugged);
         std::fs::remove_dir_all(&user).unwrap();
     }
 
@@ -556,17 +1008,55 @@ mod tests {
             "[GCPad1]\nDevice = XInput/0/Gamepad\nButtons/A = `Button A`\n[GCPad2]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `X`\n",
         )
         .unwrap();
-        assert_eq!(keyboard_bindings(&user)["Buttons/A"], Vec::<String>::new());
-        set_key(&user, "Buttons/A", Some("X")).unwrap();
+        assert_eq!(keys(&user, 1, "Buttons/A"), Vec::<String>::new());
+        assert_eq!(port_bindings(&user, 1).device, PortDevice::Other("Gamepad".into()));
+        set_key(&user, 1, "Buttons/A", Some("X")).unwrap();
         assert_eq!(
             pad_line(&user, "Buttons/A"),
             format!("Buttons/A = `{}:X` | `Button A`", keyboard_device())
         );
-        assert_eq!(keyboard_bindings(&user)["Buttons/A"], ["X"]);
-        // Port 2 is left alone.
-        assert!(read_pad(&user).iter().any(|l| l == "[GCPad2]"));
+        assert_eq!(keys(&user, 1, "Buttons/A"), ["X"]);
+        // Dolphin's device stays, and port 2 is left alone.
+        assert_eq!(port_bindings(&user, 1).device, PortDevice::Other("Gamepad".into()));
         assert_eq!(read_pad(&user).last().unwrap(), "Buttons/A = `X`");
         std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn a_bare_gamepad_button_keeps_its_gamepad_when_port_two_takes_keys() {
+        let user = temp_user("qualify");
+        std::fs::write(
+            config_dir(&user).join("GCPadNew.ini"),
+            "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\n[GCPad2]\nDevice = SDL/1/*\nButtons/A = `Button S`\n",
+        )
+        .unwrap();
+        assert_eq!(buttons(&user, 2, "Buttons/A"), ["Button S"]);
+        set_key(&user, 2, "Buttons/B", Some("M")).unwrap();
+        assert_eq!(pad_line_in(&user, 2, "Buttons/A"), "Buttons/A = `SDL/1/*:Button S`");
+        assert_eq!(buttons(&user, 2, "Buttons/A"), ["Button S"]);
+        std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn port_two_comes_from_dolphin_only_when_dolphin_plugs_it_in() {
+        let user = temp_user("import-port-two");
+        let dolphin = temp_user("import-port-two-dolphin");
+        let from = config_dir(&dolphin);
+        std::fs::write(
+            from.join("GCPadNew.ini"),
+            "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `X`\n[GCPad2]\nDevice = DInput/0/Keyboard Mouse\nButtons/A = `M`\n",
+        )
+        .unwrap();
+        std::fs::write(from.join("Dolphin.ini"), "[Core]\nSIDevice0 = 6\nSIDevice1 = 0\n").unwrap();
+        import_from_dolphin(&user, &from).unwrap();
+        assert_eq!(keys(&user, 1, "Buttons/A"), ["X"]);
+        assert_eq!(port_bindings(&user, 2).device, PortDevice::Gamepad(1));
+        std::fs::write(from.join("Dolphin.ini"), "[Core]\nSIDevice1 = 6\n").unwrap();
+        let note = import_from_dolphin(&user, &from).unwrap();
+        assert!(note.contains("Port 2"), "{note}");
+        assert_eq!(keys(&user, 2, "Buttons/A"), ["M"]);
+        std::fs::remove_dir_all(&user).unwrap();
+        std::fs::remove_dir_all(&dolphin).unwrap();
     }
 
     #[test]
@@ -577,11 +1067,10 @@ mod tests {
             "[GCPad1]\nDevice = DInput/0/Keyboard Mouse\nButtons/Start = `RETURN`\nMain Stick/Up = UP\nButtons/A = `X` & `Z`\n",
         )
         .unwrap();
-        let bindings = keyboard_bindings(&user);
-        assert_eq!(bindings["Buttons/Start"], ["Enter"]);
-        assert_eq!(bindings["Main Stick/Up"], ["Up"]);
+        assert_eq!(keys(&user, 1, "Buttons/Start"), ["Enter"]);
+        assert_eq!(keys(&user, 1, "Main Stick/Up"), ["Up"]);
         // A combination isn't one key.
-        assert_eq!(bindings["Buttons/A"], Vec::<String>::new());
+        assert_eq!(keys(&user, 1, "Buttons/A"), Vec::<String>::new());
         std::fs::remove_dir_all(&user).unwrap();
     }
 
