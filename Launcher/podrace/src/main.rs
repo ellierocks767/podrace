@@ -229,7 +229,6 @@ enum Page {
     Replays,
     Settings,
     Controls,
-    Pc,
 }
 
 struct App {
