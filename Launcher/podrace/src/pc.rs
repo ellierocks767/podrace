@@ -303,6 +303,14 @@ fn format_exit(status: &ExitStatus) -> String {
     }
 }
 
+// Wine services can hold stderr open past the runner's exit. Retire the
+// file after the grace period so a late line can't overwrite the next run.
+fn finish_log(log: &Mutex<Option<BoundedLog>>, status: Option<&ExitStatus>) {
+    if let (Some(mut file), Some(status)) = (log.lock().unwrap().take(), status) {
+        file.write_footer(&format_exit(status));
+    }
+}
+
 fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<BoundedLog>>>) -> Receiver<()> {
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -344,9 +352,7 @@ impl SoloGame {
                     let left = deadline.saturating_duration_since(Instant::now());
                     let _ = done.recv_timeout(left);
                 }
-                if let Some(file) = self.log_file.lock().unwrap().as_mut() {
-                    file.write_footer(&format_exit(&status));
-                }
+                finish_log(&self.log_file, Some(&status));
                 self.logged_exit = true;
             }
         }
@@ -834,11 +840,7 @@ fn spawn_replay(
                 }
             };
             let _ = stderr_done.recv_timeout(DRAIN_GRACE);
-            if let Some(status) = &status {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    file.write_footer(&format_exit(status));
-                }
-            }
+            finish_log(&log_file, status.as_ref());
             let code = status.and_then(|s| s.code());
             let _ = events.send(Event::PcReplayExited(code));
             wake();
@@ -931,11 +933,7 @@ fn spawn_link(
                 }
             };
             let _ = stderr_done.recv_timeout(DRAIN_GRACE);
-            if let Some(status) = &status {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    file.write_footer(&format_exit(status));
-                }
-            }
+            finish_log(&log_file, status.as_ref());
             let code = status.and_then(|s| s.code());
             let _ = events.send(Event::GameExited(game::Kind::Link(generation), code));
             wake();
@@ -1281,6 +1279,25 @@ mod tests {
         assert!(!text.contains("also suppressed"));
         assert!(text.contains("log limit reached (40 bytes)"));
         assert!(text.ends_with("[Podrace] process exited with code 42\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_stderr_cannot_overwrite_the_next_run() {
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pc-run.log");
+        let file = Arc::new(Mutex::new(Some(BoundedLog::create(&path).unwrap())));
+        let (reader, mut service) = UnixStream::pair().unwrap();
+        let done = drain_pipe(reader, file.clone());
+        finish_log(&file, Some(&ExitStatus::from_raw(0)));
+        std::fs::write(&path, b"second run").unwrap();
+        writeln!(service, "late output").unwrap();
+        drop(service);
+        done.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second run");
     }
 
     #[cfg(unix)]
