@@ -27,6 +27,8 @@ typedef struct {
     volatile LONG unhandled;   // 1 once `crash` holds an exception nothing handled
     volatile LONG resumed;     // the game's own filter let it go on after that
     DWORD pointers;            // that exception's EXCEPTION_POINTERS in the game
+    volatile LONG summary;     // which text below is whole, from 1; 0 once the game wrote its own
+    char summaries[2][2048];
     Fault last, crash;
 } Watch;
 
@@ -35,6 +37,7 @@ void crash_install(void); // does nothing unless podrace-pc.exe is watching
 void crash_frame(BOOL shown);
 void crash_other_picture(void);
 void crash_state(LONG flag, BOOL on);
+void crash_summary(const char *text); // for the runner to log if the game ends without one; NULL: it did
 
 static inline void watch_name(WCHAR *name, DWORD process, const WCHAR *what) {
     wsprintfW(name, L"Local\\podrace-pc-%lu-%ls", process, what);

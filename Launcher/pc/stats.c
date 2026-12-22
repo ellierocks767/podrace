@@ -409,6 +409,25 @@ static void maybe_emit_periodic(double now_ms) {
         write_log_line(line, len);
 }
 
+// The game can end without running any of this DLL, so the runner always has a recent summary.
+static void share_summary(double now_ms) {
+    static double shared;
+    if (now_ms - shared < 1000.0)
+        return;
+    shared = now_ms;
+    char text[1800];
+    const char *prefix = "Podrace PC: ";
+    size_t used = 0, skip = strlen(prefix);
+    char line[1536];
+    if (present_format(line, sizeof(line), FALSE) > skip)
+        used = (size_t)snprintf(text, sizeof(text), "%s", line + skip);
+    AcquireSRWLockShared(&stats_lock);
+    format_report_locked(line, sizeof(line), "summary", "last second not counted", now_ms);
+    ReleaseSRWLockShared(&stats_lock);
+    snprintf(text + used, sizeof(text) - used, "%s", line + skip);
+    crash_summary(text);
+}
+
 void stats_step_begin(void) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
@@ -433,6 +452,7 @@ void stats_step_end(double now_ms) {
     g.step_accounted = FALSE;
     ReleaseSRWLockExclusive(&stats_lock);
     maybe_emit_periodic(now_ms);
+    share_summary(now_ms);
 }
 
 void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
@@ -653,4 +673,5 @@ void stats_finish(const char *reason) {
     if (locked)
         ReleaseSRWLockExclusive(&stats_lock);
     write_log_line(line, len);
+    crash_summary(NULL);
 }

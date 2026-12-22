@@ -61,16 +61,25 @@ static const char *vrr_source = "no driver report";
 static volatile LONG held_frames, late_frames, skipped_frames, report_active;
 static double last_report;
 
-void present_report(void) {
+static LONG counted(volatile LONG *count, BOOL reset) {
+    return reset ? InterlockedExchange(count, 0) : *count;
+}
+
+size_t present_format(char *line, size_t cap, BOOL reset) {
     if (!InterlockedCompareExchange(&report_active, 0, 0))
-        return;
-    char line[192];
-    int size = snprintf(line, sizeof(line),
+        return 0;
+    int size = snprintf(line, cap,
                         "Podrace PC: presentation: %ld late, %ld skipped, %ld held (%.2f ms after the step), measured %.3f Hz (0 unavailable)\n",
-                        InterlockedExchange(&late_frames, 0), InterlockedExchange(&skipped_frames, 0),
-                        InterlockedExchange(&held_frames, 0), pacing_release_wait(), pacing_measured_hz());
+                        counted(&late_frames, reset), counted(&skipped_frames, reset),
+                        counted(&held_frames, reset), pacing_release_wait(), pacing_measured_hz());
+    return size > 0 && (size_t)size < cap ? (size_t)size : 0;
+}
+
+void present_report(void) {
+    char line[192];
     DWORD written;
-    if (size > 0 && (size_t)size < sizeof(line))
+    size_t size = present_format(line, sizeof(line), TRUE);
+    if (size)
         WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)size, &written, NULL);
 }
 

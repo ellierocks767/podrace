@@ -19,7 +19,7 @@ static HANDLE log_file = INVALID_HANDLE_VALUE;
 
 // To the launcher, or straight to its log once Podrace has closed and the pipe with it.
 void watch_log(const char *format, ...) {
-    char line[1024] = "Podrace PC: ";
+    char line[2112] = "Podrace PC: ";
     size_t start = strlen(line);
     va_list args;
     va_start(args, format);
@@ -462,6 +462,12 @@ DWORD watch_run(void) {
         if (frozen.logged)
             watch_log("freeze: the game ended without a new picture for %.1f s",
                       (GetTickCount64() - frozen.since) / 1000.0);
+    }
+    if (watch && watch->summary) {
+        char *text = watch->summaries[watch->summary == 1 ? 0 : 1];
+        text[sizeof(watch->summaries[0]) - 1] = 0;
+        for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n"))
+            watch_log("%s", line);
     }
     char pictures[48] = "";
     if (watch)

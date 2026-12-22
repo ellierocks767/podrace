@@ -269,6 +269,8 @@ static void *find_d3dkmt_proc(HMODULE gdi, HMODULE win32u, const char *gdi_name,
     return (void *)fn;
 }
 
+static BOOL timer_release;
+
 static DWORD WINAPI vblank_worker(void *unused) {
     (void)unused;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -288,7 +290,7 @@ static DWORD WINAPI vblank_worker(void *unused) {
     CloseAdapterFn close_fn =
         (CloseAdapterFn)find_d3dkmt_proc(gdi, win32u, "D3DKMTCloseAdapter", "NtGdiDdDDICloseAdapter");
     if (!open_fn || !wait_fn || !close_fn) {
-        if (trace_enabled)
+        if (trace_enabled || timer_release)
             fprintf(stderr, "Podrace PC: latent sync: off, no D3DKMT vblank events here\n");
         return 0;
     }
@@ -299,7 +301,7 @@ static DWORD WINAPI vblank_worker(void *unused) {
         HMONITOR monitor = current_watched_monitor();
         OpenAdapterFromHdc adapter;
         if (!open_monitor_adapter(open_fn, monitor, &adapter)) {
-            if (trace_enabled)
+            if (trace_enabled || timer_release)
                 fprintf(stderr, "Podrace PC: latent sync: off, cannot open display adapter\n");
             break;
         }
@@ -313,7 +315,7 @@ static DWORD WINAPI vblank_worker(void *unused) {
             double t = pacing_now_ms();
             if (status != 0) {
                 ++failures;
-                if (trace_enabled)
+                if (trace_enabled || timer_release)
                     fprintf(stderr, "Podrace PC: latent sync: vblank wait failed (%#lx)\n",
                             (unsigned long)status);
                 break;
@@ -328,7 +330,8 @@ static DWORD WINAPI vblank_worker(void *unused) {
                     fprintf(stderr, "Podrace PC: latent sync: display refreshes at %.4f Hz (vblank source %u)\n",
                             1000.0 / fit.period, adapter.source);
             }
-            if (!logged && since_open >= 600) {
+            // A variable display has no steady rate while the game loads.
+            if (!logged && since_open >= 600 && !timer_release) {
                 if (trace_enabled)
                     fprintf(stderr, "Podrace PC: latent sync: off, %u vblank events without a steady refresh\n",
                             since_open);
@@ -343,7 +346,7 @@ static DWORD WINAPI vblank_worker(void *unused) {
         vblank_fit_reset(&fit);
         publish_clock(&fit);
         if (failures >= 8) {
-            if (trace_enabled)
+            if (trace_enabled || timer_release)
                 fprintf(stderr, "Podrace PC: latent sync: off after %u vblank events\n", events);
             break;
         }
@@ -352,7 +355,6 @@ static DWORD WINAPI vblank_worker(void *unused) {
     return 0;
 }
 
-static BOOL timer_release;
 static double release_at, release_wait = RELEASE_INITIAL_MS;
 static UINT mode_hz;
 static ScanoutObservation scanout;

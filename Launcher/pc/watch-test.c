@@ -58,6 +58,10 @@ static int game(const char *what) {
     if (!strcmp(what, "goes-on"))
         SetUnhandledExceptionFilter(fix);
     frames(5);
+    if (!strcmp(what, "killed")) {
+        crash_summary("oldest\n");
+        crash_summary("newest\nsecond line\n");
+    }
     if (!strcmp(what, "crash") || !strcmp(what, "filter")) {
         break_memory((int *)0x14);
     } else if (!strcmp(what, "thread")) {
@@ -196,7 +200,8 @@ static int check(const char *what) {
     } else if (!strcmp(what, "movie")) {
         CHECK(play(what, 300) == 0 && !has("freeze"));
     } else {
-        CHECK(play("killed", 5000) == 1 && has("game exited with code 1 after ") && !has("exception"));
+        CHECK(play("killed", 5000) == 1 && has("game exited with code 1 after ") && !has("exception") &&
+              has("PC: second line") && has("PC: newest") && !has("oldest"));
     }
     DeleteFileW(log_name);
     DeleteFileW(dump_name);

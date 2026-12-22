@@ -125,6 +125,15 @@ void crash_frame(BOOL shown) {
     InterlockedIncrement(shown ? &watch->shown : &watch->skipped);
 }
 
+void crash_summary(const char *text) {
+    if (!watch)
+        return;
+    LONG next = text ? watch->summary == 1 ? 2 : 1 : 0;
+    if (next)
+        lstrcpynA(watch->summaries[next - 1], text, sizeof(watch->summaries[0]));
+    InterlockedExchange(&watch->summary, next);
+}
+
 void crash_other_picture(void) {
     if (watch)
         InterlockedIncrement(&watch->others);
