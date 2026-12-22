@@ -106,8 +106,8 @@ paths or IP addresses), one cumulative `Podrace PC: stats` line about every 60 s
 `Podrace PC: summary` line on exit. The lines report steps shown, caught up and dropped,
 present-to-present and input-to-present percentiles, >25 ms and >50 ms frame intervals split into
 gameplay and menu/cutscene/load (`other`), and for linked runs RTT, estimated packet loss, active
-delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects and
-desync frame.
+delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects,
+desync frame and `drift`: which parts of the level first differed between the players, and when.
 
 For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. Run `../Tools/podrace/fetch-dxvk.sh target/debug` once to
@@ -123,9 +123,9 @@ cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && targe
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
-i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c \
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
-i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c \
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
   pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/stats.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
@@ -160,7 +160,13 @@ normal game disables prediction and retries from the last matching snapshot if i
 still in the current room's history. Neither path transfers raw process memory to the peer.
 After a mismatch both games show `DESYNC` at the bottom right and log their full state for that
 frame, so the two logs show which value differs. `--desync-test` sends one wrong hash to check this.
-`--lose-device FRAMES` loses both Direct3D devices that often, as leaving fullscreen does on Windows.
+Behind that check, each frame of play also hashes one of eight parts of the level in turn: scenery,
+force, AI, characters, lights, triggers, pickups and counters. A difference there is only logged,
+as `PC audit frame N PART`, since it may never reach the players; it names what drifted first when a
+desync follows. The pair test fails on one. `--drift-test` changes every part for Player 2 and
+expects both logs to say so.
+`--lose-device FRAMES` loses both Direct3D devices that often, as leaving fullscreen does on Windows,
+and again twice while the game recovers.
 `--unlike` runs Player 2 in widescreen with D3DX's plain maths, standing in for a different PC.
 `--soak SEED` plays random inputs across the three areas for `--frames`.
 `--d3d9 FILE` puts a `d3d9.dll` beside the game, to test another Direct3D.

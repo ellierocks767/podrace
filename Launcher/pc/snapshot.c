@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "snapshot.h"
+#include "audit.h"
 #include "link.h"
 #include <emmintrin.h>
 #include <stdio.h>
@@ -64,10 +65,17 @@ static LONGLONG clock_ticks(void) {
 void *snapshot_arena(unsigned size, const char *file, int line) {
     typedef void *(*Allocate)(unsigned, const char *, int);
     Allocate original = (Allocate)0x528920;
-    if (!link_predicting())
-        return original(size, file, line);
+    if (!link_predicting()) {
+        void *block = original(size, file, line);
+        audit_arena(block, size);
+        return block;
+    }
     length = size;
-    arena = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+    // The same address in both games keeps even their pointers equal. Nothing else is up here.
+    const DWORD type = MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH;
+    arena = VirtualAlloc((void *)0x20000000, size, type, PAGE_READWRITE);
+    if (!arena)
+        arena = VirtualAlloc(NULL, size, type, PAGE_READWRITE);
     shadow = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     dirty = malloc(sizeof(void *) * (size / PAGE));
     if (!arena || !shadow || !dirty || size % PAGE) {
@@ -77,8 +85,11 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
             VirtualFree(shadow, 0, MEM_RELEASE);
         free(dirty);
         link_fallback();
-        return original(size, file, line);
+        void *block = original(size, file, line);
+        audit_arena(block, size);
+        return block;
     }
+    audit_arena(arena, size);
     return arena;
 }
 

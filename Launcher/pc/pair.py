@@ -212,11 +212,13 @@ def stop_game(game):
 
 
 class Progress:
-    def __init__(self, expect_desync=False):
+    def __init__(self, expect_desync=False, expect_drift=False):
         self.initial = {}
         self.moved = set()
         self.tested = set()
         self.expect_desync = expect_desync
+        self.expect_drift = expect_drift
+        self.drifted = set()
         self.corrected = 0
         self.checked = 0
 
@@ -227,6 +229,10 @@ class Progress:
         print(seat, text, flush=True)
         if not self.expect_desync and (text.startswith("PC desync") or "desync=1" in text):
             raise RuntimeError("Game state diverged")
+        if text.startswith("PC audit"):
+            if not self.expect_drift:
+                raise RuntimeError("Part of the level drifted")
+            self.drifted.add(text.split()[4])
         if text.startswith("PC checked"):
             self.checked = int(text.split()[2])
         if text.startswith("PC rollback switching"):
@@ -369,7 +375,7 @@ def pair_local(args, root):
     games = []
     events = queue.Queue()
     checked = [0, 0]
-    progress = [Progress(args.desync_test), Progress(args.desync_test)]
+    progress = [Progress(args.desync_test, args.desync_test or args.drift_test) for _ in range(2)]
     ended = [0, 0]
     ended_details = [[], []]
     desynced = [0, 0]
@@ -391,6 +397,8 @@ def pair_local(args, root):
                 seat_env["PODRACE_PC_TEST_LOSE"] = str(args.lose_device + 7 * seat)
             if seat == 1 and args.desync_test:
                 seat_env["PODRACE_PC_TEST_DESYNC"] = "300"
+            if seat == 1 and args.drift_test:
+                seat_env["PODRACE_PC_TEST_DRIFT"] = "1000"
             game = launch_seat(
                 args, root, seat, run, ids[seat], ids[1 - seat], env, seat_env or None
             )
@@ -493,6 +501,8 @@ def pair_local(args, root):
                     )
             if desynced != [int(args.desync_test)] * 2:
                 raise RuntimeError(f"Unexpected desync reports: {desynced}")
+            if args.drift_test and not all(len(p.drifted) == 8 for p in progress):
+                raise RuntimeError(f"Expected both games to report drift: {[p.drifted for p in progress]}")
             if args.address_change and not rebound_ports:
                 raise RuntimeError("Expected NAT address change to trigger")
     finally:
@@ -696,6 +706,9 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--desync-test", action="store_true", help="send one wrong hash and expect both games to report it"
+    )
+    parser.add_argument(
+        "--drift-test", action="store_true", help="change P2's level behind the state hash and expect only the audit to see it"
     )
     parser.add_argument(
         "--lose-device", type=int, metavar="FRAMES", help="lose the Direct3D device this often, as alt-tab does"

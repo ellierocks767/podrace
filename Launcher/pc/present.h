@@ -5,3 +5,5 @@
 BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT height, BOOL trace);
 void present_note_sample(void);
 void present_clear_sample(void);
+// While the game resets a lost device.
+void present_recovering(BOOL now);

@@ -19,5 +19,5 @@ fi
 cc=i686-w64-mingw32-clang
 "$cc" -O2 -Wall -Wextra -Werror -municode runner.c -o "$out/podrace-pc.exe"
 "$cc" -O2 -Wall -Wextra -Werror -shared -DPODRACE_BUILD_VERSION="\"$ver\"" \
-  hooks.c link.c snapshot.c effects.c pacing.c present.c replay.c stats.c \
+  hooks.c link.c audit.c snapshot.c effects.c pacing.c present.c replay.c stats.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -o "$out/podrace-pc.dll"

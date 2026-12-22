@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 #include <stdio.h>
 #include "link.h"
+#include "audit.h"
 #include "snapshot.h"
 #include "effects.h"
 #include "lockstep.h"
@@ -39,6 +40,7 @@ static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
 static unsigned test_desync; // Testing only: PODRACE_PC_TEST_DESYNC=frame sends a wrong hash.
+static unsigned test_drift;  // Testing only: PODRACE_PC_TEST_DRIFT=frame changes every audited part from there.
 // Round trip to the partner, the lowest sample in each half second so the
 // time a packet waits for the other side's next send drops out. -1 until known.
 static volatile LONG ping_ms = -1;
@@ -533,6 +535,8 @@ BOOL link_start(void) {
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_DESYNC", t, sizeof(t)))
         test_desync = strtoul(t, NULL, 10);
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_DRIFT", t, sizeof(t)))
+        test_drift = strtoul(t, NULL, 10);
     InitializeCriticalSection(&lock);
     changed = CreateEventW(NULL, FALSE, FALSE, NULL);
     transmit = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -627,6 +631,7 @@ static BOOL verifying, desync, retry, tour, fallback, soak;
 static int *step_flag;
 static WORD used[HISTORY][2];
 static uint32_t hashes[HISTORY];
+static uint16_t audits[HISTORY];
 static LONGLONG replay_start, replay_ticks;
 static Packet remote;
 static double sampled_at[HISTORY];
@@ -665,6 +670,15 @@ static BOOL playing(void) {
            !*(DWORD *)0x78b348 && *(int *)0x772438 == -1 && *(int *)0x76b028 == -1 &&
            *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 && !*(DWORD *)0x2f53ccc &&
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0;
+}
+
+// Only while playing: loading and cutscenes stream into the same memory.
+static uint16_t audit(unsigned frame) {
+    if (!playing())
+        return 0;
+    if (test_drift && frame - test_drift < AUDIT_GROUPS)
+        audit_test_drift(frame);
+    return audit_hash(frame);
 }
 
 static uint32_t partner_index(unsigned frame) { return indices[frame % HISTORY][1 - seat]; }
@@ -733,6 +747,7 @@ static unsigned publish(void) {
         local.hash[f % HISTORY] = hashes[f % HISTORY];
         if (f == test_desync)
             local.hash[f % HISTORY] ^= 1;
+        local.audit[f % HISTORY] = audits[f % HISTORY];
         report_state(f, local.hash[f % HISTORY], FALSE);
     }
     while (local.checked < local.confirmed && local.checked < peer.confirmed) {
@@ -748,6 +763,10 @@ static unsigned publish(void) {
             stats_record_desync(f);
             mismatch = f;
         }
+        unsigned mine = local.audit[f % HISTORY], its = peer.audit[f % HISTORY];
+        if (mine != its && stats_record_drift(f))
+            fprintf(stderr, "PC audit frame %u %s local=%04x peer=%04x level=%d\n", f, audit_name(f),
+                    mine, its, (int)states[f % HISTORY].level);
         if (trace && !(f % 60))
             fprintf(stderr, "PC checked %u desync=%d\n", f, desync);
     }
@@ -830,6 +849,7 @@ void link_frame(WORD pads[2]) {
         ++replayed;
         ++cursor;
         uint32_t hash = state_hash(cursor);
+        uint16_t parts = audit(cursor);
         choose_pads(cursor);
         if (verifying) {
             if (hash != hashes[cursor % HISTORY]) {
@@ -837,9 +857,13 @@ void link_frame(WORD pads[2]) {
                         hashes[cursor % HISTORY], hash);
                 finish("Sync test failed");
             }
+            if (parts != audits[cursor % HISTORY])
+                fprintf(stderr, "PC audit sync frame %u %s old=%04x replay=%04x\n", cursor,
+                        audit_name(cursor), audits[cursor % HISTORY], parts);
             ++tested;
         } else {
             hashes[cursor % HISTORY] = hash;
+            audits[cursor % HISTORY] = parts;
         }
         if (cursor < live) {
             // An irreversible operation or a desync ended the history partway through
@@ -877,6 +901,7 @@ void link_frame(WORD pads[2]) {
         sampled_at[live % HISTORY] = pacing_now_ms();
         WORD mask = scripted(live, pads[seat]);
         hashes[live % HISTORY] = state_hash(live);
+        audits[live % HISTORY] = audit(live);
         EnterCriticalSection(&lock);
         while (!local.delay || !peer.delay || live - peer.checked >= HISTORY)
             wait_packet();
