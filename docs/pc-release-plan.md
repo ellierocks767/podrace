@@ -65,11 +65,14 @@ frames are paced and shown, never what a frame simulates.
 
 - [x] Frame latency cap: after each real `Present`, an event query, and a wait on the previous
   frame's query, so at most one frame is queued on the GPU (`PODRACE_PC_MAX_FRAME_LATENCY`,
-  default 1, 0 leaves queueing to the driver).
+  default 1, 0 leaves queueing to the driver). A late GPU costs at most 50 ms a frame; after
+  three in a row the cap rests, and returns only once the driver answers a query again.
 - [x] Pacing: the 60 fps cap waits on a high-resolution waitable timer instead of `Sleep(1)`
   steps and a spin. When the display refreshes at a whole multiple of 60 Hz, each frame starts
   its measured work plus a margin ahead of a vblank (`D3DKMTWaitForVerticalBlankEvent`), so it
-  shows at the next refresh. Other rates keep the plain clock.
+  shows at the next refresh. Other rates keep the plain clock. The process always asks for 1 ms
+  timer resolution, covered or not: the game sleeps 1 to 3 ms on its main thread, which at
+  Windows' default could cost a whole frame.
 - [x] Input delay: pads are read as late in the frame as the game allows, and the press-to-present
   time is measured and logged.
 - [x] Presentation: no driver-side VSync queue building up behind the cap; a frame that falls a
@@ -101,7 +104,9 @@ Exit: the pair script passes at k = 8 with simulated 60 ms latency and 1% loss.
 
 - [x] Native Windows: both seats on one Windows PC, then Windows against Wine. Run on a Windows VM
   with no GPU, so the game's own code ran natively but drew nothing: 6,780 frames with both seats
-  on Windows, and a 20,400-frame soak against Wine, with no hash differences. Drawing and input
+  on Windows, and a 20,400-frame soak against Wine, with no hash differences. Also 4,200 frames
+  against Wine through menus, levels and cutscenes at a 107 ms round trip with 2% simulated
+  loss, with no hash differences and no step over 25 ms during play on Windows. Drawing and input
   delay on a real Windows display are still to be checked.
 - [ ] A real WAN run between two networks.
 - [x] Reconnect after a short drop.

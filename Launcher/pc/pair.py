@@ -10,6 +10,7 @@ run one side with --seat 0 --relay-listen 0.0.0.0:PORT and the other with
 import argparse
 import collections
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -292,7 +293,8 @@ class Progress:
 class NatProxy:
     """Two-socket loopback NAT proxy for simulating link blackouts and peer port rebinds."""
 
-    def __init__(self, args):
+    def __init__(self, args, hosts=("127.0.0.1", "127.0.0.1")):
+        # hosts[idx] is where the peer of seat `idx` reaches its proxy socket.
         self.latency = args.latency / 1000
         self.loss = args.loss / 100
         self.received = self.dropped = 0
@@ -300,7 +302,7 @@ class NatProxy:
         self.blackout = False
         self.closed = False
         self.real_addr = [None, None]
-        self.socks = [self._bind(), self._bind()]
+        self.socks = [self._bind(host) for host in hosts]
         self.ports = [s.getsockname()[1] for s in self.socks]
         self.threads = []
         for idx in range(2):
@@ -309,9 +311,9 @@ class NatProxy:
             self.threads.append(t)
 
     @staticmethod
-    def _bind():
+    def _bind(host="127.0.0.1"):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind(("127.0.0.1", 0))
+        s.bind((host, 0))
         s.settimeout(0.05)
         return s
 
@@ -330,6 +332,17 @@ class NatProxy:
             self.real_addr[from_seat] = ("127.0.0.1", port)
             proxy_port = self.ports[from_seat]
         parts[6] = str(proxy_port)
+        return {"signal": " ".join(parts)}
+
+    def rewrite_remote(self, from_seat, msg, game_host, proxy_host):
+        """Like rewrite_signal, for games on two machines. Drops STUN offers, which would go around."""
+        parts = msg["signal"].split()
+        if len(parts) != 7 or parts[0] != "pc1" or ipaddress.ip_address(int(parts[5], 16)).is_global:
+            return None
+        with self.lock:
+            self.real_addr[from_seat] = (game_host, int(parts[6]))
+        parts[5] = f"{int(ipaddress.ip_address(proxy_host)):08x}"
+        parts[6] = str(self.ports[from_seat])
         return {"signal": " ".join(parts)}
 
     def rebind_seat(self, seat):
@@ -639,6 +652,11 @@ def pair_remote(args, root):
     progress = [Progress(), Progress()]
     ended = False
     peer_done = threading.Event()
+    # One machine can simulate a poor connection for both. Its own game is reached over loopback.
+    here, there = conn.getsockname()[0], conn.getpeername()[0]
+    proxy = None
+    if args.latency or args.loss:
+        proxy = NatProxy(args, [here if seat == args.seat else "127.0.0.1" for seat in range(2)])
     game = launch_seat(args, root, args.seat, run, ids[args.seat], ids[1 - args.seat], env)
 
     def relay_reader():
@@ -646,6 +664,10 @@ def pair_remote(args, root):
             for raw in rfile:
                 msg = json.loads(raw.decode())
                 if "signal" in msg:
+                    if proxy:
+                        msg = proxy.rewrite_remote(1 - args.seat, msg, there, "127.0.0.1")
+                        if msg is None:
+                            continue
                     game.stdin.write(f"lk {json.dumps(msg)}\n".encode())
                     game.stdin.flush()
                 elif msg.get("done"):
@@ -675,6 +697,10 @@ def pair_remote(args, root):
             if kind == "stdout" and line.startswith(b"lk "):
                 msg = json.loads(line[3:])
                 if "signal" in msg:
+                    if proxy:
+                        msg = proxy.rewrite_remote(args.seat, msg, "127.0.0.1", here)
+                        if msg is None:
+                            continue
                     wfile.write((json.dumps(msg) + "\n").encode())
                     wfile.flush()
                     continue
@@ -688,6 +714,9 @@ def pair_remote(args, root):
         peer_done.wait(30)
     finally:
         stop_game(game)
+        if proxy:
+            print(f"Simulated link: {proxy.received} packets, {proxy.dropped} dropped", flush=True)
+            proxy.close()
         try:
             conn.close()
         except OSError:
@@ -754,8 +783,8 @@ if __name__ == "__main__":
         parser.error("Expected nonnegative latency and loss below 100 percent")
     if args.frames is None:
         args.frames = 4200 if args.tour else 6780
-    if args.seat is not None and (args.latency or args.loss or args.synctest):
-        parser.error("Sync tests and network simulation require local two-seat mode")
+    if args.seat is not None and args.synctest:
+        parser.error("Sync tests require local two-seat mode")
     if (args.seat is not None) != bool(args.relay_listen or args.relay_connect):
         parser.error("Use --seat with --relay-listen or --relay-connect for cross-machine runs")
     if args.seat is not None and (args.blackout_secs > 0 or args.address_change or args.timeout_test):
