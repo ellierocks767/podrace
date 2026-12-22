@@ -493,9 +493,12 @@ static unsigned test_lose;
 static HRESULT(WINAPI *test_level)(IDirect3DDevice9 *);
 static HRESULT WINAPI lose_level(IDirect3DDevice9 *device) {
     static unsigned last, left;
-    if (left)
-        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
     unsigned turn = link_current() / test_lose;
+    if (left) {
+        // The game asks again inside its reset, which another loss there would leave half done.
+        last = turn;
+        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
+    }
     if (turn != last && !link_replaying()) {
         last = turn;
         left = 6;
