@@ -11,7 +11,7 @@ enum {
     MAX_DELAY = 6,
     MAX_HOLD = 12,
     HISTORY = 64,
-    PACKET_MAGIC = 0x34435050,
+    PACKET_MAGIC = 0x35435050,
     PKT_FLAG_RECONNECT = 1,
 };
 typedef struct {
@@ -22,8 +22,9 @@ typedef struct {
     uint32_t path_id, flags;
     uint16_t input[HISTORY];
     uint32_t hash[HISTORY];
+    uint16_t audit[HISTORY];
 } Packet;
-_Static_assert(sizeof(Packet) == 456, "Packet layout must stay packed across platforms");
+_Static_assert(sizeof(Packet) == 584, "Packet layout must stay packed across platforms");
 
 static unsigned choose_delay(unsigned requested, uint32_t rtt) {
     if (requested)

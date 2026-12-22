@@ -35,7 +35,6 @@ static IDirect3D9 *(WINAPI *factory)(UINT);
 static BOOL using_dxvk;
 static HRESULT(WINAPI *create_device)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD,
                                       D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
-static HRESULT(WINAPI *reset_device)(IDirect3DDevice9 *, D3DPRESENT_PARAMETERS *);
 static HRESULT(WINAPI *present_device)(IDirect3DDevice9 *, const RECT *, const RECT *, HWND,
                                        const RGNDATA *);
 
@@ -463,6 +462,77 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     return result;
 }
 
+static HRESULT(WINAPI *device_level)(IDirect3DDevice9 *);
+static HRESULT(WINAPI *reset_original)(IDirect3DDevice9 *, D3DPRESENT_PARAMETERS *);
+static BOOL recovering;
+
+// Testing only: PODRACE_PC_TEST_LOSE=every loses the device every that many linked frames, as
+// Windows does while the game is out of fullscreen. Each time it is lost twice more while the
+// game recovers: before the Reset and during it.
+static unsigned test_lose;
+static BOOL test_fail_reset;
+
+static HRESULT get_level(IDirect3DDevice9 *device) {
+    static unsigned last, left;
+    static BOOL lost_again;
+    if (!test_lose)
+        return device_level(device);
+    if (left)
+        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
+    unsigned turn = link_current() / test_lose;
+    if (recovering && !lost_again) {
+        lost_again = test_fail_reset = TRUE;
+        left = 6;
+        return D3DERR_DEVICELOST;
+    }
+    if (!recovering && turn != last && !link_replaying()) {
+        last = turn;
+        lost_again = FALSE;
+        left = 6;
+        return D3DERR_DEVICELOST;
+    }
+    return device_level(device);
+}
+
+// Returns once the device can be reset. The window needs its messages to get the focus back.
+static HRESULT wait_for_device(IDirect3DDevice9 *device) {
+    HRESULT level;
+    while ((level = get_level(device)) == D3DERR_DEVICELOST) {
+        MSG msg;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT)
+                ExitProcess((UINT)msg.wParam);
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(20);
+    }
+    return level;
+}
+
+// The game's recovery frees its surfaces before the Reset and draws without them if the
+// device is lost again by then, which crashes. So it waits there instead.
+static HRESULT WINAPI hooked_level(IDirect3DDevice9 *device) {
+    return recovering ? wait_for_device(device) : get_level(device);
+}
+
+static HRESULT WINAPI reset_device(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
+    for (;;) {
+        D3DPRESENT_PARAMETERS attempt = *display;
+        HRESULT result = test_fail_reset ? D3DERR_DEVICELOST : reset_original(device, &attempt);
+        test_fail_reset = FALSE;
+        if (!recovering || (result != D3DERR_DEVICELOST && result != D3DERR_DEVICENOTRESET)) {
+            *display = attempt;
+            return result;
+        }
+        fputs("Podrace PC: display lost again during its reset, retrying\n", stderr);
+        Sleep(20);
+        wait_for_device(device);
+    }
+}
+
+void present_recovering(BOOL now) { recovering = now; }
+
 static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
     if (device == display_device) {
         release_frame_queries();
@@ -485,26 +555,6 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     }
     pin_fpu();
     return result;
-}
-
-// Testing only: PODRACE_PC_TEST_LOSE=every reports the device lost every that many linked frames,
-// as Windows does while the game is out of fullscreen, then has the game reset it.
-static unsigned test_lose;
-static HRESULT(WINAPI *test_level)(IDirect3DDevice9 *);
-static HRESULT WINAPI lose_level(IDirect3DDevice9 *device) {
-    static unsigned last, left;
-    unsigned turn = link_current() / test_lose;
-    if (left) {
-        // The game asks again inside its reset, which another loss there would leave half done.
-        last = turn;
-        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
-    }
-    if (turn != last && !link_replaying()) {
-        last = turn;
-        left = 6;
-        return D3DERR_DEVICELOST;
-    }
-    return test_level(device);
 }
 
 typedef HRESULT(WINAPI *CreateDevice)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *,
@@ -561,9 +611,8 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         log_display(*out, display, "CreateDevice");
         replace((void **)&(*out)->lpVtbl->Present, hooked_present, (void **)&present_device);
         filter_install(*out);
-        replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_device);
-        if (test_lose)
-            replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, lose_level, (void **)&test_level);
+        replace((void **)&(*out)->lpVtbl->Reset, hooked_reset, (void **)&reset_original);
+        replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, hooked_level, (void **)&device_level);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
         log_startup(api, adapter, *out, display);

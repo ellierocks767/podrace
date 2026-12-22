@@ -3,6 +3,7 @@
 // Fixed-size static histograms only: no heap allocation, no per-frame I/O,
 // and no state touched by snapshots or rollback replays.
 #include "stats.h"
+#include "audit.h"
 #include "pacing.h"
 
 #include <cpuid.h>
@@ -64,6 +65,7 @@ static struct {
     uint64_t reconnects;
     BOOL desynced;
     unsigned desync_frame;
+    unsigned drift[AUDIT_GROUPS]; // The first frame each part of the level differed.
 } g;
 
 // Write one complete line straight to stderr's OS handle so it never deadlocks on
@@ -275,6 +277,15 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
             append_fmt(buf, cap, &pos, " desync=frame:%u", g.desync_frame);
         else
             append_fmt(buf, cap, &pos, " desync=no");
+        const char *separator = " drift=";
+        for (unsigned i = 0; i < AUDIT_GROUPS; ++i) {
+            if (!g.drift[i])
+                continue;
+            append_fmt(buf, cap, &pos, "%s%s:%u", separator, audit_name(i), g.drift[i]);
+            separator = ",";
+        }
+        if (*separator == ' ')
+            append_fmt(buf, cap, &pos, " drift=no");
     }
 
     append_fmt(buf, cap, &pos, "\n");
@@ -569,6 +580,16 @@ void stats_record_desync(unsigned frame) {
     ReleaseSRWLockExclusive(&stats_lock);
     if (len)
         write_log_line(line, len);
+}
+
+BOOL stats_record_drift(unsigned frame) {
+    AcquireSRWLockExclusive(&stats_lock);
+    unsigned *first = &g.drift[frame % AUDIT_GROUPS];
+    BOOL found = !*first;
+    if (found)
+        *first = frame;
+    ReleaseSRWLockExclusive(&stats_lock);
+    return found;
 }
 
 void stats_finish(const char *reason) {

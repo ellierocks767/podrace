@@ -177,7 +177,9 @@ static BOOL redirect(BYTE *site, DWORD target, void *hook) {
 // The game resets a lost device here, such as after leaving fullscreen and coming back.
 static int __attribute__((fastcall)) reset_device(void *device) {
     snapshot_device_reset(FALSE);
+    present_recovering(TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
+    present_recovering(FALSE);
     snapshot_device_reset(TRUE);
     return result;
 }

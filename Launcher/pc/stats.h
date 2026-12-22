@@ -253,5 +253,6 @@ void stats_wait_begin(double now_ms);
 void stats_wait_end(double now_ms);
 void stats_record_reconnect(void);
 void stats_record_desync(unsigned frame);
+BOOL stats_record_drift(unsigned frame); // TRUE the first time that frame's audit group differs.
 void stats_finish(const char *reason);
 #endif
