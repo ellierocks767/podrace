@@ -921,6 +921,12 @@ static HRESULT WINAPI stock_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE typ
 void *__attribute__((thiscall)) present_find_mode(void *device, UINT width, UINT height) {
     if (!cfg_output && !cfg_borderless && !cfg_use_window)
         return ((void *(__attribute__((thiscall)) *)(void *, UINT, UINT))0x539f30)(device, width, height);
+    // Already the size configure picks, for the paths that make textures without a Reset.
+    if (cfg_width && cfg_height) {
+        width = cfg_width;
+        height = cfg_height;
+    }
+    picture_size(&width, &height);
     static D3DDISPLAYMODE mode;
     mode = (D3DDISPLAYMODE){width, height, 60, D3DFMT_X8R8G8B8};
     return &mode;
