@@ -32,6 +32,9 @@ static uint32_t token[2], next_path_id;
 static SOCKADDR_IN candidates[MAX_CANDIDATES], endpoint;
 static unsigned count;
 static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
+// The other launcher may still be creating its Wine prefix, or waiting for
+// the first Windows Firewall prompt. Use the normal drop limit once linked.
+static DWORD startup_timeout_ms = MAX_TIMEOUT_MS;
 static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
@@ -475,11 +478,11 @@ static DWORD WINAPI network(void *unused) {
                     seen = now;
             }
         }
-        if (event == WAIT_FAILED || now - seen >= timeout_ms) {
-            BOOL had_link = local.delay != 0;
+        BOOL had_link = local.delay != 0;
+        if (event == WAIT_FAILED || now - seen >= (had_link ? timeout_ms : startup_timeout_ms)) {
             LeaveCriticalSection(&lock);
             timeout_end(had_link ? "the other player stopped answering"
-                                 : "the other player's game didn't start");
+                                 : "PC link timed out. Check both games started and allow LegoStarwars.exe through the firewall");
         }
         if (endpoint.sin_port && !reconnecting && now - seen >= RECONNECT_AFTER_MS) {
             begin_reconnect(now);
@@ -524,7 +527,7 @@ BOOL link_start(void) {
         char *end = NULL;
         unsigned long parsed = strtoul(t, &end, 10);
         if (end && *end == '\0' && parsed >= MIN_TIMEOUT_MS && parsed <= MAX_TIMEOUT_MS)
-            timeout_ms = (DWORD)parsed;
+            startup_timeout_ms = timeout_ms = (DWORD)parsed;
     }
     memcpy(local.run, run, sizeof(local.run));
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;

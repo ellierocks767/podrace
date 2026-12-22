@@ -81,6 +81,7 @@ the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0` on
 seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
 
+The initial connection waits up to two minutes for first-time Wine setup and firewall prompts.
 A short drop stalls both games. After 1.5 s of silence the link reports reconnecting, re-offers local and STUN addresses, and resumes from the last
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
