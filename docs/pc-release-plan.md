@@ -103,14 +103,20 @@ Exit, with the numbers written into this file:
 - At a 100 ms round trip with 2% loss, a 10-minute run has no wait over 25 ms during gameplay.
 - An 8-step rollback finishes within one 16.7 ms frame on the slowest machine tested.
 - The 8-step sync test and the 107 ms Windows–Wine run still show no differences.
-- A Windows PC with a GPU has shown the game through DXVK, windowed and fullscreen, through Alt+Tab.
-  If one isn't available, this moves to the start of step 2 and is listed as open.
+- The stock baseline and the same measurements of Podrace can be run by a player on Windows from a
+  release build, without developer tools, and end in a log they can send.
+
+These numbers come from Linux and, for anything that doesn't draw, the headless Windows VM. People
+do the testing on Windows with a GPU, in step 2. Agents don't start the GPU passthrough VM for it.
 
 ## Step 2: the real test
 
-Ellie plays Windows against Linux on two separate networks, first *Negotiations*, then on through
+Ellie, or other players, test on real Windows. Ellie's own setup is Star on Windows and Surface on
+Linux. They play on two separate networks, first *Negotiations*, then on through
 Episode I. Swap host and guest once.
 
+- [ ] On Windows first, solo: the game draws through DXVK, windowed and fullscreen, and survives
+  Alt+Tab. Stock and Podrace are measured on the same display, and step 1's targets hold there.
 - [ ] Both launchers connect without help, apart from the firewall prompt.
 - [ ] Quick restart, a short network drop and a pause all recover.
 - [ ] Neither player reports a freeze, a delay they can feel or something that looks wrong.
