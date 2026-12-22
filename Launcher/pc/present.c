@@ -268,24 +268,24 @@ static void wait_for_frame(BOOL measure) {
         rest_cap();
 }
 
-// Sends the frame to the GPU, waits for its moment and returns when it was drawn. A frame that
-// isn't drawn by then is late, and goes out right away.
-static double hold_frame(double until) {
-    BOOL drawn = !frame_drawn;
-    double now = pacing_now_ms(), at = now;
-    if (!drawn && SUCCEEDED(frame_drawn->lpVtbl->Issue(frame_drawn, D3DISSUE_END))) {
-        HRESULT result;
-        while ((result = frame_drawn->lpVtbl->GetData(frame_drawn, NULL, 0, D3DGETDATA_FLUSH)) == S_FALSE &&
-               now < until) {
-            Sleep(0);
-            now = pacing_now_ms();
-        }
-        at = pacing_now_ms();
+// Sends the frame to the GPU, waits for its moment and says when it was drawn. A frame that isn't
+// drawn by then has missed it. One the GPU won't answer for goes out right away, at time 0.
+static double hold_frame(double until, BOOL *missed) {
+    if (!frame_drawn || FAILED(frame_drawn->lpVtbl->Issue(frame_drawn, D3DISSUE_END)))
+        return 0.0;
+    HRESULT result;
+    double now;
+    do {
+        result = frame_drawn->lpVtbl->GetData(frame_drawn, NULL, 0, D3DGETDATA_FLUSH);
+        now = pacing_now_ms();
         if (result == S_FALSE)
-            return at + 1.0;
-    }
+            Sleep(0);
+    } while (result == S_FALSE && now < until);
+    *missed = result == S_FALSE;
+    if (result != S_OK)
+        return 0.0;
     pacing_sleep_until(until);
-    return at;
+    return now;
 }
 
 static void watch_vblanks(IDirect3DDevice9 *device, HWND fallback_window, const D3DPRESENT_PARAMETERS *shown) {
@@ -507,27 +507,35 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
     // Before the wait for the right moment, so the GPU has less left to do after it.
     // Loading screens and movies can present from other threads.
-    if (device == display_device)
-        output_show(device);
+    BOOL drew = device != display_device || output_show(device);
     if (is_main && !vsync_before_present(present_start)) {
         stats_record_drop(present_start);
         return S_OK;
     }
 
     double hold = is_main ? vsync_hold_until() : 0.0;
-    double drawn = hold > 0.0 ? hold_frame(hold) : 0.0;
+    BOOL missed = FALSE;
+    double drawn = hold > 0.0 ? hold_frame(hold, &missed) : 0.0;
     double call_start = pacing_now_ms();
-    showing = TRUE;
+    showing = GetCurrentThreadId();
     HRESULT result = present_device(device, source, dest, target, dirty);
-    showing = FALSE;
+    showing = 0;
     if (device != display_device)
         return result;
     if (FAILED(result)) {
         if (is_main)
             stats_record_drop(present_start);
-        if (frame_done[0])
-            cap_rest = CAP_REST_PRESENTS;
-        release_frame_queries();
+        // Another thread's failure leaves them to the main one, which may be asking them.
+        if (is_main) {
+            if (frame_done[0])
+                cap_rest = CAP_REST_PRESENTS;
+            release_frame_queries();
+            stats_invalidate();
+        }
+        return result;
+    }
+    if (is_main && !drew) {
+        stats_record_drop(present_start);
         stats_invalidate();
         return result;
     }
@@ -569,7 +577,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         wait_for_frame(is_main);
 
     if (is_main) {
-        vsync_after_present(presented, drawn > 0.0 ? drawn : pacing_now_ms());
+        vsync_after_present(presented, drawn > 0.0 ? drawn : pacing_now_ms(), missed);
         if (cfg_trace && count_frame && ++stats.window_frames == 120)
             report_latency(presented);
     }
@@ -658,19 +666,12 @@ static BOOL refused_refresh(HRESULT result, D3DPRESENT_PARAMETERS *display, UINT
     return TRUE;
 }
 
-// What the game reads back: how the device was made, but the size and buffers it draws with.
+// What the game reads back. With its own picture that's what it asked for.
 static void tell_game(D3DPRESENT_PARAMETERS *game, const D3DPRESENT_PARAMETERS *real, BOOL output) {
-    D3DPRESENT_PARAMETERS asked = *game;
-    *game = *real;
-    if (!output)
-        return;
-    game->BackBufferWidth = asked.BackBufferWidth;
-    game->BackBufferHeight = asked.BackBufferHeight;
-    game->MultiSampleType = asked.MultiSampleType;
-    game->MultiSampleQuality = asked.MultiSampleQuality;
-    game->EnableAutoDepthStencil = asked.EnableAutoDepthStencil;
-    game->AutoDepthStencilFormat = asked.AutoDepthStencilFormat;
-    game->Flags = asked.Flags;
+    if (output)
+        game->FullScreen_RefreshRateInHz = real->FullScreen_RefreshRateInHz;
+    else
+        *game = *real;
 }
 
 static HRESULT reset_to(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *real) {
@@ -693,8 +694,10 @@ static BOOL lost(HRESULT result) { return result == D3DERR_DEVICELOST || result 
 
 // Resets with the picture on the desktop's mode, or in a mode of its own size if that fails.
 static HRESULT reset_game(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
-    D3DPRESENT_PARAMETERS real;
-    BOOL output = output_mode(display, &real);
+    // Direct3D may clear some of what it's given.
+    D3DPRESENT_PARAMETERS real, wanted;
+    BOOL output = output_mode(display, &wanted);
+    real = wanted;
     HRESULT result = reset_to(device, &real);
     while (SUCCEEDED(result) && output) {
         result = output_open(device, display);
@@ -702,6 +705,7 @@ static HRESULT reset_game(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *displ
         if (!recovering || !lost(result))
             break;
         wait_for_device(device);
+        real = wanted;
         result = reset_to(device, &real);
     }
     if (FAILED(result) && output && !lost(result)) {
@@ -752,6 +756,9 @@ static HRESULT create_with(CreateDevice create, IDirect3D9 *api, UINT adapter, D
 // A GPU DXVK accepts can still fail to make a device. The game must start anyway.
 static HRESULT create_any(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
                           D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
+    static IDirect3D9 *native; // after DXVK failed once, for good
+    if (native)
+        return create_with(native->lpVtbl->CreateDevice, native, adapter, type, focus, flags, display, out);
     D3DPRESENT_PARAMETERS wanted = *display;
     HRESULT result = create_with(create_device, api, adapter, type, focus, flags, display, out);
     IDirect3D9 *fallback = FAILED(result) && using_dxvk ? factory(D3D_SDK_VERSION) : NULL;
@@ -759,8 +766,12 @@ static HRESULT create_any(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND f
         fprintf(stderr, "Podrace PC: DXVK failed to start (0x%08lx), using system Direct3D\n", result);
         *display = wanted;
         result = create_with(fallback->lpVtbl->CreateDevice, fallback, adapter, type, focus, flags, display, out);
-        // The device holds its own reference.
-        fallback->lpVtbl->Release(fallback);
+        if (SUCCEEDED(result)) {
+            native = fallback;
+            using_dxvk = FALSE;
+        } else {
+            fallback->lpVtbl->Release(fallback);
+        }
     }
     return result;
 }

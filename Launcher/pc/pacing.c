@@ -548,7 +548,7 @@ double vsync_hold_until(void) {
                : 0.0;
 }
 
-void vsync_after_present(double presented_ms, double done_ms) {
+void vsync_after_present(double presented_ms, double done_ms, BOOL missed) {
     if (!sync_state.measuring)
         return;
     sync_state.measuring = FALSE;
@@ -562,12 +562,12 @@ void vsync_after_present(double presented_ms, double done_ms) {
     }
     // Still on the way to its vblank, a frame that misses it doesn't mean the lead is short.
     if (!sync_state.arrived) {
-        if (done_ms <= sync_state.target)
+        if (!missed && done_ms <= sync_state.target)
             lead_add_gpu(&sync_state.lead, done_ms - sync_state.present_start);
         return;
     }
     // Late: GPU finished after the vblank this frame aimed for, so the flip waits a refresh.
-    if (done_ms > sync_state.target + 0.25) {
+    if (missed || done_ms > sync_state.target + 0.25) {
         ++sync_state.late;
         lead_late(&sync_state.lead);
         // With fullscreen VSync and one back buffer, two late frames in a row mean the flip

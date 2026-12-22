@@ -305,6 +305,7 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz);
 BOOL vsync_before_present(double now_ms);
 double vsync_hold_until(void); // when to show this frame, or 0 for as soon as it's drawn
 void pacing_sleep_until(double target_ms);
-void vsync_after_present(double presented_ms, double done_ms);
+// `missed`: the GPU was still drawing at the vblank, so done_ms isn't known.
+void vsync_after_present(double presented_ms, double done_ms, BOOL missed);
 void vsync_report(void);
 #endif

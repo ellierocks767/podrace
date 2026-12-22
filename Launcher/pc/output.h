@@ -6,14 +6,14 @@
 // resolution. The game draws into a surface of its own size, which it gets as its back buffer,
 // and each frame shown is scaled from there onto the real one.
 static BOOL cfg_output;
-static BOOL showing; // inside the real Present, where overlays look for the real back buffer
+static volatile DWORD showing; // the thread in the real Present, where overlays want the real back buffer
 static IDirect3DSurface9 *picture, *picture_depth, *picture_resolved;
 static HRESULT(WINAPI *stock_back_buffer)(IDirect3DDevice9 *, UINT, UINT, D3DBACKBUFFER_TYPE,
                                           IDirect3DSurface9 **);
 
 static HRESULT WINAPI hooked_back_buffer(IDirect3DDevice9 *device, UINT chain, UINT index,
                                          D3DBACKBUFFER_TYPE type, IDirect3DSurface9 **out) {
-    if (!picture || showing || chain || !out)
+    if (!picture || showing == GetCurrentThreadId() || chain || !out)
         return stock_back_buffer(device, chain, index, type, out);
     picture->lpVtbl->AddRef(picture);
     *out = picture;
@@ -110,11 +110,15 @@ static HRESULT output_open(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS
     return result;
 }
 
-// Changes no device state, so neither the game nor the state filter notices.
-static void output_show(IDirect3DDevice9 *device) {
-    IDirect3DSurface9 *real = picture ? real_back_buffer(device) : NULL;
+// Changes no device state, so neither the game nor the state filter notices. False if the frame
+// didn't reach the back buffer.
+static BOOL output_show(IDirect3DDevice9 *device) {
+    if (!picture)
+        return TRUE;
+    IDirect3DSurface9 *real = real_back_buffer(device);
     if (!real)
-        return;
+        return FALSE;
+    HRESULT result = D3D_OK;
     D3DSURFACE_DESC from, to;
     picture->lpVtbl->GetDesc(picture, &from);
     real->lpVtbl->GetDesc(real, &to);
@@ -128,10 +132,12 @@ static void output_show(IDirect3DDevice9 *device) {
             device->lpVtbl->ColorFill(device, real, &bars[i], 0);
     IDirect3DSurface9 *source = picture;
     if (picture_resolved) {
-        stock.StretchRect(device, picture, NULL, picture_resolved, NULL, D3DTEXF_NONE);
+        result = stock.StretchRect(device, picture, NULL, picture_resolved, NULL, D3DTEXF_NONE);
         source = picture_resolved;
     }
     BOOL same = at.right - at.left == (LONG)from.Width && at.bottom - at.top == (LONG)from.Height;
-    stock.StretchRect(device, source, NULL, real, &at, same ? D3DTEXF_NONE : D3DTEXF_LINEAR);
+    if (SUCCEEDED(result))
+        result = stock.StretchRect(device, source, NULL, real, &at, same ? D3DTEXF_NONE : D3DTEXF_LINEAR);
     real->lpVtbl->Release(real);
+    return SUCCEEDED(result);
 }
