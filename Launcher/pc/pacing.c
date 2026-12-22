@@ -271,6 +271,24 @@ static void *find_d3dkmt_proc(HMODULE gdi, HMODULE win32u, const char *gdi_name,
 
 static BOOL timer_release;
 
+// What the display did even when its rate is too uneven to fit.
+static float vblank_gap[256];
+static _Atomic(unsigned) vblank_gap_count;
+
+static int compare_gaps(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
+void pacing_vblank_gaps(double at[3]) {
+    float sorted[ARRAYSIZE(vblank_gap)];
+    unsigned count = min(atomic_load(&vblank_gap_count), (unsigned)ARRAYSIZE(vblank_gap));
+    memcpy(sorted, vblank_gap, count * sizeof(*sorted));
+    qsort(sorted, count, sizeof(*sorted), compare_gaps);
+    for (int i = 0; i < 3; ++i)
+        at[i] = count ? sorted[count * (i ? i == 1 ? 50 : 95 : 5) / 100] : 0.0;
+}
+
 static DWORD WINAPI vblank_worker(void *unused) {
     (void)unused;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -297,6 +315,7 @@ static DWORD WINAPI vblank_worker(void *unused) {
     VblankFit fit;
     vblank_fit_reset(&fit);
     uint32_t events = 0, failures = 0;
+    double last_event = 0.0;
     for (;;) {
         HMONITOR monitor = current_watched_monitor();
         OpenAdapterFromHdc adapter;
@@ -320,6 +339,12 @@ static DWORD WINAPI vblank_worker(void *unused) {
                             (unsigned long)status);
                 break;
             }
+            if (last_event > 0.0) {
+                unsigned next = atomic_load(&vblank_gap_count);
+                vblank_gap[next % ARRAYSIZE(vblank_gap)] = (float)(t - last_event);
+                atomic_store(&vblank_gap_count, next + 1 < 0x7fffff00u ? next + 1 : 256);
+            }
+            last_event = t;
             vblank_fit_add(&fit, t);
             publish_clock(&fit);
             ++events;

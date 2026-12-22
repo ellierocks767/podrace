@@ -68,15 +68,19 @@ static LONG counted(volatile LONG *count, BOOL reset) {
 size_t present_format(char *line, size_t cap, BOOL reset) {
     if (!InterlockedCompareExchange(&report_active, 0, 0))
         return 0;
+    double gaps[3];
+    pacing_vblank_gaps(gaps);
     int size = snprintf(line, cap,
-                        "Podrace PC: presentation: %ld late, %ld skipped, %ld held (%.2f ms after the step), measured %.3f Hz (0 unavailable)\n",
+                        "Podrace PC: presentation: %ld late, %ld skipped, %ld held (%.2f ms after the step), measured %.3f Hz (0 unavailable), "
+                        "vblank gaps %.2f/%.2f/%.2f ms\n",
                         counted(&late_frames, reset), counted(&skipped_frames, reset),
-                        counted(&held_frames, reset), pacing_release_wait(), pacing_measured_hz());
+                        counted(&held_frames, reset), pacing_release_wait(), pacing_measured_hz(), gaps[0], gaps[1],
+                        gaps[2]);
     return size > 0 && (size_t)size < cap ? (size_t)size : 0;
 }
 
 void present_report(void) {
-    char line[192];
+    char line[256];
     DWORD written;
     size_t size = present_format(line, sizeof(line), TRUE);
     if (size)
@@ -110,9 +114,9 @@ static int display_vrr(HMONITOR monitor) {
                     vrr_source = "NVAPI active";
                 } else if (data[1] & 4) {
                     vrr_source = "NVAPI requested, awaiting Present";
-                } else if ((data[1] & 2) && get_adaptive && !get_adaptive(id, adaptive) && (adaptive[2] & 1)) {
+                } else if (get_adaptive && !get_adaptive(id, adaptive) && (adaptive[2] & 1)) {
                     result = 0;
-                    vrr_source = "NVAPI adaptive sync disabled";
+                    vrr_source = "G-Sync is off in the NVIDIA driver";
                 } else {
                     vrr_source = "NVAPI inactive, engagement undetermined";
                 }

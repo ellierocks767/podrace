@@ -363,6 +363,7 @@ static inline void pace_shift_deadline(PaceSchedule *sched, double delta_ms) {
 #include <windows.h>
 
 double pacing_measured_hz(void);
+void pacing_vblank_gaps(double at[3]); // the 5th, 50th and 95th percentile of recent ones, 0 if none
 void pacing_timer_release(BOOL enabled, UINT mode_hz, BOOL fixed);
 void pacing_observe_release(double call_ms);
 double pacing_release_wait(void);
