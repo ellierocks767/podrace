@@ -730,5 +730,6 @@ BOOL replay_init(BOOL linked) {
 }
 
 BOOL replay_recording(void) { return rec_active; }
+unsigned replay_current(void) { return play_frame; }
 BOOL replay_playing(void) { return play_active; }
 BOOL replay_fast(void) { return play_active && play_fast_mode; }

@@ -117,10 +117,14 @@ jobs:
           PATH="$RUNNER_TEMP/$toolchain/bin:$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
           test -s "$RUNNER_TEMP/pc/podrace-pc.exe"
           test -s "$RUNNER_TEMP/pc/podrace-pc.dll"
+          Tools/podrace/fetch-dxvk.sh "$RUNNER_TEMP/pc"
+          test -s "$RUNNER_TEMP/pc/podrace-dxvk.dll"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/link-test.c -o "$RUNNER_TEMP/link-test"
           "$RUNNER_TEMP/link-test"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/pacing-test.c -lm -o "$RUNNER_TEMP/pacing-test"
           "$RUNNER_TEMP/pacing-test"
+          cc -O2 -Wall -Wextra -Werror Launcher/pc/stats-test.c -lm -o "$RUNNER_TEMP/stats-test"
+          "$RUNNER_TEMP/stats-test"
 
   emulator:
     needs: [compat]

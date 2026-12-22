@@ -2,7 +2,74 @@
 // The launcher validates the JP install and sets the game's working directory.
 // Keep this helper 32-bit so the Wine and Windows loaders use the game's ABI.
 #include <windows.h>
+#include <d3d9.h>
 #include <stdio.h>
+
+// The path of a file beside this helper.
+static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
+    DWORD n = GetModuleFileNameW(NULL, path, size);
+    WCHAR *name = n && n < size ? wcsrchr(path, L'\\') : NULL;
+    return name && !wcscpy_s(name + 1, size - (size_t)(name + 1 - path), file);
+}
+
+// Runs in a process of its own: DXVK ends the process, not the call, when there is no Vulkan
+// driver, and a broken driver can crash or hang.
+static int dxvk_probe(void) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    WCHAR path[4096];
+    HMODULE dxvk = beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ? LoadLibraryW(path) : NULL;
+    IDirect3D9 *(WINAPI *create)(UINT) = dxvk ? (void *)GetProcAddress(dxvk, "Direct3DCreate9") : NULL;
+    IDirect3D9 *api = create ? create(D3D_SDK_VERSION) : NULL;
+    if (!api || !api->lpVtbl->GetAdapterCount(api))
+        return 10;
+    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    D3DPRESENT_PARAMETERS display = {.BackBufferWidth = 64,
+                                     .BackBufferHeight = 64,
+                                     .BackBufferCount = 1,
+                                     .SwapEffect = D3DSWAPEFFECT_DISCARD,
+                                     .hDeviceWindow = window,
+                                     .Windowed = TRUE,
+                                     .EnableAutoDepthStencil = TRUE,
+                                     .AutoDepthStencilFormat = D3DFMT_D24S8};
+    IDirect3DDevice9 *device = NULL;
+    HRESULT result = api->lpVtbl->CreateDevice(api, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                                               D3DCREATE_HARDWARE_VERTEXPROCESSING, &display, &device);
+    // Skip DXVK's own teardown, which nothing here needs.
+    TerminateProcess(GetCurrentProcess(), FAILED(result) || !device ? 11 : 0);
+    return 11;
+}
+
+// Leaves the game on system Direct3D (PODRACE_PC_DXVK=0) unless DXVK works on this PC.
+static void check_dxvk(void) {
+    char off[2];
+    WCHAR path[4096];
+    if ((GetEnvironmentVariableA("PODRACE_PC_DXVK", off, sizeof(off)) == 1 && off[0] == '0') ||
+        !beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ||
+        GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return;
+    // By default DXVK writes its log into the game folder.
+    if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
+        SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION probe;
+    WCHAR command[] = L"podrace-pc.exe --dxvk-probe";
+    DWORD code = 12, begin = GetTickCount();
+    DWORD size = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
+    if (size && size < ARRAYSIZE(path) &&
+        CreateProcessW(path, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &probe)) {
+        if (WaitForSingleObject(probe.hProcess, 10000) == WAIT_OBJECT_0)
+            GetExitCodeProcess(probe.hProcess, &code);
+        else
+            TerminateProcess(probe.hProcess, code = 13);
+        CloseHandle(probe.hThread);
+        CloseHandle(probe.hProcess);
+    }
+    fprintf(stderr, "Podrace PC: DXVK check %s (0x%lx, %lu ms)\n", code ? "failed, using system Direct3D" : "passed",
+            code, GetTickCount() - begin);
+    fflush(stderr);
+    if (code)
+        SetEnvironmentVariableA("PODRACE_PC_DXVK", "0");
+}
 
 static BOOL load_hooks(HANDLE game) {
     WCHAR path[4096];
@@ -51,13 +118,15 @@ static BOOL load_hooks(HANDLE game) {
     }
     VirtualFreeEx(game, buffer, 0, MEM_RELEASE);
     if (!module) {
-        fprintf(stderr, "Podrace PC: LoadLibraryW failed for %ls\n", path);
+        fprintf(stderr, "Podrace PC: LoadLibraryW failed for podrace-pc.dll\n");
         fflush(stderr);
     }
     return module != 0;
 }
 
-int wmain(void) {
+int wmain(int argc, WCHAR **argv) {
+    if (argc == 2 && !wcscmp(argv[1], L"--dxvk-probe"))
+        return dxvk_probe();
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     // Give the GUI child the launcher's handles explicitly so both linked `lk`
     // pipes and solo log redirection work on native Windows as well as Wine.
@@ -103,6 +172,7 @@ int wmain(void) {
     // Wine starts its desktop process from the first program that needs one. From inside the job
     // below, that process would die with this game and take any other game on the desktop with it.
     GetDesktopWindow();
+    check_dxvk();
     PROCESS_INFORMATION child;
     WCHAR command[] = L"LegoStarwars.exe";
     HANDLE job = CreateJobObjectW(NULL, NULL);
@@ -124,32 +194,54 @@ int wmain(void) {
     }
 
     DWORD result = 2;
-    if (!AssignProcessToJobObject(job, child.hProcess) || !load_hooks(child.hProcess) ||
-        ResumeThread(child.hThread) == (DWORD)-1) {
-        fprintf(stderr, "Could not initialize Podrace PC hooks (%lu)\n", GetLastError());
-        fflush(stderr);
-        TerminateProcess(child.hProcess, result);
-    } else {
-        WaitForSingleObject(child.hProcess, INFINITE);
-        GetExitCodeProcess(child.hProcess, &result);
-        if ((result & 0xC0000000u) == 0xC0000000u) {
-            fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
-            fflush(stderr);
-        } else if (result) {
-            fprintf(stderr, "Podrace PC: game exited with code %lu\n", result);
-            fflush(stderr);
-        }
+    const char *failure = NULL;
+    if (!AssignProcessToJobObject(job, child.hProcess)) {
+        fprintf(stderr, "Podrace PC: AssignProcessToJobObject failed (%lu)\n", GetLastError());
+        failure = "Could not put the PC game in a job";
+    } else if (!load_hooks(child.hProcess)) {
+        failure = "Could not load podrace-pc.dll. Check security software alerts and reinstall Podrace";
+    } else if (ResumeThread(child.hThread) == (DWORD)-1) {
+        fprintf(stderr, "Podrace PC: ResumeThread failed (%lu)\n", GetLastError());
+        failure = "Could not resume the PC game";
     }
+    if (failure) {
+        // A missing game import can end the process before the hooks load.
+        DWORD exit_code;
+        if (GetExitCodeProcess(child.hProcess, &exit_code) && exit_code != STILL_ACTIVE)
+            result = exit_code;
+        else
+            TerminateProcess(child.hProcess, result);
+    } else {
+        // A cutscene or XInput-only play can look idle to Windows. Keep the
+        // request on the waiting thread so it expires even if the game crashes.
+        if (linked && !SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED))
+            fprintf(stderr, "Podrace PC: could not inhibit idle sleep (%lu)\n", GetLastError());
+        WaitForSingleObject(child.hProcess, INFINITE);
+        if (linked)
+            SetThreadExecutionState(ES_CONTINUOUS);
+        GetExitCodeProcess(child.hProcess, &result);
+    }
+    if (result == 0xc0000135u)
+        failure = "Missing game DLL. Check Bink and 32-bit DirectX or Wine components";
+    else if (result == 0xc000007bu)
+        failure = "Invalid game DLL. Check that Bink and DirectX components are 32-bit";
+    if (failure)
+        fprintf(stderr, "Podrace PC: %s\n", failure);
+    if ((result & 0xC0000000u) == 0xC0000000u)
+        fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
+    else if (result)
+        fprintf(stderr, "Podrace PC: game exited with code %lu\n", result);
+    fflush(stderr);
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     CloseHandle(job);
     if (linked) {
-        if (result == 3) {
+        if (result == 3 && !failure) {
             // The DLL already emitted its specific `ended` status line.
             result = 2;
         } else {
             printf("lk {\"status\":\"ended\",\"detail\":\"%s\"}\n",
-                   result ? "PC link failed" : "Game closed");
+                   failure ? failure : result ? "PC game failed. See pc-run.log" : "Game closed");
             fflush(stdout);
         }
     }

@@ -2,7 +2,9 @@
 // D3D9 display hooks, frame latency cap and latency summary measurement,
 // ported from Cantina (Source/Retail/Dll.cpp).
 #include "present.h"
+#include "effects.h"
 #include "pacing.h"
+#include "stats.h"
 
 #include <d3d9.h>
 #include <math.h>
@@ -27,7 +29,10 @@ static const GUID kIID_IDirect3DDevice9Ex = {
     0xb18b10ce, 0x2649, 0x405a, {0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a},
 };
 
+#define DXVK_DLL L"podrace-dxvk.dll"
+
 static IDirect3D9 *(WINAPI *factory)(UINT);
+static BOOL using_dxvk;
 static HRESULT(WINAPI *create_device)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD,
                                       D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
 static HRESULT(WINAPI *reset_device)(IDirect3DDevice9 *, D3DPRESENT_PARAMETERS *);
@@ -294,6 +299,58 @@ static void log_display(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *s
     fflush(stderr);
 }
 
+static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
+                        const D3DPRESENT_PARAMETERS *shown) {
+    char gpu[512] = {0};
+    D3DADAPTER_IDENTIFIER9 ident;
+    memset(&ident, 0, sizeof(ident));
+    if (SUCCEEDED(api->lpVtbl->GetAdapterIdentifier(api, adapter, 0, &ident))) {
+        memcpy(gpu, ident.Description, sizeof(gpu) - 1);
+        gpu[sizeof(gpu) - 1] = '\0';
+    }
+    UINT width = shown->BackBufferWidth;
+    UINT height = shown->BackBufferHeight;
+    if (!width || !height) {
+        IDirect3DSurface9 *buffer = NULL;
+        if (SUCCEEDED(device->lpVtbl->GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO,
+                                                    &buffer)) &&
+            buffer) {
+            D3DSURFACE_DESC desc;
+            if (SUCCEEDED(buffer->lpVtbl->GetDesc(buffer, &desc))) {
+                width = desc.Width;
+                height = desc.Height;
+            }
+            buffer->lpVtbl->Release(buffer);
+        }
+    }
+    HMONITOR mon = api->lpVtbl->GetAdapterMonitor(api, adapter);
+    if (!mon && display_window)
+        mon = MonitorFromWindow(display_window, MONITOR_DEFAULTTOPRIMARY);
+    UINT refresh_hz = shown->FullScreen_RefreshRateInHz;
+    if (!refresh_hz) {
+        D3DDISPLAYMODE mode;
+        memset(&mode, 0, sizeof(mode));
+        if (SUCCEEDED(api->lpVtbl->GetAdapterDisplayMode(api, adapter, &mode)))
+            refresh_hz = mode.RefreshRate;
+    }
+    if (!refresh_hz && mon) {
+        MONITORINFOEXW info;
+        memset(&info, 0, sizeof(info));
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(mon, (LPMONITORINFO)&info)) {
+            DEVMODEW dm;
+            memset(&dm, 0, sizeof(dm));
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &dm))
+                refresh_hz = dm.dmDisplayFrequency;
+        }
+    }
+    const char *mode_name =
+        cfg_borderless ? "borderless" : (shown->Windowed ? "windowed" : "exclusive");
+    stats_log_startup(gpu, width, height, refresh_hz, mode_name,
+                      pacing_vblank_enabled(mon, refresh_hz));
+}
+
 static void report_latency(double now_ms) {
     double elapsed_s = (now_ms - stats.window_start_ms) / 1000.0;
     double fps = elapsed_s > 0.0 ? (double)stats.window_frames / elapsed_s : 0.0;
@@ -337,6 +394,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             return S_OK;
         stats.has_sample = FALSE;
         ++stats.catchup_skipped;
+        stats_record_catchup(present_start);
         if (!stats.has_window_start) {
             stats.has_window_start = TRUE;
             stats_reset_window(present_start);
@@ -345,13 +403,17 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         }
         return S_OK;
     }
-    if (is_main && !vsync_before_present(present_start))
+    if (is_main && !vsync_before_present(present_start)) {
+        stats_record_drop(present_start);
         return S_OK;
+    }
 
     HRESULT result = present_device(device, source, dest, target, dirty);
     if (device != display_device)
         return result;
     if (FAILED(result)) {
+        if (is_main)
+            stats_record_drop(present_start);
         if (frame_done[0])
             cap_rest = CAP_REST_PRESENTS;
         release_frame_queries();
@@ -369,18 +431,23 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             count_frame = TRUE;
         }
         metric_add(&stats.present_call, presented - present_start);
-        if (stats.has_present)
-            metric_add(&stats.interval, presented - stats.last_present_ms);
+        BOOL has_interval = stats.has_present;
+        double interval_ms = has_interval ? presented - stats.last_present_ms : 0.0;
+        if (has_interval)
+            metric_add(&stats.interval, interval_ms);
         stats.last_present_ms = presented;
         stats.has_present = TRUE;
         if (link_current()) {
             stats.sample_ms = link_sample_ms(link_current());
             stats.has_sample = stats.sample_ms > 0;
         }
-        if (stats.has_sample) {
-            metric_add(&stats.sample_to_present, presented - stats.sample_ms);
+        BOOL has_sample = stats.has_sample;
+        double sample_to_present = has_sample ? presented - stats.sample_ms : 0.0;
+        if (has_sample) {
+            metric_add(&stats.sample_to_present, sample_to_present);
             stats.has_sample = FALSE;
         }
+        stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample);
     }
 
     if (cap_rest && !--cap_rest)
@@ -416,6 +483,7 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
         init_frame_queries(device);
         watch_vblanks(device, display_window, display);
     }
+    pin_fpu();
     return result;
 }
 
@@ -425,15 +493,50 @@ static unsigned test_lose;
 static HRESULT(WINAPI *test_level)(IDirect3DDevice9 *);
 static HRESULT WINAPI lose_level(IDirect3DDevice9 *device) {
     static unsigned last, left;
-    if (left)
-        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
     unsigned turn = link_current() / test_lose;
+    if (left) {
+        // The game asks again inside its reset, which another loss there would leave half done.
+        last = turn;
+        return --left ? D3DERR_DEVICELOST : D3DERR_DEVICENOTRESET;
+    }
     if (turn != last && !link_replaying()) {
         last = turn;
         left = 6;
         return D3DERR_DEVICELOST;
     }
     return test_level(device);
+}
+
+typedef HRESULT(WINAPI *CreateDevice)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *,
+                                      IDirect3DDevice9 **);
+
+static HRESULT create_with(CreateDevice create, IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
+                           DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
+    UINT orig_buffers = display->BackBufferCount;
+    if (cfg_cap_latency && orig_buffers > 1)
+        display->BackBufferCount = 1;
+    HRESULT result = create(api, adapter, type, focus, flags, display, out);
+    if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
+        display->BackBufferCount = orig_buffers;
+        result = create(api, adapter, type, focus, flags, display, out);
+    }
+    return result;
+}
+
+// A GPU DXVK accepts can still fail to make a device. The game must start anyway.
+static HRESULT create_any(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
+                          D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
+    D3DPRESENT_PARAMETERS wanted = *display;
+    HRESULT result = create_with(create_device, api, adapter, type, focus, flags, display, out);
+    IDirect3D9 *fallback = FAILED(result) && using_dxvk ? factory(D3D_SDK_VERSION) : NULL;
+    if (fallback) {
+        fprintf(stderr, "Podrace PC: DXVK failed to start (0x%08lx), using system Direct3D\n", result);
+        *display = wanted;
+        result = create_with(fallback->lpVtbl->CreateDevice, fallback, adapter, type, focus, flags, display, out);
+        // The device holds its own reference.
+        fallback->lpVtbl->Release(fallback);
+    }
+    return result;
 }
 
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
@@ -445,28 +548,14 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
     D3DPRESENT_PARAMETERS original = *display;
     configure(display);
-    UINT orig_buffers = display->BackBufferCount;
-    if (cfg_cap_latency && display->BackBufferCount > 1)
-        display->BackBufferCount = 1;
-    HRESULT result = create_device(api, adapter, type, focus, flags, display, out);
-    if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
-        display->BackBufferCount = orig_buffers;
-        result = create_device(api, adapter, type, focus, flags, display, out);
-    }
+    HRESULT result = create_any(api, adapter, type, focus, flags, display, out);
     if (FAILED(result) && cfg_width && !cfg_use_window) {
         fprintf(stderr, "Podrace PC: fullscreen %ux%u failed, trying game default\n", cfg_width, cfg_height);
         cfg_width = cfg_height = 0;
         cfg_borderless = FALSE;
         *display = original;
         configure(display);
-        orig_buffers = display->BackBufferCount;
-        if (cfg_cap_latency && display->BackBufferCount > 1)
-            display->BackBufferCount = 1;
-        result = create_device(api, adapter, type, focus, flags, display, out);
-        if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
-            display->BackBufferCount = orig_buffers;
-            result = create_device(api, adapter, type, focus, flags, display, out);
-        }
+        result = create_any(api, adapter, type, focus, flags, display, out);
     }
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
@@ -477,14 +566,63 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
             replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, lose_level, (void **)&test_level);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
+        log_startup(api, adapter, *out, display);
     }
+    pin_fpu();
     return result;
 }
 
-static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
-    IDirect3D9 *api = factory(version);
+// DXVK draws Direct3D 9 through Vulkan. It ships beside this DLL under its own name and loads by
+// full path, so the game folder stays untouched and the system's d3d9.dll is still there to fall
+// back on: PODRACE_PC_DXVK=0, which the runner also sets when its DXVK check fails, or no file.
+static IDirect3D9 *open_dxvk(UINT version) {
+    char env[4];
+    if (GetEnvironmentVariableA("PODRACE_PC_DXVK", env, sizeof(env)) == 1 && env[0] == '0')
+        return NULL;
+    HMODULE self;
+    WCHAR path[MAX_PATH];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)open_dxvk, &self))
+        return NULL;
+    DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
+    WCHAR *name = length && length < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
+    if (!name || name + 1 + wcslen(DXVK_DLL) >= path + MAX_PATH)
+        return NULL;
+    wcscpy(name + 1, DXVK_DLL);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return NULL;
+    // By default it writes its log into the game folder.
+    if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
+        SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
+    if (!GetEnvironmentVariableA("DXVK_LOG_LEVEL", NULL, 0))
+        SetEnvironmentVariableA("DXVK_LOG_LEVEL", "warn");
+    // Not dxvk.tearFree: its mailbox presents block about four refreshes on NVIDIA.
+    if (cfg_cap_latency && !GetEnvironmentVariableA("DXVK_CONFIG", NULL, 0))
+        SetEnvironmentVariableA("DXVK_CONFIG", "d3d9.maxFrameLatency=1");
+    HMODULE dxvk = LoadLibraryW(path);
+    IDirect3D9 *(WINAPI *create)(UINT) = dxvk ? (void *)GetProcAddress(dxvk, "Direct3DCreate9") : NULL;
+    IDirect3D9 *api = create ? create(version) : NULL;
+    if (api && api->lpVtbl->GetAdapterCount(api))
+        return api;
+    fprintf(stderr, "Podrace PC: DXVK can't run here (%s %lu)\n", dxvk ? "no usable Vulkan GPU," : "load error",
+            GetLastError());
     if (api)
+        api->lpVtbl->Release(api);
+    return NULL;
+}
+
+static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
+    IDirect3D9 *api = open_dxvk(version);
+    D3DADAPTER_IDENTIFIER9 gpu = {0};
+    using_dxvk = api != NULL;
+    if (!api)
+        api = factory(version);
+    if (api) {
+        api->lpVtbl->GetAdapterIdentifier(api, D3DADAPTER_DEFAULT, 0, &gpu);
         replace((void **)&api->lpVtbl->CreateDevice, hooked_create, (void **)&create_device);
+    }
+    fprintf(stderr, "Podrace PC: renderer %s on %.127s\n", using_dxvk ? "DXVK" : "system Direct3D", gpu.Description);
+    pin_fpu();
     return api;
 }
 

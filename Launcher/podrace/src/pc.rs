@@ -303,6 +303,14 @@ fn format_exit(status: &ExitStatus) -> String {
     }
 }
 
+// Wine services can hold stderr open past the runner's exit. Retire the
+// file after the grace period so a late line can't overwrite the next run.
+fn finish_log(log: &Mutex<Option<BoundedLog>>, status: Option<&ExitStatus>) {
+    if let (Some(mut file), Some(status)) = (log.lock().unwrap().take(), status) {
+        file.write_footer(&format_exit(status));
+    }
+}
+
 fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<BoundedLog>>>) -> Receiver<()> {
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -344,9 +352,7 @@ impl SoloGame {
                     let left = deadline.saturating_duration_since(Instant::now());
                     let _ = done.recv_timeout(left);
                 }
-                if let Some(file) = self.log_file.lock().unwrap().as_mut() {
-                    file.write_footer(&format_exit(&status));
-                }
+                finish_log(&self.log_file, Some(&status));
                 self.logged_exit = true;
             }
         }
@@ -735,6 +741,10 @@ pub fn launch_link(
         Some(plan),
         None,
     )?;
+    if plan.seat == 0 {
+        crate::pc_saves::mark_host(run_dir)
+            .map_err(|e| format!("Couldn't mark your co-op saves for recovery: {e}"))?;
+    }
     spawn_link(command, log, generation, events, wake)
 }
 
@@ -754,7 +764,7 @@ pub fn launch_replay(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
     crate::pc_saves::prepare(playback_dir, install, saves)?;
-    let command = prepare_command(
+    prepare_command(
         install,
         playback_dir,
         prefix,
@@ -765,8 +775,9 @@ pub fn launch_replay(
         plan.baby_menu,
         None,
         Some(plan),
-    )?;
-    spawn_replay(command, log, events, wake)
+    )
+    .and_then(|command| spawn_replay(command, log, events, wake))
+    .inspect_err(|_| crate::pc_saves::cleanup(playback_dir))
 }
 
 fn spawn_replay(
@@ -829,11 +840,7 @@ fn spawn_replay(
                 }
             };
             let _ = stderr_done.recv_timeout(DRAIN_GRACE);
-            if let Some(status) = &status {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    file.write_footer(&format_exit(status));
-                }
-            }
+            finish_log(&log_file, status.as_ref());
             let code = status.and_then(|s| s.code());
             let _ = events.send(Event::PcReplayExited(code));
             wake();
@@ -926,11 +933,7 @@ fn spawn_link(
                 }
             };
             let _ = stderr_done.recv_timeout(DRAIN_GRACE);
-            if let Some(status) = &status {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    file.write_footer(&format_exit(status));
-                }
-            }
+            finish_log(&log_file, status.as_ref());
             let code = status.and_then(|s| s.code());
             let _ = events.send(Event::GameExited(game::Kind::Link(generation), code));
             wake();
@@ -1233,7 +1236,9 @@ mod tests {
         std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (tx, rx) = mpsc::channel();
-        let _game = spawn_replay(Command::new(&fake_runner), &log, tx, Arc::new(|| {})).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg(&fake_runner);
+        let _game = spawn_replay(command, &log, tx, Arc::new(|| {})).unwrap();
         let mut statuses = Vec::new();
         let mut exit_code = None;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1276,6 +1281,25 @@ mod tests {
         assert!(!text.contains("also suppressed"));
         assert!(text.contains("log limit reached (40 bytes)"));
         assert!(text.ends_with("[Podrace] process exited with code 42\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_stderr_cannot_overwrite_the_next_run() {
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pc-run.log");
+        let file = Arc::new(Mutex::new(Some(BoundedLog::create(&path).unwrap())));
+        let (reader, mut service) = UnixStream::pair().unwrap();
+        let done = drain_pipe(reader, file.clone());
+        finish_log(&file, Some(&ExitStatus::from_raw(0)));
+        std::fs::write(&path, b"second run").unwrap();
+        writeln!(service, "late output").unwrap();
+        drop(service);
+        done.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second run");
     }
 
     #[cfg(unix)]

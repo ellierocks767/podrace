@@ -11,6 +11,7 @@
 #include "lockstep.h"
 #include "pacing.h"
 #include "replay.h"
+#include "stats.h"
 #include "stun.h"
 
 enum {
@@ -31,6 +32,9 @@ static uint32_t token[2], next_path_id;
 static SOCKADDR_IN candidates[MAX_CANDIDATES], endpoint;
 static unsigned count;
 static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
+// The other launcher may still be creating its Wine prefix, or waiting for
+// the first Windows Firewall prompt. Use the normal drop limit once linked.
+static DWORD startup_timeout_ms = MAX_TIMEOUT_MS;
 static DWORD timeout_ms = DEFAULT_TIMEOUT_MS, probe_start, last_reprobe;
 static BYTE binding[20] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
 static BOOL trace;
@@ -54,6 +58,7 @@ static void record_ping(DWORD now, DWORD sample) {
         ping_window_start = now;
     if (now - ping_window_start >= 500) {
         InterlockedExchange(&ping_ms, (LONG)ping_window_min);
+        stats_record_rtt((double)ping_window_min);
         ping_window_start = now;
         ping_window_min = sample;
     }
@@ -65,6 +70,7 @@ int link_ping_ms(void) {
 
 static void finish(const char *error) {
     replay_close();
+    stats_finish(error ? error : "stop");
     if (error) {
         fprintf(stderr, "Podrace PC: %s\n", error);
         fflush(stderr);
@@ -81,6 +87,7 @@ static void status_line(const char *status, const char *detail) {
 
 static void timeout_end(const char *detail) {
     replay_close();
+    stats_finish(detail);
     status_line("ended", detail);
     fprintf(stderr, "Podrace PC: %s\n", detail);
     fflush(stderr);
@@ -296,6 +303,7 @@ static void begin_reconnect(DWORD now) {
     InterlockedExchange(&ping_ms, -1);
     ping_window_start = 0;
     if (local.delay) {
+        stats_record_reconnect();
         line("lk {\"status\":\"connecting\",\"detail\":\"Reconnecting to peer\"}\n");
         if (trace) {
             fprintf(stderr, "PC link lost; reconnecting\n");
@@ -429,6 +437,9 @@ static int receive(DWORD now) {
         local.echo = 0; // Don't echo this address's timestamp on other paths.
     else if (p->path_id == local.path_id && p->echo && now - p->echo < timeout_ms)
         record_ping(now, now - p->echo);
+    if (local.delay)
+        stats_record_delay(local.delay, local.hold, local.rollback && p->rollback);
+    stats_record_packet(peer.last, p->last, peer.path_id, p->path_id);
     peer = *p;
     SetEvent(changed);
     return 1;
@@ -467,11 +478,11 @@ static DWORD WINAPI network(void *unused) {
                     seen = now;
             }
         }
-        if (event == WAIT_FAILED || now - seen >= timeout_ms) {
-            BOOL had_link = local.delay != 0;
+        BOOL had_link = local.delay != 0;
+        if (event == WAIT_FAILED || now - seen >= (had_link ? timeout_ms : startup_timeout_ms)) {
             LeaveCriticalSection(&lock);
             timeout_end(had_link ? "the other player stopped answering"
-                                 : "the other player's game didn't start");
+                                 : "PC link timed out. Check both games started and allow LegoStarwars.exe through the firewall");
         }
         if (endpoint.sin_port && !reconnecting && now - seen >= RECONNECT_AFTER_MS) {
             begin_reconnect(now);
@@ -516,7 +527,7 @@ BOOL link_start(void) {
         char *end = NULL;
         unsigned long parsed = strtoul(t, &end, 10);
         if (end && *end == '\0' && parsed >= MIN_TIMEOUT_MS && parsed <= MAX_TIMEOUT_MS)
-            timeout_ms = (DWORD)parsed;
+            startup_timeout_ms = timeout_ms = (DWORD)parsed;
     }
     memcpy(local.run, run, sizeof(local.run));
     trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
@@ -611,7 +622,7 @@ static WORD scripted(unsigned frame, WORD mask) {
 // confirmed counts actual pads consumed. Packet.confirmed is the last
 // publishable start-of-step hash, so it can be one frame further ahead.
 // first is zero outside a reversible stretch of gameplay.
-static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested;
+static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
 static BOOL verifying, desync, retry, tour, fallback, soak;
 static int *step_flag;
 static WORD used[HISTORY][2];
@@ -638,6 +649,7 @@ void link_fallback(void) {
     if (!fallback)
         fprintf(stderr, "PC rollback switching to lockstep\n");
     fallback = TRUE;
+    stats_record_fallback();
 }
 
 static LONGLONG timestamp(void) {
@@ -675,6 +687,9 @@ static uint16_t partner_pad(unsigned frame) {
 static void wait_packet(void) {
     // Network waits do not create hitch catch-up debt.
     double wait_start = pacing_now_ms();
+    BOOL playing_wait = local.delay && peer.delay;
+    if (playing_wait)
+        stats_wait_begin(wait_start);
     LeaveCriticalSection(&lock);
     // A partner still loading or reconnecting can take seconds. Its network thread
     // keeps sending meanwhile, so count time here instead of waiting for a silence.
@@ -688,11 +703,15 @@ static void wait_packet(void) {
             link_waiting();
         }
     } while (result == WAIT_TIMEOUT);
+    double wait_end = pacing_now_ms();
+    if (playing_wait)
+        stats_wait_end(wait_end);
     EnterCriticalSection(&lock);
-    pacing_shift_clock(pacing_now_ms() - wait_start);
+    pacing_shift_clock(wait_end - wait_start);
 }
 
 static void rewind_to(unsigned frame) {
+    replay_origin = frame;
     replay_start = timestamp();
     snapshot_load(frame, step_flag);
     cursor = frame;
@@ -726,6 +745,7 @@ static unsigned publish(void) {
             fflush(stderr);
             status_line("desync", "The games no longer match");
             desync = TRUE;
+            stats_record_desync(f);
             mismatch = f;
         }
         if (trace && !(f % 60))
@@ -834,7 +854,11 @@ void link_frame(WORD pads[2]) {
             advance(pads, first != 0);
             return;
         }
-        replay_ticks += timestamp() - replay_start;
+        LONGLONG elapsed = timestamp() - replay_start;
+        replay_ticks += elapsed;
+        if (!verifying && live > replay_origin)
+            stats_record_rollback(live - replay_origin,
+                                  (double)elapsed * 1000.0 / (double)pacing_ticks_per_sec());
         if (verifying && trace && !(live % 30))
             fprintf(stderr, "PC sync level=%d k=%u through=%u\n", *(int *)0x772434, depth, live);
         verifying = FALSE;

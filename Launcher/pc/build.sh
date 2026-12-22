@@ -3,6 +3,21 @@ set -euo pipefail
 mkdir -p "${1:?pass the output directory}"
 out=$(cd "$1" && pwd)
 cd "$(dirname "$0")"
+ver="${PODRACE_VERSION:-}"
+if [ -z "$ver" ] && [ -f ../Cargo.toml ]; then
+  ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../Cargo.toml | head -n 1)
+fi
+sha=$(git rev-parse --short HEAD 2>/dev/null || true)
+if [ -n "$sha" ]; then
+  dirty=""
+  if ! git diff --quiet HEAD -- . 2>/dev/null; then
+    dirty="-dirty"
+  fi
+  ver="${ver:+$ver-}$sha$dirty"
+fi
+: "${ver:=unknown}"
 cc=i686-w64-mingw32-clang
 "$cc" -O2 -Wall -Wextra -Werror -municode runner.c -o "$out/podrace-pc.exe"
-"$cc" -O2 -Wall -Wextra -Werror -shared hooks.c link.c snapshot.c effects.c pacing.c present.c replay.c -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -o "$out/podrace-pc.dll"
+"$cc" -O2 -Wall -Wextra -Werror -shared -DPODRACE_BUILD_VERSION="\"$ver\"" \
+  hooks.c link.c snapshot.c effects.c pacing.c present.c replay.c stats.c \
+  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -o "$out/podrace-pc.dll"

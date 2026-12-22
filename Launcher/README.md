@@ -27,10 +27,11 @@ frame-for-frame identical.
 
 Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Video Game*
 (`LegoStarwars.exe`, the one PC build without SecuROM) for solo play and online co-op. Release
-zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
-beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
+zips (Windows and Linux) and the Windows installer include `podrace-pc.exe`, `podrace-pc.dll`
+and `podrace-dxvk.dll` beside the launcher; the same 32-bit binaries run natively on Windows and
+through Wine on Linux.
 
-Select the Japanese 1.0 game folder (or `LegoStarwars.exe` itself) on **PC version**. Podrace
+On **PC version**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. Choose **Play
 locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
@@ -43,6 +44,12 @@ you turn on **Windowed**; on Windows, non-windowed uses exclusive fullscreen and
 game default if device creation fails. **Windowed** asks the game to create a windowed Direct3D 9
 device. The launcher saves these settings separately from Dolphin's graphics settings. The frame
 limit is 60 fps in either mode (the game can still run slower during movies and menus).
+
+The game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which runs
+its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D, and both players
+use the same renderer. There is nothing to set up: if the file is missing or the graphics driver
+can't run it, Podrace uses the system's Direct3D and says so in the game's log. Set
+`PODRACE_PC_DXVK=0` to always use the system's.
 
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
@@ -66,7 +73,10 @@ run starts, and each launcher runs the linked game from `pc-link` in Podrace's d
 folder holds a copy of the executable, the game's data linked in, and the saves. The host's
 co-op story slots live in `pc-host-saves`, which is filled from the game folder on the first
 co-op run and kept apart from solo play after that. The options come from the host's game folder
-each run and go back to it afterwards.
+each run and go back to it afterwards. If the folder is read-only, Podrace keeps the options in
+`pc-host-saves` instead. Only one PC room can use the same Podrace data folder at a time.
+If the launcher closes before copying a host's saves back, the next PC room recovers them
+before it reuses `pc-link`.
 
 Press **Ctrl+Shift+R** in the game window to restart quickly. On its own the game closes and
 reopens. In a room both games close and reopen, linked again, from the host's saves.
@@ -81,6 +91,7 @@ the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0` on
 seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
 
+The initial connection waits up to two minutes for first-time Wine setup and firewall prompts.
 A short drop stalls both games. After 1.5 s of silence the link reports reconnecting, re-offers local and STUN addresses, and resumes from the last
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
@@ -88,22 +99,34 @@ prompted on the first online run so UDP packets from your partner aren't blocked
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by
 *Settings → Emulator → Export logs…*.
 
+Every solo and linked run writes lightweight run statistics to its normal log (`pc-game.log` or
+`pc-run.log`) without needing `PODRACE_PC_TRACE=1`: one `Podrace PC: startup` line with OS or Wine
+version, CPU, GPU, display mode, refresh rate, vblank pacing and build version (never user names,
+paths or IP addresses), one cumulative `Podrace PC: stats` line about every 60 s, and a final
+`Podrace PC: summary` line on exit. The lines report steps shown, caught up and dropped,
+present-to-present and input-to-present percentiles, >25 ms and >50 ms frame intervals split into
+gameplay and menu/cutscene/load (`other`), and for linked runs RTT, estimated packet loss, active
+delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects and
+desync frame.
+
 For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
-`Launcher/` after building the launcher. Set `PODRACE_PC_TRACE=1` to record display, pacing,
+`Launcher/` after building the launcher. Run `../Tools/podrace/fetch-dxvk.sh target/debug` once to
+put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
-To test packet history, the STUN decoder, snapshots, input and pacing without a game, run
+To test packet history, the STUN decoder, snapshots, input, pacing and stats without a game, run
 these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
+cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/stats.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
 ```
@@ -139,6 +162,10 @@ After a mismatch both games show `DESYNC` at the bottom right and log their full
 frame, so the two logs show which value differs. `--desync-test` sends one wrong hash to check this.
 `--lose-device FRAMES` loses both Direct3D devices that often, as leaving fullscreen does on Windows.
 `--unlike` runs Player 2 in widescreen with D3DX's plain maths, standing in for a different PC.
+`--soak SEED` plays random inputs across the three areas for `--frames`.
+`--d3d9 FILE` puts a `d3d9.dll` beside the game, to test another Direct3D.
+To test two machines, run `--seat 0 --relay-listen ADDRESS:PORT` on one and
+`--seat 1 --relay-connect ADDRESS:PORT` on the other, with the same test options on both.
 Lockstep keeps the level running but cannot repair persistent differences outside that history.
 
 ## Playing a run

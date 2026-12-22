@@ -441,6 +441,33 @@ void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync) {
         vblank_thread = CreateThread(NULL, 64 * 1024, vblank_worker, NULL, 0, NULL);
 }
 
+BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
+    if (latent_sync_enabled == 0)
+        return FALSE;
+    if (test_vblank_hz() > 0.0)
+        return TRUE;
+    if (refresh_hz > 0 && refreshes_per_step(1000.0 / (double)refresh_hz, PACE_STEP_MS, 0.003) == 0)
+        return FALSE;
+    HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    HMODULE win32u = GetModuleHandleW(L"win32u.dll");
+    if (!win32u)
+        win32u = LoadLibraryW(L"win32u.dll");
+    OpenAdapterFn open_fn = (OpenAdapterFn)find_d3dkmt_proc(
+        gdi, win32u, "D3DKMTOpenAdapterFromHdc", "NtGdiDdDDIOpenAdapterFromHdc");
+    WaitVblankFn wait_fn = (WaitVblankFn)find_d3dkmt_proc(
+        gdi, win32u, "D3DKMTWaitForVerticalBlankEvent", "NtGdiDdDDIWaitForVerticalBlankEvent");
+    CloseAdapterFn close_fn = (CloseAdapterFn)find_d3dkmt_proc(
+        gdi, win32u, "D3DKMTCloseAdapter", "NtGdiDdDDICloseAdapter");
+    if (!open_fn || !wait_fn || !close_fn)
+        return FALSE;
+    OpenAdapterFromHdc adapter;
+    if (!open_monitor_adapter(open_fn, monitor, &adapter))
+        return FALSE;
+    CloseAdapter closing = {.adapter = adapter.adapter};
+    close_fn(&closing);
+    return TRUE;
+}
+
 void pacing_wait(void) {
     init_pace_timer();
     double now = pacing_now_ms();

@@ -135,8 +135,10 @@ struct Lobby {
     held_signals: Vec<serde_json::Value>,
     /// The host's seat was given up mid-run: leave the room once the run ends.
     host_gone: bool,
-    /// PC: the saves the host sent for the next run (pc_saves), on the guest.
+    /// PC: both seats use the exact snapshot sent just before Start.
     host_saves: Option<pc_saves::Saves>,
+    /// Protect pc-link from another launcher until we leave the room.
+    _pc_lock: Option<std::fs::File>,
     /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
     /// game has closed and the host starts the next run.
     restart: bool,
@@ -758,6 +760,17 @@ impl App {
             self.error = Some(e);
             return;
         }
+        let pc_lock = if mode == RoomMode::Pc {
+            match pc_saves::open_room(&self.dirs.data) {
+                Ok(lock) => Some(lock),
+                Err(e) => {
+                    self.error = Some(format!("Couldn't open the PC co-op folder: {e}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.settings.save(&self.dirs);
         let url = if self.host_here && room.is_none() {
             if let Err(e) = self.start_hosting() {
@@ -804,6 +817,7 @@ impl App {
             held_signals: Vec::new(),
             host_gone: false,
             host_saves: None,
+            _pc_lock: pc_lock,
             restart: false,
         });
     }
@@ -1072,7 +1086,6 @@ impl App {
                 }
                 Err(why) => {
                     self.pc_playback = None;
-                    pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
                     self.error = Some(why);
                 }
             }
@@ -1759,14 +1772,22 @@ impl App {
     fn start_room_run(&mut self) {
         let Some(lobby) = &self.lobby else { return };
         if lobby.mode == RoomMode::Pc {
-            let saves = match self.pc_install().cloned() {
-                Some(Ok(install)) => pc_saves::host(&self.dirs.data, &install.root),
-                _ => pc_saves::Saves::new(),
+            let Some(Ok(install)) = self.pc_install().cloned() else {
+                self.error = Some("Choose your PC game folder first.".into());
+                return;
             };
-            let Some(lobby) = &self.lobby else { return };
+            let saves = match pc_saves::host(&self.dirs.data, &install.root) {
+                Ok(saves) => saves,
+                Err(e) => {
+                    self.error = Some(format!("Couldn't prepare your co-op saves: {e}"));
+                    return;
+                }
+            };
+            let Some(lobby) = &mut self.lobby else { return };
             lobby.room.send(ClientMsg::Signal {
                 data: pc_saves::to_message(&saves),
             });
+            lobby.host_saves = Some(saves);
         }
         let Some(lobby) = &self.lobby else { return };
         lobby.room.send(ClientMsg::Start {
@@ -1836,11 +1857,7 @@ impl App {
             self.error = Some(why);
             return;
         }
-        let saves = if self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
-            Some(pc_saves::host(&self.dirs.data, &install.root))
-        } else {
-            self.lobby.as_mut().and_then(|l| l.host_saves.take())
-        };
+        let saves = self.lobby.as_mut().and_then(|l| l.host_saves.take());
         let Some(saves) = saves else {
             if let Some(lobby) = &self.lobby {
                 lobby.room.send(ClientMsg::Ended {

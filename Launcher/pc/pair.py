@@ -127,7 +127,7 @@ def pump_stream(stream, seat, kind, out_queue):
             if not line:
                 out_queue.put((seat, kind, None))
                 return
-            if kind == "stderr" and not line.startswith((b"PC ", b"Podrace PC:", b"lk ")):
+            if kind == "stderr" and not line.startswith((b"PC ", b"Podrace PC:", b"lk ", b"SHIM")):
                 # Xlib and Wine say here why a game died before the link could report anything.
                 print(seat, line.decode(errors="replace").rstrip(), flush=True)
             out_queue.put((seat, kind, line))
@@ -140,6 +140,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     folder.mkdir()
     shutil.copyfile(args.exe, folder / "LegoStarwars.exe")
     shutil.copyfile(args.exe.parent / "binkw32.dll", folder / "binkw32.dll")
+    if args.d3d9:
+        shutil.copyfile(args.d3d9, folder / "d3d9.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
     script = soak(seat, args.soak, args.frames) if args.soak is not None else (tour if args.tour else walk)(seat)
     (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in script))
@@ -184,7 +186,8 @@ def prepare_env(args):
         os.environ,
         WINEPREFIX=str(args.prefix),
         WINEDEBUG="-all",
-        WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d",
+        WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"
+        + (";d3d9=n" if args.d3d9 else ""),
     )
     if not (args.prefix / "system.reg").exists():
         subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)
@@ -218,7 +221,7 @@ class Progress:
         self.checked = 0
 
     def update(self, seat, line):
-        if not line.startswith((b"PC ", b"Podrace PC:", b"lk ")) or b"actions" in line:
+        if not line.startswith((b"PC ", b"Podrace PC:", b"lk ", b"SHIM")) or b"actions" in line:
             return
         text = line.decode(errors="replace").strip()
         print(seat, text, flush=True)
@@ -518,6 +521,8 @@ def pair_local(args, root):
             if msg.get("status") == "ended":
                 ended[seat] += 1
                 ended_details[seat].append(msg.get("detail", ""))
+        elif kind == "stderr" and line and line.startswith(b"Podrace PC: "):
+            print(seat, line.decode(errors="replace").strip(), flush=True)
     if args.timeout_test:
         if not all(reconnecting_seen):
             raise RuntimeError(f"Expected both seats to enter reconnecting: {reconnecting_seen}")
@@ -558,6 +563,7 @@ def open_relay(args):
         srv.listen(1)
         srv.settimeout(args.timeout)
         conn, addr = srv.accept()
+        conn.settimeout(None)
         srv.close()
         print(f"Relay accepted peer from {addr}", flush=True)
         return conn
@@ -565,7 +571,9 @@ def open_relay(args):
     deadline = time.monotonic() + args.timeout
     while True:
         try:
-            return socket.create_connection((host, int(port)), timeout=5)
+            conn = socket.create_connection((host, int(port)), timeout=5)
+            conn.settimeout(None)  # The relay is idle for most of the run.
+            return conn
         except OSError:
             if time.monotonic() >= deadline:
                 raise
@@ -649,9 +657,11 @@ def pair_remote(args, root):
         except OSError:
             pass
     while not events.empty():
-        _, kind, line = events.get_nowait()
+        seat, kind, line = events.get_nowait()
         if kind == "stdout" and line and b'"status":"ended"' in line:
             ended = True
+        elif kind == "stderr" and line and line.startswith(b"Podrace PC: "):
+            print(seat, line.decode(errors="replace").strip(), flush=True)
     if game.returncode or not ended:
         raise RuntimeError(
             f"Seat {args.seat} failed to stop cleanly (rc={game.returncode}, ended={ended})"
@@ -693,6 +703,7 @@ if __name__ == "__main__":
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
+    parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     args = parser.parse_args()
     if args.soak is not None:
@@ -704,8 +715,8 @@ if __name__ == "__main__":
         parser.error("Expected nonnegative latency and loss below 100 percent")
     if args.frames is None:
         args.frames = 4200 if args.tour else 6780
-    if args.seat is not None and (args.latency or args.loss or args.synctest or args.tour):
-        parser.error("Tour, sync tests and network simulation require local two-seat mode")
+    if args.seat is not None and (args.latency or args.loss or args.synctest):
+        parser.error("Sync tests and network simulation require local two-seat mode")
     if (args.seat is not None) != bool(args.relay_listen or args.relay_connect):
         parser.error("Use --seat with --relay-listen or --relay-connect for cross-machine runs")
     if args.seat is not None and (args.blackout_secs > 0 or args.address_change or args.timeout_test):
