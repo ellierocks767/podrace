@@ -57,7 +57,8 @@ def walk(seat):
 
 def tour(seat):
     # Enter the diner and drop in, then take the test doors to the first
-    # playable rooms of Negotiations and Invasion of Naboo.
+    # playable rooms of Negotiations and Invasion of Naboo. Each room has a
+    # pause; P2's in Negotiations stops both mid-walk.
     for f, mask in walk(seat):
         if f >= 1360:
             break
@@ -67,6 +68,13 @@ def tour(seat):
     yield 1490 + seat * 5, 20
     yield 1495 + seat * 5, 4
     yield 1550, 0
+    pause = lambda frame, held=0: ((frame, 256 | held), (frame + 4, held))
+    menu = lambda frame: ((frame, 8), (frame + 4, 0), (frame + 14, 4), (frame + 18, 0))
+    if not seat:
+        for start in (1556, 2700):
+            yield from pause(start)
+            yield from menu(start + 26)
+            yield from pause(start + 60)
     for start in (3200, 3500, 3800):
         for i in range(6):
             frame = start + 42 * i + seat * 5
@@ -75,8 +83,18 @@ def tour(seat):
             yield frame + 12, direction | (16 if i % 2 else 32)
             yield frame + 16, direction
             yield frame + 38, 0
-    yield 4060, 2
-    yield 4170, 0
+        if start == 3200:
+            yield 3454, 2
+            if seat:
+                yield from pause(3462, 2)
+                yield from pause(3484, 2)
+            yield 3495, 0
+    if not seat:
+        yield from pause(4050)
+        yield 4080, 16
+        yield 4084, 0
+    yield 4090, 2
+    yield 4190, 0
 
 
 def soak(seat, seed, frames):
@@ -216,6 +234,7 @@ class Progress:
         self.initial = {}
         self.moved = set()
         self.tested = set()
+        self.states = set()
         self.expect_desync = expect_desync
         self.expect_drift = expect_drift
         self.drifted = set()
@@ -241,6 +260,7 @@ class Progress:
             self.corrected = int(re.search(r"corrected=(\d+)", text)[1])
         if text.startswith("PC sync "):
             self.tested.add(int(re.search(r"level=(\d+)", text)[1]))
+            self.states.add(text.split("in=")[1])
         match = re.search(r"level=(\d+) cut=0", text)
         if match:
             level = int(match[1])
@@ -253,7 +273,7 @@ class Progress:
                 if all(math.dist(a, b) > 1 for a, b in zip(first, pos)):
                     self.moved.add(level)
 
-    def verify(self, args):
+    def verify(self, args, folder):
         levels = {123, 2, 8} if args.tour else {2}
         if args.frames < (4200 if args.tour else 6780):
             return
@@ -261,6 +281,12 @@ class Progress:
             raise RuntimeError(f"Both players must move in {levels}, got {self.moved}")
         if args.synctest and not levels <= self.tested:
             raise RuntimeError(f"Missing sync test coverage in {levels}, got {self.tested}")
+        states = {"play", "pause", "cutscene", "fade", "save"}
+        if args.tour and args.synctest and not states <= self.states:
+            raise RuntimeError(f"Missing sync test coverage in {states}, got {self.states}")
+        # A soak shares the tour's checks but never asks for a save.
+        if args.tour and args.soak is None and not (folder / "lsw_0" / "LSW.BIN").is_file():
+            raise RuntimeError("The test save was not written")
 
 
 class NatProxy:
@@ -480,8 +506,8 @@ def pair_local(args, root):
             progress[seat].update(seat, line)
             checked[seat] = progress[seat].checked
         if not args.timeout_test:
-            for result in progress:
-                result.verify(args)
+            for seat, result in enumerate(progress):
+                result.verify(args, root / str(seat))
             if (
                 args.latency >= 60
                 and args.tour and args.frames >= 4200
@@ -656,7 +682,7 @@ def pair_remote(args, root):
                     ended = True
             progress[seat].update(seat, line)
             checked[seat] = progress[seat].checked
-        progress[args.seat].verify(args)
+        progress[args.seat].verify(args, root / str(args.seat))
         wfile.write(b'{"done":true}\n')
         wfile.flush()
         peer_done.wait(30)
