@@ -30,7 +30,26 @@ static void test_math(void) {
     assert(matrix[10] == 2 && matrix[11] == 1 && matrix[14] == -2 && matrix[15] == 0);
 }
 
+static void test_stock_timing(void) {
+    SetEnvironmentVariableW(L"PODRACE_PC_LINK", NULL);
+    SetEnvironmentVariableW(L"PODRACE_PC_REPLAY", NULL);
+    SetEnvironmentVariableW(L"PODRACE_PC_STOCK", L"0");
+    assert(!stock_timing());
+    SetEnvironmentVariableW(L"PODRACE_PC_STOCK", L"1");
+    assert(stock_timing());
+    SetEnvironmentVariableW(L"PODRACE_PC_LINK", L"1");
+    assert(!stock_timing());
+    SetEnvironmentVariableW(L"PODRACE_PC_LINK", L"0");
+    assert(stock_timing());
+    SetEnvironmentVariableW(L"PODRACE_PC_REPLAY", L"run.podrace-pc");
+    assert(!stock_timing());
+    SetEnvironmentVariableW(L"PODRACE_PC_REPLAY", NULL);
+    SetEnvironmentVariableW(L"PODRACE_PC_LINK", NULL);
+    SetEnvironmentVariableW(L"PODRACE_PC_STOCK", NULL);
+}
+
 int main(void) {
+    test_stock_timing();
     test_math();
     // A held chord from the previous game must not retrigger on focus.
     assert(!take_reset(TRUE, FALSE));

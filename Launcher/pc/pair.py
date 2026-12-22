@@ -8,8 +8,8 @@ run one side with --seat 0 --relay-listen 0.0.0.0:PORT and the other with
 """
 
 import argparse
-import collections
 import hashlib
+import heapq
 import ipaddress
 import json
 import math
@@ -21,6 +21,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -295,8 +296,10 @@ class NatProxy:
 
     def __init__(self, args, hosts=("127.0.0.1", "127.0.0.1")):
         # hosts[idx] is where the peer of seat `idx` reaches its proxy socket.
-        self.latency = args.latency / 1000
-        self.loss = args.loss / 100
+        self.latency = float(args.latency) / 1000.0
+        self.jitter = float(args.jitter) / 1000.0
+        self.jitter_seed = int(args.jitter_seed)
+        self.loss = float(args.loss) / 100.0
         self.received = self.dropped = 0
         self.lock = threading.Lock()
         self.blackout = False
@@ -316,6 +319,16 @@ class NatProxy:
         s.bind((host, 0))
         s.settimeout(0.05)
         return s
+
+    @staticmethod
+    def make_jitter_rng(seed, idx):
+        return random.Random(2 * seed + idx)
+
+    @staticmethod
+    def sample_delay(latency, jitter, rng):
+        if jitter <= 0.0:
+            return latency
+        return max(0.0, latency + rng.uniform(-jitter, jitter))
 
     def rewrite_signal(self, from_seat, msg):
         """Intercept pc1 signals so only the proxy's loopback port is offered to the peer."""
@@ -362,8 +375,10 @@ class NatProxy:
 
     def _loop(self, idx):
         # socks[idx] represents seat `idx` as seen by peer `1 - idx`.
-        pending = collections.deque()
-        rng = random.Random(170 + idx)
+        pending = []
+        seq = 0
+        loss_rng = random.Random(170 + idx)
+        jitter_rng = self.make_jitter_rng(self.jitter_seed, idx)
         while not self.closed:
             with self.lock:
                 sock = self.socks[idx]
@@ -371,28 +386,38 @@ class NatProxy:
                     pending.clear()
                 target = self.real_addr[idx]
                 out_sock = self.socks[1 - idx]
-            while pending and pending[0][0] <= time.monotonic():
-                _, data = pending.popleft()
+            now = time.monotonic()
+            while pending and pending[0][0] <= now:
+                _, _, data = heapq.heappop(pending)
                 if target:
                     try:
                         out_sock.sendto(data, target)
                     except OSError:
                         pass
+            if pending:
+                wait = pending[0][0] - time.monotonic()
+                if wait <= 0.0:
+                    continue
+                timeout = min(wait, 0.05)
+            else:
+                timeout = 0.05
             try:
                 # Wake up for the next delivery even if both games are waiting.
-                wait = pending[0][0] - time.monotonic() if pending else 0.05
-                sock.settimeout(max(0, min(wait, 0.05)))
+                sock.settimeout(timeout)
                 data, _ = sock.recvfrom(2048)
             except OSError:
                 continue
+            recv_at = time.monotonic()
             with self.lock:
                 if self.blackout or self.closed:
                     continue
                 self.received += 1
-                if rng.random() < self.loss:
+                if loss_rng.random() < self.loss:
                     self.dropped += 1
                     continue
-            pending.append((time.monotonic() + self.latency, data))
+                delay = self.sample_delay(self.latency, self.jitter, jitter_rng)
+            heapq.heappush(pending, (recv_at + delay, seq, data))
+            seq += 1
 
     def close(self):
         self.closed = True
@@ -402,6 +427,12 @@ class NatProxy:
                     s.close()
                 except OSError:
                     pass
+        for t in self.threads:
+            t.join(timeout=0.5)
+
+
+def needs_net_proxy(args):
+    return bool(args.latency or args.jitter or args.loss)
 
 
 def pair_local(args, root):
@@ -409,7 +440,7 @@ def pair_local(args, root):
     run = secrets.token_hex(8)
     env = prepare_env(args)
     use_proxy = args.blackout_secs > 0 or args.address_change or args.timeout_test
-    proxy = NatProxy(args) if use_proxy or args.latency or args.loss else None
+    proxy = NatProxy(args) if use_proxy or needs_net_proxy(args) else None
     extra_env = {"PODRACE_PC_TIMEOUT_MS": "5000"} if args.timeout_test else None
     games = []
     events = queue.Queue()
@@ -655,7 +686,7 @@ def pair_remote(args, root):
     # One machine can simulate a poor connection for both. Its own game is reached over loopback.
     here, there = conn.getsockname()[0], conn.getpeername()[0]
     proxy = None
-    if args.latency or args.loss:
+    if needs_net_proxy(args):
         proxy = NatProxy(args, [here if seat == args.seat else "127.0.0.1" for seat in range(2)])
     game = launch_seat(args, root, args.seat, run, ids[args.seat], ids[1 - args.seat], env)
 
@@ -737,7 +768,7 @@ def pair_remote(args, root):
     )
 
 
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("build", type=Path)
@@ -752,8 +783,20 @@ if __name__ == "__main__":
     parser.add_argument("--blackout-frame", type=int, default=1200)
     parser.add_argument("--address-change", action="store_true")
     parser.add_argument("--timeout-test", action="store_true")
-    parser.add_argument("--latency", type=int, default=0, help="one-way UDP delay in ms")
-    parser.add_argument("--loss", type=float, default=0, help="UDP packet loss in percent")
+    parser.add_argument("--latency", type=float, default=0.0, help="one-way UDP delay in ms")
+    parser.add_argument(
+        "--jitter",
+        type=float,
+        default=0.0,
+        help="one-way UDP delay jitter in ms (+/- range, uniform, clamped at 0)",
+    )
+    parser.add_argument(
+        "--jitter-seed",
+        type=int,
+        default=0,
+        help="RNG seed for deterministic UDP jitter",
+    )
+    parser.add_argument("--loss", type=float, default=0.0, help="UDP packet loss in percent")
     parser.add_argument(
         "--unlike",
         action="store_true",
@@ -773,14 +816,23 @@ if __name__ == "__main__":
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
-    args = parser.parse_args()
+    return parser
+
+
+def validate_args(parser, args):
     if args.soak is not None:
         args.tour = True
         if args.frames is None:
             args.frames = 20400
-        print(f"Soak seed={args.soak} frames={args.frames}", flush=True)
-    if not 0 <= args.loss < 100 or args.latency < 0:
-        parser.error("Expected nonnegative latency and loss below 100 percent")
+    if (
+        not math.isfinite(args.loss)
+        or not 0 <= args.loss < 100
+        or not math.isfinite(args.latency)
+        or args.latency < 0
+        or not math.isfinite(args.jitter)
+        or args.jitter < 0
+    ):
+        parser.error("Expected finite nonnegative latency and jitter, and loss below 100 percent")
     if args.frames is None:
         args.frames = 4200 if args.tour else 6780
     if args.seat is not None and args.synctest:
@@ -791,6 +843,15 @@ if __name__ == "__main__":
         parser.error("Blackout/timeout simulation requires local two-seat mode")
     if args.timeout_test and args.blackout_frame == 1200:
         args.blackout_frame = 120
+    return args
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    validate_args(parser, args)
+    if args.soak is not None:
+        print(f"Soak seed={args.soak} frames={args.frames}", flush=True)
     args.exe = args.exe.resolve()
     args.runner = (args.build / "podrace-pc.exe").resolve()
     if hashlib.sha256(args.exe.read_bytes()).hexdigest() != JP:
@@ -801,3 +862,8 @@ if __name__ == "__main__":
             pair_local(args, Path(temp))
         else:
             pair_remote(args, Path(temp))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

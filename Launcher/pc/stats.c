@@ -3,6 +3,7 @@
 // Fixed-size static histograms only: no heap allocation, no per-frame I/O,
 // and no state touched by snapshots or rollback replays.
 #include "stats.h"
+#include "stock.h"
 #include "audit.h"
 #include "pacing.h"
 
@@ -39,9 +40,13 @@ static struct {
     // Present interval and input latency histograms.
     BOOL has_prev_gameplay;
     BOOL prev_gameplay;
+    int previous_room;
+    StatsRoom room;
     StatsHist present_ms;
     StatsSpikes spikes;
     StatsHist input_ms;
+    StatsHist play_frame, play_input;
+    uint64_t on_time;
 
     // Linked-run metrics.
     StatsHist rtt_ms;
@@ -61,6 +66,7 @@ static struct {
     double wait_total_ms;
     double current_stall_ms;
     double longest_stall_ms;
+    double longest_play_wait_ms;
 
     uint64_t reconnects;
     BOOL desynced;
@@ -169,11 +175,15 @@ static void detect_cpu(char *out, size_t cap) {
 
 // Read-only check of JP 1.0's static gameplay flags (same condition as link.c's playing(),
 // without depending on link.c's step_flag so it works in solo runs too).
-static BOOL in_gameplay(void) {
-    return *(DWORD *)0x78b2b4 && !*(DWORD *)0x32a02e8 && !*(DWORD *)0x77b248 &&
-           !*(DWORD *)0x78b348 && *(int *)0x772438 == -1 && *(int *)0x76b028 == -1 &&
-           *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 && !*(DWORD *)0x2f53ccc &&
+static BOOL room_ready(void) {
+    return *(int *)0x772438 == -1 && *(int *)0x76b028 == -1 &&
+           *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 &&
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0.0f;
+}
+
+static BOOL in_gameplay(void) {
+    return room_ready() && *(DWORD *)0x78b2b4 && !*(DWORD *)0x32a02e8 &&
+           !*(DWORD *)0x77b248 && !*(DWORD *)0x78b348 && !*(DWORD *)0x2f53ccc;
 }
 
 static void append_fmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
@@ -220,6 +230,17 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
                (unsigned long long)g.spikes.play_gt25, (unsigned long long)g.spikes.other_gt25,
                (unsigned long long)g.spikes.play_gt50, (unsigned long long)g.spikes.other_gt50);
 
+    if (g.play_frame.count) {
+        append_fmt(buf, cap, &pos,
+                   " gameplay=%llu mean=%.3f within1ms=%llu frame_ms=%.2f/%.2f/%.2f",
+                   (unsigned long long)g.play_frame.count, stats_hist_mean(&g.play_frame),
+                   (unsigned long long)g.on_time, stats_hist_percentile(&g.play_frame, .50),
+                   stats_hist_percentile(&g.play_frame, .99), g.play_frame.max_val);
+    }
+    if (g.play_input.count)
+        append_fmt(buf, cap, &pos, " play_input_ms=%.2f/%.2f/%.2f",
+                   stats_hist_percentile(&g.play_input, .50),
+                   stats_hist_percentile(&g.play_input, .99), g.play_input.max_val);
     if (g.input_ms.count) {
         append_fmt(buf, cap, &pos, " input_ms=%.1f/%.1f/%.1f",
                    stats_hist_percentile(&g.input_ms, 0.50),
@@ -263,6 +284,7 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
         // Include any in-progress partner wait (e.g. if network thread times out while
         // the main thread is blocked in wait_packet).
         double wait_total = g.wait_total_ms;
+        append_fmt(buf, cap, &pos, " max_play_wait_ms=%.2f", g.longest_play_wait_ms);
         double longest_stall = g.longest_stall_ms;
         if (g.wait_active && now_ms > g.wait_start_ms) {
             double extra = now_ms - g.wait_start_ms;
@@ -382,7 +404,7 @@ void stats_log_startup(const char *gpu, UINT width, UINT height, UINT refresh_hz
     else if (replay_mode)
         snprintf(run_str, sizeof(run_str), "replay");
     else
-        snprintf(run_str, sizeof(run_str), "solo");
+        snprintf(run_str, sizeof(run_str), "%s", stock_timing() ? "stock" : "solo");
 
     char line[512];
     int n = snprintf(line, sizeof(line),
@@ -397,7 +419,7 @@ void stats_log_startup(const char *gpu, UINT width, UINT height, UINT refresh_hz
 }
 
 static void maybe_emit_periodic(double now_ms) {
-    char line[1024];
+    char line[1536];
     size_t len = 0;
     AcquireSRWLockExclusive(&stats_lock);
     if (!InterlockedCompareExchange(&stats_finished, 0, 0) &&
@@ -440,12 +462,33 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
     BOOL cur_gameplay = in_gameplay();
+    int room = *(int *)0x772434;
+    char transition[160];
+    int len = 0;
     AcquireSRWLockExclusive(&stats_lock);
     ++g.shown;
     g.step_accounted = TRUE;
     g.current_stall_ms = 0.0;
+    // A room can change with no intervening loading-screen Present. Keep that
+    // gap in the overall distribution, never in continuous gameplay.
+    if (has_interval && room != g.previous_room)
+        g.has_prev_gameplay = FALSE;
+    StatsRoom previous = g.room;
+    if (stats_room_ready(&g.room, room, room_ready(), now_ms, g.wait_total_ms, has_interval))
+        len = snprintf(transition, sizeof(transition),
+                       "Podrace PC: room from=%d to=%d transition_ms=%.2f wait_ms=%.2f\n",
+                       previous.room, room, now_ms - previous.last_ready_ms,
+                       g.wait_total_ms - previous.wait_total_ms);
+    g.previous_room = room;
     if (has_interval) {
         stats_hist_add(&g.present_ms, interval_ms);
+        if (cur_gameplay && g.has_prev_gameplay && g.prev_gameplay) {
+            stats_hist_add(&g.play_frame, interval_ms);
+            if (fabs(interval_ms - 1000.0 / 60.0) <= 1.0)
+                ++g.on_time;
+            if (has_sample)
+                stats_hist_add(&g.play_input, sample_to_present_ms);
+        }
         stats_spikes_add(&g.spikes, interval_ms, g.has_prev_gameplay && g.prev_gameplay,
                          cur_gameplay != FALSE);
     }
@@ -454,6 +497,8 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
     if (has_sample)
         stats_hist_add(&g.input_ms, sample_to_present_ms);
     ReleaseSRWLockExclusive(&stats_lock);
+    if (len > 0 && (size_t)len < sizeof(transition))
+        write_log_line(transition, (size_t)len);
     maybe_emit_periodic(now_ms);
 }
 
@@ -551,6 +596,8 @@ void stats_wait_end(double now_ms) {
         g.wait_active = FALSE;
         g.wait_total_ms += waited;
         g.current_stall_ms += waited;
+        if (in_gameplay() && g.current_stall_ms > g.longest_play_wait_ms)
+            g.longest_play_wait_ms = g.current_stall_ms;
         if (g.current_stall_ms > g.longest_stall_ms)
             g.longest_stall_ms = g.current_stall_ms;
     }
@@ -568,7 +615,7 @@ void stats_record_reconnect(void) {
 void stats_record_desync(unsigned frame) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
-    char line[1024];
+    char line[1536];
     size_t len = 0;
     double now = pacing_now_ms();
     AcquireSRWLockExclusive(&stats_lock);
@@ -597,7 +644,7 @@ void stats_finish(const char *reason) {
         return;
     if (InterlockedExchange(&stats_finished, 1) != 0)
         return;
-    char line[1024];
+    char line[1536];
     double now = pacing_now_ms();
     // Avoid blocking forever if another thread died holding the lock during process teardown.
     BOOL locked = TryAcquireSRWLockExclusive(&stats_lock);

@@ -328,6 +328,8 @@ static void log_display(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *s
     fflush(stderr);
 }
 
+static BOOL stock_mode;
+
 static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
                         const D3DPRESENT_PARAMETERS *shown) {
     char gpu[512] = {0};
@@ -376,8 +378,11 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
     }
     const char *mode_name =
         cfg_borderless ? "borderless" : (shown->Windowed ? "windowed" : "exclusive");
+    fprintf(stderr, "Podrace PC: display renderer=%s buffers=%u interval=%#x\n",
+            using_dxvk ? "DXVK" : "system", shown->BackBufferCount, shown->PresentationInterval);
+    fflush(stderr);
     stats_log_startup(gpu, width, height, refresh_hz, mode_name,
-                      pacing_vblank_enabled(mon, refresh_hz));
+                      !stock_mode && pacing_vblank_enabled(mon, refresh_hz));
 }
 
 static void report_latency(double now_ms) {
@@ -692,7 +697,59 @@ static IDirect3D9 *open_dxvk(UINT version) {
     return NULL;
 }
 
+// Stock observation never configures the device, caps the queue or pins the FPU.
+static HRESULT WINAPI stock_present(IDirect3DDevice9 *device, const RECT *source, const RECT *dest,
+                                    HWND target, const RGNDATA *dirty) {
+    HRESULT result = present_device(device, source, dest, target, dirty);
+    if (device != display_device || GetCurrentThreadId() != main_thread_id)
+        return result;
+    double now = pacing_now_ms();
+    if (SUCCEEDED(result)) {
+        stats_record_present(now, now - stats.last_present_ms, stats.has_present,
+                             now - stats.sample_ms, stats.has_sample);
+        stats.last_present_ms = now;
+    } else {
+        stats_record_drop(now);
+    }
+    stats.has_present = SUCCEEDED(result);
+    present_clear_sample();
+    return result;
+}
+
+static HRESULT WINAPI stock_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
+    if (device == display_device)
+        stats_invalidate();
+    return reset_original(device, display);
+}
+
+static HRESULT WINAPI stock_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
+                                   DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
+    HRESULT result = create_device(api, adapter, type, focus, flags, display, out);
+    if (SUCCEEDED(result) && *out) {
+        stats_invalidate();
+        display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
+        display_device = *out;
+        main_thread_id = GetCurrentThreadId();
+        if (!replace((void **)&(*out)->lpVtbl->Present, stock_present, (void **)&present_device) ||
+            !replace((void **)&(*out)->lpVtbl->Reset, stock_reset, (void **)&reset_original))
+            fprintf(stderr, "Podrace PC: stock timing unavailable on this device\n");
+        log_startup(api, adapter, *out, display);
+    }
+    return result;
+}
+
+BOOL present_hook_stock(void) {
+    stock_mode = TRUE;
+    return present_hook_display(FALSE, FALSE, 0, 0, FALSE);
+}
+
 static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
+    if (stock_mode) {
+        IDirect3D9 *api = factory(version);
+        if (api)
+            replace((void **)&api->lpVtbl->CreateDevice, stock_create, (void **)&create_device);
+        return api;
+    }
     IDirect3D9 *api = open_dxvk(version);
     D3DADAPTER_IDENTIFIER9 gpu = {0};
     using_dxvk = api != NULL;

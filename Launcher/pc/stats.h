@@ -210,6 +210,26 @@ static inline void stats_spikes_add(StatsSpikes *s, double interval_ms, bool pre
     }
 }
 
+// Measure the visible transition envelope. It includes fades and any loading
+// screens. A menu or a pause that returns to the same room is not a transition.
+typedef struct {
+    bool valid;
+    int room;
+    double last_ready_ms;
+    double wait_total_ms;
+} StatsRoom;
+
+static inline bool stats_room_ready(StatsRoom *r, int room, bool ready, double now_ms,
+                                    double wait_total_ms, bool continuous) {
+    if (!continuous)
+        r->valid = false;
+    if (!ready || room < 0)
+        return false;
+    bool changed = r->valid && room != r->room;
+    *r = (StatsRoom){true, room, now_ms, wait_total_ms};
+    return changed;
+}
+
 // Estimated packet loss from gaps in the peer's monotonic per-frame sequence (`Packet.last`).
 typedef struct {
     uint64_t expected;
