@@ -256,11 +256,16 @@ fn clear_readonly(path: &Path) {
 
 /// Empties `dir` without ever following a symlink or Windows junction into the install.
 fn clear(dir: &Path) -> std::io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(meta) if is_link(&meta) => {
+            return Err(std::io::Error::other("the run folder itself is a link"));
+        }
+        Ok(_) => {}
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
         let meta = std::fs::symlink_metadata(&path)?;
         if is_link(&meta) {
             // A Unix symlink is removed with remove_file; a Windows junction is a directory
@@ -494,6 +499,13 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 /// linked in, and nothing left from the last run.
 pub fn prepare(dir: &Path, install: &Install, saves: &Saves) -> Result<(), String> {
     let fail = |what: &str, e: std::io::Error| format!("Couldn't {what} in {}: {e}", dir.display());
+    if dir.try_exists().map_err(|e| fail("check the run folder", e))? {
+        let run = dir.canonicalize().map_err(|e| fail("find the run folder", e))?;
+        let root = install.root.canonicalize().map_err(|e| fail("find the game folder", e))?;
+        if root.starts_with(&run) {
+            return Err("Choose the original game folder outside Podrace's run folder.".into());
+        }
+    }
     clear(dir).map_err(|e| fail("clear the last run", e))?;
     std::fs::create_dir_all(dir).map_err(|e| fail("make the run folder", e))?;
     let root = std::path::absolute(&install.root).unwrap_or_else(|_| install.root.clone());
@@ -608,6 +620,21 @@ mod tests {
         assert_eq!(next["lsw_0/LSW.BIN"], vec![9; 532]);
         assert_eq!(next[OPTIONS], vec![8; 512]);
         assert_eq!(read(install.path())[OPTIONS], vec![8; 512]);
+    }
+
+    #[test]
+    fn cleanup_rejects_a_link_at_the_root_and_prepare_rejects_the_install_itself() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("レゴ Star Wars");
+        std::fs::create_dir(&root).unwrap();
+        let exe = root.join(crate::pc::EXE_NAME);
+        std::fs::write(&exe, b"original").unwrap();
+        let link = run_dir(data.path());
+        link_dir(&root, &link).unwrap();
+        assert!(clear(&link).is_err());
+        let install = Install { root, exe };
+        assert!(prepare(&install.root, &install, &Saves::new()).is_err());
+        assert_eq!(std::fs::read(&install.exe).unwrap(), b"original");
     }
 
     #[test]

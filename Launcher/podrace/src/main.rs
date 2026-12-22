@@ -1072,7 +1072,6 @@ impl App {
                 }
                 Err(why) => {
                     self.pc_playback = None;
-                    pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
                     self.error = Some(why);
                 }
             }

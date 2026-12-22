@@ -754,7 +754,7 @@ pub fn launch_replay(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
     crate::pc_saves::prepare(playback_dir, install, saves)?;
-    let command = prepare_command(
+    prepare_command(
         install,
         playback_dir,
         prefix,
@@ -765,8 +765,9 @@ pub fn launch_replay(
         plan.baby_menu,
         None,
         Some(plan),
-    )?;
-    spawn_replay(command, log, events, wake)
+    )
+    .and_then(|command| spawn_replay(command, log, events, wake))
+    .inspect_err(|_| crate::pc_saves::cleanup(playback_dir))
 }
 
 fn spawn_replay(
