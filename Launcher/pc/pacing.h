@@ -271,6 +271,7 @@ void pacing_shift_clock(double delta_ms);
 void pacing_test_hitch(void);
 
 void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync);
+BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz);
 BOOL vsync_before_present(double now_ms);
 void vsync_after_present(double presented_ms, double done_ms);
 void vsync_report(void);

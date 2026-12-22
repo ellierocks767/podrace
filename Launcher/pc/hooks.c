@@ -10,6 +10,7 @@ static BOOL trace;
 #include "pacing.h"
 #include "present.h"
 #include "replay.h"
+#include "stats.h"
 static BOOL linked;
 #include "input.h"
 
@@ -126,6 +127,7 @@ static void reset_hotkey(void) {
         replay_close();
         link_reset();
     }
+    stats_finish("reset");
     TerminateProcess(GetCurrentProcess(), 4);
 }
 
@@ -134,17 +136,23 @@ void link_waiting(void) {
     MSG msg;
     PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
     reset_hotkey();
+    stats_maybe_report(pacing_now_ms());
 }
 
 static int present(int a, int b) {
-    if ((!linked || !link_replaying()) && !replay_playing()) {
+    BOOL live_step = !linked || !link_replaying();
+    if (live_step && !replay_playing()) {
         reset_hotkey();
         pacing_test_hitch();
     }
+    if (live_step)
+        stats_step_begin();
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
     present_clear_sample();
-    if ((!linked || !link_replaying()) && !replay_fast())
+    if (live_step)
+        stats_step_end(pacing_now_ms());
+    if (live_step && !replay_fast())
         pacing_wait();
     pin_fpu();
     return result;
@@ -377,6 +385,10 @@ static BOOL plain_d3dx(void) {
 
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     (void)reserved;
+    if (event == DLL_PROCESS_DETACH) {
+        stats_finish("exit");
+        return TRUE;
+    }
     if (event != DLL_PROCESS_ATTACH)
         return TRUE;
     DisableThreadLibraryCalls(dll);
@@ -425,6 +437,8 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
     if (!replay_init(linked))
         return FALSE;
+    stats_init(linked, replay_playing());
+    stats_hook_exit();
     if (linked && (!n || !effects_install(redirect) ||
                    !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
                    !redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
@@ -454,7 +468,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if ((n || replay_playing()) && (!redirect((BYTE *)0x45665a, 0x4faaa0, read_pad) ||
                                     !redirect((BYTE *)0x4b48f3, 0x4faaa0, read_pad)))
         return FALSE;
-    if (!n && !replay_playing() && trace &&
+    if (!n && !replay_playing() &&
         (!redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) ||
          !redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad)))
         return FALSE;

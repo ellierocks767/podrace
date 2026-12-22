@@ -521,6 +521,8 @@ def pair_local(args, root):
             if msg.get("status") == "ended":
                 ended[seat] += 1
                 ended_details[seat].append(msg.get("detail", ""))
+        elif kind == "stderr" and line and line.startswith(b"Podrace PC: "):
+            print(seat, line.decode(errors="replace").strip(), flush=True)
     if args.timeout_test:
         if not all(reconnecting_seen):
             raise RuntimeError(f"Expected both seats to enter reconnecting: {reconnecting_seen}")
@@ -652,9 +654,11 @@ def pair_remote(args, root):
         except OSError:
             pass
     while not events.empty():
-        _, kind, line = events.get_nowait()
+        seat, kind, line = events.get_nowait()
         if kind == "stdout" and line and b'"status":"ended"' in line:
             ended = True
+        elif kind == "stderr" and line and line.startswith(b"Podrace PC: "):
+            print(seat, line.decode(errors="replace").strip(), flush=True)
     if game.returncode or not ended:
         raise RuntimeError(
             f"Seat {args.seat} failed to stop cleanly (rc={game.returncode}, ended={ended})"

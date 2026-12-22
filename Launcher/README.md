@@ -88,22 +88,33 @@ prompted on the first online run so UDP packets from your partner aren't blocked
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by
 *Settings → Emulator → Export logs…*.
 
+Every solo and linked run writes lightweight run statistics to its normal log (`pc-game.log` or
+`pc-run.log`) without needing `PODRACE_PC_TRACE=1`: one `Podrace PC: startup` line with OS or Wine
+version, CPU, GPU, display mode, refresh rate, vblank pacing and build version (never user names,
+paths or IP addresses), one cumulative `Podrace PC: stats` line about every 60 s, and a final
+`Podrace PC: summary` line on exit. The lines report steps shown, caught up and dropped,
+present-to-present and input-to-present percentiles, >25 ms and >50 ms frame intervals split into
+gameplay and menu/cutscene/load (`other`), and for linked runs RTT, estimated packet loss, active
+delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects and
+desync frame.
+
 For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. Set `PODRACE_PC_TRACE=1` to record display, pacing,
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
-To test packet history, the STUN decoder, snapshots, input and pacing without a game, run
+To test packet history, the STUN decoder, snapshots, input, pacing and stats without a game, run
 these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
+cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/stats.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
 ```

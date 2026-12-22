@@ -4,6 +4,7 @@
 #include "present.h"
 #include "effects.h"
 #include "pacing.h"
+#include "stats.h"
 
 #include <d3d9.h>
 #include <math.h>
@@ -297,6 +298,58 @@ static void log_display(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *s
     fflush(stderr);
 }
 
+static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
+                        const D3DPRESENT_PARAMETERS *shown) {
+    char gpu[512] = {0};
+    D3DADAPTER_IDENTIFIER9 ident;
+    memset(&ident, 0, sizeof(ident));
+    if (SUCCEEDED(api->lpVtbl->GetAdapterIdentifier(api, adapter, 0, &ident))) {
+        memcpy(gpu, ident.Description, sizeof(gpu) - 1);
+        gpu[sizeof(gpu) - 1] = '\0';
+    }
+    UINT width = shown->BackBufferWidth;
+    UINT height = shown->BackBufferHeight;
+    if (!width || !height) {
+        IDirect3DSurface9 *buffer = NULL;
+        if (SUCCEEDED(device->lpVtbl->GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO,
+                                                    &buffer)) &&
+            buffer) {
+            D3DSURFACE_DESC desc;
+            if (SUCCEEDED(buffer->lpVtbl->GetDesc(buffer, &desc))) {
+                width = desc.Width;
+                height = desc.Height;
+            }
+            buffer->lpVtbl->Release(buffer);
+        }
+    }
+    HMONITOR mon = api->lpVtbl->GetAdapterMonitor(api, adapter);
+    if (!mon && display_window)
+        mon = MonitorFromWindow(display_window, MONITOR_DEFAULTTOPRIMARY);
+    UINT refresh_hz = shown->FullScreen_RefreshRateInHz;
+    if (!refresh_hz) {
+        D3DDISPLAYMODE mode;
+        memset(&mode, 0, sizeof(mode));
+        if (SUCCEEDED(api->lpVtbl->GetAdapterDisplayMode(api, adapter, &mode)))
+            refresh_hz = mode.RefreshRate;
+    }
+    if (!refresh_hz && mon) {
+        MONITORINFOEXW info;
+        memset(&info, 0, sizeof(info));
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(mon, (LPMONITORINFO)&info)) {
+            DEVMODEW dm;
+            memset(&dm, 0, sizeof(dm));
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &dm))
+                refresh_hz = dm.dmDisplayFrequency;
+        }
+    }
+    const char *mode_name =
+        cfg_borderless ? "borderless" : (shown->Windowed ? "windowed" : "exclusive");
+    stats_log_startup(gpu, width, height, refresh_hz, mode_name,
+                      pacing_vblank_enabled(mon, refresh_hz));
+}
+
 static void report_latency(double now_ms) {
     double elapsed_s = (now_ms - stats.window_start_ms) / 1000.0;
     double fps = elapsed_s > 0.0 ? (double)stats.window_frames / elapsed_s : 0.0;
@@ -340,6 +393,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             return S_OK;
         stats.has_sample = FALSE;
         ++stats.catchup_skipped;
+        stats_record_catchup(present_start);
         if (!stats.has_window_start) {
             stats.has_window_start = TRUE;
             stats_reset_window(present_start);
@@ -348,13 +402,17 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         }
         return S_OK;
     }
-    if (is_main && !vsync_before_present(present_start))
+    if (is_main && !vsync_before_present(present_start)) {
+        stats_record_drop(present_start);
         return S_OK;
+    }
 
     HRESULT result = present_device(device, source, dest, target, dirty);
     if (device != display_device)
         return result;
     if (FAILED(result)) {
+        if (is_main)
+            stats_record_drop(present_start);
         if (frame_done[0])
             cap_rest = CAP_REST_PRESENTS;
         release_frame_queries();
@@ -372,18 +430,23 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             count_frame = TRUE;
         }
         metric_add(&stats.present_call, presented - present_start);
-        if (stats.has_present)
-            metric_add(&stats.interval, presented - stats.last_present_ms);
+        BOOL has_interval = stats.has_present;
+        double interval_ms = has_interval ? presented - stats.last_present_ms : 0.0;
+        if (has_interval)
+            metric_add(&stats.interval, interval_ms);
         stats.last_present_ms = presented;
         stats.has_present = TRUE;
         if (link_current()) {
             stats.sample_ms = link_sample_ms(link_current());
             stats.has_sample = stats.sample_ms > 0;
         }
-        if (stats.has_sample) {
-            metric_add(&stats.sample_to_present, presented - stats.sample_ms);
+        BOOL has_sample = stats.has_sample;
+        double sample_to_present = has_sample ? presented - stats.sample_ms : 0.0;
+        if (has_sample) {
+            metric_add(&stats.sample_to_present, sample_to_present);
             stats.has_sample = FALSE;
         }
+        stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample);
     }
 
     if (cap_rest && !--cap_rest)
@@ -481,6 +544,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
             replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, lose_level, (void **)&test_level);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
+        log_startup(api, adapter, *out, display);
     }
     pin_fpu();
     return result;
