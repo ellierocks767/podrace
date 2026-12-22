@@ -60,44 +60,43 @@ pub fn valid(saves: &Saves) -> bool {
         && slots(saves) <= MAX_SLOTS
 }
 
-fn add(saves: &mut Saves, name: String, path: &Path) {
-    let Some(size) = size_of(&name) else { return };
+fn add(saves: &mut Saves, name: String, path: &Path) -> std::io::Result<()> {
+    let Some(size) = size_of(&name) else { return Ok(()) };
     // A file of another size is one the game was still writing, or not the game's.
-    if let Ok(bytes) = std::fs::read(path) {
-        if bytes.len() == size {
-            saves.insert(name, bytes);
-        }
+    let bytes = std::fs::read(path)?;
+    if bytes.len() == size {
+        saves.insert(name, bytes);
     }
+    Ok(())
 }
 
 /// The saves in the game folder `dir`, matched in any case: Wine keeps the case the game asked
 /// for, and Linux is strict.
-pub fn read(dir: &Path) -> Saves {
+fn read(dir: &Path) -> std::io::Result<Saves> {
     let mut saves = Saves::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return saves;
-    };
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         let path = entry.path();
         if name.eq_ignore_ascii_case(OPTIONS) {
-            add(&mut saves, OPTIONS.into(), &path);
-        } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            add(&mut saves, OPTIONS.into(), &path)?;
+        } else if entry.file_type()?.is_dir() {
             let slot = name.to_ascii_lowercase();
             if size_of(&format!("{slot}/{}", SLOT_FILES[0].0)).is_none() {
                 continue;
             }
-            for file in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(&path)? {
+                let file = file?;
                 if let Some(file_name) = file.file_name().to_str() {
                     let name = format!("{slot}/{}", file_name.to_ascii_uppercase());
-                    add(&mut saves, name, &file.path());
+                    add(&mut saves, name, &file.path())?;
                 }
             }
         }
     }
-    saves
+    Ok(saves)
 }
 
 /// Writes through a temporary file, so a crash never leaves half a save.
@@ -172,27 +171,31 @@ pub fn host_dir(data: &Path) -> PathBuf {
 }
 
 /// The saves the host's run starts from: its co-op story slots and the install's options.
-pub fn host(data: &Path, install: &Path) -> Saves {
+pub fn host(data: &Path, install: &Path) -> std::io::Result<Saves> {
     let dir = host_dir(data);
-    let mut from_install = read(install);
-    let install_options = from_install.remove(OPTIONS);
-    if !dir.exists() {
-        // The first co-op run picks up where solo play is; the folder marks it done.
-        let _ = write(&dir, &from_install);
+    if !dir.try_exists()? {
+        // The folder itself marks seeding complete. Never publish a partial copy.
+        let mut slots = read(install)?;
+        slots.remove(OPTIONS);
+        std::fs::create_dir_all(data)?;
+        let seed = tempfile::tempdir_in(data)?;
+        write(seed.path(), &slots)?;
+        std::fs::rename(seed.path(), &dir)?;
     }
-    let mut saves = read(&dir);
+    let mut saves = read(&dir)?;
     // Keep a fallback copy of SWLEGO.BIN in pc-host-saves only when the install folder isn't
     // writable (such as Program Files (x86)). Otherwise the install's copy stays authoritative.
-    let fallback_options = saves.remove(OPTIONS);
-    if let Some(options) = fallback_options.or(install_options) {
-        saves.insert(OPTIONS.into(), options);
+    if !saves.contains_key(OPTIONS) {
+        if let Some(path) = crate::pc::entry(install, OPTIONS) {
+            add(&mut saves, OPTIONS.into(), &path)?;
+        }
     }
-    saves
+    Ok(saves)
 }
 
 /// After the host's run: its story slots back to the co-op saves, its options to the install.
 pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> {
-    let mut saves = read(run_dir);
+    let mut saves = read(run_dir)?;
     let options = saves.remove(OPTIONS);
     let host_saves = host_dir(data);
     // Always keep the story slots first so a read-only install folder (Program Files (x86))
@@ -573,7 +576,7 @@ mod tests {
         std::fs::write(dir.path().join("LSW_0/other.txt"), b"x").unwrap();
         std::fs::create_dir(dir.path().join("lego_data")).unwrap();
         std::fs::write(dir.path().join("poo.txt"), b"").unwrap();
-        let saves = read(dir.path());
+        let saves = read(dir.path()).unwrap();
         assert_eq!(saves.keys().collect::<Vec<_>>(), [OPTIONS, "lsw_0/LSW.BIN"]);
     }
 
@@ -581,7 +584,7 @@ mod tests {
     fn writes_and_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), &sample()).unwrap();
-        assert_eq!(read(dir.path()), sample());
+        assert_eq!(read(dir.path()).unwrap(), sample());
     }
 
     #[test]
@@ -600,11 +603,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_first_read_does_not_mark_the_host_slots_seeded() {
+        let data = tempfile::tempdir().unwrap();
+        let install = data.path().join("missing");
+        assert!(host(data.path(), &install).is_err());
+        assert!(!host_dir(data.path()).exists());
+        write(&install, &sample()).unwrap();
+        assert_eq!(host(data.path(), &install).unwrap(), sample());
+    }
+
+    #[test]
     fn the_host_starts_from_its_install_then_keeps_its_own_slots() {
         let install = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         write(install.path(), &sample()).unwrap();
-        assert_eq!(host(data.path(), install.path()), sample());
+        assert_eq!(host(data.path(), install.path()).unwrap(), sample());
 
         // A co-op run changes a slot and the options.
         let run = tempfile::tempdir().unwrap();
@@ -616,10 +629,10 @@ mod tests {
 
         // Solo play goes on separately; the options are shared.
         std::fs::write(install.path().join("lsw_0/LSW.BIN"), [7; 532]).unwrap();
-        let next = host(data.path(), install.path());
+        let next = host(data.path(), install.path()).unwrap();
         assert_eq!(next["lsw_0/LSW.BIN"], vec![9; 532]);
         assert_eq!(next[OPTIONS], vec![8; 512]);
-        assert_eq!(read(install.path())[OPTIONS], vec![8; 512]);
+        assert_eq!(read(install.path()).unwrap()[OPTIONS], vec![8; 512]);
     }
 
     #[test]
@@ -652,11 +665,11 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let dir = run_dir(data.path());
         prepare(&dir, &install, &sample()).unwrap();
-        assert_eq!(read(&dir), sample());
+        assert_eq!(read(&dir).unwrap(), sample());
         prepare(&dir, &install, &Saves::new()).unwrap();
         assert_eq!(std::fs::read(dir.join("LEGO_DATA/a.dat")).unwrap(), b"data");
         assert_eq!(std::fs::read(dir.join("binkw32.dll")).unwrap(), b"bink");
-        assert!(read(&dir).is_empty());
+        assert!(read(&dir).unwrap().is_empty());
         assert!(root.join("LEGO_DATA/a.dat").exists());
     }
 
@@ -716,7 +729,7 @@ mod tests {
         let install = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         write(install.path(), &sample()).unwrap();
-        let _ = host(data.path(), install.path());
+        let _ = host(data.path(), install.path()).unwrap();
 
         // Simulate Program Files (x86): install directory cannot be written to.
         std::fs::set_permissions(install.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -731,11 +744,11 @@ mod tests {
         std::fs::set_permissions(install.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         res.unwrap();
 
-        let next = host(data.path(), install.path());
+        let next = host(data.path(), install.path()).unwrap();
         assert_eq!(next["lsw_0/LSW.BIN"], vec![9; 532]);
         assert_eq!(next[OPTIONS], vec![8; 512]);
         // Install's original options were untouched because the folder was read-only.
-        assert_eq!(read(install.path())[OPTIONS], vec![1; 512]);
+        assert_eq!(read(install.path()).unwrap()[OPTIONS], vec![1; 512]);
     }
 
     #[test]
