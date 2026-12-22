@@ -5,6 +5,7 @@
 
 static BOOL trace;
 
+#include "crash.h"
 #include "link.h"
 #include "snapshot.h"
 #include "effects.h"
@@ -66,9 +67,11 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)size;
     if (linked && link_retry())
         return;
+    crash_state(WATCH_LOAD, TRUE);
     load();
     if (done)
         done();
+    crash_state(WATCH_LOAD, FALSE);
     pin_fpu();
 }
 
@@ -184,7 +187,9 @@ static BOOL redirect(BYTE *site, DWORD target, void *hook) {
 static int __attribute__((fastcall)) reset_device(void *device) {
     snapshot_device_reset(FALSE);
     present_recovering(TRUE);
+    crash_state(WATCH_RESET, TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
+    crash_state(WATCH_RESET, FALSE);
     present_recovering(FALSE);
     snapshot_device_reset(TRUE);
     return result;
@@ -393,15 +398,7 @@ static BOOL plain_d3dx(void) {
     return patch(0x54a59d, (const BYTE[]){0x0f, 0x84}, (const BYTE[]){0x90, 0xe9}, 2);
 }
 
-BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
-    (void)reserved;
-    if (event == DLL_PROCESS_DETACH) {
-        stats_finish("exit");
-        return TRUE;
-    }
-    if (event != DLL_PROCESS_ATTACH)
-        return TRUE;
-    DisableThreadLibraryCalls(dll);
+static BOOL install(void) {
     if ((uintptr_t)GetModuleHandleW(NULL) != 0x400000)
         return FALSE;
     // JP 1.0 calls the renderer here after preparing the frame. Refuse any
@@ -493,4 +490,20 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
          !redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad)))
         return FALSE;
     return redirect(site, 0x51f160, present) && (!linked || link_start());
+}
+
+BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
+    (void)reserved;
+    if (event == DLL_PROCESS_DETACH) {
+        stats_finish("exit");
+        return TRUE;
+    }
+    if (event != DLL_PROCESS_ATTACH)
+        return TRUE;
+    DisableThreadLibraryCalls(dll);
+    if (!install())
+        return FALSE;
+    // Last, because Windows unloads this DLL again if anything above fails.
+    crash_install();
+    return TRUE;
 }

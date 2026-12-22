@@ -2,6 +2,7 @@
 // D3D9 display hooks, frame latency cap and latency summary measurement,
 // ported from Cantina (Source/Retail/Dll.cpp).
 #include "present.h"
+#include "crash.h"
 #include "effects.h"
 #include "pacing.h"
 #include "stats.h"
@@ -599,6 +600,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL drew = device != display_device || output_show(device);
+    if (!is_main && device == display_device)
+        crash_other_picture();
     if (is_main && qpc_release) {
         // Direct3D otherwise keeps the frame's commands until the Present.
         if (frame_drawn && SUCCEEDED(frame_drawn->lpVtbl->Issue(frame_drawn, D3DISSUE_END)))

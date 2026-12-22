@@ -88,9 +88,7 @@ pub struct Settings {
     pub pc_resolution: Option<(u16, u16)>,
     /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
     pub pc_refresh: Option<u16>,
-    /// The PC game draws through DXVK on Windows (pc::Display::dxvk).
-    pub pc_dxvk: bool,
-    /// Fullscreen on Windows waits for the display instead of timing each frame to it.
+    /// Fullscreen on Windows never tears (pc::Display::vsync).
     pub pc_vsync: bool,
 }
 
@@ -143,8 +141,7 @@ impl Default for Settings {
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
             pc_refresh: None,
-            pc_dxvk: false,
-            pc_vsync: false,
+            pc_vsync: true,
         }
     }
 }
@@ -220,7 +217,6 @@ impl Settings {
             windowed: self.pc_windowed,
             resolution: self.pc_resolution,
             refresh: self.pc_refresh,
-            dxvk: self.pc_dxvk,
             vsync: self.pc_vsync,
         }
     }
@@ -248,6 +244,18 @@ mod tests {
         assert_eq!(loaded, s);
         assert_eq!(loaded.resolution, 3);
         assert!(loaded.fullscreen);
+    }
+
+    #[test]
+    fn pc_vsync_defaults_on_and_a_dropped_dxvk_choice_still_loads() {
+        let old: Settings =
+            serde_json::from_str(r#"{"name":"ellie","pc_dxvk":true,"pc_refresh":165}"#).unwrap();
+        assert_eq!(old.name, "ellie");
+        assert_eq!(old.pc_refresh, Some(165));
+        assert!(old.pc_vsync);
+        assert!(!serde_json::to_string(&old).unwrap().contains("dxvk"));
+        let off: Settings = serde_json::from_str(r#"{"pc_vsync":false}"#).unwrap();
+        assert!(!off.pc_vsync);
     }
 
     #[test]

@@ -3,13 +3,17 @@
 ## Windows solo first
 
 1. Use the same Podrace beta on both machines. On Windows select the Japanese 1.0 folder
-   on the **GGPO** tab. Leave **Refresh rate** on Automatic, **VSync** and **DXVK** off, and pick
+   on the **GGPO** tab. Set **Refresh rate** to Automatic and **VSync** on, and pick
    your monitor's resolution. Note the monitor, GPU,
    Windows refresh setting and whether variable refresh is enabled.
 2. **Play locally** with **Windowed** off, then on. From the first logo on, circles must be
    round with black bars at the sides, never stretched. Check the picture and controls.
-   Then play the same room with **VSync** on, and with **DXVK** on, and say which feels best. Alt+Tab out and back twice in each mode. Check for black screens, stalls,
-   missing effects or lost input. Quit the game normally.
+   Then play the same room once per change, putting each back before the next: **VSync** off, then
+   variable refresh switched the other way in the driver, if the display has it. Say which feels
+   best. Alt+Tab out and back twice in each. Check for black screens, stalls, missing effects or lost
+   input. Quit the game normally.
+   If the game freezes, wait 10 seconds before closing it so the log can say where. After a freeze or
+   a crash, export the logs. Earlier runs are in there too.
 3. Close Podrace completely. In the release folder containing `podrace.exe`, type `cmd`
    in Explorer's address bar and press Enter. Run `set PODRACE_PC_STOCK=1`, then
    `podrace.exe`. Choose **Play locally**. Use the game's own controls. Let the opening
@@ -18,7 +22,7 @@
    archive `Windows-stock-60`. Quit Podrace and close that command window.
 4. Start Podrace normally. Repeat the same route and minute in the diner fullscreen.
    Export as `Windows-Podrace-60`. Keep resolution, refresh and graphics settings fixed.
-   If available, repeat both runs at 120 and 144 Hz. Export before the next run.
+   If available, repeat both runs at 120 Hz. Export before the next run.
    Check that the logs show the intended refresh and renderer. Record any fallback.
 
 ## Co-op on two networks

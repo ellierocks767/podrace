@@ -27,9 +27,8 @@ frame-for-frame identical.
 
 Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Video Game*
 (`LegoStarwars.exe`, the one PC build without SecuROM) for solo play and online co-op. Release
-zips (Windows and Linux) and the Windows installer include `podrace-pc.exe`, `podrace-pc.dll`
-and `podrace-dxvk.dll` beside the launcher; the same 32-bit binaries run natively on Windows and
-through Wine on Linux.
+zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
+beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
 On the **GGPO** tab of **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
@@ -49,18 +48,18 @@ these settings separately from Dolphin's graphics settings. The frame limit is 6
 
 On Windows, fullscreen also has:
 
-- **Refresh rate:** the game runs at 60 fps, which only divides evenly into 60, 120 or 240 Hz.
-  **Automatic** takes the highest of those your display has at the desktop's resolution.
-- **VSync:** off, Podrace finishes each frame early and shows it as the display starts a refresh,
-  so it rarely tears. On, it never tears, but a late frame waits for the next refresh.
-- **DXVK:** see below.
+- **Refresh rate:** leave it on **Automatic**. The game runs at 60 fps, which only divides evenly
+  into rates such as 60, 120 or 240 Hz. Automatic picks one that does, or uses G-Sync or FreeSync
+  when it's on. Without those, 144 and 165 Hz stutter.
+- **VSync:** on by default, so the picture never tears. Off, it can feel a little quicker but may
+  tear.
 
 On Linux the game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which
 runs its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D. If the file
 is missing or the graphics driver can't run it, Podrace uses the system's Direct3D and says so in the
-game's log. Windows uses its own Direct3D, which can show frames without the desktop's compositor.
-DXVK on an NVIDIA card couldn't, and took about 40 ms to show each one. The **DXVK** setting is there
-if the system's looks wrong. `PODRACE_PC_DXVK=1` or `0` overrides either choice.
+game's log. `PODRACE_PC_DXVK=0` turns it off. Windows always uses its own Direct3D, which can show
+frames without the desktop's compositor. An update leaves an older version's `podrace-dxvk.dll` in the
+Windows folder. It's never loaded and can be deleted.
 `PODRACE_PC_DESKTOP_MODE=0` lets the game change the display's resolution again.
 
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
@@ -110,8 +109,16 @@ A short drop stalls both games. After 1.5 s of silence the link reports reconnec
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
-`pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by
-*Settings → Emulator → Export logs…*.
+`pc-game.log` and linked output to `pc-run.log` in Podrace's data folder. The ten runs before are
+kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Emulator → Export logs…*
+includes them all.
+
+The log always ends with how the game ended and how long it ran. If it crashes, `Podrace PC: crash`
+lines give the exception, the registers and the calls on the stack as module and offset. If no new
+picture comes for 5 s, `Podrace PC: freeze` lines give the same for the main thread, say whether it's
+loading, waiting for the partner or in the background, and later how long it lasted. Podrace never
+closes a frozen game. On Windows a small minidump goes beside the log, such as `pc-game.dmp`. None of
+this holds folder paths.
 
 Every solo and linked run writes lightweight run statistics to its normal log (`pc-game.log` or
 `pc-run.log`) without needing `PODRACE_PC_TRACE=1`: one `Podrace PC: startup` line with OS or Wine
@@ -142,12 +149,12 @@ another, including fades and loading screens, with partner wait reported separat
 `max_play_wait_ms` counts time blocked on partner packets between frames in gameplay.
 
 For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
-`Launcher/` after building the launcher. Run `../Tools/podrace/fetch-dxvk.sh target/debug` once to
-put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
+`Launcher/` after building the launcher. On Linux, run `../Tools/podrace/fetch-dxvk.sh target/debug`
+once to put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
-To test packet history, the STUN decoder, snapshots, input, pacing and stats without a game, run
-these commands from `Launcher/`.
+To test packet history, the STUN decoder, snapshots, input, pacing, stats and the crash and freeze
+reports without a game, run these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
@@ -158,9 +165,11 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -l
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \
+  -o target/watch-test.exe && wine target/watch-test.exe
 ```
 
 To check a linked pair under Wine, run

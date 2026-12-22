@@ -2156,28 +2156,23 @@ impl App {
                             });
                             if !pc::WINE && !self.settings.pc_windowed {
                                 row(ui, "Refresh rate", |ui| {
-                                    let mut rates = vec![(None, "Automatic".to_owned())];
-                                    rates.extend(
-                                        [60, 120, 144, 165, 240].map(|hz| (Some(hz), format!("{hz} Hz"))),
-                                    );
+                                    let mut rates = vec![(None, "Automatic (best)".to_owned())];
+                                    rates.extend([60, 120, 144, 165, 240].map(|hz| {
+                                        // 60 fps can't be even on the others without variable refresh.
+                                        let note = if hz % 60 == 0 { "" } else { " (G-Sync/FreeSync only)" };
+                                        (Some(hz), format!("{hz} Hz{note}"))
+                                    }));
                                     combo(ui, "pc_refresh", &mut self.settings.pc_refresh, rates).on_hover_text(
-                                        "The game runs at 60 fps, which looks smoothest at 60, 120 or 240 Hz. \
-                                         Automatic picks the highest of those your display has at this \
-                                         resolution. With G-Sync or FreeSync, try its highest rate.",
+                                        "The game runs at 60 fps. Automatic picks a rate that shows it evenly, \
+                                         and uses G-Sync or FreeSync when it's on. Without them, 144 and \
+                                         165 Hz stutter.",
                                     );
                                 });
                             }
                             ui.horizontal(|ui| {
-                                if !pc::WINE {
-                                    ui.checkbox(&mut self.settings.pc_dxvk, "DXVK").on_hover_text(
-                                        "Draws through Vulkan instead of Windows' own Direct3D. Try it if the \
-                                         game looks wrong or won't start. It can add delay in fullscreen.",
-                                    );
-                                }
                                 if !pc::WINE && !self.settings.pc_windowed {
                                     ui.checkbox(&mut self.settings.pc_vsync, "VSync").on_hover_text(
-                                        "Never tears. Without it the game times each frame to your display, \
-                                         which rarely tears. A late frame costs more delay with VSync.",
+                                        "Never tears. Off, it can feel a little quicker but may tear.",
                                     );
                                 }
                                 ui.checkbox(&mut self.settings.pc_windowed, "Windowed");

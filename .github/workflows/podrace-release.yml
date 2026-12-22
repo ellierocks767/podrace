@@ -157,7 +157,7 @@ jobs:
           echo "4966284839f53d1f11dfbb73f0c30f8a390e6114355b727d858043c1232b649c  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
           PATH="$RUNNER_TEMP/$toolchain/bin:$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
-          Tools/podrace/fetch-dxvk.sh "$RUNNER_TEMP/pc"
+          Tools/podrace/fetch-dxvk.sh "$RUNNER_TEMP/pc" # for the Linux package
         env:
           PODRACE_VERSION: ${{ needs.prepare.outputs.version }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -453,7 +453,7 @@ jobs:
           if (-not (Test-Path "$pkg\Qt6Widgets.dll") -or -not (Test-Path "$pkg\QtPlugins\platforms\qwindows.dll")) { throw 'Qt not deployed beside Dolphin.exe' }
           $base = (Get-Item $pkg).FullName
           $emulator = @(Get-ChildItem $pkg -Recurse -File | ForEach-Object { $_.FullName.Substring($base.Length + 1) })
-          foreach ($name in 'podrace-pc.exe', 'podrace-pc.dll', 'podrace-dxvk.dll', 'podrace-dxvk-LICENSE.txt') {
+          foreach ($name in 'podrace-pc.exe', 'podrace-pc.dll') {
             Copy-Item "$env:RUNNER_TEMP\pc\$name" $pkg
             if (-not (Test-Path "$pkg\$name")) { throw "no $name" }
           }
@@ -483,9 +483,6 @@ jobs:
             "Podrace Dolphin's window uses Qt 6.8.3 (https://www.qt.io), unmodified, under the GNU LGPL v3"
             "(LICENSES\LGPL-3.0-only.txt). Its Qt6*.dll files and QtPlugins can be replaced with any compatible"
             "Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/."
-            ""
-            "podrace-dxvk.dll is DXVK's 32-bit d3d9.dll, unmodified, under the zlib licence"
-            "(podrace-dxvk-LICENSE.txt). Source: https://github.com/doitsujin/dxvk."
           ) | Set-Content "$pkg\SOURCE.txt" -Encoding utf8
           # The emulator part's files and SHA-256s, for launchers to check their copy against
           # (Launcher/podrace/src/update.rs), then the package and the update zip without that part.

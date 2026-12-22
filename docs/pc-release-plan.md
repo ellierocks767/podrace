@@ -41,15 +41,15 @@ Built and released as of beta 0.7.36:
   smoothed on screen only.
 - **Display:** a 4:3 picture on the desktop's own resolution, Windows' Direct3D (DXVK on Linux), at
   most one queued frame, a precise 60 fps clock, an even refresh rate, frames shown at the vblank, a fixed step and hitch catch-up.
-- **Diagnostics:** every run logs frame times, input-to-present, rollbacks, waits and the first part
-  of the level to differ.
+- **Diagnostics:** every run logs frame times, input-to-present, rollbacks, waits, the first part
+  of the level to differ, how the game ended, and where it was if it crashed or froze.
 
 Checked, with no differences between the games: 20,400 frames of Windows against Wine, and 4,200
 frames at a 107 ms round trip with 2% simulated loss.
 
 **On a Windows PC with an RTX 3070 Ti,** 0.7.37 drew correctly through DXVK, but every frame went
 through the desktop's compositor: 3,096 frames of play took 39 ms on average to appear, and 51 never
-did. The player saw hitches. That is why Windows now uses its own Direct3D.
+did. The player saw hitches. That is why Windows now always uses its own Direct3D.
 
 **Not checked by anyone yet:** the new display path in play on Windows, matched stock timing, input
 delay against stock, and a connection between two real networks.

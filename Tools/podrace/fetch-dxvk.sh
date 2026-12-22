@@ -1,6 +1,6 @@
 #!/bin/bash
-# Puts DXVK's 32-bit d3d9.dll in OUTDIR as podrace-dxvk.dll, with its licence. The PC version draws
-# through it (Launcher/pc/present.c). The release is pinned by SHA-256.
+# Puts DXVK's 32-bit d3d9.dll in OUTDIR as podrace-dxvk.dll, with its licence. On Linux the PC
+# version draws through it (Launcher/pc/present.c). Windows never does. The release is pinned by SHA-256.
 #   Tools/podrace/fetch-dxvk.sh OUTDIR
 set -euo pipefail
 OUT="${1:?usage: fetch-dxvk.sh OUTDIR}"
