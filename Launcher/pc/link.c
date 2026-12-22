@@ -672,12 +672,13 @@ static BOOL playing(void) {
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0;
 }
 
-// Whether the next step can run on predicted inputs and be undone. The pause menu, saves,
-// cutscenes and fades between rooms can: link_retry() confirms each file operation inside them.
-// A step with a load queued can't, and neither can one after a fade has finished, because the
-// game may leave the room's loop there and replace the arena. Exact only once Update returns.
+// Whether the next step can run on predicted inputs and be undone. The opening menus, the pause
+// menu, saves, cutscenes and fades between rooms can: link_retry() confirms each file operation
+// inside them. A step with a load queued can't, and neither can one after a fade has finished,
+// because the game may leave the room's loop there and replace the arena. Exact only once Update
+// returns.
 static BOOL predictable(void) {
-    return step_flag && *(DWORD *)0x78b2b4 && *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 &&
+    return step_flag && *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 &&
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 1.0f;
 }
 
@@ -900,9 +901,10 @@ void link_frame(WORD pads[2]) {
         if (!verifying && live > replay_origin) {
             stats_record_rollback(live - replay_origin,
                                   (double)elapsed * 1000.0 / (double)pacing_ticks_per_sec());
-            float moved = smooth_after();
-            if (trace && moved > 0)
-                fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f\n", live, live - replay_origin, moved);
+            Smoothed by = smooth_after();
+            if (trace && (by.moved > 0 || by.turned > 0 || by.camera > 0))
+                fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f turned=%.3f camera=%.4f\n", live,
+                        live - replay_origin, by.moved, by.turned, by.camera);
         }
         if (verifying && trace && !(live % 30))
             fprintf(stderr, "PC sync level=%d k=%u through=%u in=%s\n", *(int *)0x772434, depth, live,

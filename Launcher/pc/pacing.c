@@ -73,10 +73,28 @@ static HANDLE pace_timer;
 static BOOL pace_timer_init;
 static BOOL pace_period_set;
 
+// Windows 11 drops the timer resolution and clock speed of a covered or minimized window.
+// The partner waits for this side, so ask it not to. Older versions refuse; that's fine.
+static void keep_timer_resolution(void) {
+    struct {
+        ULONG version, control, state;
+    } power = {1, 0x1 | 0x4, 0}; // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, both off
+    typedef BOOL(WINAPI * SetProcessInformationFn)(HANDLE, int, void *, DWORD);
+    SetProcessInformationFn set = (SetProcessInformationFn)(void *)GetProcAddress(
+        GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation");
+    if (set)
+        set(GetCurrentProcess(), 4, &power, sizeof(power)); // ProcessPowerThrottling
+}
+
 static void init_pace_timer(void) {
     if (pace_timer_init)
         return;
     pace_timer_init = TRUE;
+    // The game sleeps 1 to 3 ms on its main thread, and so does the GPU wait. At Windows'
+    // default resolution each can take 15.6 ms, a whole frame. Wine always sleeps 1 ms.
+    keep_timer_resolution();
+    timeBeginPeriod(1);
+    pace_period_set = TRUE;
     enum {
         MANUAL_RESET_FLAG = 0x00000001u,
         HIGH_RES_FLAG = 0x00000002u, // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+)
@@ -92,8 +110,6 @@ static void init_pace_timer(void) {
         if (trace_enabled)
             fprintf(stderr, "Podrace PC: pacer: high-resolution waitable timer active\n");
     } else {
-        timeBeginPeriod(1);
-        pace_period_set = TRUE;
         if (trace_enabled)
             fprintf(stderr, "Podrace PC: pacer: using Sleep(1) fallback\n");
     }

@@ -87,10 +87,10 @@ wrong prediction when the real input arrives. A fixed delay of 1–6 frames stil
 The link uses direct IPv4 UDP with STUN and hole punching. There is no relay.
 
 The pause menu, saves, cutscenes and the fades between rooms are predicted too. Both games wait for
-real inputs only on the last step out of a room, while it loads and in the opening menus. When a wrong
-prediction is corrected, characters slide to their real place over a few frames. Linked games skip
-the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0` on either
-seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
+real inputs only on the last step out of a room and while the next one loads. When a wrong prediction
+is corrected, characters and the camera slide and turn to their real place over a few frames.
+Linked games skip the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0`
+on either seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
 
 The initial connection waits up to two minutes for first-time Wine setup and firewall prompts.

@@ -55,13 +55,15 @@ static UINT cfg_height;
 static IDirect3DQuery9 *frame_done[2];
 static BOOL frame_issued[2];
 static int frame_query;
-// A late frame costs one capped wait, not a freeze. After repeated trouble the cap
-// rests, then comes back by itself: only a lost device brings a Reset.
-#define FRAME_WAIT_MS 250.0
+// A late frame costs one capped wait, not a freeze; in co-op the partner waits it out too.
+// After repeated trouble the cap rests, then asks without waiting until the GPU answers,
+// so a driver that never does costs nothing more. Only a lost device brings a Reset.
+#define FRAME_WAIT_MS 50.0
 #define FRAME_LATE_LIMIT 3
 #define CAP_REST_PRESENTS 600
 static unsigned frame_late;
 static unsigned cap_rest;
+static BOOL cap_probing;
 
 typedef struct {
     unsigned count;
@@ -154,6 +156,8 @@ static void release_frame_queries(void) {
 static void init_frame_queries(IDirect3DDevice9 *device) {
     release_frame_queries();
     display_device = device;
+    cap_rest = 0;
+    cap_probing = FALSE;
     if (!cfg_cap_latency) {
         if (cfg_trace)
             fprintf(stderr, "Podrace PC: display: frame latency cap off (PODRACE_PC_MAX_FRAME_LATENCY=0)\n");
@@ -179,9 +183,38 @@ static void init_frame_queries(IDirect3DDevice9 *device) {
     }
 }
 
+static void rest_cap(void) {
+    release_frame_queries();
+    frame_late = 0;
+    cap_rest = CAP_REST_PRESENTS;
+}
+
+// After a rest: leave one query out, however many frames it takes, and look without waiting.
+static BOOL frame_answered(void) {
+    HRESULT result;
+    if (!frame_issued[0]) {
+        result = frame_done[0]->lpVtbl->Issue(frame_done[0], D3DISSUE_END);
+        frame_issued[0] = SUCCEEDED(result);
+    } else {
+        result = frame_done[0]->lpVtbl->GetData(frame_done[0], NULL, 0, D3DGETDATA_FLUSH);
+        if (result == S_OK) {
+            frame_issued[0] = FALSE;
+            cap_probing = FALSE;
+            if (cfg_trace)
+                fprintf(stderr, "Podrace PC: display: the GPU answers again, latency cap back on\n");
+            return TRUE;
+        }
+    }
+    if (FAILED(result))
+        rest_cap();
+    return FALSE;
+}
+
 // Issue an event query for the frame just presented and wait for the previous frame's
 // query, so at most one frame is queued on the GPU while CPU and GPU still overlap.
 static void wait_for_frame(BOOL measure) {
+    if (cap_probing && !frame_answered())
+        return;
     double start = pacing_now_ms();
     int current = frame_query;
     int prev = 1 - current;
@@ -221,11 +254,8 @@ static void wait_for_frame(BOOL measure) {
         fprintf(stderr, "Podrace PC: display: frame query %s (%#lx)%s\n",
                 result == S_FALSE ? "timed out" : "failed", (unsigned long)result,
                 rest ? ", resting the latency cap" : "");
-    if (rest) {
-        release_frame_queries();
-        frame_late = 0;
-        cap_rest = CAP_REST_PRESENTS;
-    }
+    if (rest)
+        rest_cap();
 }
 
 static void watch_vblanks(IDirect3DDevice9 *device, HWND fallback_window, const D3DPRESENT_PARAMETERS *shown) {
@@ -449,8 +479,10 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample);
     }
 
-    if (cap_rest && !--cap_rest)
+    if (cap_rest && !--cap_rest) {
         init_frame_queries(device);
+        cap_probing = TRUE;
+    }
     if (frame_done[0])
         wait_for_frame(is_main);
 
