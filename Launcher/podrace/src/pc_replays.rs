@@ -342,11 +342,14 @@ pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result
 
 /// Drops recordings shorter than one second (e.g. a failed start or immediate close).
 pub fn finish(path: &Path) -> io::Result<()> {
-    let keep = load(path).is_some_and(|replay| replay.frames >= FPS);
-    if !keep && path.exists() {
-        delete(path)?;
+    // A sharing violation or read error says nothing about the length of a run.
+    match load_checked(path) {
+        Ok(replay) if replay.frames >= FPS => Ok(()),
+        Ok(_) | Err(OpenError::NoFrames) => fs::remove_file(path),
+        Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(OpenError::Io(e)) => Err(e),
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
     }
-    Ok(())
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
@@ -388,9 +391,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
-        if file.read_exact(&mut ch).is_err() {
-            break;
-        }
+        file.read_exact(&mut ch)?;
         let tag = ch[0];
         let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
         pos += CHUNK_HEADER_SIZE;
@@ -411,9 +412,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
             }
             TAG_FRAMES if format_version == FORMAT_VERSION && len >= 8 => {
                 let mut prefix = [0u8; 8];
-                if file.read_exact(&mut prefix).is_err() {
-                    break;
-                }
+                file.read_exact(&mut prefix)?;
                 let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
                 let frame_count = u16::from_le_bytes([prefix[4], prefix[5]]) as u64;
                 let hash_count = u16::from_le_bytes([prefix[6], prefix[7]]) as u64;
@@ -687,6 +686,8 @@ mod tests {
         file.write_all(&[TAG_FRAMES, 0xff, 0x00, 0x00, 0x00, 0x79, 0x00, 0x00, 0x00])
             .unwrap();
 
+        drop(file);
+        finish(&path).unwrap();
         let replay = load(&path).unwrap();
         assert_eq!(replay.frames, 120);
         assert_eq!(replay.hashes, 4);
@@ -696,6 +697,15 @@ mod tests {
         let opened = open_for_playback(&path).unwrap();
         assert_eq!(opened.frames, 120);
         assert_eq!(opened.saves, sample_saves());
+    }
+
+    #[test]
+    fn finish_preserves_a_recording_it_cannot_inspect() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("broken.podrace-pc");
+        fs::write(&path, b"bad header").unwrap();
+        assert!(finish(&path).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"bad header");
     }
 
     #[test]
