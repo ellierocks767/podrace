@@ -563,6 +563,7 @@ def open_relay(args):
         srv.listen(1)
         srv.settimeout(args.timeout)
         conn, addr = srv.accept()
+        conn.settimeout(None)
         srv.close()
         print(f"Relay accepted peer from {addr}", flush=True)
         return conn
@@ -570,7 +571,9 @@ def open_relay(args):
     deadline = time.monotonic() + args.timeout
     while True:
         try:
-            return socket.create_connection((host, int(port)), timeout=5)
+            conn = socket.create_connection((host, int(port)), timeout=5)
+            conn.settimeout(None)  # The relay is idle for most of the run.
+            return conn
         except OSError:
             if time.monotonic() >= deadline:
                 raise

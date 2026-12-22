@@ -1236,7 +1236,9 @@ mod tests {
         std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (tx, rx) = mpsc::channel();
-        let _game = spawn_replay(Command::new(&fake_runner), &log, tx, Arc::new(|| {})).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg(&fake_runner);
+        let _game = spawn_replay(command, &log, tx, Arc::new(|| {})).unwrap();
         let mut statuses = Vec::new();
         let mut exit_code = None;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
