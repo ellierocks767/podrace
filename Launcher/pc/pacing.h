@@ -20,6 +20,8 @@ enum {
 #define LEAD_MIN_MARGIN_MS 0.75
 #define LEAD_MAX_MARGIN_MS 4.0
 #define LEAD_INITIAL_MARGIN_MS 1.0
+// Within this of its vblank, steering has arrived and a late frame says something about the lead.
+#define VBLANK_ARRIVED_MS 0.5
 
 typedef struct {
     int64_t index;
@@ -166,6 +168,13 @@ static inline double vblank_correction(double finish, double anchor, double peri
     return raw;
 }
 
+// Shift that puts `finish` on a vblank at once, for a schedule that starts over anyway. It can
+// only wait, so less than one refresh.
+static inline double vblank_snap(double finish, double anchor, double period) {
+    double phase = vblank_phase(finish, anchor, period);
+    return phase > 0.0 ? period - phase : -phase;
+}
+
 // Lead time (ms before vblank to start a frame): second-slowest recent CPU work
 // + 95th-percentile GPU tail + an adaptive margin.
 typedef struct {
@@ -290,9 +299,12 @@ BOOL pacing_catching_up(void);
 void pacing_shift_clock(double delta_ms);
 void pacing_test_hitch(void);
 
-void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync);
+// `hold`: frames go straight to the screen, so show each at its vblank and not before.
+void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync, BOOL hold);
 BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz);
 BOOL vsync_before_present(double now_ms);
+double vsync_hold_until(void); // when to show this frame, or 0 for as soon as it's drawn
+void pacing_sleep_until(double target_ms);
 void vsync_after_present(double presented_ms, double done_ms);
 void vsync_report(void);
 #endif

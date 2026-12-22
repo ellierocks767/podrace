@@ -51,6 +51,8 @@ pub struct Display {
     pub refresh: Option<u16>,
     /// Draw through DXVK on Windows, where the game otherwise uses the system's Direct3D.
     pub dxvk: bool,
+    /// Never tear, instead of timing each frame to the display.
+    pub vsync: bool,
 }
 
 /// The game's executable.
@@ -607,6 +609,9 @@ fn configure_env(
         if display.dxvk {
             command.env("PODRACE_PC_DXVK", "1");
         }
+        if display.vsync {
+            command.env("PODRACE_PC_VSYNC", "1");
+        }
     }
     if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
@@ -968,6 +973,7 @@ mod tests {
         resolution: Some((1280, 720)),
         refresh: None,
         dxvk: false,
+        vsync: false,
     };
 
     fn fixture(exe: &[u8], data: bool) -> (tempfile::TempDir, String) {

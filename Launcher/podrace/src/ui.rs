@@ -2149,7 +2149,10 @@ impl App {
                                 modes.extend(pc::RESOLUTIONS.iter().map(|&(w, h)| {
                                     (Some((w, h)), format!("{w} × {h}"))
                                 }));
-                                combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes);
+                                combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes).on_hover_text(
+                                    "How sharply the game draws. Its picture is always 4:3, with black \
+                                     bars on a wider screen instead of stretching.",
+                                );
                             });
                             if !pc::WINE && !self.settings.pc_windowed {
                                 row(ui, "Refresh rate", |ui| {
@@ -2169,6 +2172,12 @@ impl App {
                                     ui.checkbox(&mut self.settings.pc_dxvk, "DXVK").on_hover_text(
                                         "Draws through Vulkan instead of Windows' own Direct3D. Try it if the \
                                          game looks wrong or won't start. It can add delay in fullscreen.",
+                                    );
+                                }
+                                if !pc::WINE && !self.settings.pc_windowed {
+                                    ui.checkbox(&mut self.settings.pc_vsync, "VSync").on_hover_text(
+                                        "Never tears. Without it the game times each frame to your display, \
+                                         which rarely tears. A late frame costs more delay with VSync.",
                                     );
                                 }
                                 ui.checkbox(&mut self.settings.pc_windowed, "Windowed");

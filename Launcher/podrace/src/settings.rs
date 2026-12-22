@@ -90,6 +90,8 @@ pub struct Settings {
     pub pc_refresh: Option<u16>,
     /// The PC game draws through DXVK on Windows (pc::Display::dxvk).
     pub pc_dxvk: bool,
+    /// Fullscreen on Windows waits for the display instead of timing each frame to it.
+    pub pc_vsync: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -142,6 +144,7 @@ impl Default for Settings {
             pc_resolution: None,
             pc_refresh: None,
             pc_dxvk: false,
+            pc_vsync: false,
         }
     }
 }
@@ -218,6 +221,7 @@ impl Settings {
             resolution: self.pc_resolution,
             refresh: self.pc_refresh,
             dxvk: self.pc_dxvk,
+            vsync: self.pc_vsync,
         }
     }
 

@@ -39,17 +39,20 @@ Built and released as of beta 0.7.36:
 - **Link:** direct UDP with hole punching and reconnect. There is no relay.
 - **Rollback:** up to 8 steps, through play, pauses, saves, cutscenes and fades. Corrections are
   smoothed on screen only.
-- **Display:** DXVK by default on Windows, at most one queued frame, a precise 60 fps clock, vblank
-  steering, a fixed step and hitch catch-up.
+- **Display:** a 4:3 picture on the desktop's own resolution, Windows' Direct3D (DXVK on Linux), at
+  most one queued frame, a precise 60 fps clock, an even refresh rate, frames shown at the vblank, a fixed step and hitch catch-up.
 - **Diagnostics:** every run logs frame times, input-to-present, rollbacks, waits and the first part
   of the level to differ.
 
 Checked, with no differences between the games: 20,400 frames of Windows against Wine, and 4,200
 frames at a 107 ms round trip with 2% simulated loss.
 
-**Not checked by anyone yet:** drawing, DXVK, pacing or input delay on a Windows PC with a GPU, a
-connection between two real networks, and matched stock timing on a physical Windows display. The Windows
-runs so far were on a VM that draws nothing.
+**On a Windows PC with an RTX 3070 Ti,** 0.7.37 drew correctly through DXVK, but every frame went
+through the desktop's compositor: 3,096 frames of play took 39 ms on average to appear, and 51 never
+did. The player saw hitches. That is why Windows now uses its own Direct3D.
+
+**Not checked by anyone yet:** the new display path in play on Windows, matched stock timing, input
+delay against stock, and a connection between two real networks.
 
 ## How the launcher and the game talk
 
@@ -352,7 +355,7 @@ Ellie, or other players, test on real Windows. Ellie's own setup is Star on Wind
 Linux. They play on two separate networks, first *Negotiations*, then on through
 Episode I. Swap host and guest once.
 
-- [ ] On Windows first, solo: the game draws through DXVK, windowed and fullscreen, and survives
+- [ ] On Windows first, solo: the game draws correctly, windowed and fullscreen, and survives
   Alt+Tab. Stock and Podrace are measured on the same display, and step 1's targets hold there.
 - [ ] Both launchers connect without help, apart from the firewall prompt.
 - [ ] Quick restart, a short network drop and a pause all recover.

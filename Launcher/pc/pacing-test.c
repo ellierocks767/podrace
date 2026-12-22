@@ -5,6 +5,9 @@
 #include <math.h>
 #include <stdio.h>
 #include "pacing.h"
+#ifdef _WIN32
+#include "picture.h"
+#endif
 
 static void test_whole_multiple_rates(void) {
     const double step = 1000.0 / 60.0;
@@ -83,6 +86,13 @@ static void test_vblank_fit_and_steering(void) {
     assert(fabs(vblank_correction(fit.anchor + 0.2, fit.anchor, period, 0.3, 0.5) + 0.1) < 1e-6);
     assert(fabs(vblank_correction(fit.anchor + 5.0, fit.anchor, period, 0.3, 0.5) + 0.3) < 1e-6);
     assert(fabs(vblank_correction(fit.anchor - 5.0, fit.anchor, period, 0.3, 0.5) - 0.3) < 1e-6);
+
+    // Starting over, a frame lands on a vblank at once and only ever by waiting.
+    for (int i = 0; i < 40; ++i) {
+        double finish = fit.anchor + i * 0.7, shift = vblank_snap(finish, fit.anchor, period);
+        assert(shift >= 0.0 && shift <= period);
+        assert(fabs(vblank_phase(finish + shift, fit.anchor, period)) < 1e-6);
+    }
 
     // A mode-change / long stall gap resets the fit cleanly.
     vblank_fit_add(&fit, 100.0 + next_idx * period + 500.0);
@@ -185,7 +195,26 @@ static void test_hitch_catchup_and_stall_cap(void) {
 static BOOL correction(void) { return TRUE; }
 #endif
 
+#ifdef _WIN32
+static void test_picture(void) {
+    const UINT sizes[][4] = {{3440, 1440, 1920, 1440}, {1920, 1080, 1440, 1080}, {1280, 1024, 1280, 960},
+                             {640, 480, 640, 480},     {1600, 1200, 1600, 1200}, {1366, 768, 1024, 768}};
+    for (int i = 0; i < 6; ++i) {
+        UINT w = sizes[i][0], h = sizes[i][1];
+        picture_size(&w, &h);
+        assert(w == sizes[i][2] && h == sizes[i][3]);
+    }
+    RECT r = picture_on(3440, 1440);
+    assert(r.left == 760 && r.top == 0 && r.right == 2680 && r.bottom == 1440);
+    r = picture_on(1080, 1920); // a screen on its side
+    assert(r.left == 0 && r.top == 555 && r.right == 1080 && r.bottom == 1365);
+}
+#endif
+
 int main(void) {
+#ifdef _WIN32
+    test_picture();
+#endif
     test_whole_multiple_rates();
     test_refresh_choice();
     test_vblank_fit_and_steering();

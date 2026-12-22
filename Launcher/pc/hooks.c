@@ -463,7 +463,8 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if (!redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
         !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
         !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
-        !redirect((BYTE *)0x52175f, 0x53a210, reset_device))
+        !redirect((BYTE *)0x52175f, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x53a34e, 0x539f30, present_find_mode))
         return FALSE;
     if ((linked || replay_playing()) &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||

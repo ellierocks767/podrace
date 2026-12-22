@@ -31,25 +31,37 @@ zips (Windows and Linux) and the Windows installer include `podrace-pc.exe`, `po
 and `podrace-dxvk.dll` beside the launcher; the same 32-bit binaries run natively on Windows and
 through Wine on Linux.
 
-On **PC version**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
+On the **GGPO** tab of **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. Choose **Play
 locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
 
-**Resolution** sets the Direct3D 9 back buffer size (**Game default** leaves the size alone).
-On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio unless
-you turn on **Windowed**; on Windows, non-windowed uses exclusive fullscreen and retries with the
-game default if device creation fails. **Windowed** asks the game to create a windowed Direct3D 9
-device. The launcher saves these settings separately from Dolphin's graphics settings. The frame
-limit is 60 fps in either mode (the game can still run slower during movies and menus).
+**Resolution** sets how sharply the game draws, from the first frame (**Game default** uses the
+size saved in the game's video options). The game is made for 4:3, so its picture is always 4:3 with
+black bars, never stretched: at 3440×1440 it draws 1920×1440. Fullscreen keeps the desktop's
+resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
+list no longer stops the game. On Windows fullscreen is exclusive. On Wine, choosing a resolution
+uses a borderless window. **Windowed** makes the game draw in a normal window. The launcher saves
+these settings separately from Dolphin's graphics settings. The frame limit is 60 fps in either mode
+(the game can still run slower during movies and menus).
 
-The game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which runs
-its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D, and both players
-use the same renderer. There is nothing to set up: if the file is missing or the graphics driver
-can't run it, Podrace uses the system's Direct3D and says so in the game's log. Set
-`PODRACE_PC_DXVK=0` to always use the system's.
+On Windows, fullscreen also has:
+
+- **Refresh rate:** the game runs at 60 fps, which only divides evenly into 60, 120 or 240 Hz.
+  **Automatic** takes the highest of those your display has at the desktop's resolution.
+- **VSync:** off, Podrace finishes each frame early and shows it as the display starts a refresh,
+  so it rarely tears. On, it never tears, but a late frame waits for the next refresh.
+- **DXVK:** see below.
+
+On Linux the game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which
+runs its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D. If the file
+is missing or the graphics driver can't run it, Podrace uses the system's Direct3D and says so in the
+game's log. Windows uses its own Direct3D, which can show frames without the desktop's compositor.
+DXVK on an NVIDIA card couldn't, and took about 40 ms to show each one. The **DXVK** setting is there
+if the system's looks wrong. `PODRACE_PC_DXVK=1` or `0` overrides either choice.
+`PODRACE_PC_DESKTOP_MODE=0` lets the game change the display's resolution again.
 
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
@@ -64,7 +76,7 @@ Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and 
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
 These local controls are independent of Dolphin and the game's own binding menu.
 
-In a PC room both players must select the Japanese 1.0 PC install on **PC version** (a room
+In a PC room both players must select the Japanese 1.0 PC install on the **GGPO** tab (a room
 won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
 2's. Press Start to join as Player 2 in the diner.
 
@@ -113,7 +125,7 @@ desync frame and `drift`: which parts of the level first differed between the pl
 
 To time the stock game on Windows, close Podrace. In the release folder type `cmd` in
 Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
-`podrace.exe`. Choose **PC version → Play locally**. Stock keeps the game's own controls,
+`podrace.exe`. Choose **GGPO → Play locally**. Stock keeps the game's own controls,
 display settings, renderer, movies, loads and game clock. The switch only applies to solo
 play. Quit the game normally, export logs, quit Podrace and close that command window.
 Launch normally for the Podrace comparison. Keep the same display, resolution, refresh
