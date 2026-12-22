@@ -2,7 +2,74 @@
 // The launcher validates the JP install and sets the game's working directory.
 // Keep this helper 32-bit so the Wine and Windows loaders use the game's ABI.
 #include <windows.h>
+#include <d3d9.h>
 #include <stdio.h>
+
+// The path of a file beside this helper.
+static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
+    DWORD n = GetModuleFileNameW(NULL, path, size);
+    WCHAR *name = n && n < size ? wcsrchr(path, L'\\') : NULL;
+    return name && !wcscpy_s(name + 1, size - (size_t)(name + 1 - path), file);
+}
+
+// Runs in a process of its own: DXVK ends the process, not the call, when there is no Vulkan
+// driver, and a broken driver can crash or hang.
+static int dxvk_probe(void) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    WCHAR path[4096];
+    HMODULE dxvk = beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ? LoadLibraryW(path) : NULL;
+    IDirect3D9 *(WINAPI *create)(UINT) = dxvk ? (void *)GetProcAddress(dxvk, "Direct3DCreate9") : NULL;
+    IDirect3D9 *api = create ? create(D3D_SDK_VERSION) : NULL;
+    if (!api || !api->lpVtbl->GetAdapterCount(api))
+        return 10;
+    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    D3DPRESENT_PARAMETERS display = {.BackBufferWidth = 64,
+                                     .BackBufferHeight = 64,
+                                     .BackBufferCount = 1,
+                                     .SwapEffect = D3DSWAPEFFECT_DISCARD,
+                                     .hDeviceWindow = window,
+                                     .Windowed = TRUE,
+                                     .EnableAutoDepthStencil = TRUE,
+                                     .AutoDepthStencilFormat = D3DFMT_D24S8};
+    IDirect3DDevice9 *device = NULL;
+    HRESULT result = api->lpVtbl->CreateDevice(api, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                                               D3DCREATE_HARDWARE_VERTEXPROCESSING, &display, &device);
+    // Skip DXVK's own teardown, which nothing here needs.
+    TerminateProcess(GetCurrentProcess(), FAILED(result) || !device ? 11 : 0);
+    return 11;
+}
+
+// Leaves the game on system Direct3D (PODRACE_PC_DXVK=0) unless DXVK works on this PC.
+static void check_dxvk(void) {
+    char off[2];
+    WCHAR path[4096];
+    if ((GetEnvironmentVariableA("PODRACE_PC_DXVK", off, sizeof(off)) == 1 && off[0] == '0') ||
+        !beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ||
+        GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return;
+    // By default DXVK writes its log into the game folder.
+    if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
+        SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION probe;
+    WCHAR command[] = L"podrace-pc.exe --dxvk-probe";
+    DWORD code = 12, begin = GetTickCount();
+    DWORD size = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
+    if (size && size < ARRAYSIZE(path) &&
+        CreateProcessW(path, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &probe)) {
+        if (WaitForSingleObject(probe.hProcess, 10000) == WAIT_OBJECT_0)
+            GetExitCodeProcess(probe.hProcess, &code);
+        else
+            TerminateProcess(probe.hProcess, code = 13);
+        CloseHandle(probe.hThread);
+        CloseHandle(probe.hProcess);
+    }
+    fprintf(stderr, "Podrace PC: DXVK check %s (0x%lx, %lu ms)\n", code ? "failed, using system Direct3D" : "passed",
+            code, GetTickCount() - begin);
+    fflush(stderr);
+    if (code)
+        SetEnvironmentVariableA("PODRACE_PC_DXVK", "0");
+}
 
 static BOOL load_hooks(HANDLE game) {
     WCHAR path[4096];
@@ -57,7 +124,9 @@ static BOOL load_hooks(HANDLE game) {
     return module != 0;
 }
 
-int wmain(void) {
+int wmain(int argc, WCHAR **argv) {
+    if (argc == 2 && !wcscmp(argv[1], L"--dxvk-probe"))
+        return dxvk_probe();
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     // Give the GUI child the launcher's handles explicitly so both linked `lk`
     // pipes and solo log redirection work on native Windows as well as Wine.
@@ -103,6 +172,7 @@ int wmain(void) {
     // Wine starts its desktop process from the first program that needs one. From inside the job
     // below, that process would die with this game and take any other game on the desktop with it.
     GetDesktopWindow();
+    check_dxvk();
     PROCESS_INFORMATION child;
     WCHAR command[] = L"LegoStarwars.exe";
     HANDLE job = CreateJobObjectW(NULL, NULL);

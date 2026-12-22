@@ -32,6 +32,7 @@ static const GUID kIID_IDirect3DDevice9Ex = {
 #define DXVK_DLL L"podrace-dxvk.dll"
 
 static IDirect3D9 *(WINAPI *factory)(UINT);
+static BOOL using_dxvk;
 static HRESULT(WINAPI *create_device)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD,
                                       D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
 static HRESULT(WINAPI *reset_device)(IDirect3DDevice9 *, D3DPRESENT_PARAMETERS *);
@@ -503,6 +504,22 @@ static HRESULT WINAPI lose_level(IDirect3DDevice9 *device) {
     return test_level(device);
 }
 
+typedef HRESULT(WINAPI *CreateDevice)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *,
+                                      IDirect3DDevice9 **);
+
+static HRESULT create_with(CreateDevice create, IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
+                           DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
+    UINT orig_buffers = display->BackBufferCount;
+    if (cfg_cap_latency && orig_buffers > 1)
+        display->BackBufferCount = 1;
+    HRESULT result = create(api, adapter, type, focus, flags, display, out);
+    if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
+        display->BackBufferCount = orig_buffers;
+        result = create(api, adapter, type, focus, flags, display, out);
+    }
+    return result;
+}
+
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                                     DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     main_thread_id = GetCurrentThreadId();
@@ -512,13 +529,19 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
     D3DPRESENT_PARAMETERS original = *display;
     configure(display);
-    UINT orig_buffers = display->BackBufferCount;
-    if (cfg_cap_latency && display->BackBufferCount > 1)
-        display->BackBufferCount = 1;
-    HRESULT result = create_device(api, adapter, type, focus, flags, display, out);
-    if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
-        display->BackBufferCount = orig_buffers;
-        result = create_device(api, adapter, type, focus, flags, display, out);
+    HRESULT result = create_with(create_device, api, adapter, type, focus, flags, display, out);
+    // A GPU DXVK accepts can still fail to make a device. The game must start anyway.
+    if (FAILED(result) && using_dxvk) {
+        IDirect3D9 *fallback = factory(D3D_SDK_VERSION);
+        if (fallback) {
+            fprintf(stderr, "Podrace PC: DXVK failed to start (0x%08lx), using system Direct3D\n", result);
+            *display = original;
+            configure(display);
+            result = create_with(fallback->lpVtbl->CreateDevice, fallback, adapter, type, focus, flags,
+                                 display, out);
+            // The device holds its own reference.
+            fallback->lpVtbl->Release(fallback);
+        }
     }
     if (FAILED(result) && cfg_width && !cfg_use_window) {
         fprintf(stderr, "Podrace PC: fullscreen %ux%u failed, trying game default\n", cfg_width, cfg_height);
@@ -526,14 +549,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         cfg_borderless = FALSE;
         *display = original;
         configure(display);
-        orig_buffers = display->BackBufferCount;
-        if (cfg_cap_latency && display->BackBufferCount > 1)
-            display->BackBufferCount = 1;
-        result = create_device(api, adapter, type, focus, flags, display, out);
-        if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
-            display->BackBufferCount = orig_buffers;
-            result = create_device(api, adapter, type, focus, flags, display, out);
-        }
+        result = create_with(create_device, api, adapter, type, focus, flags, display, out);
     }
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
@@ -552,7 +568,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
 
 // DXVK draws Direct3D 9 through Vulkan. It ships beside this DLL under its own name and loads by
 // full path, so the game folder stays untouched and the system's d3d9.dll is still there to fall
-// back on: PODRACE_PC_DXVK=0, no file, or no GPU with a good enough Vulkan driver.
+// back on: PODRACE_PC_DXVK=0, which the runner also sets when its DXVK check fails, or no file.
 static IDirect3D9 *open_dxvk(UINT version) {
     char env[4];
     if (GetEnvironmentVariableA("PODRACE_PC_DXVK", env, sizeof(env)) == 1 && env[0] == '0')
@@ -575,9 +591,9 @@ static IDirect3D9 *open_dxvk(UINT version) {
         SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
     if (!GetEnvironmentVariableA("DXVK_LOG_LEVEL", NULL, 0))
         SetEnvironmentVariableA("DXVK_LOG_LEVEL", "warn");
-    if (!GetEnvironmentVariableA("DXVK_CONFIG", NULL, 0))
-        SetEnvironmentVariableA("DXVK_CONFIG", cfg_cap_latency ? "d3d9.maxFrameLatency=1;dxvk.tearFree=True"
-                                                               : "dxvk.tearFree=True");
+    // Not dxvk.tearFree: its mailbox presents block about four refreshes on NVIDIA.
+    if (cfg_cap_latency && !GetEnvironmentVariableA("DXVK_CONFIG", NULL, 0))
+        SetEnvironmentVariableA("DXVK_CONFIG", "d3d9.maxFrameLatency=1");
     HMODULE dxvk = LoadLibraryW(path);
     IDirect3D9 *(WINAPI *create)(UINT) = dxvk ? (void *)GetProcAddress(dxvk, "Direct3DCreate9") : NULL;
     IDirect3D9 *api = create ? create(version) : NULL;
@@ -593,14 +609,14 @@ static IDirect3D9 *open_dxvk(UINT version) {
 static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
     IDirect3D9 *api = open_dxvk(version);
     D3DADAPTER_IDENTIFIER9 gpu = {0};
-    BOOL dxvk = api != NULL;
+    using_dxvk = api != NULL;
     if (!api)
         api = factory(version);
     if (api) {
         api->lpVtbl->GetAdapterIdentifier(api, D3DADAPTER_DEFAULT, 0, &gpu);
         replace((void **)&api->lpVtbl->CreateDevice, hooked_create, (void **)&create_device);
     }
-    fprintf(stderr, "Podrace PC: renderer %s on %.127s\n", dxvk ? "DXVK" : "system Direct3D", gpu.Description);
+    fprintf(stderr, "Podrace PC: renderer %s on %.127s\n", using_dxvk ? "DXVK" : "system Direct3D", gpu.Description);
     pin_fpu();
     return api;
 }
