@@ -2,6 +2,7 @@
 // D3D9 display hooks, frame latency cap and latency summary measurement,
 // ported from Cantina (Source/Retail/Dll.cpp).
 #include "present.h"
+#include "effects.h"
 #include "pacing.h"
 
 #include <d3d9.h>
@@ -416,6 +417,7 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
         init_frame_queries(device);
         watch_vblanks(device, display_window, display);
     }
+    pin_fpu();
     return result;
 }
 
@@ -478,6 +480,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
     }
+    pin_fpu();
     return result;
 }
 

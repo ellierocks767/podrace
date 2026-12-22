@@ -35,10 +35,8 @@ static int skip_movie(const char *name) {
 static void skip_worker(void) {
 }
 
-// Direct3D leaves the x87 unit in 24-bit precision when it makes the device, and the
-// simulation runs in whatever it left. An overlay, a driver or another Direct3D can leave
-// something else on one machine only, and so can a call into Direct3D, DirectSound or a file read,
-// so the game gets the same state back after each.
+// Match D3D9's default x87 precision. Restore round-to-nearest, masked exceptions
+// and gradual underflow after device changes and before every simulation step.
 void pin_fpu(void) {
     static BOOL reported;
     const WORD wanted = 0x007f;
@@ -264,8 +262,115 @@ static BOOL all_effects(void) {
                  23);
 }
 
-// For the pair test: D3DX picks SSE code by CPU, and its reciprocal estimates differ between
-// AMD and Intel. One seat on the plain x87 code shows the simulation never sees that maths.
+// JP builds its gameplay sine table with FSIN (4a5e28). Keep its rounded
+// float angle, including the small nonzero sine at index 16384. Evaluate
+// on [-pi/2, pi/2] in SSE2 doubles without x87 transcendentals or host libm.
+static const double pi = 0x1.921fb54442d18p+1;
+
+static double sine(double x) {
+    double term = x, sum = x;
+    for (int n = 2; n <= 18; n += 2) {
+        term *= -x * x / (n * (n + 1));
+        sum += term;
+    }
+    return sum;
+}
+
+static void fill_table(float *table) {
+    for (int i = 0; i < 32768; ++i) {
+        float angle = i * 0x1.921fb6p-13f; // 0x653bb4
+        int half_turns = (i + 8192) / 16384;
+        double value = sine(angle - half_turns * pi);
+        table[i] = (float)(half_turns == 1 ? -value : value);
+    }
+}
+
+static void trig_table(void) {
+    pin_fpu();
+    fill_table((float *)0x338fc20);
+}
+
+// NuCameraTransformClip feeds character updates (430f71, 43140f). The
+// sole caller of 4b2950 always passes the projection matrix in ESI = 7a0b00.
+// The same half-angle also sets the frustum slopes used by 4b1e70.
+static double half_tangent;
+static double perspective(float *matrix, float fov, float aspect, float front, float back) {
+    double half = fov * 0.5;
+    double s = sine(half), c = sine(pi * 0.5 - half);
+    memset(matrix, 0, 16 * sizeof(float));
+    matrix[5] = (float)(c / s);
+    matrix[0] = aspect * matrix[5];
+    matrix[10] = back / (back - front);
+    matrix[11] = 1;
+    matrix[14] = -front * matrix[10];
+    return s / c;
+}
+
+static void projection(float fov, float aspect, float front, float back) {
+    half_tangent = perspective((float *)0x7a0b00, fov, aspect, front, back);
+}
+
+static BOOL camera_math(void) {
+    // Load the computed tangent instead of half the FOV. Replace FPTAN
+    // with FLD1 to leave the original two results on the x87 stack.
+    BYTE load[] = {0xdd, 0x05, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    double *value = &half_tangent;
+    memcpy(load + 2, &value, sizeof(value));
+    return redirect((BYTE *)0x4b2d0d, 0x4b2950, projection) &&
+           patch(0x4b2d93, (const BYTE[]){0xd9, 0x05, 0x20, 0xf8, 0x38, 0x03,
+                                         0xd8, 0x0d, 0xb4, 0x63, 0x64, 0x00}, load, sizeof(load)) &&
+           patch(0x4b2dae, (const BYTE[]){0xd9, 0xf2}, (const BYTE[]){0xd9, 0xe8}, 2);
+}
+
+// Only the save and video confirmation menus need a common millisecond
+// clock. The rollback cursor rewinds along with their saved start times.
+static DWORD menu_ticks(void) {
+    unsigned frame = linked ? link_current() : replay_current();
+    return (DWORD)((uint64_t)frame * 1000 / 60);
+}
+
+static DWORD menu_elapsed(DWORD start) { return menu_ticks() - start; }
+
+static BOOL menu_clocks(void) {
+    // The save code calls GetTickCount directly through the import table.
+    static DWORD (*const ticks)(void) = menu_ticks;
+    const void *slot = &ticks;
+    BYTE call[] = {0xff, 0x15, 0, 0, 0, 0};
+    memcpy(call + 2, &slot, sizeof(slot));
+    const BYTE stock[] = {0xff, 0x15, 0xb8, 0x60, 0x64, 0x00};
+    return patch(0x4fe81c, stock, call, sizeof(call)) &&
+           patch(0x4fe859, stock, call, sizeof(call)) &&
+           patch(0x4fe8f0, stock, call, sizeof(call)) &&
+           redirect((BYTE *)0x45e0bf, 0x529080, menu_ticks) &&
+           redirect((BYTE *)0x45e5b0, 0x529080, menu_ticks) &&
+           redirect((BYTE *)0x45e1a5, 0x5290a0, menu_elapsed) &&
+           redirect((BYTE *)0x45e226, 0x5290a0, menu_elapsed);
+}
+
+// Space skips a cutscene and Escape opens a menu outside the pad reader.
+// Keep the synchronized pad checks and skip the physical rebinding dialog.
+static const BYTE *no_keys(void) {
+    static const BYTE empty[256];
+    return empty;
+}
+
+static BOOL synced_controls(void) {
+    return redirect((BYTE *)0x41e7b2, 0x4f9a70, no_keys) &&
+           redirect((BYTE *)0x45dbc0, 0x4f9a70, no_keys) &&
+           patch(0x4b475a, (const BYTE[]){0x74, 0x17}, (const BYTE[]){0xeb, 0x17}, 2);
+}
+
+// All seven callers test only for 2 (stream still priming). The sound
+// thread clears that flag at 4e688f after reading the DirectSound cursor.
+// Let the cutscene and music state machines proceed on the requesting
+// frame. The worker still fills and plays the buffers on its own clock.
+static BOOL stream_ready(void) {
+    return patch(0x4e63e0, (const BYTE[]){0x8b, 0x44, 0x24, 0x04, 0x8a, 0x88},
+                 (const BYTE[]){0xb8, 1, 0, 0, 0, 0xc3}, 6);
+}
+
+// Test the renderer's D3DX dispatch separately. JP uses its own matrices
+// for simulation. --unlike makes one seat use the scalar D3DX routines.
 static BOOL plain_d3dx(void) {
     return patch(0x54a59d, (const BYTE[]){0x0f, 0x84}, (const BYTE[]){0x90, 0xe9}, 2);
 }
@@ -328,7 +433,9 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
                    !redirect((BYTE *)0x52175f, 0x53a210, reset_device)))
         return FALSE;
     if ((linked || replay_playing()) &&
-        (!keep_active() || !redirect((BYTE *)0x458859, 0x457220, update) ||
+        (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
+         !redirect((BYTE *)0x528f58, 0x4a5e10, trig_table) || !camera_math() ||
+         !redirect((BYTE *)0x458859, 0x457220, update) ||
          !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||

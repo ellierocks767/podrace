@@ -8,6 +8,7 @@
 BOOL replay_init(BOOL linked);
 BOOL replay_recording(void);
 BOOL replay_playing(void);
+unsigned replay_current(void);
 BOOL replay_fast(void);
 
 // Record newly confirmed linked frames from link.c's ring buffers (non-blocking).
