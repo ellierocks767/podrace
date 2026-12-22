@@ -8,7 +8,7 @@ Work goes in this order. Each step has an exit, and the next one waits for it.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Finish performance | Next |
+| 1 | Finish performance | Measured, targets still open |
 | 2 | Real test: Windows and Linux, two networks ([#171](https://github.com/ellierocks767/podrace/issues/171)) | After 1 |
 | 3 | Runs that are easy to verify | After 2 |
 | 4 | Full Episode I run, then 1.0 | After 3 |
@@ -48,7 +48,7 @@ Checked, with no differences between the games: 20,400 frames of Windows against
 frames at a 107 ms round trip with 2% simulated loss.
 
 **Not checked by anyone yet:** drawing, DXVK, pacing or input delay on a Windows PC with a GPU, a
-connection between two real networks, and any timing of the stock game to compare with. The Windows
+connection between two real networks, and matched stock timing on a physical Windows display. The Windows
 runs so far were on a VM that draws nothing.
 
 ## How the launcher and the game talk
@@ -83,7 +83,7 @@ measurement says there's no problem, close the item and write that down.
 - [ ] **Two clocks at once.** *Suspected:* in co-op, the faster game is slowed by 1 ms a step
   (`lead` in `link.c`) while vblank steering pulls it back to its own display. Test two displays
   that differ slightly, such as 59.94 and 60 Hz, for long enough to drift by several frames.
-- [ ] **Delay on longer connections.** *Suspected:* Auto always picks 1 frame in rollback, and both
+- [x] **Delay on longer connections.** *Suspected:* Auto always picks 1 frame in rollback, and both
   that and the longer delay for held steps are fixed when the link starts. Measure waits, rollback
   depth and corrections at 30, 60, 100, 150 and 200 ms with jitter, then decide whether Auto should
   rise with the connection or adapt during a run.
@@ -109,7 +109,152 @@ Exit, with the numbers written into this file:
 These numbers come from Linux and, for anything that doesn't draw, the headless Windows VM. People
 do the testing on Windows with a GPU, in step 2. Agents don't start the GPU passthrough VM for it.
 
+### Step 1 measurements on Star
+
+Linux, Wine 11.23, Ryzen 7 3700X, RTX 3070 Ti, JP 1.0. The display was a hidden
+desktop. Measurements end at the return from Direct3D Present. They cannot establish
+click-to-photon delay, actual scanout, VRR behavior or native Windows GPU performance.
+Percentiles are estimates from histograms. All triples below are p50 / p99 / worst in ms.
+
+| Diner, stationary, exclusive 3420×1376, reported 60 Hz | Gameplay intervals | Mean | Frame ms | Pad sample to Present ms | Within 1 ms of 16.667 |
+|---|---:|---:|---|---|---:|
+| Stock, system D3D9 | 1,798 | 33.020 | 5.45 / 63.99 / 78.35 | 5.45 / 63.99 / 78.28 | 0% |
+| Podrace before, DXVK | 2,023 | 16.667 | 16.66 / 17.07 / 20.21 | 1.20 / 1.74 / 4.83 | 99.90% |
+| Stock repeat with Wine counter | 1,077 | 33.039 | 46.25 / 64.14 / 79.52 | 46.25 / 64.14 / 79.49 | 0% |
+| Podrace after, diagnostics only | 1,971 | 16.667 | 16.66 / 16.96 / 25.32 | 1.01 / 1.40 / 6.17 | 99.80% |
+
+Stock had 899 intervals over 25 ms, 896 of them over 50 ms. The low median sits on
+one side of that split. Solo saved 4.25 ms at the median, below the 16.67 ms target.
+The repeat had 539 of 1,077 intervals over 25 ms. Moving one sample across the
+midpoint of this split can move the median by tens of milliseconds. There is no
+reliable one-refresh result. The after run also had a worse maximum than before.
+No pacing or networking change was retained. Physical vblank phase remains unmeasured.
+
+**Instrumentation control.** Wine's own `+fps` counter, last 20 reporting windows
+of a stationary diner run, identical prefix and display. Direct launch of the game
+and stock timing both averaged 33.014 ms per swap from the reported rates. The
+range of window averages was 33.003–33.025 ms direct and 32.960–33.069 ms observed.
+No detectable change in mean cadence. These windows cannot rule out a single-frame
+outlier or establish Windows overhead. Repeat via [the checklist](pc-windows-check.md).
+
+**Long link test.** Two Wine processes, 640×480 windowed, Auto, soak seed 171, 50 ms
+each way, 2% configured loss (3,287 of 168,070 packets dropped), 42,000 checked frames
+over 705.7 s. No differences or audit drift. Simulated vblanks differed by 0.06 Hz,
+enough for 42 refreshes of relative drift. On both seats the longest measured gameplay
+wait was 0.00 ms. The whole-run maximum includes loading and startup.
+
+| Simulated Hz | Mean frame | Frame ms | Input ms | Within 1 ms | Max stall anywhere | Mean steering per step |
+|---|---:|---|---|---:|---:|---:|
+| 59.94 | 16.684 | 16.69 / 20.93 / 24.24 | 19.35 / 24.05 / 27.73 | 25,091 / 38,531 | 50.2 | +0.016 ms |
+| 60 | 16.681 | 16.65 / 23.05 / 27.40 | 19.35 / 25.98 / 32.62 | 23,555 / 38,537 | 150.4 | −0.085 ms |
+
+For a fixed display at 75, 144 or 165 Hz the presentation target is the nearest
+refresh to each 60 Hz deadline, with respectively 1–2, 2–3 or 2–3 refreshes per
+frame and at most 6.67, 3.47 or 3.03 ms of quantization error. These are targets,
+not observed results. At 120 Hz the original 1 ms target applies. No physical
+120/144/165/75 Hz or VRR display was available on the hidden desktop.
+
+**Clock control.** Same executable, seed, delay and loss, comparing the first 60 s
+of each run. Disabling steering gave the following gameplay results.
+
+| Seat | Steering on, frame ms | Off, frame ms | On, input ms | Off, input ms |
+|---|---|---|---|---|
+| 59.94 | 16.68 / 20.35 / 22.42 | 16.66 / 20.39 / 21.75 | 18.68 / 22.71 / 25.53 | 18.71 / 22.47 / 24.25 |
+| 60 | 16.66 / 21.47 / 23.81 | 16.70 / 20.95 / 22.49 | 18.66 / 23.83 / 26.69 | 18.69 / 23.24 / 25.46 |
+
+Both input medians rose, and seat 0 frame p99 rose. Keep steering. The opposing
+mean shifts are consistent with the two clocks interacting. This comparison does
+not isolate the 1 ms lead correction as the cause of uneven frames.
+
+**Replay cost.** Two processes on Star, windowed 640×480, 60 ms each way, 1% loss,
+`--tour --synctest 8`. Each row covers over 2,100 gameplay restores and eight-step
+replays, timed from immediately before restore through the final replay hash and audit.
+The normal step costs extra. This is a demanding verification workload and includes
+test-only checks. The scripted tour covers the diner, Negotiations and Invasion of
+Naboo. It cannot stand in for all of Episode I or the Surface CPU.
+
+| Seat | Before, replay ms | Compare dirty pages before copying, replay ms | Before, frame ms | Candidate, frame ms |
+|---|---|---|---|---|
+| Host | 9.42 / 16.02 / 18.17 | 9.34 / 15.69 / 17.39 | 16.66 / 21.43 / 1407.06 | 16.64 / 21.68 / 1540.38 |
+| Guest | 9.54 / 16.23 / 18.08 | 9.45 / 15.46 / 27.27 | 16.65 / 21.12 / 1083.01 | 16.63 / 21.72 / 1566.31 |
+
+Both runs checked 4,200 frames with zero differences. Rejected the extra comparison
+because frame p99 rose on both seats and worst replay rose on the guest. Even before
+the change the worst replay exceeded 16.7 ms. An initial run also reached 30.22 ms.
+The very long present gaps above occurred under continuous eight-step verification.
+They remain in the measurements. Gameplay flags at both ends cannot identify every
+stall between presents.
+
+**Auto delay.** Same 4,200-frame tour for each row, two Wine processes at 640×480,
+2% configured loss, ±5 ms uniform one-way jitter with seed 171. RTT is injected.
+Counts combine both seats. Depth is the maximum correction depth. Timing columns
+take the higher of the two seat values at each percentile. Room wait is the
+largest partner wait inside any measured room transition, including fades.
+
+| RTT ms | Auto / held steps | Corrections | Depth | Gameplay wait max ms | Room wait max ms | Frame ms | Input ms |
+|---:|---|---:|---:|---:|---:|---|---|
+| 30 | 1 / 3 | 51 | 2 | 1.16 | 0.00 | 16.66 / 18.78 / 28.00 | 18.75 / 21.25 / 29.99 |
+| 60 | 1 / 3 | 203 | 2 | 13.25 | 108.66 | 16.66 / 19.28 / 22.68 | 18.76 / 21.88 / 25.20 |
+| 100 | 1 / 5 | 204 | 3 | 38.63 | 50.77 | 16.66 / 20.41 / 30.69 | 18.67 / 22.96 / 35.84 |
+| 150 | 1 / 6 | 204 | 5 | 58.24 | 101.22 | 16.65 / 22.13 / 24.63 | 18.68 / 24.71 / 27.34 |
+| 200 | 1 / 8 | 204 | 6 | 82.68 | 148.79 | 16.66 / 24.32 / 35.72 | 18.75 / 27.08 / 37.56 |
+
+All five tours matched. Auto stayed at one frame and each seat kept its initial
+hold value. With the same settings at 200 ms, a diagnostic rerun compared Auto to
+two frames. The only wait flagged as gameplay was at frame 1,541, in the scripted
+save sequence, on the path that confirms inputs before retrying an irreversible
+operation. The separate 42,000-frame soak does not force a save.
+
+| 200 ms | Worst wait with gameplay flags | Frame ms | Input ms | Maximum correction |
+|---|---:|---|---|---:|
+| Auto | 83.67 | 16.67 / 24.84 / 29.45 | 18.72 / 27.46 / 32.71 | 6 |
+| Two frames | 65.90 | 16.66 / 23.52 / 29.82 | 35.47 / 42.93 / 49.11 | 5 |
+
+Keep Auto at one. Two frames worsened input timing and the worst interval. Both
+runs checked 4,200 frames with zero differences. No change to save or load ordering.
+The room waits overlap an irreversible boundary. Starting that work on speculative
+input would risk committing the wrong room or save.
+
+**Windows against Wine.** The headless win11-desk VM used the test-only Windows
+D3D9 NULLREF wrapper. Both seats checked 4,200 frames with zero differences and
+no audit drift at 53.5 ms added each way and 2% loss. Reported median RTT was
+110.4 ms on Windows and 112.8 ms on Wine. This checks simulation, not drawing.
+
+**Same-resolution linked check.** The 3420×1376 exclusive tour at 100 ms added
+RTT and 2% loss checked 4,200 frames without differences. Host and guest input
+times were 18.75 / 23.83 / 29.02 and 18.74 / 24.03 / 42.10 ms. Frame intervals
+were 16.66 / 20.81 / 26.67 and 16.66 / 21.05 / 40.00 ms. Both averaged 16.666 ms.
+This tour includes movement in three rooms. Its mix of gameplay differs from the
+stationary solo sample.
+
+**Room timing for moderators.** At 3420×1376 exclusive, the title-to-diner
+transition (124 → 123) took 3,502.52 ms stock, 3,117.60 ms solo and
+3,175.12 / 3,140.01 ms linked at 100 ms added RTT and 2% loss. The linked
+transition was 327.40 / 362.51 ms shorter than stock, including 54.45 / 54.56 ms
+of partner waiting. These are single observations from the last ready Present
+in one room to the first ready Present in the next, including fades. The pair
+used the tour with its window and resolution overrides removed. Stock ran at
+roughly half the frame rate. Do not attribute this whole difference to synchronous
+I/O. The scripted doors to levels 2 and 8 are not comparable to stock story doors.
+No content, load, fade or simulation change was made.
+
+**Priority and exit decision.** The largest recurring problem is linked frame
+variation, followed by deep replay cost and the less frequent waits on saves
+and room changes. Changing Auto would cost input time on every step. Display
+choice outside 60 Hz remains unranked pending physical measurements.
+
+| Exit | Result |
+|---|---|
+| One refresh less input delay at 60 Hz | Open. Solo median gain 4.25 ms in the first comparison. Linked median 19.35 ms on the long run. Neither establishes the target. |
+| 16.7 ms without drift and 99% within 1 ms | Open. Solo cadence 99.80% on repeat. Linked cadence 65.1% / 61.1%. Phase against physical refresh unverified. |
+| Ten minutes, 100 ms RTT and 2% loss, no gameplay wait over 25 ms | Passed the 705.7 s soak at 0.00 ms. The shorter jitter tour with a forced save reached 38.63 ms. |
+| Eight-step rollback under 16.7 ms | Missed. Worst 30.22 ms on Star, even before the normal step. |
+| Eight-step sync and Windows–Wine | Passed, 4,200 checked frames each with zero differences. |
+| Release-build comparison and export | Stock switch and both logs tested through the runner on Wine. Native Windows launcher export and published package still need verification. |
+
 ## Step 2: the real test
+
+[One-page Windows and Surface checklist](pc-windows-check.md)
 
 Ellie, or other players, test on real Windows. Ellie's own setup is Star on Windows and Surface on
 Linux. They play on two separate networks, first *Negotiations*, then on through

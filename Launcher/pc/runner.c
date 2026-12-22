@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
+#include "stock.h"
 
 // The path of a file beside this helper.
 static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
@@ -172,7 +173,8 @@ int wmain(int argc, WCHAR **argv) {
     // Wine starts its desktop process from the first program that needs one. From inside the job
     // below, that process would die with this game and take any other game on the desktop with it.
     GetDesktopWindow();
-    check_dxvk();
+    if (!stock_timing())
+        check_dxvk();
     PROCESS_INFORMATION child;
     WCHAR command[] = L"LegoStarwars.exe";
     HANDLE job = CreateJobObjectW(NULL, NULL);

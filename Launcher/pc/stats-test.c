@@ -154,7 +154,20 @@ static void test_spikes_and_loss(void) {
     assert(fabs(stats_loss_percent(&l) - 3.0) < 1e-9);
 }
 
+static void test_rooms(void) {
+    StatsRoom r = {0};
+    assert(!stats_room_ready(&r, 123, true, 10, 1, false));
+    assert(!stats_room_ready(&r, 123, false, 20, 1, true));
+    assert(!stats_room_ready(&r, 123, true, 30, 2, true));
+    assert(!stats_room_ready(&r, -1, false, 40, 3, true));
+    assert(!stats_room_ready(&r, 2, false, 50, 4, true));
+    assert(r.room == 123 && r.last_ready_ms == 30 && r.wait_total_ms == 2);
+    assert(stats_room_ready(&r, 2, true, 60, 5, true));
+    assert(!stats_room_ready(&r, 8, true, 70, 5, false)); // device reset
+}
+
 int main(void) {
+    test_rooms();
     test_empty_and_single();
     test_bucket_boundaries();
     test_uniform_and_bimodal_percentiles();

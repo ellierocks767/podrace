@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <windows.h>
 #include <stdio.h>
+#include "stock.h"
 
 static BOOL trace;
 
@@ -96,12 +97,9 @@ static void update(int *flag) {
     link_step(NULL);
 }
 
-// Measure press-to-present even when PODRACE_PC_INPUT is unset.
+// Measure pad sampling to Present even when PODRACE_PC_INPUT is unset.
 static int trace_pad(BYTE *pad) {
-    if (!sampled) {
-        present_note_sample();
-        sampled = TRUE;
-    }
+    present_note_sample();
     return ((int (*)(BYTE *))0x4faaa0)(pad);
 }
 
@@ -140,6 +138,13 @@ void link_waiting(void) {
     }
     reset_hotkey();
     stats_maybe_report(pacing_now_ms());
+}
+
+// A minimized game can run a frame without calling Direct3D Present.
+static int stock_frame(int a, int b) {
+    int result = ((int (*)(int, int))0x51f160)(a, b);
+    present_clear_sample();
+    return result;
 }
 
 static int present(int a, int b) {
@@ -405,6 +410,14 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     const BYTE expected[] = {0xe8, 0x9f, 0x9b, 0x06, 0x00};
     if (memcmp(site, expected, sizeof(expected)))
         return FALSE;
+    if (stock_timing()) {
+        stats_init(FALSE, FALSE);
+        stats_hook_exit();
+        return present_hook_stock() &&
+               redirect(site, 0x51f160, stock_frame) &&
+               redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) &&
+               redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad);
+    }
     BOOL use_window = GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) != 0;
     UINT width = 0, height = 0;
     char size[16];

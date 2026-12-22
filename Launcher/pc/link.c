@@ -906,6 +906,9 @@ void link_frame(WORD pads[2]) {
                 fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f turned=%.3f camera=%.4f\n", live,
                         live - replay_origin, by.moved, by.turned, by.camera);
         }
+        if (verifying && trace && playing())
+            fprintf(stderr, "PC verify level=%d depth=%u replay_us=%.1f\n", *(int *)0x772434,
+                    depth, (double)elapsed * 1e6 / (double)pacing_ticks_per_sec());
         if (verifying && trace && !(live % 30))
             fprintf(stderr, "PC sync level=%d k=%u through=%u in=%s\n", *(int *)0x772434, depth, live,
                     *(DWORD *)0x2f53ccc     ? "save"

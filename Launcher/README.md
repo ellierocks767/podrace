@@ -111,6 +111,24 @@ gameplay and menu/cutscene/load (`other`), and for linked runs RTT, estimated pa
 delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects,
 desync frame and `drift`: which parts of the level first differed between the players, and when.
 
+To time the stock game on Windows, close Podrace. In the release folder type `cmd` in
+Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
+`podrace.exe`. Choose **PC version → Play locally**. Stock keeps the game's own controls,
+display settings, renderer, movies, loads and game clock. The switch only applies to solo
+play. Quit the game normally, export logs, quit Podrace and close that command window.
+Launch normally for the Podrace comparison. Keep the same display, resolution, refresh
+rate and route. [The Windows checklist](../docs/pc-windows-check.md) covers both runs.
+
+Check `run=stock` or `run=solo` in the startup line. In each summary, `frame_ms` and
+`play_input_ms` give approximate p50/p99 and the measured maximum in milliseconds for
+continuous gameplay. Input starts at pad sampling and ends when Direct3D Present returns.
+It excludes physical input polling before the sample and the display queue and scanout
+afterwards. `within1ms` counts intervals within 1 ms of 16.667 ms out of `gameplay`.
+This measures software cadence, not alignment with a monitor refresh. Room lines measure
+the gap from the last ready presentation in one room to the first ready presentation in
+another, including fades and loading screens, with partner wait reported separately.
+`max_play_wait_ms` counts time blocked on partner packets between frames in gameplay.
+
 For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
 `Launcher/` after building the launcher. Run `../Tools/podrace/fetch-dxvk.sh target/debug` once to
 put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
@@ -137,7 +155,9 @@ To check a linked pair under Wine, run
 `python3 pc/pair.py /path/to/LegoStarwars.exe target/debug` on a graphical desktop.
 It uses a temporary prefix and two separate game directories, relays the runners' signals,
 and checks both players move in Episode I's first level with matching hashes. Pass
-`--delay 3` to test a fixed delay.
+`--delay 3` to test a fixed delay. `--latency 53.5` adds 107 ms round trip.
+`--jitter 5 --jitter-seed 171` varies each one-way delay by up to 5 ms with independent
+random streams in each direction. Run `python3 pc/pair-test.py` to check the proxy options.
 
 For the rollback test, use the stock Japanese 1.0 executable. The tour starts a new game,
 joins Player 2 and uses scripted room requests to reach Negotiations and Invasion of Naboo
