@@ -99,7 +99,10 @@ Exit: the pair script passes at k = 8 with simulated 60 ms latency and 1% loss.
 
 ### PC-3: reach
 
-- [ ] Native Windows: both seats on one Windows PC, then Windows against Wine.
+- [x] Native Windows: both seats on one Windows PC, then Windows against Wine. Run on a Windows VM
+  with no GPU, so the game's own code ran natively but drew nothing: 6,780 frames with both seats
+  on Windows, and a 20,400-frame soak against Wine, with no hash differences. Drawing and input
+  delay on a real Windows display are still to be checked.
 - [ ] A real WAN run between two networks.
 - [x] Reconnect after a short drop.
 - [x] Release packaging: both release zips carry the PC runner and DLL, and the guide covers the

@@ -7,6 +7,7 @@
 #   podrace/podrace-server  the room server, for a group that hosts its own
 #   podrace/podrace-pc.exe  the 32-bit PC game runner (runs natively on Windows, via Wine on Linux)
 #   podrace/podrace-pc.dll  the 32-bit PC hooks and link DLL loaded by podrace-pc.exe
+#   podrace/podrace-dxvk.dll the Direct3D the PC game draws through (DXVK), with its licence
 #   podrace/Sys/            the emulator's data, read from beside it
 #   podrace/README.md, COPYING, LICENSES/, THIRD_PARTY/, SOURCE.txt
 #   podrace/emulator.sha256 the emulator part's files and their SHA-256s (below)
@@ -123,12 +124,14 @@ rm -rf "$STAGE"
 mkdir -p "$PKG"
 install -m 755 "$TARGET/podrace" "$PKG/podrace"
 if [[ -n "${PODRACE_PC_DIR:-}" ]]; then
-  install -m 644 "$PODRACE_PC_DIR"/podrace-pc.{exe,dll} "$PKG/"
+  install -m 644 "$PODRACE_PC_DIR"/podrace-{pc.exe,pc.dll,dxvk.dll,dxvk-LICENSE.txt} "$PKG/"
 else
   "$ROOT/Launcher/pc/build.sh" "$PKG"
+  "$ROOT/Tools/podrace/fetch-dxvk.sh" "$PKG"
 fi
-[ -s "$PKG/podrace-pc.exe" ] && [ -s "$PKG/podrace-pc.dll" ] ||
-  fail "missing podrace-pc.exe or podrace-pc.dll in $PKG"
+for name in podrace-pc.exe podrace-pc.dll podrace-dxvk.dll podrace-dxvk-LICENSE.txt; do
+  [ -s "$PKG/$name" ] || fail "missing $name in $PKG"
+done
 install -m 755 "$TARGET/podrace-server" "$PKG/podrace-server"
 # Source Sys, as on Windows: no build output, and the same whether the emulator built or not.
 cp -R "$ROOT/Data/Sys" "$PKG/Sys"
@@ -256,6 +259,9 @@ Wayland or X11, and Vulkan or OpenGL.
 Podrace Dolphin's window uses Qt $QT_VERSION (https://www.qt.io), unmodified, under the GNU LGPL v3
 (LICENSES/LGPL-3.0-only.txt). Its libraries in lib/ and plugins/ can be replaced with any compatible
 Qt 6 build; Qt's source is at https://download.qt.io/official_releases/qt/.
+
+podrace-dxvk.dll is DXVK's 32-bit d3d9.dll, unmodified, under the zlib licence
+(podrace-dxvk-LICENSE.txt). Source: https://github.com/doitsujin/dxvk.
 EOF
 
 # What the small update zip leaves out, for the launcher to check its own copy against, and
