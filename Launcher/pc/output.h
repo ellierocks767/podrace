@@ -6,17 +6,25 @@
 // resolution. The game draws into a surface of its own size, which it gets as its back buffer,
 // and each frame shown is scaled from there onto the real one.
 static BOOL cfg_output;
-static volatile DWORD showing; // the thread in the real Present, where overlays want the real back buffer
+static SRWLOCK picture_lock = SRWLOCK_INIT;
+static _Thread_local BOOL showing; // the thread in the real Present, where overlays want the real back buffer
+static IDirect3DDevice9 *picture_device;
 static IDirect3DSurface9 *picture, *picture_depth, *picture_resolved;
 static HRESULT(WINAPI *stock_back_buffer)(IDirect3DDevice9 *, UINT, UINT, D3DBACKBUFFER_TYPE,
                                           IDirect3DSurface9 **);
 
 static HRESULT WINAPI hooked_back_buffer(IDirect3DDevice9 *device, UINT chain, UINT index,
                                          D3DBACKBUFFER_TYPE type, IDirect3DSurface9 **out) {
-    if (!picture || showing == GetCurrentThreadId() || chain || !out)
+    if (showing || chain || !out)
         return stock_back_buffer(device, chain, index, type, out);
-    picture->lpVtbl->AddRef(picture);
-    *out = picture;
+    AcquireSRWLockShared(&picture_lock);
+    IDirect3DSurface9 *surface = device == picture_device ? picture : NULL;
+    if (surface)
+        surface->lpVtbl->AddRef(surface);
+    ReleaseSRWLockShared(&picture_lock);
+    if (!surface)
+        return stock_back_buffer(device, chain, index, type, out);
+    *out = surface;
     return D3D_OK;
 }
 
@@ -33,7 +41,7 @@ static void drop(IDirect3DSurface9 **surface) {
 
 // Before a Reset, which fails while any of these is alive, or a new device. Without `device`
 // the old one is already gone from the game's side.
-static void output_close(IDirect3DDevice9 *device) {
+static void output_close_locked(IDirect3DDevice9 *device) {
     if (device && picture) {
         IDirect3DSurface9 *real = real_back_buffer(device);
         if (real) {
@@ -43,6 +51,7 @@ static void output_close(IDirect3DDevice9 *device) {
         if (picture_depth)
             stock.SetDepthStencilSurface(device, NULL);
     }
+    picture_device = NULL;
     drop(&picture);
     drop(&picture_depth);
     drop(&picture_resolved);
@@ -73,7 +82,7 @@ static BOOL output_mode(const D3DPRESENT_PARAMETERS *game, D3DPRESENT_PARAMETERS
 }
 
 // After the device was made or reset. The game finds its own size and depth buffer bound.
-static HRESULT output_open(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *game) {
+static HRESULT output_open_locked(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *game) {
     IDirect3DSurface9 *real = real_back_buffer(device);
     if (!real)
         return D3DERR_NOTFOUND;
@@ -101,10 +110,11 @@ static HRESULT output_open(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS
     if (SUCCEEDED(result) && picture_depth)
         result = stock.SetRenderState(device, D3DRS_ZENABLE, D3DZB_TRUE);
     if (SUCCEEDED(result)) {
+        picture_device = device;
         device->lpVtbl->ColorFill(device, picture, NULL, 0);
         fprintf(stderr, "Podrace PC: display: %ux%u picture on a %ux%u screen\n", w, h, desc.Width, desc.Height);
     } else {
-        output_close(device);
+        output_close_locked(device);
     }
     real->lpVtbl->Release(real);
     return result;
@@ -112,7 +122,7 @@ static HRESULT output_open(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS
 
 // Changes no device state, so neither the game nor the state filter notices. False if the frame
 // didn't reach the back buffer.
-static BOOL output_show(IDirect3DDevice9 *device) {
+static BOOL output_show_locked(IDirect3DDevice9 *device) {
     if (!picture)
         return TRUE;
     IDirect3DSurface9 *real = real_back_buffer(device);
@@ -140,4 +150,24 @@ static BOOL output_show(IDirect3DDevice9 *device) {
         result = stock.StretchRect(device, source, NULL, real, &at, same ? D3DTEXF_NONE : D3DTEXF_LINEAR);
     real->lpVtbl->Release(real);
     return SUCCEEDED(result);
+}
+
+static void output_close(IDirect3DDevice9 *device) {
+    AcquireSRWLockExclusive(&picture_lock);
+    output_close_locked(device);
+    ReleaseSRWLockExclusive(&picture_lock);
+}
+
+static HRESULT output_open(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *game) {
+    AcquireSRWLockExclusive(&picture_lock);
+    HRESULT result = output_open_locked(device, game);
+    ReleaseSRWLockExclusive(&picture_lock);
+    return result;
+}
+
+static BOOL output_show(IDirect3DDevice9 *device) {
+    AcquireSRWLockShared(&picture_lock);
+    BOOL drew = output_show_locked(device);
+    ReleaseSRWLockShared(&picture_lock);
+    return drew;
 }

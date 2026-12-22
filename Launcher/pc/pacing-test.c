@@ -47,7 +47,7 @@ static void test_refresh_choice(void) {
     // Even frames at 60 Hz look smoother than uneven ones at 165.
     assert(pick_refresh(ultrawide, 3, 0) == 60);
     assert(pick_refresh(plain, 3, 0) == 60);
-    assert(pick_refresh(odd, 2, 0) == 0);
+    assert(pick_refresh(odd, 2, 0) == 144);
     assert(pick_refresh(NULL, 0, 60) == 0);
 
     assert(pick_refresh(ultrawide, 3, 60) == 60);
@@ -211,7 +211,75 @@ static void test_picture(void) {
 }
 #endif
 
+// Variable refresh: the panel follows the releases, and nothing may pull on the clock.
+static void test_variable_release(void) {
+    PaceSchedule clock = {0};
+    VblankFit fit = {0};
+    ScanoutObservation seen = {.state = -1};
+    double previous = 0.0;
+    for (unsigned frame = 0; frame < 36000; ++frame) {
+        double release = pace_plan_target(&clock, previous, PACE_STEP_MS, 0.0) + RELEASE_INITIAL_MS;
+        observe_scanout(&seen, 165, release, vblank_fit_valid(&fit) ? fit.period : 0, fit.anchor);
+        vblank_fit_add(&fit, release + 0.2);
+        assert(!frame || fabs(release - previous - PACE_STEP_MS) < 1e-7);
+        assert(frame < 100 || seen.state == 1);
+        previous = release;
+    }
+    assert(fabs(previous - RELEASE_INITIAL_MS - 35999 * PACE_STEP_MS) < 1e-5);
+}
+
+// Fixed refresh for ten minutes: with a rate that fits, every frame is held equally long even
+// though the display's clock isn't the timer's.
+static void test_fixed_release(void) {
+    static const double rates[] = {59.94, 59.951, 60.0, 119.88, 120.1, 240.0, 164.9};
+    for (size_t r = 0; r < sizeof(rates) / sizeof(*rates); ++r) {
+        double period = 1000.0 / rates[r], flip = 0.0, start = 0.0;
+        int fits = refreshes_per_step(period, PACE_STEP_MS, 0.003);
+        PaceSchedule clock = {0};
+        unsigned uneven = 0;
+        for (unsigned frame = 0; frame < 36000; ++frame) {
+            double wanted = clock.has_deadline ? clock.deadline : 0.0;
+            double anchor = floor(wanted / period) * period;
+            start = pace_plan_target(&clock, wanted, PACE_STEP_MS,
+                                     release_shift(wanted + RELEASE_INITIAL_MS, anchor, period, 1.0));
+            // One frame misses its refresh and must not disturb the ones after it.
+            double sent = start + RELEASE_INITIAL_MS + (frame == 20000 ? 3.0 : 0.0);
+            double next = ceil(sent / period) * period;
+            if (frame > 200 && frame != 20000 && frame != 20001)
+                uneven += fabs(next - flip - PACE_STEP_MS) > 0.06;
+            flip = next;
+        }
+        if (fits)
+            assert(uneven == 0 && fabs(start / 35999 - fits * period) < 0.001);
+        else
+            assert(uneven > 0 && fabs(start - 35999 * PACE_STEP_MS) < 1e-5);
+    }
+}
+
+static void test_release_offset(void) {
+    // A slower frame needs more at once, a quick spell gives it back unnoticed.
+    assert(release_offset(4.0, 6.0) == 6.0);
+    assert(release_offset(4.0, 50.0) == RELEASE_MAX_MS);
+    assert(fabs(release_offset(4.0, 2.0) - 3.98) < 1e-9);
+    double offset = RELEASE_INITIAL_MS;
+    for (int i = 0; i < 600; ++i)
+        offset = release_offset(offset, 1.5);
+    assert(fabs(offset - 1.5) < 1e-9);
+}
+
+static void test_variable_choice(void) {
+    static const unsigned ultrawide[] = {60, 100, 165}, common[] = {60, 120, 144}, office[] = {60, 75};
+    assert(pick_variable(ultrawide, 3, 1) == 165 && pick_variable(ultrawide, 3, -1) == 165);
+    assert(pick_variable(common, 3, 1) == 144 && pick_variable(common, 3, -1) == 120);
+    assert(pick_variable(office, 2, 1) == 75);
+    assert(pick_variable(NULL, 0, -1) == 0);
+}
+
 int main(void) {
+    test_variable_release();
+    test_fixed_release();
+    test_release_offset();
+    test_variable_choice();
 #ifdef _WIN32
     test_picture();
 #endif

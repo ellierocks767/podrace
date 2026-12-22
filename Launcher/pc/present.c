@@ -53,6 +53,66 @@ static UINT cfg_width;
 static UINT cfg_height;
 static UINT cfg_refresh;
 static BOOL cfg_pick_refresh;
+static int vrr = -1;
+static BOOL qpc_release, wine_runtime;
+static BOOL slow_mode; // near 60 Hz a frame that waits in the queue never leaves it
+static const char *vrr_source = "no driver report";
+static volatile LONG held_frames, late_frames, skipped_frames, report_active;
+static double last_report;
+
+void present_report(void) {
+    if (!InterlockedCompareExchange(&report_active, 0, 0))
+        return;
+    char line[192];
+    int size = snprintf(line, sizeof(line),
+                        "Podrace PC: presentation: %ld late, %ld skipped, %ld held (%.2f ms after the step), measured %.3f Hz (0 unavailable)\n",
+                        InterlockedExchange(&late_frames, 0), InterlockedExchange(&skipped_frames, 0),
+                        InterlockedExchange(&held_frames, 0), pacing_release_wait(), pacing_measured_hz());
+    DWORD written;
+    if (size > 0 && (size_t)size < sizeof(line))
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)size, &written, NULL);
+}
+
+// NV_GET_VRR_INFO_V1 from NVIDIA's public NVAPI. A requested but inactive
+// display can become active only after the exclusive device is created.
+static int display_vrr(HMONITOR monitor) {
+    vrr_source = "no driver report";
+    MONITORINFOEXA info = {.cbSize = sizeof(info)};
+    if (on_wine() || !GetMonitorInfoA(monitor, (MONITORINFO *)&info))
+        return -1;
+    HMODULE dll = LoadLibraryExW(L"nvapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll)
+        return -1;
+    void *(__cdecl *query)(UINT) = (void *)GetProcAddress(dll, "nvapi_QueryInterface");
+    int result = -1;
+    if (query) {
+        int (__cdecl *init)(void) = query(0x0150e828);
+        int (__cdecl *unload)(void) = query(0xd22bdd7e);
+        int (__cdecl *display_id)(const char *, UINT *) = query(0xae457190);
+        int (__cdecl *get_info)(UINT, void *) = query(0xdf8fda57);
+        int (__cdecl *get_adaptive)(UINT, void *) = query(0xb73d1ee9);
+        UINT id, data[6] = {sizeof(data) | (1u << 16)};
+        if (init && unload && display_id && get_info && init() == 0) {
+            if (!display_id(info.szDevice, &id) && !get_info(id, data)) {
+                UINT adaptive[10] = {sizeof(adaptive) | (1u << 16)};
+                if (data[1] & 17) {
+                    result = 1;
+                    vrr_source = "NVAPI active";
+                } else if (data[1] & 4) {
+                    vrr_source = "NVAPI requested, awaiting Present";
+                } else if ((data[1] & 2) && get_adaptive && !get_adaptive(id, adaptive) && (adaptive[2] & 1)) {
+                    result = 0;
+                    vrr_source = "NVAPI adaptive sync disabled";
+                } else {
+                    vrr_source = "NVAPI inactive, engagement undetermined";
+                }
+            }
+            unload();
+        }
+    }
+    FreeLibrary(dll);
+    return result;
+}
 
 // Two event queries in turn: after each real Present we issue the current frame's
 // query and wait for the previous frame's query so at most one frame is queued on the GPU.
@@ -306,7 +366,11 @@ static void watch_vblanks(IDirect3DDevice9 *device, HWND fallback_window, const 
     BOOL windowed = shown->Windowed != FALSE;
     BOOL vsync = shown->PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
     // DXVK's frames go through the desktop's compositor on Windows, which needs them earlier.
+    qpc_release = !wine_runtime;
+    UINT hz = shown->FullScreen_RefreshRateInHz;
+    slow_mode = !windowed && hz && hz < 100;
     vsync_watch(target_window, monitor, windowed, vsync, !using_dxvk);
+    pacing_timer_release(qpc_release, hz, vrr == 0);
 }
 
 // Exclusive fullscreen on Windows only: a window has the desktop's rate, and Wine its own modes.
@@ -324,11 +388,22 @@ static void set_refresh(D3DPRESENT_PARAMETERS *display) {
     DEVMODEW mode;
     memset(&mode, 0, sizeof(mode));
     mode.dmSize = sizeof(mode);
-    for (DWORD i = 0; count < ARRAYSIZE(rates) && EnumDisplaySettingsW(info.szDevice, i, &mode); ++i)
-        if (mode.dmPelsWidth == display->BackBufferWidth && mode.dmPelsHeight == display->BackBufferHeight &&
-            mode.dmBitsPerPel == 32)
+    for (DWORD i = 0; EnumDisplaySettingsW(info.szDevice, i, &mode); ++i) {
+        if (mode.dmPelsWidth != display->BackBufferWidth || mode.dmPelsHeight != display->BackBufferHeight ||
+            mode.dmBitsPerPel != 32 || (mode.dmDisplayFlags & DM_INTERLACED))
+            continue;
+        size_t j = 0;
+        while (j < count && rates[j] != mode.dmDisplayFrequency)
+            ++j;
+        if (j == count && count < ARRAYSIZE(rates))
             rates[count++] = mode.dmDisplayFrequency;
+    }
     UINT rate = pick_refresh(rates, count, cfg_refresh);
+    if (vrr != 0 && !cfg_refresh && !pacing_observed_fixed())
+        rate = pick_variable(rates, count, vrr);
+    if (rate && !refresh_fits_steps(rate) && (vrr == 0 || pacing_observed_fixed()))
+        fprintf(stderr, "Podrace PC: fixed %u Hz: uneven frame holds (%s)\n",
+                rate, cfg_refresh ? "player selection" : "least hold-time variance at desktop resolution");
     if (rate && rate != display->FullScreen_RefreshRateInHz) {
         fprintf(stderr, "Podrace PC: display: %ux%u at %u Hz (the game asked for %u)\n", display->BackBufferWidth,
                 display->BackBufferHeight, rate, display->FullScreen_RefreshRateInHz);
@@ -345,7 +420,7 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     if (display->BackBufferWidth && display->BackBufferHeight)
         picture_size(&display->BackBufferWidth, &display->BackBufferHeight);
     if (!cfg_use_window && !cfg_borderless) {
-        // The game itself never waits for the display.
+        // Exclusive VSync uses the next available refresh, including after a late frame.
         display->PresentationInterval = cfg_fullscreen_vsync && !display->Windowed ? D3DPRESENT_INTERVAL_ONE
                                                                                    : D3DPRESENT_INTERVAL_IMMEDIATE;
         return;
@@ -455,6 +530,14 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
         cfg_borderless ? "borderless" : (shown->Windowed ? "windowed" : "exclusive");
     fprintf(stderr, "Podrace PC: display renderer=%s buffers=%u interval=%#x\n",
             using_dxvk ? "DXVK" : "system", shown->BackBufferCount, shown->PresentationInterval);
+    if (!stock_mode) {
+        last_report = pacing_now_ms();
+        InterlockedExchange(&report_active, 1);
+        fprintf(stderr, "Podrace PC: mode=%uHz measured=%.3fHz (0 unavailable) VRR=%s (%s) pacing=%s interval=%#x\n",
+                refresh_hz, pacing_measured_hz(), vrr < 0 ? "unknown" : vrr ? "yes" : "no",
+                vrr_source, qpc_release ? (vrr == 0 ? "QPC fixed refresh" : "QPC release") : "vblank steering",
+                shown->PresentationInterval);
+    }
     fflush(stderr);
     stats_log_startup(gpu, width, height, refresh_hz, mode_name,
                       !stock_mode && pacing_vblank_enabled(mon, refresh_hz));
@@ -487,15 +570,17 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
     double present_start = pacing_now_ms();
-    // Catch-up and rollback both skip presenting intermediate pictures. The newest
+    // Rollback and catch-up skip presenting intermediate pictures. On a fast display catch-up
+    // shows them, as they fit between its refreshes. The newest
     // frame is shown at once, even if it still predicts the partner's pad.
     // Everything around Present in 0x51f160 (render target restore, frame counter,
     // and 0x4f9d50 input latch reset) still runs identically.
-    if (is_main && (link_replaying() || pacing_catching_up())) {
+    if (is_main && (link_replaying() || ((!qpc_release || slow_mode) && pacing_catching_up()))) {
         if (link_replaying())
             return S_OK;
         stats.has_sample = FALSE;
         ++stats.catchup_skipped;
+        InterlockedIncrement(&skipped_frames);
         stats_record_catchup(present_start);
         if (!stats.has_window_start) {
             stats.has_window_start = TRUE;
@@ -507,17 +592,40 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
     // Before the wait for the right moment, so the GPU has less left to do after it.
     // Loading screens and movies can present from other threads.
-    BOOL drew = device != display_device || output_show(device);
     if (is_main && !vsync_before_present(present_start)) {
+        InterlockedIncrement(&skipped_frames);
         stats_record_drop(present_start);
         return S_OK;
     }
 
+    BOOL drew = device != display_device || output_show(device);
+    if (is_main && qpc_release) {
+        // Direct3D otherwise keeps the frame's commands until the Present.
+        if (frame_drawn && SUCCEEDED(frame_drawn->lpVtbl->Issue(frame_drawn, D3DISSUE_END)))
+            frame_drawn->lpVtbl->GetData(frame_drawn, NULL, 0, D3DGETDATA_FLUSH);
+        if (!pacing_ready(pacing_now_ms()))
+            InterlockedIncrement(&late_frames);
+    }
     double hold = is_main ? vsync_hold_until() : 0.0;
     BOOL missed = FALSE;
-    double drawn = hold > 0.0 ? hold_frame(hold, &missed) : 0.0;
+    double drawn = 0.0;
+    if (is_main && present_start - last_report >= 60000.0) {
+        last_report = present_start;
+        present_report();
+    }
+    if (hold > 0.0) {
+        if (pacing_now_ms() < hold)
+            InterlockedIncrement(&held_frames);
+        if (qpc_release) {
+            pacing_sleep_until(hold);
+        } else {
+            drawn = hold_frame(hold, &missed);
+            if (missed || drawn > hold)
+                InterlockedIncrement(&late_frames);
+        }
+    }
     double call_start = pacing_now_ms();
-    showing = GetCurrentThreadId();
+    showing = TRUE;
     HRESULT result = present_device(device, source, dest, target, dirty);
     showing = 0;
     if (device != display_device)
@@ -569,14 +677,15 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample);
     }
 
-    if (cap_rest && !--cap_rest) {
+    if (is_main && cap_rest && !--cap_rest) {
         init_frame_queries(device);
         cap_probing = TRUE;
     }
-    if (frame_done[0])
+    if (is_main && frame_done[0] && (!qpc_release || slow_mode))
         wait_for_frame(is_main);
 
     if (is_main) {
+        pacing_observe_release(call_start);
         vsync_after_present(presented, drawn > 0.0 ? drawn : pacing_now_ms(), missed);
         if (cfg_trace && count_frame && ++stats.window_frames == 120)
             report_latency(presented);
@@ -791,6 +900,9 @@ static HRESULT create_shown(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                                     DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     main_thread_id = GetCurrentThreadId();
+    vrr = display_vrr(api->lpVtbl->GetAdapterMonitor(api, adapter));
+    if (!wine_runtime)
+        flags |= D3DCREATE_MULTITHREADED;
     // Queries keep their device alive, and fullscreen allows only one.
     release_frame_queries();
     filter_forget();
@@ -839,9 +951,10 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
         init_frame_queries(*out);
-        watch_vblanks(*out, display_window, display);
+        vrr = display_vrr(api->lpVtbl->GetAdapterMonitor(api, adapter));
+        watch_vblanks(*out, display_window, &real);
         hook_focus();
-        log_startup(api, adapter, *out, display);
+        log_startup(api, adapter, *out, &real);
     }
     pin_fpu();
     return result;
@@ -851,7 +964,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
 // full path, so the game folder stays untouched and the system's d3d9.dll is still there to fall
 // back on: when the runner's DXVK check fails, which sets PODRACE_PC_DXVK=0, or there's no file.
 static IDirect3D9 *open_dxvk(UINT version) {
-    if (!dxvk_wanted())
+    if (!on_wine() || !dxvk_wanted())
         return NULL;
     HMODULE self;
     WCHAR path[MAX_PATH];
@@ -975,6 +1088,7 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     cfg_width = width;
     cfg_height = height;
     cfg_trace = trace;
+    wine_runtime = on_wine();
     // Otherwise Windows scales the window with the desktop, and blurs it.
     if (!stock_mode)
         SetProcessDPIAware();
@@ -997,8 +1111,9 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     }
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_LOSE", env, sizeof(env)))
         test_lose = strtoul(env, NULL, 10);
-    if (GetEnvironmentVariableA("PODRACE_PC_VSYNC", env, sizeof(env)) && env[0] == '1' && env[1] == '\0')
-        cfg_fullscreen_vsync = TRUE;
+    cfg_fullscreen_vsync = !on_wine();
+    if (GetEnvironmentVariableA("PODRACE_PC_VSYNC", env, sizeof(env)))
+        cfg_fullscreen_vsync = env[0] != '0';
 
     BYTE *base = (BYTE *)GetModuleHandleW(NULL);
     IMAGE_NT_HEADERS *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);

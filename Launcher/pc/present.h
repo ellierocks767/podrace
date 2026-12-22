@@ -2,6 +2,7 @@
 #pragma once
 #include <windows.h>
 
+void present_report(void);
 BOOL present_hook_stock(void);
 BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT height, BOOL trace);
 void present_note_sample(void);

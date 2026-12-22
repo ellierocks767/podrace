@@ -193,7 +193,11 @@ static unsigned test_hitch_every;
 static unsigned test_hitch_ms;
 static unsigned test_hitch_frames;
 
+static _Atomic(long) measured_millihz;
+
 static void publish_clock(const VblankFit *fit) {
+    atomic_store_explicit(&measured_millihz, vblank_fit_valid(fit) ? lround(1000000.0 / fit->period) : 0,
+                          memory_order_relaxed);
     AcquireSRWLockExclusive(&vblank_lock);
     vblank_clock.valid = vblank_fit_valid(fit);
     vblank_clock.anchor = fit->anchor;
@@ -348,6 +352,75 @@ static DWORD WINAPI vblank_worker(void *unused) {
     return 0;
 }
 
+static BOOL timer_release;
+static double release_at, release_wait = RELEASE_INITIAL_MS;
+static UINT mode_hz;
+static ScanoutObservation scanout;
+
+void pacing_timer_release(BOOL enabled, UINT hz, BOOL fixed) {
+    mode_hz = hz;
+    // A mode this slow leaves variable refresh no room.
+    scanout = (ScanoutObservation){.state = fixed || (hz && hz <= 65) ? 0 : -1};
+    timer_release = enabled;
+    release_at = 0.0;
+    release_wait = RELEASE_INITIAL_MS;
+}
+
+double pacing_measured_hz(void) {
+    return atomic_load_explicit(&measured_millihz, memory_order_relaxed) / 1000.0;
+}
+
+// At a high mode rate, an event every 16.67 ms at a stable phase of
+// Present is consistent with VRR. The event API cannot prove scanout.
+BOOL pacing_observed_fixed(void) { return timer_release && scanout.state == 0; }
+
+void pacing_observe_release(double call_ms) {
+    if (!timer_release || mode_hz <= 65)
+        return;
+    AcquireSRWLockShared(&vblank_lock);
+    double period = vblank_clock.period;
+    double anchor = vblank_clock.anchor;
+    BOOL valid = vblank_clock.valid;
+    ReleaseSRWLockShared(&vblank_lock);
+    int previous = scanout.state;
+    observe_scanout(&scanout, mode_hz, call_ms, valid ? period : 0.0, anchor);
+    if (scanout.state != previous) {
+        fprintf(stderr, "Podrace PC: measured %.3f Hz, vblanks %s; pacing=%s\n", 1000.0 / period,
+                scanout.state ? "track Present (consistent with VRR)" : "at fixed mode rate",
+                scanout.state                                          ? "QPC release"
+                : refreshes_per_step(period, PACE_STEP_MS, 0.003) ? "QPC release aligned to fixed refresh"
+                                                                       : "QPC release, uneven frame holds");
+    }
+}
+
+static double steer_release(double start_ms) {
+    if (scanout.state != 0)
+        return 0.0;
+    AcquireSRWLockShared(&vblank_lock);
+    double period = vblank_clock.period, anchor = vblank_clock.anchor;
+    BOOL valid = vblank_clock.valid;
+    ReleaseSRWLockShared(&vblank_lock);
+    // Without VSync the picture changes as soon as it's sent, so send it just before the vblank.
+    double margin = sync_state.fullscreen_vsync ? 1.0 : 0.15;
+    return valid ? release_shift(start_ms + release_wait, anchor, period, margin) : 0.0;
+}
+
+BOOL pacing_ready(double ready_ms) {
+    if (!timer_release || !sync_state.measuring)
+        return TRUE;
+    BOOL late = release_at > 0.0 && ready_ms > release_at;
+    lead_add_cpu(&sync_state.lead, ready_ms - sync_state.step_start);
+    if (late)
+        lead_late(&sync_state.lead);
+    else
+        lead_on_time(&sync_state.lead);
+    if (lead_ready(&sync_state.lead))
+        release_wait = release_offset(release_wait, lead_value(&sync_state.lead, RELEASE_MAX_MS));
+    return !late;
+}
+
+double pacing_release_wait(void) { return release_wait; }
+
 static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_over) {
     sync_state.aimed = FALSE;
     if (latent_sync_enabled != 1)
@@ -473,7 +546,7 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
         return FALSE;
     if (test_vblank_hz() > 0.0)
         return TRUE;
-    if (refresh_hz > 0 && !refresh_fits_steps(refresh_hz))
+    if (!timer_release && refresh_hz > 0 && !refresh_fits_steps(refresh_hz))
         return FALSE;
     HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
     HMODULE win32u = GetModuleHandleW(L"win32u.dll");
@@ -505,9 +578,12 @@ void pacing_wait(BOOL (*pending)(void)) {
     double shift = 0.0;
     if (behind)
         sync_state.aimed = FALSE;
+    else if (timer_release)
+        shift = steer_release(starting_over ? now : pace_sched.deadline);
     else
         shift = vsync_steer(starting_over ? now : pace_sched.deadline, PACE_STEP_MS, starting_over);
     double target = pace_plan_target(&pace_sched, now, PACE_STEP_MS, shift);
+    release_at = target + release_wait;
     if (target > now) {
         // A known correction costs several milliseconds before the next Present.
         // Give it a head start without advancing any subsequent deadline.
@@ -528,7 +604,7 @@ void pacing_wait(BOOL (*pending)(void)) {
 }
 
 BOOL vsync_before_present(double now_ms) {
-    if (!sync_state.measuring)
+    if (timer_release || !sync_state.measuring)
         return TRUE;
     if (sync_state.skip_next) {
         sync_state.skip_next = FALSE;
@@ -543,12 +619,19 @@ BOOL vsync_before_present(double now_ms) {
 // The game's work varies by milliseconds from frame to frame. Shown as soon as it's drawn, a
 // quick frame tears that far above the bottom of the screen. The Present itself takes a moment.
 double vsync_hold_until(void) {
+    if (timer_release)
+        return release_at;
     return sync_state.measuring && sync_state.hold && sync_state.locked && sync_state.aimed
                ? sync_state.target - 0.15
                : 0.0;
 }
 
 void vsync_after_present(double presented_ms, double done_ms, BOOL missed) {
+    if (timer_release) {
+        release_at = 0.0;
+        sync_state.measuring = FALSE;
+        return;
+    }
     if (!sync_state.measuring)
         return;
     sync_state.measuring = FALSE;

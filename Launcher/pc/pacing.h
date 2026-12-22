@@ -134,7 +134,7 @@ static inline bool refresh_fits_steps(unsigned hz) {
 
 // The refresh rate to use in exclusive fullscreen, of those the display has at this resolution.
 // A rate that isn't a whole multiple of the 60 Hz step holds each frame for a different time.
-// 0 leaves the game's own choice, when nothing fits. `wanted` is the player's choice, 0 for
+// Without a fitting rate, minimize hold-time variance. `wanted` is the player's choice, 0 for
 // automatic, which takes the highest rate that fits.
 static inline unsigned pick_refresh(const unsigned *rates, size_t count, unsigned wanted) {
     unsigned best = 0;
@@ -144,7 +144,37 @@ static inline unsigned pick_refresh(const unsigned *rates, size_t count, unsigne
         if (refresh_fits_steps(rates[i]) && rates[i] <= 480 && rates[i] > best)
             best = rates[i];
     }
+    if (best == 0) {
+        // Minimize variance of frame duration on a fixed scanout. Adjacent
+        // durations differ by one refresh, with fractions p and 1-p.
+        double lowest = HUGE_VAL;
+        for (size_t i = 0; i < count; ++i) {
+            unsigned hz = rates[i];
+            if (hz < 60)
+                continue;
+            double p = (hz % 60) / 60.0;
+            double variance = p * (1.0 - p) / ((double)hz * hz);
+            if (variance < lowest) {
+                best = hz;
+                lowest = variance;
+            }
+        }
+    }
     return best;
+}
+
+// Automatic, on a display that has or may have variable refresh (`vrr` 1 or -1 for unknown).
+// Variable refresh needs room above 60. An even rate of 120 or more has it and also suits a fixed
+// display, so an unknown one gets that. Otherwise the highest.
+static inline unsigned pick_variable(const unsigned *rates, size_t count, int vrr) {
+    unsigned best = 0, even = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (rates[i] > best)
+            best = rates[i];
+        if (rates[i] >= 119 && refresh_fits_steps(rates[i]) && rates[i] > even)
+            even = rates[i];
+    }
+    return vrr < 0 && even ? even : best;
 }
 
 // `t` relative to the nearest vblank, in [-period/2, period/2).
@@ -155,6 +185,27 @@ static inline double vblank_phase(double t, double anchor, double period) {
     else if (phase >= period * 0.5)
         phase -= period;
     return phase;
+}
+
+typedef struct {
+    int state; // -1 unknown, 0 fixed mode rate, 1 consistent with VRR
+    unsigned fixed_samples, following_samples;
+    double previous_release, previous_offset;
+} ScanoutObservation;
+
+static inline void observe_scanout(ScanoutObservation *obs, unsigned mode_hz, double call_ms,
+                                   double period, double anchor) {
+    double offset = period > 0 ? vblank_phase(obs->previous_release, anchor, period) : 0.0;
+    bool recent = period > 0 && fabs(call_ms - anchor) < 2 * PACE_STEP_MS;
+    bool follows = recent && fabs(period - PACE_STEP_MS) < 0.15 &&
+                   fabs(call_ms - obs->previous_release - PACE_STEP_MS) < 0.6 &&
+                   fabs(vblank_phase(offset, obs->previous_offset, period)) < 0.6;
+    bool fixed = recent && fabs(period * mode_hz / 1000.0 - 1.0) < 0.015;
+    obs->previous_offset = offset;
+    obs->previous_release = call_ms;
+    obs->following_samples = follows ? obs->following_samples + 1 : 0;
+    obs->fixed_samples = fixed ? obs->fixed_samples + 1 : 0;
+    obs->state = obs->following_samples >= 60 ? 1 : obs->fixed_samples >= 60 ? 0 : obs->state;
 }
 
 // Shift (ms, added to a step's start) that moves a frame finishing at `finish`
@@ -281,6 +332,28 @@ static inline double pace_plan_target(PaceSchedule *sched, double now, double pe
     return target;
 }
 
+// How long after its step starts a frame is shown. With variable refresh the picture appears when
+// it's sent, so quick frames wait for the time slow ones need, and no longer: the wait is input
+// delay. It grows at once and shrinks too slowly to see.
+#define RELEASE_INITIAL_MS 4.0
+#define RELEASE_MAX_MS (PACE_STEP_MS * 0.65)
+#define RELEASE_SHRINK_MS 0.02
+
+static inline double release_offset(double offset, double needed) {
+    if (needed > RELEASE_MAX_MS)
+        needed = RELEASE_MAX_MS;
+    return needed >= offset - RELEASE_SHRINK_MS ? needed : offset - RELEASE_SHRINK_MS;
+}
+
+// Shift for the step's start that keeps releases `margin` ms before a fixed display's vblanks. The
+// display's 60 Hz is never exactly the timer's, and without this a frame drops each time they
+// drift apart by one. 0 when the rate doesn't fit: nothing can make those frames even.
+static inline double release_shift(double release, double anchor, double period, double margin) {
+    if (!refreshes_per_step(period, PACE_STEP_MS, 0.003))
+        return 0.0;
+    return vblank_correction(release + margin, anchor, period, 0.3, 0.5);
+}
+
 static inline void pace_shift_deadline(PaceSchedule *sched, double delta_ms) {
     if (sched->has_deadline && delta_ms > 0.0)
         sched->deadline += delta_ms;
@@ -289,6 +362,12 @@ static inline void pace_shift_deadline(PaceSchedule *sched, double delta_ms) {
 #ifdef _WIN32
 #include <windows.h>
 
+double pacing_measured_hz(void);
+void pacing_timer_release(BOOL enabled, UINT mode_hz, BOOL fixed);
+void pacing_observe_release(double call_ms);
+double pacing_release_wait(void);
+BOOL pacing_ready(double ready_ms); // the frame is drawn and can be shown. False if it's late
+BOOL pacing_observed_fixed(void);
 void pacing_init(BOOL trace_enabled);
 void pacing_shutdown(void);
 double pacing_now_ms(void);
