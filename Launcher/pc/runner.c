@@ -51,7 +51,7 @@ static BOOL load_hooks(HANDLE game) {
     }
     VirtualFreeEx(game, buffer, 0, MEM_RELEASE);
     if (!module) {
-        fprintf(stderr, "Podrace PC: LoadLibraryW failed for %ls\n", path);
+        fprintf(stderr, "Podrace PC: LoadLibraryW failed for podrace-pc.dll\n");
         fflush(stderr);
     }
     return module != 0;
@@ -124,32 +124,48 @@ int wmain(void) {
     }
 
     DWORD result = 2;
-    if (!AssignProcessToJobObject(job, child.hProcess) || !load_hooks(child.hProcess) ||
-        ResumeThread(child.hThread) == (DWORD)-1) {
-        fprintf(stderr, "Could not initialize Podrace PC hooks (%lu)\n", GetLastError());
-        fflush(stderr);
-        TerminateProcess(child.hProcess, result);
+    const char *failure = NULL;
+    if (!AssignProcessToJobObject(job, child.hProcess)) {
+        fprintf(stderr, "Podrace PC: AssignProcessToJobObject failed (%lu)\n", GetLastError());
+        failure = "Could not put the PC game in a job";
+    } else if (!load_hooks(child.hProcess)) {
+        failure = "Could not load podrace-pc.dll. Check security software alerts and reinstall Podrace";
+    } else if (ResumeThread(child.hThread) == (DWORD)-1) {
+        fprintf(stderr, "Podrace PC: ResumeThread failed (%lu)\n", GetLastError());
+        failure = "Could not resume the PC game";
+    }
+    if (failure) {
+        // A missing game import can end the process before the hooks load.
+        DWORD exit_code;
+        if (GetExitCodeProcess(child.hProcess, &exit_code) && exit_code != STILL_ACTIVE)
+            result = exit_code;
+        else
+            TerminateProcess(child.hProcess, result);
     } else {
         WaitForSingleObject(child.hProcess, INFINITE);
         GetExitCodeProcess(child.hProcess, &result);
-        if ((result & 0xC0000000u) == 0xC0000000u) {
-            fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
-            fflush(stderr);
-        } else if (result) {
-            fprintf(stderr, "Podrace PC: game exited with code %lu\n", result);
-            fflush(stderr);
-        }
     }
+    if (result == 0xc0000135u)
+        failure = "Missing game DLL. Check Bink and 32-bit DirectX or Wine components";
+    else if (result == 0xc000007bu)
+        failure = "Invalid game DLL. Check that Bink and DirectX components are 32-bit";
+    if (failure)
+        fprintf(stderr, "Podrace PC: %s\n", failure);
+    if ((result & 0xC0000000u) == 0xC0000000u)
+        fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
+    else if (result)
+        fprintf(stderr, "Podrace PC: game exited with code %lu\n", result);
+    fflush(stderr);
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     CloseHandle(job);
     if (linked) {
-        if (result == 3) {
+        if (result == 3 && !failure) {
             // The DLL already emitted its specific `ended` status line.
             result = 2;
         } else {
             printf("lk {\"status\":\"ended\",\"detail\":\"%s\"}\n",
-                   result ? "PC link failed" : "Game closed");
+                   failure ? failure : result ? "PC game failed. See pc-run.log" : "Game closed");
             fflush(stdout);
         }
     }
