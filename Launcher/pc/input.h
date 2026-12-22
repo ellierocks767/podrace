@@ -62,6 +62,17 @@ static WORD actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
     return mask;
 }
 
+// A complete reset chord can be queued while the game is loading. Consume it
+// on the game thread at the same safe point as a held chord, never during a save.
+static BOOL reset_queued, reset_armed;
+static BOOL take_reset(BOOL down, BOOL focused) {
+    BOOL fire = reset_armed && focused && (down || reset_queued);
+    reset_queued = FALSE;
+    if (!down)
+        reset_armed = TRUE;
+    return fire;
+}
+
 // A press and release can both arrive between two 30 Hz menu frames.
 static BYTE pressed[256];
 // Keys down at the last sample, and those whose key-down message was still queued then.
@@ -70,6 +81,10 @@ static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
     if (code == HC_ACTION && removed == PM_REMOVE) {
         const MSG *msg = (const MSG *)data;
         if (msg->message == WM_KEYDOWN && msg->wParam < 256 && !(msg->lParam & (1 << 30))) {
+            // GetKeyState follows the message queue, even if the keys are up by now.
+            if (msg->wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000) &&
+                (GetKeyState(VK_SHIFT) & 0x8000))
+                reset_queued = TRUE;
             // The last sample already reported this press; a second frame would stretch a tap.
             if (unseen[msg->wParam])
                 unseen[msg->wParam] = 0;

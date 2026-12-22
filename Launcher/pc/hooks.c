@@ -112,16 +112,11 @@ static int trace_pad(BYTE *pad) {
 // the run again; solo, exit code 4 asks the launcher to start the game again. The combo has to
 // be let go once first, so one still held from the last reset doesn't end the next game.
 static void reset_hotkey(void) {
-    static BOOL armed;
     BOOL down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
                 (GetAsyncKeyState('R') & 0x8000);
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    if (!down || pid != GetCurrentProcessId()) {
-        armed = TRUE;
-        return;
-    }
-    if (!armed)
+    if (!take_reset(down, pid == GetCurrentProcessId()))
         return;
     if (linked) {
         replay_close();
@@ -134,7 +129,14 @@ static void reset_hotkey(void) {
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
-    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    // Let the same WH_GETMESSAGE hook see taps between 100 ms network
+    // polls. Leave system keys (including Alt+F4) to the game's normal pump.
+    while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+    }
     reset_hotkey();
     stats_maybe_report(pacing_now_ms());
 }

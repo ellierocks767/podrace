@@ -32,6 +32,31 @@ static void test_math(void) {
 
 int main(void) {
     test_math();
+    // A held chord from the previous game must not retrigger on focus.
+    assert(!take_reset(TRUE, FALSE));
+    assert(!take_reset(TRUE, TRUE));
+    assert(!take_reset(FALSE, TRUE));
+    // Feed the game thread's keyboard hook a queued R with both modifiers.
+    // Only the test thread's keyboard state changes.
+    BYTE saved[256], chord[256] = {0};
+    MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    assert(GetKeyboardState(saved));
+    HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, key_event, NULL, GetCurrentThreadId());
+    assert(hook);
+    chord[VK_CONTROL] = chord[VK_SHIFT] = 0x80;
+    assert(SetKeyboardState(chord));
+    assert(PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, 'R', 1));
+    assert(PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE));
+    assert(SetKeyboardState(saved));
+    assert(UnhookWindowsHookEx(hook));
+    assert(take_reset(FALSE, TRUE));
+    assert(!take_reset(FALSE, TRUE));
+    reset_queued = TRUE;
+    assert(!take_reset(FALSE, FALSE));
+    assert(!take_reset(FALSE, TRUE));
+    assert(take_reset(TRUE, TRUE));
+
     assert(!parse_input("00"));
     assert(!parse_input("00414457534a4b4c491b05101112130c0e0d0f04"));
     assert(!parse_input("00414457534a4b4c491b01141112130c0e0d0f04"));
