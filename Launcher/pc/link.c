@@ -665,12 +665,14 @@ static LONGLONG timestamp(void) {
 }
 
 // Plain gameplay: no menu, cutscene, save, load or room change.
-static BOOL playing(void) {
-    return step_flag && *(DWORD *)0x78b2b4 && !*(DWORD *)0x32a02e8 && !*(DWORD *)0x77b248 &&
+static BOOL gameplay(void) {
+    return *(DWORD *)0x78b2b4 && !*(DWORD *)0x32a02e8 && !*(DWORD *)0x77b248 &&
            !*(DWORD *)0x78b348 && *(int *)0x772438 == -1 && *(int *)0x76b028 == -1 &&
            *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 && !*(DWORD *)0x2f53ccc &&
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0;
 }
+
+static BOOL playing(void) { return step_flag && gameplay(); }
 
 // Whether the next step can run on predicted inputs and be undone. The opening menus, the pause
 // menu, saves, cutscenes and fades between rooms can: link_retry() confirms each file operation
@@ -707,6 +709,23 @@ static void choose_pads(unsigned frame) {
 // What the partner's pad did on a frame, once its index is ready.
 static uint16_t partner_pad(unsigned frame) {
     return pad_at(&remote, partner_index(frame - 1), partner_index(frame));
+}
+
+// At the end of the pacing wait the next step has not sampled its pads yet.
+// Look only at predictions already simulated, leaving confirmation to resolve().
+BOOL link_correction_pending(void) {
+    if (!first || !link_predicting() || !remote.rollback || confirmed >= live || !gameplay())
+        return FALSE;
+    BOOL pending = FALSE;
+    EnterCriticalSection(&lock);
+    for (unsigned f = confirmed + 1; f <= live && ready(&peer, partner_index(f)); ++f) {
+        if (used[f % HISTORY][1 - seat] != pad_at(&peer, partner_index(f - 1), partner_index(f))) {
+            pending = TRUE;
+            break;
+        }
+    }
+    LeaveCriticalSection(&lock);
+    return pending;
 }
 
 static void wait_packet(void) {

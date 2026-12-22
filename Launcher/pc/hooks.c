@@ -161,7 +161,7 @@ static int present(int a, int b) {
     if (live_step)
         stats_step_end(pacing_now_ms());
     if (live_step && !replay_fast())
-        pacing_wait();
+        pacing_wait(linked ? link_correction_pending : NULL);
     pin_fpu();
     return result;
 }

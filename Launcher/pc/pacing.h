@@ -265,7 +265,7 @@ void pacing_shutdown(void);
 double pacing_now_ms(void);
 LONGLONG pacing_now_ticks(void);
 LONGLONG pacing_ticks_per_sec(void);
-void pacing_wait(void);
+void pacing_wait(BOOL (*pending)(void));
 BOOL pacing_catching_up(void);
 void pacing_shift_clock(double delta_ms);
 void pacing_test_hitch(void);

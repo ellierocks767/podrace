@@ -484,7 +484,7 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
     return TRUE;
 }
 
-void pacing_wait(void) {
+void pacing_wait(BOOL (*pending)(void)) {
     init_pace_timer();
     double now = pacing_now_ms();
     BOOL behind = pace_sched.has_deadline && now > pace_sched.deadline &&
@@ -495,7 +495,12 @@ void pacing_wait(void) {
     double shift = behind ? 0.0 : vsync_steer(base, PACE_STEP_MS);
     double target = pace_plan_target(&pace_sched, now, PACE_STEP_MS, shift);
     if (target > now) {
-        sleep_until_ms(target);
+        // A known correction costs several milliseconds before the next Present.
+        // Give it a head start without advancing any subsequent deadline.
+        if (pending && target - now > 2.0)
+            sleep_until_ms(target - 2.0);
+        if (!pending || !pending())
+            sleep_until_ms(target);
         now = pacing_now_ms();
         if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
             pace_sched.deadline = now + PACE_STEP_MS;
