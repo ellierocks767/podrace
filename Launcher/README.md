@@ -30,7 +30,7 @@ Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Vi
 zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
 beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
-Select the Japanese 1.0 game folder (or `LegoStarwars.exe` itself) on **PC version**. Podrace
+On **PC version**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. Choose **Play
 locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
@@ -66,7 +66,10 @@ run starts, and each launcher runs the linked game from `pc-link` in Podrace's d
 folder holds a copy of the executable, the game's data linked in, and the saves. The host's
 co-op story slots live in `pc-host-saves`, which is filled from the game folder on the first
 co-op run and kept apart from solo play after that. The options come from the host's game folder
-each run and go back to it afterwards.
+each run and go back to it afterwards. If the folder is read-only, Podrace keeps the options in
+`pc-host-saves` instead. Only one PC room can use the same Podrace data folder at a time.
+If the launcher closes before copying a host's saves back, the next PC room recovers them
+before it reuses `pc-link`.
 
 Press **Ctrl+Shift+R** in the game window to restart quickly. On its own the game closes and
 reopens. In a room both games close and reopen, linked again, from the host's saves.
