@@ -159,6 +159,10 @@ static void test_hitch_catchup_and_stall_cap(void) {
     assert(fabs(t - (stall_end + period)) < 1e-9);
 }
 
+#ifdef _WIN32
+static BOOL correction(void) { return TRUE; }
+#endif
+
 int main(void) {
     test_whole_multiple_rates();
     test_vblank_fit_and_steering();
@@ -167,26 +171,27 @@ int main(void) {
 
 #ifdef _WIN32
     pacing_init(FALSE);
-    pacing_wait();
+    pacing_wait(NULL);
     double start = pacing_now_ms();
+    // Early starts must not accumulate or shorten the 120-step schedule.
     for (int i = 0; i < 60; ++i)
-        pacing_wait();
+        pacing_wait(i % 2 ? NULL : correction);
     // Simulate a 65 ms hitch (within the 100 ms cap): subsequent frames must catch up
     // so all 120 steps still finish in 2.000 s of wall time.
     Sleep(65);
     int caught = 0;
     for (int i = 60; i < 120; ++i) {
-        pacing_wait();
+        pacing_wait(NULL);
         if (pacing_catching_up())
             ++caught;
     }
     double elapsed_ms = pacing_now_ms() - start;
     // Simulate a >100 ms stall (150 ms): must reset rather than building an unbounded backlog.
     Sleep(150);
-    pacing_wait();
+    pacing_wait(NULL);
     assert(!pacing_catching_up());
     double after_stall = pacing_now_ms();
-    pacing_wait();
+    pacing_wait(NULL);
     double post_stall_gap = pacing_now_ms() - after_stall;
     pacing_shutdown();
     printf("120 intervals with 65 ms hitch in %.6f s (%d catch-up steps; post-150ms-stall %.3f ms)\n",

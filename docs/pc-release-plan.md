@@ -33,7 +33,7 @@ These shipped differences from the stock game need a moderator's answer before 1
 
 ## Where it stands
 
-Built and released as of beta 0.7.35:
+Built and released as of beta 0.7.36:
 
 - **Rooms:** PC rooms, host saves for both players, quick restart, ping display and replays.
 - **Link:** direct UDP with hole punching and reconnect. There is no relay.
@@ -251,6 +251,98 @@ choice outside 60 Hz remains unranked pending physical measurements.
 | Eight-step rollback under 16.7 ms | Missed. Worst 30.22 ms on Star, even before the normal step. |
 | Eight-step sync and Windows–Wine | Passed, 4,200 checked frames each with zero differences. |
 | Release-build comparison and export | Stock switch and both logs tested through the runner on Wine. Native Windows launcher export and published package still need verification. |
+
+### Step 1 follow-up on beta 0.7.36
+
+**Where the time went.** In the 100 ms control below, 13,137 corrections
+replayed one to four steps. Through frame 42,000 the two seats averaged
+1.49 / 1.37 ms per replayed step including restore. Three steps can put a
+presentation about 4 ms late. At 200 ms with jitter, most corrections ran
+five or six steps. Increasing input delay would cost time on every frame.
+
+In linked gameplay the pacer now checks received pads up to 2 ms before
+the deadline. If a pad already contradicts a prediction, it starts the
+next step then. That also samples local input up to 2 ms earlier. The
+following deadline stays put. The check cannot confirm a pad or step the
+game. Menus, saves, loads, fades and cutscenes keep their normal timing.
+No change to Auto, simulation, stock mode or release logging.
+
+Snapshots still record every step. Swap the arena page's previous buffer
+into the undo list instead of copying it there. Query written pages each
+step and reset tracking after eight saves or a restore. Some unchanged
+pages therefore appear again, trading larger undo lists for fewer write
+faults. This differs from the rejected comparison of page contents above.
+
+**Discarded trials.** Tracking across restores could carry old pages
+forward indefinitely (724 kB per save during verification). Batching only
+during replay raised both input medians on the long soak. Batching all
+saves alone gave 24 intervals over 25 ms against eight in the control.
+Buffer reuse without the pacing change improved p99 but reached 34.18 ms.
+Restricting batching to deep corrections still left frame p99 at 24.88 /
+24.14 ms on the 200 ms tour. None of those versions shipped separately.
+
+**Matched tours on Star.** Wine, DXVK, 640×480 windowed, Auto, 4,200
+checked frames each. Run the two builds in both orders with the same
+settings. Each triple is the higher of the two seats' p50 / p99 / worst
+in ms. The ordinary tour used 100 ms each way, ±5 ms jitter with seed
+171 and 2% loss. Verification used 60 ms each way, 1% loss and
+`--synctest 8`. All eight tours matched without audit drift.
+
+| Gameplay measure | 0.7.36 | Revised |
+|---|---|---|
+| Frame, 200 ms RTT | 16.66 / 26.18 / 99.84 | 16.66 / 22.75 / 219.21 |
+| Frame, reverse order | 16.66 / 25.42 / 38.02 | 16.67 / 22.89 / 30.65 |
+| Input to Present, 200 ms RTT | 18.96 / 29.16 / 102.65 | 18.75 / 25.39 / 220.80 |
+| Input to Present, reverse order | 18.83 / 28.39 / 39.72 | 18.72 / 25.69 / 34.24 |
+| Eight-step replay | 10.02 / 15.47 / 28.97 | 9.39 / 15.23 / 17.63 |
+| Eight-step replay, reverse order | 10.81 / 16.84 / 30.36 | 9.41 / 14.84 / 16.92 |
+| Frame during verification | 16.66 / 22.25 / 989.79 | 16.65 / 21.12 / 1,501.62 |
+| Frame during verification, reverse order | 16.66 / 22.95 / 2,708.04 | 16.64 / 21.41 / 1,456.32 |
+
+The repeatable gain on the 200 ms link was 2.53–3.43 ms at frame p99
+and 2.70–3.77 ms at input p99. No reliable gain in the worst interval.
+The first revised tour had simultaneous 210 / 219 ms gaps near frame 840.
+The longest measured correction was 10.9 ms and the longest gameplay
+wait 83.65 ms. Neither explains those gaps. Other processes, including
+a second pair, shared Star for parts of these tests. The spikes did not
+repeat in reverse order and remain unexplained. A separate 120 ms tour
+during a build reached 25.25 ms frame p99 and a verification run reached
+22.19 ms replay p99. Do not extrapolate to a busy machine.
+
+Continuous verification kept about 562 kB per snapshot against 540 kB.
+Replay alone exceeded 16.7 ms **2 times in 8,420 after, 56 in 8,423
+before**. The normal step costs extra. Catch-up still leaves very long
+gaps under continuous verification. Neither the full-frame budget nor
+performance on the slowest PC is established.
+
+**Windows against Wine.** Both checked 4,200 frames with no differences or
+audit drift. Linux alone injected 53.5 ms each way and dropped 353 of 17,274
+packets. Median RTT was 111.8 ms on both seats. The headless Windows guest
+used a temporary NULLREF wrapper. Its UDP ports were preserved over the
+direct Tailscale connection. This verifies simulation only.
+
+**Long link check.** Seed 171, 100 ms added RTT, 2% configured loss,
+simulated 59.94 / 60 Hz. A shared Wine prefix stopped progressing at
+frame 9,840. The fresh prefix completed 36,600 frames in 615.8 s with
+2,891 of 146,507 packets dropped, no differences and no audit drift.
+The control ran 42,000 frames in 705.5 s. The revised run overlapped
+other pairs for part of the test. Use these as exit checks, not a
+controlled estimate of the change in latency.
+
+| Build and simulated Hz | Mean | Frame ms | Input ms | Within 1 ms | Max gameplay wait |
+|---|---:|---|---|---:|---:|
+| 0.7.36, 59.94 | 16.684 | 16.70 / 20.69 / 24.47 | 19.28 / 23.77 / 27.59 | 25,252 / 38,531 | 0.00 |
+| Revised, 59.94 | 16.689 | 16.69 / 19.08 / 131.57 | 19.42 / 22.62 / 133.71 | 29,232 / 33,249 | 0.00 |
+| 0.7.36, 60 | 16.681 | 16.64 / 22.81 / 27.99 | 19.31 / 25.63 / 30.86 | 23,710 / 38,534 | 0.00 |
+| Revised, 60 | 16.688 | 16.64 / 21.96 / 98.60 | 19.44 / 25.12 / 96.51 | 22,065 / 33,246 | 12.31 |
+
+**Exit decision.** The ten-minute wait check, sync test and Windows–Wine
+check passed. Keep step 1 open. The long run had higher input medians and
+worse isolated stalls despite lower p99. Neither 87.9% nor 66.4% meets
+99%. Two deep replays alone exceeded budget. The stock split still
+prevents a one-refresh claim. Physical phase, other refresh rates, VRR,
+stock versus linked loads and native release log export still need the
+[Windows check](pc-windows-check.md).
 
 ## Step 2: the real test
 

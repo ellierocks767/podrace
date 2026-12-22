@@ -10,6 +10,7 @@ BOOL link_settle(WORD pads[2]);
 BOOL link_desynced(void);
 BOOL link_predicting(void);
 BOOL link_replaying(void);
+BOOL link_correction_pending(void);
 BOOL link_retry(void);
 unsigned link_current(void);
 double link_sample_ms(unsigned frame);

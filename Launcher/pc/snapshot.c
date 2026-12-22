@@ -35,13 +35,13 @@ typedef struct {
     int flag;
     struct Undo {
         unsigned page;
-        BYTE data[PAGE];
+        BYTE *data;
     } *pages;
 } Snapshot;
 static Snapshot ring[SLOTS];
-static unsigned latest, saves, loads;
+static unsigned latest, saves, loads, watch_steps;
 static LONGLONG saving, loading, total;
-static BYTE *arena, *shadow;
+static BYTE *arena, **shadow;
 static void **dirty;
 static unsigned length;
 static BOOL watch_failed;
@@ -76,19 +76,23 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
     arena = VirtualAlloc((void *)0x20000000, size, type, PAGE_READWRITE);
     if (!arena)
         arena = VirtualAlloc(NULL, size, type, PAGE_READWRITE);
-    shadow = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    BYTE *initial = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    shadow = malloc(sizeof(*shadow) * (size / PAGE));
     dirty = malloc(sizeof(void *) * (size / PAGE));
-    if (!arena || !shadow || !dirty || size % PAGE) {
+    if (!arena || !initial || !shadow || !dirty || size % PAGE) {
         if (arena)
             VirtualFree(arena, 0, MEM_RELEASE);
-        if (shadow)
-            VirtualFree(shadow, 0, MEM_RELEASE);
+        if (initial)
+            VirtualFree(initial, 0, MEM_RELEASE);
+        free(shadow);
         free(dirty);
         link_fallback();
         void *block = original(size, file, line);
         audit_arena(block, size);
         return block;
     }
+    for (unsigned i = 0; i < size / PAGE; ++i)
+        shadow[i] = initial + i * PAGE;
     audit_arena(arena, size);
     return arena;
 }
@@ -151,22 +155,44 @@ static BOOL layout(void) {
     return TRUE;
 }
 
-// The arena pages written since the last call, in dirty[]. Once this fails the watch can't be
-// trusted again, and only a whole copy of the shadow restores the arena.
-static BOOL written(ULONG_PTR *count) {
+// Query every step, but reset only once per rollback window or after restoring. The
+// cumulative list includes every page written this step, so each undo still has its
+// own before-images. Copying some unchanged pages saves repeated protection faults
+// on pages written every step.
+static BOOL written(ULONG_PTR *count, BOOL reset) {
     DWORD granularity;
     *count = length / PAGE;
     if (watch_failed ||
-        GetWriteWatch(WRITE_WATCH_FLAG_RESET, arena, length, dirty, count, &granularity) ||
+        GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, arena, length, dirty, count, &granularity) ||
         granularity != PAGE)
         watch_failed = TRUE;
     return !watch_failed;
 }
 
-static void keep(Snapshot *s, unsigned page, const BYTE *before, unsigned size) {
-    struct Undo *undo = &s->pages[s->count++];
+// The arena and ring live for the process. Only the index moves when a slot grows.
+// Its buffers can be in use by the shadow or any other slot after a rewind.
+static BOOL reserve(Snapshot *s, unsigned capacity) {
+    struct Undo *pages = realloc(s->pages, capacity * sizeof(*pages));
+    if (!pages)
+        return FALSE;
+    s->pages = pages;
+    BYTE *data = VirtualAlloc(NULL, (capacity - s->capacity) * PAGE,
+                              MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!data)
+        return FALSE;
+    for (unsigned i = s->capacity; i < capacity; ++i)
+        pages[i].data = data + (i - s->capacity) * PAGE;
+    s->capacity = capacity;
+    return TRUE;
+}
+
+// Exchange ownership of a complete arena page. On save the old shadow becomes
+// the undo image. On restore the discarded future supplies the spare buffer.
+static void swap_page(struct Undo *undo, unsigned page) {
+    BYTE *spare = undo->data;
     undo->page = page;
-    memcpy(undo->data, before, size);
+    undo->data = shadow[page];
+    shadow[page] = spare;
 }
 
 // The shadow is the arena and the globals at the last save. Keep one undo list per step, in the
@@ -177,32 +203,35 @@ BOOL snapshot_save(unsigned frame, int flag) {
     if (!latest && !layout())
         return FALSE;
     ULONG_PTR count;
-    if (!written(&count))
+    BOOL reset = !latest || ++watch_steps >= WINDOW;
+    if (reset)
+        watch_steps = 0;
+    if (!written(&count, reset))
         return FALSE;
     Snapshot *s = &ring[latest % SLOTS];
     s->count = 0;
     if (latest && count + block_count > s->capacity) {
         // Room for every global block, so nothing can fail once the shadow starts changing.
-        struct Undo *pages = realloc(s->pages, (count + 32 + block_count) * sizeof(*pages));
-        if (!pages) {
-            // The watch was already reset. Restore from the whole shadow.
+        if (!reserve(s, count + 32 + block_count)) {
+            // The watch may already have been reset. Restore from the whole shadow.
             watch_failed = TRUE;
             return FALSE;
         }
-        s->capacity = count + 32 + block_count;
-        s->pages = pages;
     }
     for (unsigned i = 0; i < count; ++i) {
-        BYTE *live = dirty[i], *before = shadow + (live - arena);
+        BYTE *live = dirty[i];
+        unsigned page = (live - arena) / PAGE;
         if (latest)
-            keep(s, (live - arena) / PAGE, before, PAGE);
-        memcpy(before, live, PAGE);
+            swap_page(&s->pages[s->count++], page);
+        memcpy(shadow[page], live, PAGE);
     }
     for (unsigned i = 0; latest && i < block_count; ++i) {
         BYTE *before = block_shadow + i * PAGE;
         if (same(blocks[i].base, before, blocks[i].size))
             continue;
-        keep(s, length / PAGE + i, before, blocks[i].size);
+        struct Undo *undo = &s->pages[s->count++];
+        undo->page = length / PAGE + i;
+        memcpy(undo->data, before, blocks[i].size);
         memcpy(before, blocks[i].base, blocks[i].size);
     }
     total += (LONGLONG)s->count * PAGE;
@@ -221,7 +250,7 @@ BOOL snapshot_has(unsigned frame) {
 void snapshot_load(unsigned frame, int *flag) {
     LONGLONG start = clock_ticks();
     ULONG_PTR count;
-    BOOL watched = written(&count);
+    BOOL watched = written(&count, FALSE);
     unsigned arena_pages = length / PAGE;
     // The oldest undo of a page is the one that holds it as it was at `frame`.
     ++stamp;
@@ -233,8 +262,8 @@ void snapshot_load(unsigned frame, int *flag) {
                 continue;
             seen[u->page] = stamp;
             if (u->page < arena_pages) {
-                memcpy(shadow + u->page * PAGE, u->data, PAGE);
-                memcpy(arena + u->page * PAGE, u->data, PAGE);
+                swap_page(u, u->page);
+                memcpy(arena + u->page * PAGE, shadow[u->page], PAGE);
             } else {
                 unsigned b = u->page - arena_pages;
                 memcpy(block_shadow + b * PAGE, u->data, blocks[b].size);
@@ -248,16 +277,19 @@ void snapshot_load(unsigned frame, int *flag) {
         for (unsigned i = 0; i < count; ++i) {
             BYTE *live = dirty[i];
             if (seen[(live - arena) / PAGE] != stamp)
-                memcpy(live, shadow + (live - arena), PAGE);
+                memcpy(live, shadow[(live - arena) / PAGE], PAGE);
         }
     } else {
-        memcpy(arena, shadow, length);
+        for (unsigned i = 0; i < arena_pages; ++i)
+            memcpy(arena + i * PAGE, shadow[i], PAGE);
     }
     for (unsigned i = 0; i < block_count; ++i)
         if (seen[arena_pages + i] != stamp &&
             !same(blocks[i].base, block_shadow + i * PAGE, blocks[i].size))
             memcpy(blocks[i].base, block_shadow + i * PAGE, blocks[i].size);
-    if (ResetWriteWatch(arena, length) || !watched)
+    // Exclude restore writes so overlapping replays cannot keep old pages dirty forever.
+    watch_steps = 0;
+    if (!watched || ResetWriteWatch(arena, length))
         link_fallback();
     *flag = ring[frame % SLOTS].flag;
     loading += clock_ticks() - start;

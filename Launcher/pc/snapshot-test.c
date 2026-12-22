@@ -5,7 +5,8 @@ static unsigned char data[0x33b2000 - 0x740000];
 #include "snapshot.c"
 
 BOOL link_predicting(void) { return TRUE; }
-void link_fallback(void) { assert(0); }
+static BOOL fallback;
+void link_fallback(void) { fallback = TRUE; }
 
 int main(void) {
     // Stand in for JP's .data. Exercise the actual inclusion list, including
@@ -34,6 +35,8 @@ int main(void) {
         heap[0] = f + 100;
         heap[3 * PAGE] = 255;
     }
+    snapshot_load(35, &flag);
+    assert(flag == 35 && heap[0] == 134 && heap[3 * PAGE] == 255);
     snapshot_load(30, &flag);
     assert(flag == 30 && heap[0] == 30 && heap[3 * PAGE] == 29);
     snapshot_reset();
@@ -43,6 +46,17 @@ int main(void) {
     heap[0] = 9;
     snapshot_load(60, &flag);
     assert(!flag && heap[0] == 7);
+    // A page written only at the start of a window must survive the tracking reset.
+    for (unsigned f = 61; f <= 60 + WINDOW + 1; ++f) {
+        heap[PAGE] = f;
+        assert(snapshot_save(f, f));
+        if (f == 61)
+            heap[0] = 42;
+    }
+    snapshot_load(60 + WINDOW, &flag);
+    assert(heap[0] == 42 && heap[PAGE] == 60 + WINDOW);
+    snapshot_load(61, &flag);
+    assert(heap[0] == 7 && heap[PAGE] == 61);
     // A device reset replaces a surface. Every kept frame that held the old one gets the new
     // one, and a frame from before the surface existed keeps its own value.
     DWORD *surface = (DWORD *)JP_DATA(0x2c1b5e8);
@@ -62,5 +76,17 @@ int main(void) {
     assert(*surface == 0x2000 && surface[1] == 74 && *rng == 74);
     snapshot_load(71, &flag);
     assert(!*surface && surface[1] == 71);
+    assert(!fallback);
+    // A failed write watch requires a full restore, including pages with no undo.
+    snapshot_reset();
+    heap[0] = 11;
+    heap[PAGE] = 22;
+    assert(snapshot_save(80, 80));
+    heap[0] = 33;
+    assert(snapshot_save(81, 81));
+    heap[PAGE] = 44;
+    watch_failed = TRUE;
+    snapshot_load(80, &flag);
+    assert(fallback && flag == 80 && heap[0] == 11 && heap[PAGE] == 22);
     return 0;
 }
