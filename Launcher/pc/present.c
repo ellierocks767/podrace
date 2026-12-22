@@ -523,6 +523,22 @@ static HRESULT create_with(CreateDevice create, IDirect3D9 *api, UINT adapter, D
     return result;
 }
 
+// A GPU DXVK accepts can still fail to make a device. The game must start anyway.
+static HRESULT create_any(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
+                          D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
+    D3DPRESENT_PARAMETERS wanted = *display;
+    HRESULT result = create_with(create_device, api, adapter, type, focus, flags, display, out);
+    IDirect3D9 *fallback = FAILED(result) && using_dxvk ? factory(D3D_SDK_VERSION) : NULL;
+    if (fallback) {
+        fprintf(stderr, "Podrace PC: DXVK failed to start (0x%08lx), using system Direct3D\n", result);
+        *display = wanted;
+        result = create_with(fallback->lpVtbl->CreateDevice, fallback, adapter, type, focus, flags, display, out);
+        // The device holds its own reference.
+        fallback->lpVtbl->Release(fallback);
+    }
+    return result;
+}
+
 static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND focus,
                                     DWORD flags, D3DPRESENT_PARAMETERS *display, IDirect3DDevice9 **out) {
     main_thread_id = GetCurrentThreadId();
@@ -532,27 +548,14 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
     D3DPRESENT_PARAMETERS original = *display;
     configure(display);
-    HRESULT result = create_with(create_device, api, adapter, type, focus, flags, display, out);
-    // A GPU DXVK accepts can still fail to make a device. The game must start anyway.
-    if (FAILED(result) && using_dxvk) {
-        IDirect3D9 *fallback = factory(D3D_SDK_VERSION);
-        if (fallback) {
-            fprintf(stderr, "Podrace PC: DXVK failed to start (0x%08lx), using system Direct3D\n", result);
-            *display = original;
-            configure(display);
-            result = create_with(fallback->lpVtbl->CreateDevice, fallback, adapter, type, focus, flags,
-                                 display, out);
-            // The device holds its own reference.
-            fallback->lpVtbl->Release(fallback);
-        }
-    }
+    HRESULT result = create_any(api, adapter, type, focus, flags, display, out);
     if (FAILED(result) && cfg_width && !cfg_use_window) {
         fprintf(stderr, "Podrace PC: fullscreen %ux%u failed, trying game default\n", cfg_width, cfg_height);
         cfg_width = cfg_height = 0;
         cfg_borderless = FALSE;
         *display = original;
         configure(display);
-        result = create_with(create_device, api, adapter, type, focus, flags, display, out);
+        result = create_any(api, adapter, type, focus, flags, display, out);
     }
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
@@ -588,8 +591,7 @@ static IDirect3D9 *open_dxvk(UINT version) {
     wcscpy(name + 1, DXVK_DLL);
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
         return NULL;
-    // By default it writes its log into the game folder. A windowed game must not tear: Podrace
-    // turns VSync off there and the desktop compositor used to hide it.
+    // By default it writes its log into the game folder.
     if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
         SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
     if (!GetEnvironmentVariableA("DXVK_LOG_LEVEL", NULL, 0))
