@@ -86,7 +86,9 @@ Each game repeats the last remote input for up to eight steps and replays from t
 wrong prediction when the real input arrives. A fixed delay of 1–6 frames still works.
 The link uses direct IPv4 UDP with STUN and hole punching. There is no relay.
 
-Both games wait for real inputs in menus, cutscenes and room transitions. Linked games skip
+The pause menu, saves, cutscenes and the fades between rooms are predicted too. Both games wait for
+real inputs only on the last step out of a room, while it loads and in the opening menus. When a wrong
+prediction is corrected, characters slide to their real place over a few frames. Linked games skip
 the opening movies and load assets synchronously. Set `PODRACE_PC_ROLLBACK=0` on either
 seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
@@ -126,7 +128,7 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -l
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/stats.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
 ```
@@ -139,7 +141,8 @@ and checks both players move in Episode I's first level with matching hashes. Pa
 
 For the rollback test, use the stock Japanese 1.0 executable. The tour starts a new game,
 joins Player 2 and uses scripted room requests to reach Negotiations and Invasion of Naboo
-from the diner. It checks movement and confirmed hashes in all three areas. The UDP proxy
+from the diner. It checks movement and confirmed hashes in all three areas, and that the run
+predicted through a pause, a cutscene, a fade and a save. The UDP proxy
 adds 60 ms **each way** and drops 1% of packets. Run both commands to exercise ordinary
 prediction and the more expensive rolling sync test.
 
@@ -164,7 +167,8 @@ Behind that check, each frame of play also hashes one of eight parts of the leve
 force, AI, characters, lights, triggers, pickups and counters. A difference there is only logged,
 as `PC audit frame N PART`, since it may never reach the players; it names what drifted first when a
 desync follows. The pair test fails on one. `--drift-test` changes every part for Player 2 and
-expects both logs to say so.
+expects both logs to say so. The sync test compares these parts after each replay too, and draws all
+characters out of place so that it fails if the game ever reads back a smoothed position.
 `--lose-device FRAMES` loses both Direct3D devices that often, as leaving fullscreen does on Windows,
 and again twice while the game recovers.
 `--unlike` runs Player 2 in widescreen with D3DX's plain maths, standing in for a different PC.

@@ -10,6 +10,7 @@ static BOOL trace;
 #include "pacing.h"
 #include "present.h"
 #include "replay.h"
+#include "smooth.h"
 #include "stats.h"
 static BOOL linked;
 #include "input.h"
@@ -443,7 +444,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         return FALSE;
     stats_init(linked, replay_playing());
     stats_hook_exit();
-    if (linked && (!n || !effects_install(redirect) ||
+    if (linked && (!n || !effects_install(redirect) || !smooth_install(redirect) ||
                    !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
                    !redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
                    !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||

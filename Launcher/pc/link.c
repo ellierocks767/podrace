@@ -12,6 +12,7 @@
 #include "lockstep.h"
 #include "pacing.h"
 #include "replay.h"
+#include "smooth.h"
 #include "stats.h"
 #include "stun.h"
 
@@ -663,8 +664,7 @@ static LONGLONG timestamp(void) {
     return t.QuadPart;
 }
 
-// A level request, a mode change, a cutscene chunk or a menu can replace
-// the arena or issue an irreversible operation. Settle before leaving Update.
+// Plain gameplay: no menu, cutscene, save, load or room change.
 static BOOL playing(void) {
     return step_flag && *(DWORD *)0x78b2b4 && !*(DWORD *)0x32a02e8 && !*(DWORD *)0x77b248 &&
            !*(DWORD *)0x78b348 && *(int *)0x772438 == -1 && *(int *)0x76b028 == -1 &&
@@ -672,9 +672,19 @@ static BOOL playing(void) {
            !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 0;
 }
 
-// Only while playing: loading and cutscenes stream into the same memory.
+// Whether the next step can run on predicted inputs and be undone. The pause menu, saves,
+// cutscenes and fades between rooms can: link_retry() confirms each file operation inside them.
+// A step with a load queued can't, and neither can one after a fade has finished, because the
+// game may leave the room's loop there and replace the arena. Exact only once Update returns.
+static BOOL predictable(void) {
+    return step_flag && *(DWORD *)0x78b2b4 && *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 &&
+           !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 1.0f;
+}
+
+// Only while playing: loading and cutscenes stream into the same memory. A sync test
+// compares one game with itself, so it covers everything that can be predicted.
 static uint16_t audit(unsigned frame) {
-    if (!playing())
+    if (depth ? !predictable() : !playing())
         return 0;
     if (test_drift && frame - test_drift < AUDIT_GROUPS)
         audit_test_drift(frame);
@@ -686,7 +696,7 @@ static uint32_t partner_index(unsigned frame) { return indices[frame % HISTORY][
 // Both seats start a confirmed frame from the same state, so they agree on
 // its delay. A wrong prediction can't: its replay works the delay out again.
 static void choose_pads(unsigned frame) {
-    BOOL held = !playing();
+    BOOL held = !predictable();
     const uint32_t *previous = indices[(frame - 1) % HISTORY];
     uint32_t *index = indices[frame % HISTORY];
     index[seat] = pad_index(&local, previous[seat], frame, held);
@@ -795,6 +805,12 @@ static void advance(WORD pads[2], BOOL save) {
             end_history();
         }
     }
+    if (tour && cursor == 1450) {
+        // Test only: turn on autosaves and ask for one. Here, so that a replay asks again.
+        *(int *)0x77be74 = 0;
+        *(int *)0x2f53ba0 = 1;
+        ((int (*)(void))0x4fe2d0)();
+    }
     unsigned i = cursor % HISTORY;
     if (!verifying) {
         const uint32_t *previous = indices[(cursor - 1) % HISTORY];
@@ -821,6 +837,7 @@ static void resolve(WORD pads[2], BOOL allow) {
             if (trace)
                 fprintf(stderr, "PC correction %u depth=%u\n", f, live - f);
             ++corrected;
+            smooth_before();
             rewind_to(f);
             advance(pads, TRUE);
             return;
@@ -880,11 +897,21 @@ void link_frame(WORD pads[2]) {
         }
         LONGLONG elapsed = timestamp() - replay_start;
         replay_ticks += elapsed;
-        if (!verifying && live > replay_origin)
+        if (!verifying && live > replay_origin) {
             stats_record_rollback(live - replay_origin,
                                   (double)elapsed * 1000.0 / (double)pacing_ticks_per_sec());
+            float moved = smooth_after();
+            if (trace && moved > 0)
+                fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f\n", live, live - replay_origin, moved);
+        }
         if (verifying && trace && !(live % 30))
-            fprintf(stderr, "PC sync level=%d k=%u through=%u\n", *(int *)0x772434, depth, live);
+            fprintf(stderr, "PC sync level=%d k=%u through=%u in=%s\n", *(int *)0x772434, depth, live,
+                    *(DWORD *)0x2f53ccc     ? "save"
+                    : *(DWORD *)0x78b348    ? "pause"
+                    : *(DWORD *)0x77b248    ? "menu"
+                    : *(DWORD *)0x32a02e8   ? "cutscene"
+                    : *(float *)0x7732d0 >= 0 ? "fade"
+                                            : "play");
         verifying = FALSE;
     } else {
         cursor = ++live;
@@ -898,6 +925,7 @@ void link_frame(WORD pads[2]) {
             if (depth > WINDOW)
                 finish("Invalid sync test depth");
         }
+        smooth_step(depth != 0);
         sampled_at[live % HISTORY] = pacing_now_ms();
         WORD mask = scripted(live, pads[seat]);
         hashes[live % HISTORY] = state_hash(live);
@@ -921,14 +949,14 @@ void link_frame(WORD pads[2]) {
                     tested);
             snapshot_report(replayed, replay_ticks);
         }
-        if (depth && first && live - first >= depth && playing()) {
+        if (depth && first && live - first >= depth && predictable()) {
             verifying = TRUE;
             rewind_to(live - depth);
             advance(pads, TRUE);
             return;
         }
     }
-    resolve(pads, link_predicting() && remote.rollback && playing());
+    resolve(pads, link_predicting() && remote.rollback && predictable());
 }
 
 BOOL link_retry(void) {
@@ -960,8 +988,14 @@ BOOL link_settle(WORD pads[2]) {
         *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
         *(float *)0x7732d0 = 1;
     }
-    if (!first || verifying || (playing() && !retry) || (ready(&remote, partner_index(cursor)) && !retry))
+    if (!first || verifying || (predictable() && !retry))
         return FALSE;
+    if (ready(&remote, partner_index(cursor)) && !retry) {
+        // This step may be the room's last. Don't carry its snapshots into the next room,
+        // whose first step can be predictable already.
+        end_history();
+        return FALSE;
+    }
     EnterCriticalSection(&lock);
     while (!can_advance(&local, &peer, partner_index(cursor), FALSE))
         wait_packet();

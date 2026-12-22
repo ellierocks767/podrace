@@ -33,8 +33,8 @@ static unsigned choose_delay(unsigned requested, uint32_t rtt) {
     return rtt >= 180 ? MAX_DELAY : 1 + (rtt * 30 + 150) / 1000;
 }
 
-// Menus, cutscenes and room changes can't be rewound, so they wait for the
-// partner's pads. Give those frames enough extra delay to cover the trip at
+// The opening menus, loads and the last step out of a room can't be rewound, so they
+// wait for the partner's pads. Give those frames enough extra delay to cover the trip at
 // full speed: transit, a quarter frame of jitter and a frame of clock offset.
 static unsigned choose_hold(unsigned delay, uint32_t rtt) {
     unsigned hold = rtt >= 360 ? MAX_HOLD : 1 + (rtt * 30 + 1249) / 1000;

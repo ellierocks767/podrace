@@ -30,7 +30,7 @@ static const struct {
     DWORD start, end;
 } counters[] = {
     {0x78b32c, 0x78eda8},   {0x3293470, 0x3293b08}, {0x329bd38, 0x329be68},
-    {0x32b7220, 0x32b7430}, {0x331f200, 0x331f8f0}, {0x335f15c, 0x3363bb0},
+    {0x32b7220, 0x32b7430}, {0x335f15c, 0x3363bb0},
 };
 
 static DWORD arena, length;
