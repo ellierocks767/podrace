@@ -35,6 +35,28 @@ static void test_whole_multiple_rates(void) {
     assert(refreshes_per_step(-16.0, step, tol) == 0);
 }
 
+static void test_refresh_choice(void) {
+    const unsigned ultrawide[] = {60, 100, 165}, wide[] = {59, 60, 100, 119, 120, 144, 165};
+    const unsigned fast[] = {60, 144, 240}, plain[] = {59, 60, 75}, odd[] = {75, 144};
+
+    assert(pick_refresh(wide, 7, 0) == 120);
+    assert(pick_refresh(fast, 3, 0) == 240);
+    // Even frames at 60 Hz look smoother than uneven ones at 165.
+    assert(pick_refresh(ultrawide, 3, 0) == 60);
+    assert(pick_refresh(plain, 3, 0) == 60);
+    assert(pick_refresh(odd, 2, 0) == 0);
+    assert(pick_refresh(NULL, 0, 60) == 0);
+
+    assert(pick_refresh(ultrawide, 3, 60) == 60);
+    assert(pick_refresh(ultrawide, 3, 165) == 165);
+    // A rate the display lacks at this resolution falls back to automatic.
+    assert(pick_refresh(wide, 7, 240) == 120);
+    assert(pick_refresh(ultrawide, 3, 120) == 60);
+
+    assert(refresh_fits_steps(59) && refresh_fits_steps(119) && refresh_fits_steps(240));
+    assert(!refresh_fits_steps(0) && !refresh_fits_steps(75) && !refresh_fits_steps(165));
+}
+
 static void test_vblank_fit_and_steering(void) {
     VblankFit fit;
     vblank_fit_reset(&fit);
@@ -165,6 +187,7 @@ static BOOL correction(void) { return TRUE; }
 
 int main(void) {
     test_whole_multiple_rates();
+    test_refresh_choice();
     test_vblank_fit_and_steering();
     test_lead_estimate();
     test_hitch_catchup_and_stall_cap();

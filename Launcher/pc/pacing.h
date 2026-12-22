@@ -125,6 +125,26 @@ static inline int refreshes_per_step(double refresh_period, double step_period, 
     return (int)multiple;
 }
 
+// Windows lists 59.94 and 119.88 Hz as 59 and 119.
+static inline bool refresh_fits_steps(unsigned hz) {
+    return hz >= 59 && (hz % 60 == 0 || hz % 60 == 59);
+}
+
+// The refresh rate to use in exclusive fullscreen, of those the display has at this resolution.
+// A rate that isn't a whole multiple of the 60 Hz step holds each frame for a different time.
+// 0 leaves the game's own choice, when nothing fits. `wanted` is the player's choice, 0 for
+// automatic, which takes the highest rate that fits.
+static inline unsigned pick_refresh(const unsigned *rates, size_t count, unsigned wanted) {
+    unsigned best = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (wanted && rates[i] == wanted)
+            return wanted;
+        if (refresh_fits_steps(rates[i]) && rates[i] <= 480 && rates[i] > best)
+            best = rates[i];
+    }
+    return best;
+}
+
 // `t` relative to the nearest vblank, in [-period/2, period/2).
 static inline double vblank_phase(double t, double anchor, double period) {
     double phase = fmod(t - anchor, period);

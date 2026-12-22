@@ -5,6 +5,7 @@
 #include "effects.h"
 #include "pacing.h"
 #include "stats.h"
+#include "stock.h"
 
 #include <d3d9.h>
 #include <math.h>
@@ -49,6 +50,8 @@ static BOOL cfg_cap_latency = TRUE;
 static BOOL cfg_fullscreen_vsync = TRUE;
 static UINT cfg_width;
 static UINT cfg_height;
+static UINT cfg_refresh;
+static BOOL cfg_pick_refresh;
 
 // Two event queries in turn: after each real Present we issue the current frame's
 // query and wait for the previous frame's query so at most one frame is queued on the GPU.
@@ -278,6 +281,33 @@ static void watch_vblanks(IDirect3DDevice9 *device, HWND fallback_window, const 
     vsync_watch(target_window, monitor, windowed, vsync);
 }
 
+// Exclusive fullscreen on Windows only: a window has the desktop's rate, and Wine its own modes.
+static void set_refresh(D3DPRESENT_PARAMETERS *display) {
+    if (!cfg_pick_refresh || display->Windowed || !display->BackBufferWidth || !display->BackBufferHeight)
+        return;
+    MONITORINFOEXW info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    // Exclusive fullscreen always uses the first adapter, which is the primary monitor.
+    if (!GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), (LPMONITORINFO)&info))
+        return;
+    unsigned rates[64];
+    size_t count = 0;
+    DEVMODEW mode;
+    memset(&mode, 0, sizeof(mode));
+    mode.dmSize = sizeof(mode);
+    for (DWORD i = 0; count < ARRAYSIZE(rates) && EnumDisplaySettingsW(info.szDevice, i, &mode); ++i)
+        if (mode.dmPelsWidth == display->BackBufferWidth && mode.dmPelsHeight == display->BackBufferHeight &&
+            mode.dmBitsPerPel == 32)
+            rates[count++] = mode.dmDisplayFrequency;
+    UINT rate = pick_refresh(rates, count, cfg_refresh);
+    if (rate && rate != display->FullScreen_RefreshRateInHz) {
+        fprintf(stderr, "Podrace PC: display: %ux%u at %u Hz (the game asked for %u)\n", display->BackBufferWidth,
+                display->BackBufferHeight, rate, display->FullScreen_RefreshRateInHz);
+        display->FullScreen_RefreshRateInHz = rate;
+    }
+}
+
 static void configure(D3DPRESENT_PARAMETERS *display) {
     if (cfg_width && cfg_height) {
         display->BackBufferWidth = cfg_width;
@@ -287,6 +317,7 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     if (!cfg_use_window && !cfg_borderless) {
         if (display->Windowed || !cfg_fullscreen_vsync)
             display->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+        set_refresh(display);
         return;
     }
     display->Windowed = TRUE;
@@ -310,6 +341,20 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     SetWindowLongW(display_window, GWL_STYLE, style | WS_VISIBLE);
     SetWindowPos(display_window, HWND_NOTOPMOST, 80, 80, bounds.right - bounds.left,
                  bounds.bottom - bounds.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+}
+
+// Out of fullscreen the game stops until it's back. That time is no gameplay frame.
+static LRESULT CALLBACK watch_focus(int code, WPARAM sent, LPARAM data) {
+    const CWPSTRUCT *msg = (const CWPSTRUCT *)data;
+    if (code == HC_ACTION && msg->message == WM_ACTIVATE && msg->hwnd == display_window)
+        stats_record_focus(LOWORD(msg->wParam) != WA_INACTIVE);
+    return CallNextHookEx(NULL, code, sent, data);
+}
+
+static void hook_focus(void) {
+    static HHOOK hook;
+    if (!hook)
+        hook = SetWindowsHookExW(WH_CALLWNDPROC, watch_focus, NULL, GetCurrentThreadId());
 }
 
 static void log_display(IDirect3DDevice9 *device, const D3DPRESENT_PARAMETERS *shown, const char *what) {
@@ -570,17 +615,31 @@ static HRESULT WINAPI reset_device(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
 
 void present_recovering(BOOL now) { recovering = now; }
 
+// Takes back a refresh rate the driver lists but won't set.
+static BOOL refused_refresh(HRESULT result, D3DPRESENT_PARAMETERS *display, UINT original) {
+    if ((result != D3DERR_INVALIDCALL && result != D3DERR_NOTAVAILABLE) || !cfg_pick_refresh || display->Windowed || display->FullScreen_RefreshRateInHz == original)
+        return FALSE;
+    fprintf(stderr, "Podrace PC: display: %u Hz refused, using the game's choice\n",
+            display->FullScreen_RefreshRateInHz);
+    cfg_pick_refresh = FALSE;
+    display->FullScreen_RefreshRateInHz = original;
+    return TRUE;
+}
+
 static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *display) {
     if (device == display_device) {
         release_frame_queries();
         filter_forget();
         stats_invalidate();
     }
+    UINT orig_refresh = cfg_width && cfg_height ? 0 : display->FullScreen_RefreshRateInHz;
     configure(display);
     UINT orig_buffers = display->BackBufferCount;
     if (cfg_cap_latency && display->BackBufferCount > 1)
         display->BackBufferCount = 1;
     HRESULT result = reset_device(device, display);
+    if (refused_refresh(result, display, orig_refresh))
+        result = reset_device(device, display);
     if (FAILED(result) && cfg_cap_latency && orig_buffers > 1 && display->BackBufferCount == 1) {
         display->BackBufferCount = orig_buffers;
         result = reset_device(device, display);
@@ -636,6 +695,9 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     D3DPRESENT_PARAMETERS original = *display;
     configure(display);
     HRESULT result = create_any(api, adapter, type, focus, flags, display, out);
+    UINT asked = cfg_width && cfg_height ? 0 : original.FullScreen_RefreshRateInHz;
+    if (refused_refresh(result, display, asked))
+        result = create_any(api, adapter, type, focus, flags, display, out);
     if (FAILED(result) && cfg_width && !cfg_use_window) {
         fprintf(stderr, "Podrace PC: fullscreen %ux%u failed, trying game default\n", cfg_width, cfg_height);
         cfg_width = cfg_height = 0;
@@ -652,18 +714,18 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         replace((void **)&(*out)->lpVtbl->TestCooperativeLevel, hooked_level, (void **)&device_level);
         init_frame_queries(*out);
         watch_vblanks(*out, display_window, display);
+        hook_focus();
         log_startup(api, adapter, *out, display);
     }
     pin_fpu();
     return result;
 }
 
-// DXVK draws Direct3D 9 through Vulkan. It ships beside this DLL under its own name and loads by
+// DXVK draws Direct3D 9 through Vulkan (stock.h says when). It ships beside this DLL under its own name and loads by
 // full path, so the game folder stays untouched and the system's d3d9.dll is still there to fall
-// back on: PODRACE_PC_DXVK=0, which the runner also sets when its DXVK check fails, or no file.
+// back on: when the runner's DXVK check fails, which sets PODRACE_PC_DXVK=0, or there's no file.
 static IDirect3D9 *open_dxvk(UINT version) {
-    char env[4];
-    if (GetEnvironmentVariableA("PODRACE_PC_DXVK", env, sizeof(env)) == 1 && env[0] == '0')
+    if (!dxvk_wanted())
         return NULL;
     HMODULE self;
     WCHAR path[MAX_PATH];
@@ -730,6 +792,7 @@ static HRESULT WINAPI stock_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE typ
         display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
         display_device = *out;
         main_thread_id = GetCurrentThreadId();
+        hook_focus();
         if (!replace((void **)&(*out)->lpVtbl->Present, stock_present, (void **)&present_device) ||
             !replace((void **)&(*out)->lpVtbl->Reset, stock_reset, (void **)&reset_original))
             fprintf(stderr, "Podrace PC: stock timing unavailable on this device\n");
@@ -778,6 +841,12 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     else
         cfg_cap_latency = TRUE;
 
+    // A rate in Hz for exclusive fullscreen, or 0 to keep the game's own choice.
+    cfg_pick_refresh = !on_wine();
+    if (GetEnvironmentVariableA("PODRACE_PC_REFRESH", env, sizeof(env))) {
+        cfg_refresh = strtoul(env, NULL, 10);
+        cfg_pick_refresh = cfg_pick_refresh && cfg_refresh;
+    }
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_LOSE", env, sizeof(env)))
         test_lose = strtoul(env, NULL, 10);
     if (GetEnvironmentVariableA("PODRACE_PC_VSYNC", env, sizeof(env)) && env[0] == '0' && env[1] == '\0')

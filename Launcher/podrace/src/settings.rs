@@ -86,6 +86,10 @@ pub struct Settings {
     pub replays_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
     pub pc_resolution: Option<(u16, u16)>,
+    /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
+    pub pc_refresh: Option<u16>,
+    /// The PC game draws through DXVK on Windows (pc::Display::dxvk).
+    pub pc_dxvk: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -136,6 +140,8 @@ impl Default for Settings {
             replays_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
+            pc_refresh: None,
+            pc_dxvk: false,
         }
     }
 }
@@ -204,6 +210,15 @@ impl Settings {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
+    }
+
+    pub fn pc_display(&self) -> crate::pc::Display {
+        crate::pc::Display {
+            windowed: self.pc_windowed,
+            resolution: self.pc_resolution,
+            refresh: self.pc_refresh,
+            dxvk: self.pc_dxvk,
+        }
     }
 
     pub fn save(&self, dirs: &Dirs) {

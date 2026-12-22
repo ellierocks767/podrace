@@ -36,6 +36,7 @@ static struct {
     uint64_t shown;
     uint64_t caught_up;
     uint64_t dropped;
+    unsigned focus_lost;
 
     // Present interval and input latency histograms.
     BOOL has_prev_gameplay;
@@ -217,6 +218,7 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
                (unsigned long long)steps, (unsigned long long)g.shown,
                (unsigned long long)g.caught_up, (unsigned long long)g.dropped);
 
+    append_fmt(buf, cap, &pos, " focus_lost=%u", g.focus_lost);
     if (g.present_ms.count) {
         append_fmt(buf, cap, &pos, " present_ms=%.1f/%.1f/%.1f/%.1f",
                    stats_hist_percentile(&g.present_ms, 0.50),
@@ -523,6 +525,17 @@ void stats_record_drop(double now_ms) {
     g.current_stall_ms = 0.0;
     ReleaseSRWLockExclusive(&stats_lock);
     maybe_emit_periodic(now_ms);
+}
+
+// Leaving or returning to the window: the interval across it counts as `other`, not gameplay.
+void stats_record_focus(BOOL active) {
+    if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
+        return;
+    AcquireSRWLockExclusive(&stats_lock);
+    g.has_prev_gameplay = FALSE;
+    if (!active)
+        ++g.focus_lost;
+    ReleaseSRWLockExclusive(&stats_lock);
 }
 
 void stats_maybe_report(double now_ms) {

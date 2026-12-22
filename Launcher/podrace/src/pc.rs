@@ -36,9 +36,22 @@ pub const RESOLUTIONS: &[(u16, u16)] = &[
     (1280, 720),
     (1600, 900),
     (1920, 1080),
+    (2560, 1080),
     (2560, 1440),
+    (3440, 1440),
     (3840, 2160),
 ];
+
+/// How the game shows itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Display {
+    pub windowed: bool,
+    pub resolution: Option<(u16, u16)>,
+    /// The refresh rate in fullscreen on Windows. None picks the highest that suits 60 fps.
+    pub refresh: Option<u16>,
+    /// Draw through DXVK on Windows, where the game otherwise uses the system's Direct3D.
+    pub dxvk: bool,
+}
 
 /// The game's executable.
 pub const EXE_NAME: &str = "LegoStarwars.exe";
@@ -566,14 +579,13 @@ fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
 fn configure_env(
     command: &mut Command,
     wine: bool,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
     baby_menu: bool,
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) {
-    if windowed {
+    if display.windowed {
         command.env("PODRACE_WINDOWED", "1");
     } else {
         command.env_remove("PODRACE_WINDOWED");
@@ -587,7 +599,16 @@ fn configure_env(
     } else {
         command.env_remove("PODRACE_PC_INPUT");
     }
-    if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
+    if !WINE {
+        // Left alone when unset, so either variable still works from a command prompt.
+        if let Some(hz) = display.refresh {
+            command.env("PODRACE_PC_REFRESH", hz.to_string());
+        }
+        if display.dxvk {
+            command.env("PODRACE_PC_DXVK", "1");
+        }
+    }
+    if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
     if baby_menu {
@@ -623,8 +644,7 @@ fn prepare_command(
     dir: &Path,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
     baby_menu: bool,
     link: Option<&LinkPlan>,
@@ -642,8 +662,7 @@ fn prepare_command(
     configure_env(
         &mut command,
         wine,
-        windowed,
-        resolution,
+        display,
         players,
         baby_menu,
         link,
@@ -659,8 +678,7 @@ pub fn launch(
     install: &Install,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: [crate::pc_input::Player; 2],
     baby_menu: bool,
 ) -> Result<SoloGame, String> {
@@ -669,8 +687,7 @@ pub fn launch(
         &install.root,
         prefix,
         log,
-        windowed,
-        resolution,
+        display,
         Some(players),
         baby_menu,
         None,
@@ -720,8 +737,7 @@ pub fn launch_link(
     saves: &crate::pc_saves::Saves,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: [crate::pc_input::Player; 2],
     plan: &LinkPlan,
     generation: u64,
@@ -734,8 +750,7 @@ pub fn launch_link(
         run_dir,
         prefix,
         log,
-        windowed,
-        resolution,
+        display,
         Some(players),
         plan.baby_menu,
         Some(plan),
@@ -757,8 +772,7 @@ pub fn launch_replay(
     saves: &crate::pc_saves::Saves,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     plan: &ReplayPlan,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -769,8 +783,7 @@ pub fn launch_replay(
         playback_dir,
         prefix,
         log,
-        windowed,
-        resolution,
+        display,
         None,
         plan.baby_menu,
         None,
@@ -950,6 +963,13 @@ fn spawn_link(
 mod tests {
     use super::*;
 
+    const WINDOWED_720P: Display = Display {
+        windowed: true,
+        resolution: Some((1280, 720)),
+        refresh: None,
+        dxvk: false,
+    };
+
     fn fixture(exe: &[u8], data: bool) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("LEGOSTARWARS.EXE"), exe).unwrap();
@@ -1004,7 +1024,7 @@ mod tests {
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, false, true, Some((1280, 720)), Some(players), true, None, None);
+        configure_env(&mut command, false, WINDOWED_720P, Some(players), true, None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1021,7 +1041,7 @@ mod tests {
         for var in LINK_VARS {
             assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
-        configure_env(&mut command, false, true, None, Some(players), false, None, None);
+        configure_env(&mut command, false, Display::default(), Some(players), false, None, None);
         assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(None));
     }
 
@@ -1075,8 +1095,7 @@ mod tests {
         configure_env(
             &mut command,
             false,
-            true,
-            Some((1280, 720)),
+            WINDOWED_720P,
             Some(players),
             plan.baby_menu,
             Some(&plan),
@@ -1182,6 +1201,8 @@ mod tests {
         assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link(3), None))));
     }
 
+    // The path is one only Linux has.
+    #[cfg(unix)]
     #[test]
     fn replay_env_sets_podrace_pc_replay_clears_link_and_input_and_maps_wine_paths() {
         let mut command = Command::new("podrace-pc.exe");
@@ -1192,8 +1213,7 @@ mod tests {
         configure_env(
             &mut command,
             true,
-            true,
-            Some((1280, 720)),
+            WINDOWED_720P,
             None,
             plan.baby_menu,
             None,

@@ -462,7 +462,7 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
         return FALSE;
     if (test_vblank_hz() > 0.0)
         return TRUE;
-    if (refresh_hz > 0 && refreshes_per_step(1000.0 / (double)refresh_hz, PACE_STEP_MS, 0.003) == 0)
+    if (refresh_hz > 0 && !refresh_fits_steps(refresh_hz))
         return FALSE;
     HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
     HMODULE win32u = GetModuleHandleW(L"win32u.dll");

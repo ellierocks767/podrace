@@ -425,8 +425,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if (length && (length >= sizeof(size) || sscanf(size, "%4ux%4u", &width, &height) != 2 ||
                    width < 640 || width > 3840 || height < 480 || height > 2160))
         return FALSE;
-    BOOL borderless = width && !use_window &&
-                      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+    BOOL borderless = width && !use_window && on_wine();
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     pacing_init(trace);
     if (!present_hook_display(use_window, borderless, width, height, trace))
@@ -458,11 +457,13 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     stats_init(linked, replay_playing());
     stats_hook_exit();
     if (linked && (!n || !effects_install(redirect) || !smooth_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
-                   !redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
-                   !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
-                   !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
-                   !redirect((BYTE *)0x52175f, 0x53a210, reset_device)))
+                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+        return FALSE;
+    // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.
+    if (!redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x52175f, 0x53a210, reset_device))
         return FALSE;
     if ((linked || replay_playing()) &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||

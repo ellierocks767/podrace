@@ -42,9 +42,8 @@ static int dxvk_probe(void) {
 
 // Leaves the game on system Direct3D (PODRACE_PC_DXVK=0) unless DXVK works on this PC.
 static void check_dxvk(void) {
-    char off[2];
     WCHAR path[4096];
-    if ((GetEnvironmentVariableA("PODRACE_PC_DXVK", off, sizeof(off)) == 1 && off[0] == '0') ||
+    if (!dxvk_wanted() ||
         !beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ||
         GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
         return;

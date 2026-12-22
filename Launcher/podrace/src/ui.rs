@@ -394,7 +394,6 @@ impl App {
                     Stroke::new(1.0, EDGE),
                 );
             });
-        ui.add_space(-22.0);
         if self.settings.play_pc {
             self.pc_page(ui);
         } else if room == Some(RoomMode::GameCube) {
@@ -409,7 +408,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_body(ui, |ui| {
+                tab_body(ui, |ui| {
                     self.banners(ui);
                     if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
                         banner_frame(ACCENT).show(ui, |ui| {
@@ -644,7 +643,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-            page_body(ui, |ui| {
+            tab_body(ui, |ui| {
                 // The room code, and the way out.
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -2045,7 +2044,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_body(ui, |ui| {
+                tab_body(ui, |ui| {
                     ui.label(
                         RichText::new(
                             "The Japanese PC release, the one without SecuROM. Open a room for co-op, or play locally.",
@@ -2152,7 +2151,26 @@ impl App {
                                 }));
                                 combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes);
                             });
+                            if !pc::WINE && !self.settings.pc_windowed {
+                                row(ui, "Refresh rate", |ui| {
+                                    let mut rates = vec![(None, "Automatic".to_owned())];
+                                    rates.extend(
+                                        [60, 120, 144, 165, 240].map(|hz| (Some(hz), format!("{hz} Hz"))),
+                                    );
+                                    combo(ui, "pc_refresh", &mut self.settings.pc_refresh, rates).on_hover_text(
+                                        "The game runs at 60 fps, which looks smoothest at 60, 120 or 240 Hz. \
+                                         Automatic picks the highest of those your display has at this \
+                                         resolution. With G-Sync or FreeSync, try its highest rate.",
+                                    );
+                                });
+                            }
                             ui.horizontal(|ui| {
+                                if !pc::WINE {
+                                    ui.checkbox(&mut self.settings.pc_dxvk, "DXVK").on_hover_text(
+                                        "Draws through Vulkan instead of Windows' own Direct3D. Try it if the \
+                                         game looks wrong or won't start. It can add delay in fullscreen.",
+                                    );
+                                }
                                 ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
                                 ui.checkbox(&mut self.settings.pc_baby_menu, "Baby menu").on_hover_text(
                                     "The developers' LEGO Options debug menu, listed in Extras, \
@@ -3228,11 +3246,20 @@ fn game_text(
 
 /// A page's content column: margins, and no wider than reads well.
 fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    page_body_from(ui, 34, add);
+}
+
+/// A page under the Play tabs, which leave the space above it.
+fn tab_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    page_body_from(ui, 12, add);
+}
+
+fn page_body_from(ui: &mut egui::Ui, top: i8, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .inner_margin(Margin {
             left: 40,
             right: 40,
-            top: 34,
+            top,
             bottom: 32,
         })
         .show(ui, |ui| {

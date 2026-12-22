@@ -262,6 +262,7 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
                           double sample_to_present_ms, BOOL has_sample);
 void stats_record_catchup(double now_ms);
 void stats_record_drop(double now_ms);
+void stats_record_focus(BOOL active);
 void stats_maybe_report(double now_ms);
 void stats_record_rtt(double rtt_ms);
 void stats_record_packet(uint32_t prev_last, uint32_t cur_last, uint32_t prev_path,
