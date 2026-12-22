@@ -28,6 +28,8 @@ static const GUID kIID_IDirect3DDevice9Ex = {
     0xb18b10ce, 0x2649, 0x405a, {0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a},
 };
 
+#define DXVK_DLL L"podrace-dxvk.dll"
+
 static IDirect3D9 *(WINAPI *factory)(UINT);
 static HRESULT(WINAPI *create_device)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD,
                                       D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
@@ -484,10 +486,58 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     return result;
 }
 
-static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
-    IDirect3D9 *api = factory(version);
+// DXVK draws Direct3D 9 through Vulkan. It ships beside this DLL under its own name and loads by
+// full path, so the game folder stays untouched and the system's d3d9.dll is still there to fall
+// back on: PODRACE_PC_DXVK=0, no file, or no GPU with a good enough Vulkan driver.
+static IDirect3D9 *open_dxvk(UINT version) {
+    char env[4];
+    if (GetEnvironmentVariableA("PODRACE_PC_DXVK", env, sizeof(env)) == 1 && env[0] == '0')
+        return NULL;
+    HMODULE self;
+    WCHAR path[MAX_PATH];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)open_dxvk, &self))
+        return NULL;
+    DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
+    WCHAR *name = length && length < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
+    if (!name || name + 1 + wcslen(DXVK_DLL) >= path + MAX_PATH)
+        return NULL;
+    wcscpy(name + 1, DXVK_DLL);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return NULL;
+    // By default it writes its log into the game folder. A windowed game must not tear: Podrace
+    // turns VSync off there and the desktop compositor used to hide it.
+    if (!GetEnvironmentVariableA("DXVK_LOG_PATH", NULL, 0))
+        SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
+    if (!GetEnvironmentVariableA("DXVK_LOG_LEVEL", NULL, 0))
+        SetEnvironmentVariableA("DXVK_LOG_LEVEL", "warn");
+    if (!GetEnvironmentVariableA("DXVK_CONFIG", NULL, 0))
+        SetEnvironmentVariableA("DXVK_CONFIG", cfg_cap_latency ? "d3d9.maxFrameLatency=1;dxvk.tearFree=True"
+                                                               : "dxvk.tearFree=True");
+    HMODULE dxvk = LoadLibraryW(path);
+    IDirect3D9 *(WINAPI *create)(UINT) = dxvk ? (void *)GetProcAddress(dxvk, "Direct3DCreate9") : NULL;
+    IDirect3D9 *api = create ? create(version) : NULL;
+    if (api && api->lpVtbl->GetAdapterCount(api))
+        return api;
+    fprintf(stderr, "Podrace PC: DXVK can't run here (%s %lu)\n", dxvk ? "no usable Vulkan GPU," : "load error",
+            GetLastError());
     if (api)
+        api->lpVtbl->Release(api);
+    return NULL;
+}
+
+static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
+    IDirect3D9 *api = open_dxvk(version);
+    D3DADAPTER_IDENTIFIER9 gpu = {0};
+    BOOL dxvk = api != NULL;
+    if (!api)
+        api = factory(version);
+    if (api) {
+        api->lpVtbl->GetAdapterIdentifier(api, D3DADAPTER_DEFAULT, 0, &gpu);
         replace((void **)&api->lpVtbl->CreateDevice, hooked_create, (void **)&create_device);
+    }
+    fprintf(stderr, "Podrace PC: renderer %s on %.127s\n", dxvk ? "DXVK" : "system Direct3D", gpu.Description);
+    pin_fpu();
     return api;
 }
 
