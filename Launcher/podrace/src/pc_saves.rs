@@ -170,8 +170,45 @@ pub fn host_dir(data: &Path) -> PathBuf {
     data.join("pc-host-saves")
 }
 
+// Only a host run leaves this marker. The launcher can disappear before GameExited,
+// even on an ordinary window close. Recover before either seat reuses pc-link.
+const PENDING: &str = ".host-pending";
+
+pub fn open_room(data: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(data)?;
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("pc-link.lock"))?;
+    lock.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => std::io::Error::other("another PC room is open"),
+        std::fs::TryLockError::Error(e) => e,
+    })?;
+    recover(data)?;
+    Ok(lock)
+}
+
+fn recover(data: &Path) -> std::io::Result<()> {
+    let dir = run_dir(data);
+    let marker = dir.join(PENDING);
+    if plain_dir(&dir)? && marker.try_exists()? {
+        // The player may now have chosen another install. Keep the options in
+        // the same fallback location as for a read-only install.
+        write(&host_dir(data), &read(&dir)?)?;
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
+}
+
+pub fn mark_host(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::create_new(dir.join(PENDING))?;
+    Ok(())
+}
+
 /// The saves the host's run starts from: its co-op story slots and the install's options.
 pub fn host(data: &Path, install: &Path) -> std::io::Result<Saves> {
+    recover(data)?; // Retry a failed write-back before another Start in the same room.
     let dir = host_dir(data);
     if !dir.try_exists()? {
         // The folder itself marks seeding complete. Never publish a partial copy.
@@ -213,7 +250,7 @@ pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> 
             Err(err) => return Err(err),
         }
     }
-    Ok(())
+    std::fs::remove_file(run_dir.join(PENDING))
 }
 
 /// Where a launcher runs the linked game from.
@@ -257,15 +294,19 @@ fn clear_readonly(path: &Path) {
     }
 }
 
+fn plain_dir(dir: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+        Ok(meta) if is_link(&meta) => Err(std::io::Error::other("the run folder itself is a link")),
+        Ok(_) => Ok(true),
+    }
+}
+
 /// Empties `dir` without ever following a symlink or Windows junction into the install.
 fn clear(dir: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-        Ok(meta) if is_link(&meta) => {
-            return Err(std::io::Error::other("the run folder itself is a link"));
-        }
-        Ok(_) => {}
+    if !plain_dir(dir)? {
+        return Ok(());
     }
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
@@ -603,6 +644,28 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_host_is_recovered_once_before_a_guest_reuses_the_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let dir = run_dir(data);
+        let room = open_room(data).unwrap();
+        write(&dir, &sample()).unwrap();
+        mark_host(&dir).unwrap();
+        assert!(open_room(data).is_err());
+        assert!(!host_dir(data).exists());
+        drop(room);
+
+        let room = open_room(data).unwrap();
+        assert_eq!(read(&host_dir(data)).unwrap(), sample());
+        let mut guest = sample();
+        guest.insert("lsw_0/LSW.BIN".into(), vec![7; 532]);
+        write(&dir, &guest).unwrap();
+        drop(room);
+        let _room = open_room(data).unwrap();
+        assert_eq!(read(&host_dir(data)).unwrap(), sample());
+    }
+
+    #[test]
     fn a_failed_first_read_does_not_mark_the_host_slots_seeded() {
         let data = tempfile::tempdir().unwrap();
         let install = data.path().join("missing");
@@ -625,6 +688,7 @@ mod tests {
         played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
         played.insert(OPTIONS.into(), vec![8; 512]);
         write(run.path(), &played).unwrap();
+        mark_host(run.path()).unwrap();
         keep(run.path(), data.path(), install.path()).unwrap();
 
         // Solo play goes on separately; the options are shared.
@@ -645,6 +709,7 @@ mod tests {
         let link = run_dir(data.path());
         link_dir(&root, &link).unwrap();
         assert!(clear(&link).is_err());
+        assert!(open_room(data.path()).is_err());
         let install = Install { root, exe };
         assert!(prepare(&install.root, &install, &Saves::new()).is_err());
         assert_eq!(std::fs::read(&install.exe).unwrap(), b"original");
@@ -739,6 +804,7 @@ mod tests {
         played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
         played.insert(OPTIONS.into(), vec![8; 512]);
         write(run.path(), &played).unwrap();
+        mark_host(run.path()).unwrap();
 
         let res = keep(run.path(), data.path(), install.path());
         std::fs::set_permissions(install.path(), std::fs::Permissions::from_mode(0o755)).unwrap();

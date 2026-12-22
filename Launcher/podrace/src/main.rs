@@ -137,6 +137,8 @@ struct Lobby {
     host_gone: bool,
     /// PC: both seats use the exact snapshot sent just before Start.
     host_saves: Option<pc_saves::Saves>,
+    /// Protect pc-link from another launcher until we leave the room.
+    _pc_lock: Option<std::fs::File>,
     /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
     /// game has closed and the host starts the next run.
     restart: bool,
@@ -758,6 +760,17 @@ impl App {
             self.error = Some(e);
             return;
         }
+        let pc_lock = if mode == RoomMode::Pc {
+            match pc_saves::open_room(&self.dirs.data) {
+                Ok(lock) => Some(lock),
+                Err(e) => {
+                    self.error = Some(format!("Couldn't open the PC co-op folder: {e}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.settings.save(&self.dirs);
         let url = if self.host_here && room.is_none() {
             if let Err(e) = self.start_hosting() {
@@ -804,6 +817,7 @@ impl App {
             held_signals: Vec::new(),
             host_gone: false,
             host_saves: None,
+            _pc_lock: pc_lock,
             restart: false,
         });
     }

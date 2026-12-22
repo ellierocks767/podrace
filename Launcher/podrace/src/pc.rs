@@ -735,6 +735,10 @@ pub fn launch_link(
         Some(plan),
         None,
     )?;
+    if plan.seat == 0 {
+        crate::pc_saves::mark_host(run_dir)
+            .map_err(|e| format!("Couldn't mark your co-op saves for recovery: {e}"))?;
+    }
     spawn_link(command, log, generation, events, wake)
 }
 
