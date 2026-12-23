@@ -102,21 +102,19 @@ fn rotate_log(log: &Path) -> PathBuf {
     this_run
 }
 
-/// Resolutions offered by the launcher. None keeps the game's display mode.
+/// The sizes the game itself has, offered by the launcher. None keeps the one saved in its options.
 pub const RESOLUTIONS: &[(u16, u16)] = &[
     (640, 480),
     (800, 600),
     (1024, 768),
-    (1280, 960),
+    (1280, 1024),
     (1600, 1200),
-    (1280, 720),
-    (1600, 900),
-    (1920, 1080),
-    (2560, 1080),
-    (2560, 1440),
-    (3440, 1440),
-    (3840, 2160),
 ];
+
+/// The nearest offered size to one an older launcher saved.
+pub fn nearest_resolution((_, height): (u16, u16)) -> (u16, u16) {
+    *RESOLUTIONS.iter().min_by_key(|(_, h)| h.abs_diff(height)).unwrap()
+}
 
 /// How the game shows itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1065,9 +1063,9 @@ fn spawn_link(
 mod tests {
     use super::*;
 
-    const WINDOWED_720P: Display = Display {
+    const WINDOWED_768P: Display = Display {
         windowed: true,
-        resolution: Some((1280, 720)),
+        resolution: Some((1024, 768)),
         refresh: None,
         vsync: true,
     };
@@ -1126,7 +1124,7 @@ mod tests {
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, false, WINDOWED_720P, Some(players), true, None, None);
+        configure_env(&mut command, false, WINDOWED_768P, Some(players), true, None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1134,7 +1132,7 @@ mod tests {
                 .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
         assert_eq!(env(&command, "PODRACE_WINDOWED"), Some(Some("1".into())));
-        assert_eq!(env(&command, "PODRACE_PC_RESOLUTION"), Some(Some("1280x720".into())));
+        assert_eq!(env(&command, "PODRACE_PC_RESOLUTION"), Some(Some("1024x768".into())));
         assert_eq!(
             env(&command, "PODRACE_PC_INPUT"),
             Some(Some(players.map(crate::pc_input::Player::encode).concat()))
@@ -1197,7 +1195,7 @@ mod tests {
         configure_env(
             &mut command,
             false,
-            WINDOWED_720P,
+            WINDOWED_768P,
             Some(players),
             plan.baby_menu,
             Some(&plan),
@@ -1247,7 +1245,7 @@ mod tests {
         let expected_in = players.map(crate::pc_input::Player::encode).concat();
         assert!(
             log_text.contains(&format!(
-                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1280x720 IN={expected_in} BABY=1 PING=1\n"
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} BABY=1 PING=1\n"
             )),
             "unexpected log:\n{log_text}"
         );
@@ -1315,7 +1313,7 @@ mod tests {
         configure_env(
             &mut command,
             true,
-            WINDOWED_720P,
+            WINDOWED_768P,
             None,
             plan.baby_menu,
             None,
