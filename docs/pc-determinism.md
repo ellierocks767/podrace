@@ -24,6 +24,7 @@ map in lsw1-decomp (`build/pc_analysis/pc_jp_symbols.tsv`). A list made from the
 | Movies | `53cee1` | Skipped |
 | Whether the window is active | `775aa0` | Always active (`keep_active`), because drawing uses random numbers |
 | Addresses | Pointers in the game's own memory | The arena is at `0x20000000` in both |
+| Who can be pushed | 64 flags that `432a80` passes to `4d2e10` and `4d38c0` without filling them in | Set to what the game usually finds there (`push_apart`); see below |
 | Resolution, settings, graphics card | Drawing only | `all_effects` draws the same things on both; `--unlike` tests it |
 
 The remaining clocks and sleeps are in the C runtime's start-up, D3DX, the sound thread and the movie
@@ -32,6 +33,18 @@ sound.
 
 `rand()` (`632399`, seed `789db0`) has one caller, `4c50af` in a function that moves particles
 (`4c5050`). The seed sits among the C runtime's variables, which Podrace otherwise leaves alone.
+
+### Who can be pushed
+
+When two characters overlap, `4d2e10` moves them apart, and a flag for each says whether it stays put.
+The caller, `432a80`, never sets those flags, and neither does the GameCube's (`80128D58`). The game
+uses what earlier calls left on the stack. Logged over long runs in three rooms, that is the same almost
+every time: the first and seventh characters can be pushed and the rest can't, so Player 1 gives way
+and Player 2 doesn't.
+
+The fifth depends on what was drawn and on what Podrace itself called. It was set in co-op and clear while
+a replay played, so a recording of two linked games could drift from the run: a character was pushed in one and not in the
+other. Podrace passes fixed flags with the usual values, in co-op, recordings and replays.
 
 ### Intel and AMD
 

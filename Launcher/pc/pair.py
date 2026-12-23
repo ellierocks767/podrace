@@ -8,6 +8,7 @@ run one side with --seat 0 --relay-listen 0.0.0.0:PORT and the other with
 """
 
 import argparse
+import atexit
 import hashlib
 import heapq
 import ipaddress
@@ -19,6 +20,7 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -231,6 +233,25 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     )
 
 
+def silence(env):
+    """Send the games' sound to an output of their own that nobody hears.
+
+    It keeps time like a real one, so the games run as they would with speakers.
+    """
+    if subprocess.run(["pactl", "info"], capture_output=True).returncode:
+        return  # no sound server to play through
+    sink = f"podrace_test_{os.getpid()}"
+    module = subprocess.run(
+        ["pactl", "load-module", "module-null-sink", f"sink_name={sink}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    # The games have stopped by then, so none can move to the real output.
+    atexit.register(subprocess.run, ["pactl", "unload-module", module])
+    env["PULSE_SINK"] = sink
+
+
 def prepare_env(args):
     if os.name == "nt":
         return dict(os.environ)
@@ -244,6 +265,7 @@ def prepare_env(args):
     )
     if not (args.prefix / "system.reg").exists():
         subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)
+    silence(env)
     return env
 
 
@@ -716,7 +738,7 @@ def play(args, root):
         "PODRACE_PC_REPLAY_FAST": "1",
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
-        "PODRACE_PC_TOUR": "1" if args.tour else "2" if args.soak is not None else "",
+        "PODRACE_PC_TOUR": "2" if args.soak is not None else "1" if args.tour else "",
     }
     game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
     events = queue.Queue()
@@ -1033,6 +1055,7 @@ def validate_args(parser, args):
 
 
 def main(argv=None):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # stop the games on the way out
     parser = build_parser()
     args = parser.parse_args(argv)
     validate_args(parser, args)
@@ -1042,6 +1065,10 @@ def main(argv=None):
     args.runner = (args.build / "podrace-pc.exe").resolve()
     if hashlib.sha256(args.exe.read_bytes()).hexdigest() != JP:
         parser.error("Expected the stock Japanese 1.0 executable")
+    if not args.play:
+        # The game continues a recording that is already there.
+        for old in filter(None, (args.record, args.record_guest)):
+            old.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
         if args.play:

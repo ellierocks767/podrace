@@ -96,6 +96,26 @@ static int linked_pad(int port) {
     return ((int (*)(int))0x456590)(port);
 }
 
+// The step that pushes characters apart (0x4d2e10, or 0x4d38c0 in some levels) takes 64 flags for who
+// stays put when shoved. Its caller at 0x432a80 never fills them in, here or on the GameCube, so the
+// game uses whatever is left on the stack. The game's own leftovers are the same in every room: all set
+// but the first and seventh, so Player 1 gives way and Player 2 doesn't. The fifth is whatever drawing
+// left there, or our own calls: set in co-op, clear in a replay. Pass what co-op has always had.
+static void push_apart(DWORD target, void *ai, int count, void **list, float dt) {
+    DWORD fixed[64];
+    for (int i = 0; i < 64; ++i)
+        fixed[i] = i != 0 && i != 6;
+    ((void (*)(void *, int, void **, DWORD *, float))target)(ai, count, list, fixed, dt);
+}
+static void push_apart_2d(void *ai, int count, void **list, DWORD *fixed, float dt) {
+    (void)fixed;
+    push_apart(0x4d2e10, ai, count, list, dt);
+}
+static void push_apart_other(void *ai, int count, void **list, DWORD *fixed, float dt) {
+    (void)fixed;
+    push_apart(0x4d38c0, ai, count, list, dt);
+}
+
 static void update(int *flag) {
     if (!linked) {
         replay_step(flag);
@@ -494,6 +514,8 @@ static BOOL install(void) {
     if (steady &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
          !redirect((BYTE *)0x528f58, 0x4a5e10, trig_table) || !camera_math() ||
+         !redirect((BYTE *)0x433959, 0x4d38c0, push_apart_other) ||
+         !redirect((BYTE *)0x433982, 0x4d2e10, push_apart_2d) ||
          !redirect((BYTE *)0x458859, 0x457220, update) ||
          !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
