@@ -709,6 +709,49 @@ def pair_local(args, root):
     print(summary, flush=True)
 
 
+def play(args, root):
+    """Play a replay to its end, and report what the game said of it."""
+    extra = {
+        "PODRACE_PC_REPLAY": str(args.play.resolve()),
+        "PODRACE_PC_REPLAY_FAST": "1",
+        "PODRACE_PC_LINK": "",
+        "PODRACE_PC_SCRIPT": "",
+        "PODRACE_PC_TOUR": "1" if args.tour else "2" if args.soak is not None else "",
+    }
+    game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
+    events = queue.Queue()
+    for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
+        threading.Thread(target=pump_stream, args=(stream, 0, kind, events), daemon=True).start()
+    deadline = time.monotonic() + args.timeout
+    ended, streams = None, 2
+    try:
+        while streams:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The replay didn't end in time")
+            try:
+                _, kind, line = events.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if line is None:
+                streams -= 1
+                continue
+            text = line.decode(errors="replace").strip()
+            if '"status":"playing"' not in text:
+                print(text, flush=True)
+            if kind == "stdout" and text.startswith("lk ") and '"status":"ended"' in text:
+                ended = json.loads(text[3:])
+        game.wait(10)
+    finally:
+        if game.poll() is None:
+            game.kill()
+            game.wait()
+    if not ended:
+        raise RuntimeError(f"The replay never ended (rc={game.returncode})")
+    if game.returncode != args.expect:
+        raise RuntimeError(f"Expected exit code {args.expect}, not {game.returncode}")
+    print(f"Replay ended: {ended.get('detail')}", flush=True)
+
+
 def open_relay(args):
     if args.relay_listen:
         host, port = args.relay_listen.rsplit(":", 1)
@@ -913,6 +956,8 @@ def build_parser():
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
+    parser.add_argument("--play", type=Path, metavar="FILE", help="play a replay to its end instead, unpaced")
+    parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     return parser
 
 
@@ -955,7 +1000,9 @@ def main(argv=None):
         parser.error("Expected the stock Japanese 1.0 executable")
     with tempfile.TemporaryDirectory() as temp:
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
-        if args.seat is None:
+        if args.play:
+            play(args, Path(temp))
+        elif args.seat is None:
             pair_local(args, Path(temp))
         else:
             pair_remote(args, Path(temp))

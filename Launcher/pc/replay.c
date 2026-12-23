@@ -15,6 +15,7 @@
 //   0x04 FOOTER: u32 total_frames + u32 total_hashes + "ENDP" (optional on crash)
 #include "pad-word.h"
 #include "replay.h"
+#include "tour.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -105,6 +106,8 @@ typedef struct {
 } ReplayGameState;
 _Static_assert(sizeof(ReplayGameState) == 18 * 4, "State hash must not include padding");
 
+ReplayGameState play_state;
+
 static uint32_t compute_state_hash(void) {
     BYTE *level = *(BYTE **)0x7731fc;
     int id = level ? *(int *)(level + 0x198) : -1;
@@ -129,6 +132,7 @@ static uint32_t compute_state_hash(void) {
     const BYTE *bytes = (const BYTE *)&state;
     for (unsigned i = 0; i < sizeof(state); ++i)
         hash = (hash ^ bytes[i]) * 16777619u;
+    play_state = state;
     return hash;
 }
 
@@ -714,6 +718,7 @@ static BOOL init_playback(const WCHAR *path) {
     }
 
     play_active = TRUE;
+    tour_init();
     fprintf(stderr, "Podrace PC: playing replay (%u frames, %u hashes)\n", play_count,
             play_hash_count);
     fflush(stderr);
@@ -786,6 +791,7 @@ void replay_play_frame(WORD pads[2]) {
         ++play_hash_idx;
     }
 
+    tour_step(play_frame);
     if (play_frame == 1 || (play_frame % 60) == 0) {
         char msg[96];
         snprintf(msg, sizeof(msg), "lk {\"status\":\"playing\",\"detail\":\"%u/%u\"}\n",

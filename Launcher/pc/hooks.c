@@ -16,6 +16,7 @@ static BOOL trace;
 #include "replayed.h"
 #include "smooth.h"
 #include "stats.h"
+#include "tour.h"
 static BOOL linked;
 #include "input.h"
 
@@ -96,6 +97,7 @@ static void update(int *flag) {
             sample_frame();
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
+        tour_door(replay_current(), 0);
         return;
     }
     link_step(flag);

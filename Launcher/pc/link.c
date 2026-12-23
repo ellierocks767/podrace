@@ -17,6 +17,7 @@
 #include "smooth.h"
 #include "stats.h"
 #include "stun.h"
+#include "tour.h"
 
 enum {
     MAX_CANDIDATES = 32,
@@ -615,29 +616,6 @@ static void report_state(unsigned frame, uint32_t hash, BOOL always) {
     }
 }
 
-static WORD scripted(unsigned frame, WORD mask) {
-    static FILE *file;
-    static unsigned next, value, current;
-    if (frame == 1 && getenv("PODRACE_PC_SCRIPT")) {
-        file = fopen(getenv("PODRACE_PC_SCRIPT"), "r");
-        if (!file)
-            finish("Cannot open input script");
-    }
-    if (!file)
-        return mask;
-    while (next <= frame) {
-        current = value;
-        int fields = fscanf(file, "%u %x", &next, &value);
-        if (fields == EOF) {
-            next = UINT32_MAX;
-            break;
-        }
-        if (fields != 2 || value > 0xffff || !pad_valid((uint16_t)value))
-            finish("Invalid input script");
-    }
-    return current;
-}
-
 // The retail loop is the advance callback. A rewind returns through exactly
 // the same Update, draw, swap and next-frame prologue as the first pass.
 // live counts pad submissions, cursor counts steps actually executed.
@@ -646,7 +624,7 @@ static WORD scripted(unsigned frame, WORD mask) {
 // first is zero outside a reversible stretch of gameplay.
 static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
 static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
-static BOOL verifying, desync, retry, tour, fallback, soak, repaired;
+static BOOL verifying, desync, retry, fallback, repaired;
 static int *step_flag;
 static WORD used[HISTORY][2];
 static uint32_t hashes[HISTORY];
@@ -847,12 +825,7 @@ static void advance(WORD pads[2], BOOL save) {
             end_history();
         }
     }
-    if (tour && cursor == 1450) {
-        // Test only: turn on autosaves and ask for one. Here, so that a replay asks again.
-        *(int *)0x77be74 = 0;
-        *(int *)0x2f53ba0 = 1;
-        ((int (*)(void))0x4fe2d0)();
-    }
+    tour_step(cursor); // Here, so that a replay does it again.
     unsigned i = cursor % HISTORY;
     if (!verifying) {
         const uint32_t *previous = indices[(cursor - 1) % HISTORY];
@@ -1049,16 +1022,16 @@ void link_frame(WORD pads[2]) {
         if (live == 1) {
             const char *k = getenv("PODRACE_PC_SYNCTEST");
             depth = k ? atoi(k) : 0;
-            tour = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
-                   !strcmp(getenv("PODRACE_PC_TOUR"), "1");
-            soak = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
-                   !strcmp(getenv("PODRACE_PC_TOUR"), "2");
+            if (getenv("PODRACE_PC_SCRIPT"))
+                tour_init();
             if (depth > WINDOW)
                 finish("Invalid sync test depth");
         }
         smooth_step(depth != 0);
         sampled_at[live % HISTORY] = pacing_now_ms();
-        WORD mask = scripted(live, pads[seat]);
+        WORD mask = pads[seat];
+        if (!tour_script(live, &mask))
+            finish("Cannot read the input script");
         repair_diverge(live);
         hashes[live % HISTORY] = state_hash(live);
         audits[live % HISTORY] = audit(live);
@@ -1176,20 +1149,17 @@ static void repair_here(void) {
 }
 
 BOOL link_settle(WORD pads[2]) {
-    // Test-only doors. Ask the same outer loop as a story door to load
-    // the room, with no save-file edits, intro movie or unlock requirement.
-    unsigned chapter1 = soak ? 4800 : 1650, chapter2 = soak ? 12900 : 3750;
-    // PODRACE_PC_TEST_DOOR=SEAT opens the first one for that player only, as when the games have come
-    // apart. The host's game is the right one, so the partner's does the same once it is repaired.
+    // PODRACE_PC_TEST_DOOR=SEAT opens the first test door for that player only, as when the games
+    // have come apart. The host's game is the right one, so the partner's does the same once it is
+    // repaired.
     const char *only = getenv("PODRACE_PC_TEST_DOOR");
+    int late = 0;
     if (only && seat && !repaired)
-        chapter1 = atoi(only) ? chapter1 : 0;
+        late = atoi(only) ? 0 : -1000000; // Never.
     else if (only && atoi(only))
-        chapter1 += 50;
-    if ((tour || soak) && !verifying && (cursor == chapter1 || cursor == chapter2)) {
-        *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
-        *(float *)0x7732d0 = 1;
-    }
+        late = 50;
+    if (!verifying)
+        tour_door(cursor, late);
     if (!first || verifying || (predictable() && !retry))
         return FALSE;
     BOOL known = ready(&remote, partner_index(cursor));
