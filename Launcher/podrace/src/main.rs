@@ -2653,6 +2653,11 @@ mod tests {
             result("ended", "Verified; the recording stops early", &[], Some(0)),
             Unclear("It played exactly as recorded. Also: the recording stops early.".into())
         );
+        let damage = "the file is damaged, so nothing after 0:27 could be checked";
+        assert_eq!(
+            result("ended", &format!("Verified; {damage}"), &[], Some(0)),
+            Unclear(format!("It played exactly as recorded. Also: {damage}."))
+        );
         let corrected = result(
             "ended",
             "Played with 1 correction",

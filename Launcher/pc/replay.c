@@ -119,7 +119,7 @@ static uint32_t frame_count, check_count, state_count, room_count;
 static uint32_t pads_room, checks_room, states_room, rooms_room;
 static uint32_t desyncs[MAX_DESYNCS][DESYNC_WORDS];
 static unsigned desync_count;
-static char note[160]; // Ends every line about the result.
+static char note[200]; // Ends every line about the result.
 
 static BOOL grow(void *array, uint32_t *room, uint32_t need, size_t size) {
     if (need <= *room)
@@ -172,16 +172,18 @@ static void load_summary(const PodpChunk *c) {
     }
 }
 
-// Whether the file ends as a finished recording does.
-static BOOL load_chunks(PodpReader *r) {
+enum { WHOLE, STOPS_EARLY, DAMAGED };
+
+// Reads up to the footer, or to where the file stops making sense.
+static int load_chunks(PodpReader *r) {
     PodpChunk c;
     while (podp_next(r, &c)) {
         StateHead head;
         if (c.tag == PODP_FOOTER)
-            return TRUE;
+            return c.size >= 4 && get_u32(c.data) == frame_count ? WHOLE : DAMAGED;
         if (c.tag == PODP_FRAMES) {
             if (!load_frames(&c))
-                return FALSE;
+                return DAMAGED;
         } else if (c.tag == PODP_SUMMARY) {
             load_summary(&c);
         } else if (c.tag == PODP_DESYNC && c.size >= DESYNC_WORDS * 4 && desync_count < MAX_DESYNCS) {
@@ -190,15 +192,15 @@ static BOOL load_chunks(PodpReader *r) {
             ++desync_count;
         } else if (c.tag == PODP_ROOM && c.size >= ROOM_WORDS * 4) {
             if (!grow(&rooms, &rooms_room, room_count + 1, sizeof(*rooms)))
-                return FALSE;
+                return STOPS_EARLY;
             rooms[room_count++] = c.data;
         } else if (podp_state(&c, &head)) {
             if (!grow(&states, &states_room, state_count + 1, sizeof(*states)))
-                return FALSE;
+                return STOPS_EARLY;
             states[state_count++] = (State){head, c.data};
         }
     }
-    return FALSE;
+    return r->damaged ? DAMAGED : STOPS_EARLY;
 }
 
 // The guest's file still holds the pads and hashes of the steps that its repair replaced. Its game
@@ -224,7 +226,7 @@ static BOOL replaced(uint32_t frame) {
     return FALSE;
 }
 
-static void describe(const PodpReader *r, BOOL finished) {
+static void describe(const PodpReader *r, int end) {
     unsigned found = 0, repaired = 0;
     for (unsigned i = 0; i < desync_count; ++i) {
         const uint32_t *d = desyncs[i];
@@ -239,8 +241,13 @@ static void describe(const PodpReader *r, BOOL finished) {
     if (desync_count || r->version == 3)
         snprintf(note, sizeof(note), "; NOT A CLEAN RUN: the games desynced %u time%s, %u repaired",
                  found, found == 1 ? "" : "s", repaired);
-    if (!finished)
-        snprintf(note + strlen(note), sizeof(note) - strlen(note), "; the recording stops early");
+    size_t used = strlen(note);
+    if (end == STOPS_EARLY)
+        snprintf(note + used, sizeof(note) - used, "; the recording stops early");
+    if (end == DAMAGED)
+        snprintf(note + used, sizeof(note) - used,
+                 "; the file is damaged, so nothing after %u:%02u could be checked",
+                 frame_count / 3600, frame_count / 60 % 60);
 }
 
 // --- Playing it ----------------------------------------------------------------------------------
@@ -305,11 +312,11 @@ static BOOL init_playback(const WCHAR *path) {
         return refuse(file, r.version > PODP_VERSION ? "This replay needs a newer Podrace"
                                                      : "Unsupported PC replay format");
     CloseHandle(file);
-    BOOL finished = load_chunks(&r);
+    int end = load_chunks(&r);
     if (!frame_count)
         return refuse(INVALID_HANDLE_VALUE, "Replay contains no frames");
     settle_repairs();
-    describe(&r, finished);
+    describe(&r, end);
 
     fast = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_FAST", NULL, 0) != 0;
     strict = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_STRICT", NULL, 0) != 0;

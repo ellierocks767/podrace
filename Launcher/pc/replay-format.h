@@ -91,7 +91,8 @@ typedef struct {
     size_t size, at;
     uint32_t crc;
     unsigned version;
-    int cut; // The file ends in the middle of a chunk, or a chunk is damaged.
+    int cut;     // The file ends in the middle of a chunk, or a chunk is damaged.
+    int damaged; // The chunk is all there, but its checksum is wrong.
 } PodpReader;
 
 typedef struct {
@@ -127,8 +128,10 @@ static inline int podp_next(PodpReader *r, PodpChunk *chunk) {
         return 0;
     if (tail) {
         uint32_t crc = podp_crc(r->crc, head, PODP_CHUNK_HEAD + size);
-        if (crc != get_u32(head + PODP_CHUNK_HEAD + size))
+        if (crc != get_u32(head + PODP_CHUNK_HEAD + size)) {
+            r->damaged = 1;
             return 0;
+        }
         r->crc = crc;
     }
     r->cut = 0;

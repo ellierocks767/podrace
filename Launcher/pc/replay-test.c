@@ -91,7 +91,7 @@ static void damage(void) {
         unsigned whole = 0;
         while (whole < 3 && ends[whole + 1] <= size)
             ++whole;
-        assert(count(&r, size) == whole && r.cut == (size != ends[whole]));
+        assert(count(&r, size) == whole && r.cut == (size != ends[whole]) && !r.damaged);
     }
     for (size_t at = PODP_HEADER_SIZE; at < length; ++at) {
         unsigned whole = 0;
@@ -99,11 +99,14 @@ static void damage(void) {
             ++whole;
         file[at] ^= 0x10;
         assert(count(&r, length) == whole && r.cut);
+        // Damage to a length can look like a file that was cut off.
+        size_t in = at - ends[whole];
+        assert(r.damaged || (in >= 1 && in <= 4));
         file[at] ^= 0x10;
     }
     // A chunk taken out, or two in the wrong order, shows too.
     memmove(file + ends[1], file + ends[2], length - ends[2]);
-    assert(count(&r, length - (ends[2] - ends[1])) == 1 && r.cut);
+    assert(count(&r, length - (ends[2] - ends[1])) == 1 && r.damaged);
 }
 
 static int state(const uint32_t *words, uint32_t size) {
