@@ -42,14 +42,27 @@ void audit_arena(void *base, unsigned size) {
 
 const char *audit_name(unsigned frame) { return names[frame % AUDIT_GROUPS]; }
 
+static uint32_t mix(uint32_t hash, DWORD value) {
+    hash = (hash ^ value) * 16777619u;
+    return hash ^ hash >> 15;
+}
+
+// The two arenas can sit at different addresses.
+static DWORD relative(DWORD value) { return value - arena < length ? value - arena : value; }
+
+// Every replayed frame hashes again, so keep four hashes going at once: each multiplication
+// waits for the one before it.
 static uint32_t add(uint32_t hash, const DWORD *data, unsigned size) {
-    for (unsigned i = 0; i < size / 4; ++i) {
-        // The two arenas can sit at different addresses.
-        DWORD value = data[i] - arena < length ? data[i] - arena : data[i];
-        hash = (hash ^ value) * 16777619u;
-        hash ^= hash >> 15;
-    }
-    return hash;
+    uint32_t lanes[4] = {hash, ~hash, hash + 1, ~hash + 1};
+    unsigned i = 0;
+    for (; i + 4 <= size / 4; i += 4)
+        for (unsigned lane = 0; lane < 4; ++lane)
+            lanes[lane] = mix(lanes[lane], relative(data[i + lane]));
+    for (; i < size / 4; ++i)
+        lanes[0] = mix(lanes[0], relative(data[i]));
+    for (unsigned lane = 1; lane < 4; ++lane)
+        lanes[0] = mix(lanes[0], lanes[lane]);
+    return lanes[0];
 }
 
 // The end of the table at start, or 0 if it isn't one.
