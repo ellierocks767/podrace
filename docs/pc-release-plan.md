@@ -9,7 +9,7 @@ the replay file is enough to verify the run, now and years from now.
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 23 December 2026, after 0.7.42. Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 23 December 2026, after 0.7.43. Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## Where we are
 
@@ -24,7 +24,7 @@ Ellie reports that testing the current build on Windows is mostly done. What isn
 | No link between two real home networks | There is no relay, so some pairs may never connect |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
 | Only the diner, *Negotiations* and *Invasion of Naboo* are tested | The other levels, their cutscenes and later saves could desync or crash |
-| A replay is inputs and a hash every half second | One difference spoils the rest, and most co-op updates risk one, so old files can't be relied on |
+| No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
 remains of performance can't be settled under Wine, and it was holding up the unknowns that could
@@ -50,8 +50,8 @@ In order of importance. 1 and 2 start now, side by side. Dates are targets.
 
 Finish what #210 stopped, on `main` as it is now:
 
-- [ ] 8-step sync test through the tour.
-- [ ] 36,000-frame soak at 100 ms with 2% loss, with `--stick`.
+- [x] 8-step sync test through the tour.
+- [x] 36,000-frame soak at 100 ms with 2% loss, with `--stick`.
 - [ ] Windows against Wine at 107 ms with 2% loss.
 - [ ] A save and load, and restarts in a row from either seat.
 - [x] A refused repair.
@@ -102,33 +102,31 @@ reason it can't.
 
 ### 4. A replay file to verify runs with (agent, 23–27 December)
 
-The replay file is the proof of a run, so its format has to be settled before 1.0. Today's
-`.podrace-pc` file holds the starting saves, both players' inputs and a hash of the players' state
-every 30 frames. Playback has no way back after a difference, and only co-op is recorded.
+The replay file is the proof of a run, so its format has to be settled before 1.0. It is
+written down in [pc-replay-format.md](pc-replay-format.md).
 
 **The file**
 
-- [ ] **Describes itself:** Podrace version and commit, game hash, both players' settings, whether
+- [x] **Describes itself:** Podrace version and commit, game hash, both players' settings, whether
   practice tools were on, and every desync and repair.
-- [ ] **Keeps states, not only inputs:** the game's state at the start of each room and about every 30
-  seconds, using the words repair already sends. The one measured repair was 81 KB, so expect
-  around 10 MB an hour; measure it.
-- [ ] **Can be read without the game:** level, position, action and health of both players through the
+- [x] **Keeps states, not only inputs:** the game's state in each room and every 30 seconds, using the
+  words repair already sends. About 10 to 20 MB an hour, judging by one-minute runs.
+- [x] **Can be read without the game:** level, position, action and health of both players through the
   run, plus the real time of each level change, load, pause and wait. Runs are timed in real time,
   and counting game steps leaves out loads.
-- [ ] **Shows damage:** a checksum per chunk and for the whole file. A file cut short by a crash still
+- [x] **Shows damage:** a checksum per chunk and for the whole file. A file cut short by a crash still
   plays up to that point.
-- [ ] **Is written down:** a spec in `docs/`, where unknown chunks are skipped and old meanings never
+- [x] **Is written down:** a spec in `docs/`, where unknown chunks are skipped and old meanings never
   change. Every later Podrace opens every 1.0 file, and none are ever deleted by an update.
-- [ ] Solo runs are recorded too.
+- [x] Solo runs are recorded too, with **Record solo runs** on.
 
 **Playback**
 
-- [ ] On a difference, say where, load the next saved state and carry on.
-- [ ] Give one of three results: **Verified** (the inputs alone reproduced the whole run), **Played with
+- [x] On a difference, say where, load the next saved state and carry on.
+- [x] Give one of three results: **Verified** (the inputs alone reproduced the whole run), **Played with
   corrections** (with each place listed), or **Failed**. Corrected playback is for watching, and
   never reads as verified.
-- [ ] Find why playback differs from the live run, starting with the lists from priority 3: load
+- [x] Find why playback differs from the live run, starting with the lists from priority 3: load
   timing, frame waits and settings.
 - [ ] If the game's behaviour has changed since the recording, offer the Podrace release that made the
   file. Releases stay on GitHub, so exact playback stays possible.
