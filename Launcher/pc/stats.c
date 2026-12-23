@@ -5,7 +5,9 @@
 #include "stats.h"
 #include "stock.h"
 #include "audit.h"
+#include "crash.h"
 #include "pacing.h"
+#include "present.h"
 
 #include <cpuid.h>
 #include <stdio.h>
@@ -36,6 +38,7 @@ static struct {
     uint64_t shown;
     uint64_t caught_up;
     uint64_t dropped;
+    unsigned focus_lost;
 
     // Present interval and input latency histograms.
     BOOL has_prev_gameplay;
@@ -217,6 +220,7 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
                (unsigned long long)steps, (unsigned long long)g.shown,
                (unsigned long long)g.caught_up, (unsigned long long)g.dropped);
 
+    append_fmt(buf, cap, &pos, " focus_lost=%u", g.focus_lost);
     if (g.present_ms.count) {
         append_fmt(buf, cap, &pos, " present_ms=%.1f/%.1f/%.1f/%.1f",
                    stats_hist_percentile(&g.present_ms, 0.50),
@@ -344,36 +348,9 @@ static void WINAPI stats_exit_process(UINT code) {
 
 // Hook ExitProcess by import name so it chains cleanly with replay.c's hook when present.
 void stats_hook_exit(void) {
-    BYTE *base = (BYTE *)GetModuleHandleW(NULL);
-    IMAGE_NT_HEADERS *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    DWORD import_rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
-    if (!import_rva)
-        return;
-    IMAGE_IMPORT_DESCRIPTOR *imports = (void *)(base + import_rva);
-    for (; imports->Name; ++imports) {
-        if (_stricmp((char *)(base + imports->Name), "kernel32.dll"))
-            continue;
-        IMAGE_THUNK_DATA *orig =
-            (void *)(base + (imports->OriginalFirstThunk ? imports->OriginalFirstThunk
-                                                         : imports->FirstThunk));
-        void **slot = (void **)(base + imports->FirstThunk);
-        for (; orig->u1.AddressOfData && *slot; ++orig, ++slot) {
-            if (IMAGE_SNAP_BY_ORDINAL(orig->u1.Ordinal))
-                continue;
-            IMAGE_IMPORT_BY_NAME *name = (void *)(base + orig->u1.AddressOfData);
-            if (strcmp((const char *)name->Name, "ExitProcess"))
-                continue;
-            if (*slot == (void *)stats_exit_process)
-                return;
-            DWORD old;
-            if (VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) {
-                real_exit_process = (void(WINAPI *)(UINT)) * slot;
-                *slot = (void *)stats_exit_process;
-                VirtualProtect(slot, sizeof(void *), old, &old);
-            }
-            return;
-        }
-    }
+    void *before = replace_import("kernel32.dll", "ExitProcess", (void *)stats_exit_process);
+    if (before)
+        real_exit_process = (void(WINAPI *)(UINT))before;
 }
 
 void stats_log_startup(const char *gpu, UINT width, UINT height, UINT refresh_hz, const char *mode,
@@ -432,6 +409,25 @@ static void maybe_emit_periodic(double now_ms) {
         write_log_line(line, len);
 }
 
+// The game can end without running any of this DLL, so the runner always has a recent summary.
+static void share_summary(double now_ms) {
+    static double shared;
+    if (now_ms - shared < 1000.0)
+        return;
+    shared = now_ms;
+    char text[1800];
+    const char *prefix = "Podrace PC: ";
+    size_t used = 0, skip = strlen(prefix);
+    char line[1536];
+    if (present_format(line, sizeof(line), FALSE) > skip)
+        used = (size_t)snprintf(text, sizeof(text), "%s", line + skip);
+    AcquireSRWLockShared(&stats_lock);
+    format_report_locked(line, sizeof(line), "summary", "last second not counted", now_ms);
+    ReleaseSRWLockShared(&stats_lock);
+    snprintf(text + used, sizeof(text) - used, "%s", line + skip);
+    crash_summary(text);
+}
+
 void stats_step_begin(void) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
@@ -450,11 +446,13 @@ void stats_step_end(double now_ms) {
         ++g.dropped;
         g.has_prev_gameplay = FALSE;
         g.current_stall_ms = 0.0;
+        crash_frame(FALSE);
     }
     g.step_open = FALSE;
     g.step_accounted = FALSE;
     ReleaseSRWLockExclusive(&stats_lock);
     maybe_emit_periodic(now_ms);
+    share_summary(now_ms);
 }
 
 void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
@@ -462,6 +460,9 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
     BOOL cur_gameplay = in_gameplay();
+    BOOL ready = room_ready();
+    crash_frame(TRUE);
+    crash_state(WATCH_ROOM, ready);
     int room = *(int *)0x772434;
     char transition[160];
     int len = 0;
@@ -474,7 +475,7 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
     if (has_interval && room != g.previous_room)
         g.has_prev_gameplay = FALSE;
     StatsRoom previous = g.room;
-    if (stats_room_ready(&g.room, room, room_ready(), now_ms, g.wait_total_ms, has_interval))
+    if (stats_room_ready(&g.room, room, ready, now_ms, g.wait_total_ms, has_interval))
         len = snprintf(transition, sizeof(transition),
                        "Podrace PC: room from=%d to=%d transition_ms=%.2f wait_ms=%.2f\n",
                        previous.room, room, now_ms - previous.last_ready_ms,
@@ -505,6 +506,7 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
 void stats_record_catchup(double now_ms) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
+    crash_frame(FALSE);
     AcquireSRWLockExclusive(&stats_lock);
     ++g.caught_up;
     g.step_accounted = TRUE;
@@ -516,6 +518,7 @@ void stats_record_catchup(double now_ms) {
 void stats_record_drop(double now_ms) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
+    crash_frame(FALSE);
     AcquireSRWLockExclusive(&stats_lock);
     ++g.dropped;
     g.step_accounted = TRUE;
@@ -523,6 +526,17 @@ void stats_record_drop(double now_ms) {
     g.current_stall_ms = 0.0;
     ReleaseSRWLockExclusive(&stats_lock);
     maybe_emit_periodic(now_ms);
+}
+
+// Leaving or returning to the window: the interval across it counts as `other`, not gameplay.
+void stats_record_focus(BOOL active) {
+    if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
+        return;
+    AcquireSRWLockExclusive(&stats_lock);
+    g.has_prev_gameplay = FALSE;
+    if (!active)
+        ++g.focus_lost;
+    ReleaseSRWLockExclusive(&stats_lock);
 }
 
 void stats_maybe_report(double now_ms) {
@@ -581,6 +595,7 @@ void stats_record_rollback(unsigned steps, double replay_ms) {
 void stats_wait_begin(double now_ms) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
+    crash_state(WATCH_PARTNER, TRUE);
     AcquireSRWLockExclusive(&stats_lock);
     g.wait_active = TRUE;
     g.wait_start_ms = now_ms;
@@ -590,6 +605,7 @@ void stats_wait_begin(double now_ms) {
 void stats_wait_end(double now_ms) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
         return;
+    crash_state(WATCH_PARTNER, FALSE);
     AcquireSRWLockExclusive(&stats_lock);
     if (g.wait_active) {
         double waited = now_ms > g.wait_start_ms ? now_ms - g.wait_start_ms : 0.0;
@@ -644,6 +660,7 @@ void stats_finish(const char *reason) {
         return;
     if (InterlockedExchange(&stats_finished, 1) != 0)
         return;
+    present_report();
     char line[1536];
     double now = pacing_now_ms();
     // Avoid blocking forever if another thread died holding the lock during process teardown.
@@ -656,4 +673,5 @@ void stats_finish(const char *reason) {
     if (locked)
         ReleaseSRWLockExclusive(&stats_lock);
     write_log_line(line, len);
+    crash_summary(NULL);
 }

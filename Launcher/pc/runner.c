@@ -5,6 +5,7 @@
 #include <d3d9.h>
 #include <stdio.h>
 #include "stock.h"
+#include "watch.h"
 
 // The path of a file beside this helper.
 static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
@@ -42,9 +43,8 @@ static int dxvk_probe(void) {
 
 // Leaves the game on system Direct3D (PODRACE_PC_DXVK=0) unless DXVK works on this PC.
 static void check_dxvk(void) {
-    char off[2];
     WCHAR path[4096];
-    if ((GetEnvironmentVariableA("PODRACE_PC_DXVK", off, sizeof(off)) == 1 && off[0] == '0') ||
+    if (!dxvk_wanted() ||
         !beside(path, ARRAYSIZE(path), L"podrace-dxvk.dll") ||
         GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
         return;
@@ -197,6 +197,7 @@ int wmain(int argc, WCHAR **argv) {
 
     DWORD result = 2;
     const char *failure = NULL;
+    watch_open(child.hProcess, child.dwProcessId, child.dwThreadId);
     if (!AssignProcessToJobObject(job, child.hProcess)) {
         fprintf(stderr, "Podrace PC: AssignProcessToJobObject failed (%lu)\n", GetLastError());
         failure = "Could not put the PC game in a job";
@@ -213,27 +214,22 @@ int wmain(int argc, WCHAR **argv) {
             result = exit_code;
         else
             TerminateProcess(child.hProcess, result);
+        watch_log("game exited with code %lu (0x%08lX) before it started", result, result);
     } else {
         // A cutscene or XInput-only play can look idle to Windows. Keep the
         // request on the waiting thread so it expires even if the game crashes.
         if (linked && !SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED))
             fprintf(stderr, "Podrace PC: could not inhibit idle sleep (%lu)\n", GetLastError());
-        WaitForSingleObject(child.hProcess, INFINITE);
+        result = watch_run();
         if (linked)
             SetThreadExecutionState(ES_CONTINUOUS);
-        GetExitCodeProcess(child.hProcess, &result);
     }
     if (result == 0xc0000135u)
         failure = "Missing game DLL. Check Bink and 32-bit DirectX or Wine components";
     else if (result == 0xc000007bu)
         failure = "Invalid game DLL. Check that Bink and DirectX components are 32-bit";
     if (failure)
-        fprintf(stderr, "Podrace PC: %s\n", failure);
-    if ((result & 0xC0000000u) == 0xC0000000u)
-        fprintf(stderr, "Podrace PC: game exited with exception 0x%08lX\n", result);
-    else if (result)
-        fprintf(stderr, "Podrace PC: game exited with code %lu\n", result);
-    fflush(stderr);
+        watch_log("%s", failure);
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     CloseHandle(job);

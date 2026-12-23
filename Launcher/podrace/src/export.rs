@@ -13,9 +13,6 @@ const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// Dolphin's config files worth sending: the options a run used. Others can hold logins.
 const CONFIG_FILES: [&str; 2] = ["Dolphin.ini", "GFX.ini"];
 
-/// PC runner logs stored under the launcher's data directory.
-const PC_LOG_FILES: [&str; 3] = ["pc-run.log", "pc-game.log", "pc-replay.log"];
-
 /// The settings as they'd be shared: the TURN login left out.
 fn redacted(settings: &Settings) -> String {
     let mut s = settings.clone();
@@ -101,12 +98,13 @@ pub fn write(
             }
         }
     }
-    for name in PC_LOG_FILES {
-        let path = dirs.data.join(name);
-        if path.is_file() {
-            if let Ok(data) = tail(&path) {
-                add(&mut zip, &format!("Logs/{name}"), &data)?;
-            }
+    // The PC game's, with earlier runs' and its minidumps (never over MAX_LOG_BYTES).
+    for path in crate::pc::log_files(&dirs.data) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Ok(data) = tail(&path) {
+            add(&mut zip, &format!("Logs/{name}"), &data)?;
         }
     }
     for name in CONFIG_FILES {
@@ -135,6 +133,8 @@ mod tests {
         std::fs::create_dir_all(dirs.user.join("Logs")).unwrap();
         std::fs::create_dir_all(dirs.user.join("Config")).unwrap();
         std::fs::write(dirs.data.join("pc-run.log"), "Podrace PC: ok\n").unwrap();
+        std::fs::write(dirs.data.join("pc-game.3.log"), "Podrace PC: crash: here\n").unwrap();
+        std::fs::write(dirs.data.join("pc-game.3.dmp"), "MDMP").unwrap();
         std::fs::write(
             dirs.user.join("Logs/podrace-run.log"),
             "Link at the end: 3 links built",
@@ -153,7 +153,7 @@ mod tests {
         };
         let out = dir.path().join("logs.zip");
         let count = write(&out, &dirs, &settings, &["Linked.".into()]).unwrap();
-        assert_eq!(count, 6);
+        assert_eq!(count, 8);
 
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut read = |name: &str| {
@@ -166,6 +166,8 @@ mod tests {
         };
         assert!(read("Logs/podrace-run.log").contains("3 links built"));
         assert!(read("Logs/pc-run.log").contains("Podrace PC: ok"));
+        assert!(read("Logs/pc-game.3.log").contains("crash: here"));
+        assert_eq!(read("Logs/pc-game.3.dmp"), "MDMP");
         assert_eq!(read("launcher.txt"), "Linked.\n");
         assert!(read("about.txt").contains(crate::VERSION));
         let json = read("settings.json");

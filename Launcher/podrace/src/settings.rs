@@ -86,6 +86,10 @@ pub struct Settings {
     pub replays_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
     pub pc_resolution: Option<(u16, u16)>,
+    /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
+    pub pc_refresh: Option<u16>,
+    /// Fullscreen on Windows never tears (pc::Display::vsync).
+    pub pc_vsync: bool,
 }
 
 /// The room server Podrace uses when none is set: a free Cloudflare Worker (Launcher/cloudflare).
@@ -136,6 +140,8 @@ impl Default for Settings {
             replays_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
+            pc_refresh: None,
+            pc_vsync: true,
         }
     }
 }
@@ -206,6 +212,15 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    pub fn pc_display(&self) -> crate::pc::Display {
+        crate::pc::Display {
+            windowed: self.pc_windowed,
+            resolution: self.pc_resolution,
+            refresh: self.pc_refresh,
+            vsync: self.pc_vsync,
+        }
+    }
+
     pub fn save(&self, dirs: &Dirs) {
         let _ = std::fs::create_dir_all(&dirs.config);
         if let Ok(text) = serde_json::to_string_pretty(self) {
@@ -229,6 +244,18 @@ mod tests {
         assert_eq!(loaded, s);
         assert_eq!(loaded.resolution, 3);
         assert!(loaded.fullscreen);
+    }
+
+    #[test]
+    fn pc_vsync_defaults_on_and_a_dropped_dxvk_choice_still_loads() {
+        let old: Settings =
+            serde_json::from_str(r#"{"name":"ellie","pc_dxvk":true,"pc_refresh":165}"#).unwrap();
+        assert_eq!(old.name, "ellie");
+        assert_eq!(old.pc_refresh, Some(165));
+        assert!(old.pc_vsync);
+        assert!(!serde_json::to_string(&old).unwrap().contains("dxvk"));
+        let off: Settings = serde_json::from_str(r#"{"pc_vsync":false}"#).unwrap();
+        assert!(!off.pc_vsync);
     }
 
     #[test]

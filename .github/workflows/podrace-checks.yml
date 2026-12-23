@@ -2,7 +2,7 @@
 #
 # - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
 # - launcher: the launcher, room server and protocol tests.
-# - pc: the PC runner and DLL, and their unit tests.
+# - pc: the PC runner and DLL, and their unit tests. pc-windows runs the one that needs Windows.
 # - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
 #   tests on) so it reuses main's compiler cache. Skipped when the emulator's sources are
 #   unchanged.
@@ -125,6 +125,29 @@ jobs:
           "$RUNNER_TEMP/pacing-test"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/stats-test.c -lm -o "$RUNNER_TEMP/stats-test"
           "$RUNNER_TEMP/stats-test"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podrace-watch-test
+          path: ${{ runner.temp }}/pc/watch-test.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  # Crashes and freezes a stand-in for the game and checks what the runner logs.
+  pc-windows:
+    needs: [pc]
+    if: ${{ !cancelled() && needs.pc.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: podrace-watch-test
+          path: watch-test
+      - name: Crash and freeze reports
+        run: |
+          .\watch-test\watch-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   emulator:
     needs: [compat]

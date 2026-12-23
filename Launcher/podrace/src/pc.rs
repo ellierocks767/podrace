@@ -26,6 +26,82 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 /// How long to wait after the child exits for stderr/stdout readers to finish flushing.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
+/// The PC game's logs in the data folder: solo, linked and replay runs.
+pub const LOG_FILES: [&str; 3] = ["pc-game.log", "pc-run.log", "pc-replay.log"];
+/// How many earlier runs each keeps. Above five, because a quick restart also starts a new log.
+const KEPT_LOGS: usize = 10;
+
+/// The number in an earlier run's file name (`pc-game.12.log`, or its `.dmp`) for `stem`.
+fn log_number(name: &str, stem: &str) -> Option<u32> {
+    let rest = name.strip_prefix(stem)?.strip_prefix('.')?;
+    let number = rest.strip_suffix(".log").or_else(|| rest.strip_suffix(".dmp"))?;
+    number.bytes().all(|b| b.is_ascii_digit()).then(|| number.parse().ok())?
+}
+
+/// Every file of these logs in `data`: this run's, earlier runs' and the game's minidumps.
+pub fn log_files(data: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            LOG_FILES.iter().any(|log| {
+                let stem = log.trim_end_matches(".log");
+                name == *log || name == format!("{stem}.dmp") || log_number(name, stem).is_some()
+            }) && path.is_file()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Moves the last run's log and minidump aside as `pc-game.N.log`, with N going up, and deletes the
+/// oldest. Returns where this run logs: `log`, or a numbered file if something holds `log` open.
+fn rotate_log(log: &Path) -> PathBuf {
+    let (Some(data), Some(stem)) = (log.parent(), log.file_stem().and_then(|s| s.to_str())) else {
+        return log.to_path_buf();
+    };
+    let mut old: Vec<(u32, PathBuf)> = std::fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| Some((log_number(e.file_name().to_str()?, stem)?, e.path())))
+        .collect();
+    let next = old.iter().map(|(n, _)| *n).max().unwrap_or(0).saturating_add(1);
+    let mut this_run = log.to_path_buf();
+    let mut newest = next;
+    for ext in ["log", "dmp"] {
+        let from = log.with_extension(ext);
+        if !from.is_file() {
+            continue;
+        }
+        let to = data.join(format!("{stem}.{next}.{ext}"));
+        // An editor can hold a file so it can't be renamed, but can still be copied.
+        if std::fs::rename(&from, &to).is_err() {
+            let copied = std::fs::copy(&from, &to).is_ok();
+            let writable = std::fs::OpenOptions::new().write(true).open(&from).is_ok();
+            if ext == "log" && !(copied && writable) {
+                newest = next.saturating_add(1);
+                this_run = data.join(format!("{stem}.{newest}.log"));
+            }
+        }
+        old.push((next, to));
+    }
+    let mut numbers: Vec<u32> = old.iter().map(|(n, _)| *n).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let drop = numbers.len().saturating_sub(KEPT_LOGS);
+    for (n, path) in &old {
+        // One that's still open goes next time.
+        if numbers[..drop].contains(n) && *n != newest {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    this_run
+}
+
 /// Resolutions offered by the launcher. None keeps the game's display mode.
 pub const RESOLUTIONS: &[(u16, u16)] = &[
     (640, 480),
@@ -36,9 +112,22 @@ pub const RESOLUTIONS: &[(u16, u16)] = &[
     (1280, 720),
     (1600, 900),
     (1920, 1080),
+    (2560, 1080),
     (2560, 1440),
+    (3440, 1440),
     (3840, 2160),
 ];
+
+/// How the game shows itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Display {
+    pub windowed: bool,
+    pub resolution: Option<(u16, u16)>,
+    /// The refresh rate in fullscreen on Windows. None lets the game pick one that suits 60 fps.
+    pub refresh: Option<u16>,
+    /// Never tear in fullscreen on Windows.
+    pub vsync: bool,
+}
 
 /// The game's executable.
 pub const EXE_NAME: &str = "LegoStarwars.exe";
@@ -200,7 +289,17 @@ struct BoundedLog {
     written: usize,
     limit: usize,
     truncated: bool,
+    /// Written after that.
+    reported: usize,
 }
+
+/// The runner's lines on how a run ended or hung (Launcher/pc/watch.c).
+const REPORTS: [&str; 4] = [
+    "Podrace PC: crash: ",
+    "Podrace PC: freeze: ",
+    "Podrace PC: last exception",
+    "Podrace PC: game exited ",
+];
 
 impl BoundedLog {
     fn create(path: &Path) -> std::io::Result<Self> {
@@ -216,11 +315,17 @@ impl BoundedLog {
             written: 0,
             limit,
             truncated: false,
+            reported: 0,
         }
     }
 
     fn write_line(&mut self, line: &str) {
         if self.truncated {
+            // How the run went wrong still goes in, up to another tenth.
+            if REPORTS.iter().any(|start| line.starts_with(start)) && self.reported < self.limit / 10 {
+                self.reported += line.len() + 1;
+                let _ = writeln!(self.file, "{line}");
+            }
             return;
         }
         let needed = line.len().saturating_add(1);
@@ -566,14 +671,13 @@ fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
 fn configure_env(
     command: &mut Command,
     wine: bool,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
     baby_menu: bool,
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) {
-    if windowed {
+    if display.windowed {
         command.env("PODRACE_WINDOWED", "1");
     } else {
         command.env_remove("PODRACE_WINDOWED");
@@ -587,7 +691,16 @@ fn configure_env(
     } else {
         command.env_remove("PODRACE_PC_INPUT");
     }
-    if let Some((w, h)) = resolution.filter(|size| RESOLUTIONS.contains(size)) {
+    if !WINE {
+        // Left alone otherwise, so either variable still works from a command prompt.
+        if let Some(hz) = display.refresh {
+            command.env("PODRACE_PC_REFRESH", hz.to_string());
+        }
+        if !display.vsync {
+            command.env("PODRACE_PC_VSYNC", "0");
+        }
+    }
+    if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
     if baby_menu {
@@ -623,8 +736,7 @@ fn prepare_command(
     dir: &Path,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
     baby_menu: bool,
     link: Option<&LinkPlan>,
@@ -642,13 +754,17 @@ fn prepare_command(
     configure_env(
         &mut command,
         wine,
-        windowed,
-        resolution,
+        display,
         players,
         baby_menu,
         link,
         replay,
     );
+    if !wine {
+        // The runner writes the end of the run here itself if Podrace has closed by then, and a
+        // small minidump beside it when the game crashes or freezes.
+        command.env("PODRACE_PC_LOG", log);
+    }
     command.current_dir(dir);
     Ok(command)
 }
@@ -659,18 +775,17 @@ pub fn launch(
     install: &Install,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: [crate::pc_input::Player; 2],
     baby_menu: bool,
 ) -> Result<SoloGame, String> {
+    let log = &rotate_log(log);
     let command = prepare_command(
         install,
         &install.root,
         prefix,
         log,
-        windowed,
-        resolution,
+        display,
         Some(players),
         baby_menu,
         None,
@@ -720,8 +835,7 @@ pub fn launch_link(
     saves: &crate::pc_saves::Saves,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     players: [crate::pc_input::Player; 2],
     plan: &LinkPlan,
     generation: u64,
@@ -729,13 +843,13 @@ pub fn launch_link(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
     crate::pc_saves::prepare(run_dir, install, saves)?;
+    let log = &rotate_log(log);
     let command = prepare_command(
         install,
         run_dir,
         prefix,
         log,
-        windowed,
-        resolution,
+        display,
         Some(players),
         plan.baby_menu,
         Some(plan),
@@ -757,20 +871,19 @@ pub fn launch_replay(
     saves: &crate::pc_saves::Saves,
     prefix: &Path,
     log: &Path,
-    windowed: bool,
-    resolution: Option<(u16, u16)>,
+    display: Display,
     plan: &ReplayPlan,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
     crate::pc_saves::prepare(playback_dir, install, saves)?;
+    let log = &rotate_log(log);
     prepare_command(
         install,
         playback_dir,
         prefix,
         log,
-        windowed,
-        resolution,
+        display,
         None,
         plan.baby_menu,
         None,
@@ -796,6 +909,8 @@ fn spawn_replay(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // Before the runner, which opens it too.
+    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
     let mut child = command
         .spawn()
         .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
@@ -803,7 +918,6 @@ fn spawn_replay(
     let stderr = child.stderr.take().unwrap();
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let child = Arc::new(Mutex::new(child));
-    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
 
     let stderr_done = drain_pipe(stderr, log_file.clone());
     {
@@ -872,6 +986,8 @@ fn spawn_link(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // Before the runner, which opens it too.
+    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
     let mut child = command
         .spawn()
         .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
@@ -879,7 +995,6 @@ fn spawn_link(
     let stderr = child.stderr.take().unwrap();
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
     let child = Arc::new(Mutex::new(child));
-    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
 
     let stderr_done = drain_pipe(stderr, log_file.clone());
     {
@@ -950,6 +1065,13 @@ fn spawn_link(
 mod tests {
     use super::*;
 
+    const WINDOWED_720P: Display = Display {
+        windowed: true,
+        resolution: Some((1280, 720)),
+        refresh: None,
+        vsync: true,
+    };
+
     fn fixture(exe: &[u8], data: bool) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("LEGOSTARWARS.EXE"), exe).unwrap();
@@ -1004,7 +1126,7 @@ mod tests {
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, false, true, Some((1280, 720)), Some(players), true, None, None);
+        configure_env(&mut command, false, WINDOWED_720P, Some(players), true, None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1021,7 +1143,7 @@ mod tests {
         for var in LINK_VARS {
             assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
-        configure_env(&mut command, false, true, None, Some(players), false, None, None);
+        configure_env(&mut command, false, Display::default(), Some(players), false, None, None);
         assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(None));
     }
 
@@ -1075,8 +1197,7 @@ mod tests {
         configure_env(
             &mut command,
             false,
-            true,
-            Some((1280, 720)),
+            WINDOWED_720P,
             Some(players),
             plan.baby_menu,
             Some(&plan),
@@ -1182,6 +1303,8 @@ mod tests {
         assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link(3), None))));
     }
 
+    // The path is one only Linux has.
+    #[cfg(unix)]
     #[test]
     fn replay_env_sets_podrace_pc_replay_clears_link_and_input_and_maps_wine_paths() {
         let mut command = Command::new("podrace-pc.exe");
@@ -1192,8 +1315,7 @@ mod tests {
         configure_env(
             &mut command,
             true,
-            true,
-            Some((1280, 720)),
+            WINDOWED_720P,
             None,
             plan.baby_menu,
             None,
@@ -1281,6 +1403,89 @@ mod tests {
         assert!(!text.contains("also suppressed"));
         assert!(text.contains("log limit reached (40 bytes)"));
         assert!(text.ends_with("[Podrace] process exited with code 42\n"));
+    }
+
+    #[test]
+    fn a_full_log_still_says_how_the_game_crashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bounded.log");
+        let mut log = BoundedLog::with_limit(File::create(&path).unwrap(), 1000);
+        log.write_line(&"x".repeat(2000));
+        log.write_line("Podrace PC: stats");
+        for _ in 0..100 {
+            log.write_line("Podrace PC: crash: access violation");
+        }
+        drop(log);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("stats"));
+        assert_eq!(text.matches("crash: access violation").count(), 3);
+    }
+
+    #[test]
+    fn keeps_the_logs_of_earlier_runs_and_prunes_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-game.log");
+        std::fs::write(dir.path().join("pc-game.notes.log"), "mine").unwrap();
+        std::fs::write(dir.path().join("pc-run.1.log"), "co-op").unwrap();
+        for run in 1..=14 {
+            assert_eq!(rotate_log(&log), log);
+            assert!(!log.exists() && !log.with_extension("dmp").exists());
+            std::fs::write(&log, format!("run {run}")).unwrap();
+            if run % 2 == 1 {
+                std::fs::write(log.with_extension("dmp"), "dump").unwrap();
+            }
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).ok();
+        assert_eq!(read("pc-game.log").as_deref(), Some("run 14"));
+        assert_eq!(read("pc-game.13.log").as_deref(), Some("run 13"));
+        assert_eq!(read("pc-game.13.dmp").as_deref(), Some("dump"));
+        assert_eq!(read("pc-game.4.log").as_deref(), Some("run 4"));
+        assert_eq!(read("pc-game.3.log"), None);
+        assert_eq!(read("pc-game.3.dmp"), None);
+        assert_eq!(read("pc-game.notes.log").as_deref(), Some("mine"));
+        assert_eq!(read("pc-run.1.log").as_deref(), Some("co-op"));
+        // This run's, ten earlier, their five dumps and the co-op one.
+        assert_eq!(log_files(dir.path()).len(), 17);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_log_held_open_costs_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-game.log");
+        std::fs::write(&log, "run 1").unwrap();
+        // Shared for reading only: it can be copied, not renamed or written.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&log).unwrap();
+        let this_run = rotate_log(&log);
+        assert_eq!(this_run, dir.path().join("pc-game.2.log"));
+        drop(BoundedLog::create(&this_run).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.path().join("pc-game.1.log")).unwrap(), "run 1");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "run 1");
+        drop(held);
+        // Podrace's own handles let it move.
+        let live = BoundedLog::create(&log).unwrap();
+        assert_eq!(rotate_log(&log), log);
+        assert!(dir.path().join("pc-game.3.log").is_file());
+        drop(live);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_env_only_says_what_differs_from_the_default() {
+        let env = |display: Display, key: &str| {
+            let mut command = Command::new("podrace-pc.exe");
+            configure_env(&mut command, false, display, None, false, None, None);
+            let value = command.get_envs().find(|(k, _)| *k == key);
+            value.and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let automatic = crate::settings::Settings::default().pc_display();
+        assert_eq!(env(automatic, "PODRACE_PC_VSYNC"), None);
+        assert_eq!(env(automatic, "PODRACE_PC_REFRESH"), None);
+        assert_eq!(env(automatic, "PODRACE_PC_DXVK"), None);
+        let chosen = Display { vsync: false, refresh: Some(120), ..automatic };
+        assert_eq!(env(chosen, "PODRACE_PC_VSYNC").as_deref(), Some("0"));
+        assert_eq!(env(chosen, "PODRACE_PC_REFRESH").as_deref(), Some("120"));
     }
 
     #[cfg(unix)]

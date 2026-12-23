@@ -582,8 +582,7 @@ impl App {
         }
         self.pc_starting = true;
         self.settings.save(&self.dirs);
-        let windowed = self.settings.pc_windowed;
-        let resolution = self.settings.pc_resolution;
+        let display = self.settings.pc_display();
         let players = self.settings.pc_players;
         let baby_menu = self.settings.pc_baby_menu;
         let log = self.dirs.data.join("pc-game.log");
@@ -592,7 +591,7 @@ impl App {
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
             let _ = tx.send(Event::PcStarted(pc::launch(
-                &install, &prefix, &log, windowed, resolution, players, baby_menu,
+                &install, &prefix, &log, display, players, baby_menu,
             )));
             wake();
         });
@@ -1935,8 +1934,7 @@ impl App {
             path: String::new(),
             replay: record,
         });
-        let windowed = self.settings.pc_windowed;
-        let resolution = self.settings.pc_resolution;
+        let display = self.settings.pc_display();
         let players = self.settings.pc_players;
         let log = self.dirs.data.join("pc-run.log");
         let run_dir = pc_saves::run_dir(&self.dirs.data);
@@ -1949,8 +1947,7 @@ impl App {
                 &saves,
                 &prefix,
                 &log,
-                windowed,
-                resolution,
+                display,
                 players,
                 &plan,
                 generation,
@@ -2173,8 +2170,7 @@ impl App {
         });
         let playback_dir = pc_saves::playback_dir(&self.dirs.data);
         let log = self.dirs.data.join("pc-replay.log");
-        let windowed = self.settings.pc_windowed;
-        let resolution = self.settings.pc_resolution;
+        let display = self.settings.pc_display();
         let saves = opened.saves;
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
@@ -2185,8 +2181,7 @@ impl App {
                 &saves,
                 &prefix,
                 &log,
-                windowed,
-                resolution,
+                display,
                 &plan,
                 events.clone(),
                 wake.clone(),

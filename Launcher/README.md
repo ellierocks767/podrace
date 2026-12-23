@@ -27,29 +27,40 @@ frame-for-frame identical.
 
 Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Video Game*
 (`LegoStarwars.exe`, the one PC build without SecuROM) for solo play and online co-op. Release
-zips (Windows and Linux) and the Windows installer include `podrace-pc.exe`, `podrace-pc.dll`
-and `podrace-dxvk.dll` beside the launcher; the same 32-bit binaries run natively on Windows and
-through Wine on Linux.
+zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
+beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
-On **PC version**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
+On the **GGPO** tab of **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. Choose **Play
 locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
 
-**Resolution** sets the Direct3D 9 back buffer size (**Game default** leaves the size alone).
-On Wine, choosing a resolution uses borderless fullscreen with the selected aspect ratio unless
-you turn on **Windowed**; on Windows, non-windowed uses exclusive fullscreen and retries with the
-game default if device creation fails. **Windowed** asks the game to create a windowed Direct3D 9
-device. The launcher saves these settings separately from Dolphin's graphics settings. The frame
-limit is 60 fps in either mode (the game can still run slower during movies and menus).
+**Resolution** sets how sharply the game draws, from the first frame (**Game default** uses the
+size saved in the game's video options). The game is made for 4:3, so its picture is always 4:3 with
+black bars, never stretched: at 3440×1440 it draws 1920×1440. Fullscreen keeps the desktop's
+resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
+list no longer stops the game. On Windows fullscreen is exclusive. On Wine, choosing a resolution
+uses a borderless window. **Windowed** makes the game draw in a normal window. The launcher saves
+these settings separately from Dolphin's graphics settings. The frame limit is 60 fps in either mode
+(the game can still run slower during movies and menus).
 
-The game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which runs
-its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D, and both players
-use the same renderer. There is nothing to set up: if the file is missing or the graphics driver
-can't run it, Podrace uses the system's Direct3D and says so in the game's log. Set
-`PODRACE_PC_DXVK=0` to always use the system's.
+On Windows, fullscreen also has:
+
+- **Refresh rate:** leave it on **Automatic**. The game runs at 60 fps, which only divides evenly
+  into rates such as 60, 120 or 240 Hz. Automatic picks one that does, or uses G-Sync or FreeSync
+  when it's on. Without those, 144 and 165 Hz stutter.
+- **VSync:** on by default, so the picture never tears. Off, it can feel a little quicker but may
+  tear.
+
+On Linux the game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which
+runs its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D. If the file
+is missing or the graphics driver can't run it, Podrace uses the system's Direct3D and says so in the
+game's log. `PODRACE_PC_DXVK=0` turns it off. Windows always uses its own Direct3D, which can show
+frames without the desktop's compositor. An update leaves an older version's `podrace-dxvk.dll` in the
+Windows folder. It's never loaded and can be deleted.
+`PODRACE_PC_DESKTOP_MODE=0` lets the game change the display's resolution again.
 
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
@@ -64,7 +75,7 @@ Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and 
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
 These local controls are independent of Dolphin and the game's own binding menu.
 
-In a PC room both players must select the Japanese 1.0 PC install on **PC version** (a room
+In a PC room both players must select the Japanese 1.0 PC install on the **GGPO** tab (a room
 won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
 2's. Press Start to join as Player 2 in the diner.
 
@@ -98,8 +109,16 @@ A short drop stalls both games. After 1.5 s of silence the link reports reconnec
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
-`pc-game.log` and linked output to `pc-run.log` in Podrace's data folder; both are included by
-*Settings → Emulator → Export logs…*.
+`pc-game.log` and linked output to `pc-run.log` in Podrace's data folder. The ten runs before are
+kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Emulator → Export logs…*
+includes them all.
+
+The log always ends with how the game ended and how long it ran. If it crashes, `Podrace PC: crash`
+lines give the exception, the registers and the calls on the stack as module and offset. If no new
+picture comes for 5 s, `Podrace PC: freeze` lines give the same for the main thread, say whether it's
+loading, waiting for the partner or in the background, and later how long it lasted. Podrace never
+closes a frozen game. On Windows a small minidump goes beside the log, such as `pc-game.dmp`. None of
+this holds folder paths.
 
 Every solo and linked run writes lightweight run statistics to its normal log (`pc-game.log` or
 `pc-run.log`) without needing `PODRACE_PC_TRACE=1`: one `Podrace PC: startup` line with OS or Wine
@@ -113,7 +132,7 @@ desync frame and `drift`: which parts of the level first differed between the pl
 
 To time the stock game on Windows, close Podrace. In the release folder type `cmd` in
 Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
-`podrace.exe`. Choose **PC version → Play locally**. Stock keeps the game's own controls,
+`podrace.exe`. Choose **GGPO → Play locally**. Stock keeps the game's own controls,
 display settings, renderer, movies, loads and game clock. The switch only applies to solo
 play. Quit the game normally, export logs, quit Podrace and close that command window.
 Launch normally for the Podrace comparison. Keep the same display, resolution, refresh
@@ -130,12 +149,12 @@ another, including fades and loading screens, with partner wait reported separat
 `max_play_wait_ms` counts time blocked on partner packets between frames in gameplay.
 
 For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/debug` from
-`Launcher/` after building the launcher. Run `../Tools/podrace/fetch-dxvk.sh target/debug` once to
-put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
+`Launcher/` after building the launcher. On Linux, run `../Tools/podrace/fetch-dxvk.sh target/debug`
+once to put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
-To test packet history, the STUN decoder, snapshots, input, pacing and stats without a game, run
-these commands from `Launcher/`.
+To test packet history, the STUN decoder, snapshots, input, pacing, stats and the crash and freeze
+reports without a game, run these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
@@ -146,9 +165,11 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -l
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -o target/input-test.exe && wine target/input-test.exe
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \
+  -o target/watch-test.exe && wine target/watch-test.exe
 ```
 
 To check a linked pair under Wine, run

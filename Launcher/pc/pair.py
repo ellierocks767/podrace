@@ -181,6 +181,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_WINDOWED="1",
         PODRACE_PC_RESOLUTION="640x480",
     )
+    if args.fullscreen:
+        del settings["PODRACE_WINDOWED"], settings["PODRACE_PC_RESOLUTION"]
     if extra_env:
         settings.update(extra_env)
     if os.name == "nt":
@@ -812,6 +814,7 @@ def build_parser():
         "--lose-device", type=int, metavar="FRAMES", help="lose the Direct3D device this often, as alt-tab does"
     )
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
+    parser.add_argument("--fullscreen", action="store_true", help="exclusive fullscreen, as on Windows")
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")

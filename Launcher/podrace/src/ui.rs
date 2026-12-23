@@ -394,7 +394,6 @@ impl App {
                     Stroke::new(1.0, EDGE),
                 );
             });
-        ui.add_space(-22.0);
         if self.settings.play_pc {
             self.pc_page(ui);
         } else if room == Some(RoomMode::GameCube) {
@@ -409,7 +408,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_body(ui, |ui| {
+                tab_body(ui, |ui| {
                     self.banners(ui);
                     if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
                         banner_frame(ACCENT).show(ui, |ui| {
@@ -644,7 +643,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-            page_body(ui, |ui| {
+            tab_body(ui, |ui| {
                 // The room code, and the way out.
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -2045,7 +2044,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_body(ui, |ui| {
+                tab_body(ui, |ui| {
                     ui.label(
                         RichText::new(
                             "The Japanese PC release, the one without SecuROM. Open a room for co-op, or play locally.",
@@ -2150,9 +2149,32 @@ impl App {
                                 modes.extend(pc::RESOLUTIONS.iter().map(|&(w, h)| {
                                     (Some((w, h)), format!("{w} × {h}"))
                                 }));
-                                combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes);
+                                combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes).on_hover_text(
+                                    "How sharply the game draws. Its picture is always 4:3, with black \
+                                     bars on a wider screen instead of stretching.",
+                                );
                             });
+                            if !pc::WINE && !self.settings.pc_windowed {
+                                row(ui, "Refresh rate", |ui| {
+                                    let mut rates = vec![(None, "Automatic (best)".to_owned())];
+                                    rates.extend([60, 120, 144, 165, 240].map(|hz| {
+                                        // 60 fps can't be even on the others without variable refresh.
+                                        let note = if hz % 60 == 0 { "" } else { " (G-Sync/FreeSync only)" };
+                                        (Some(hz), format!("{hz} Hz{note}"))
+                                    }));
+                                    combo(ui, "pc_refresh", &mut self.settings.pc_refresh, rates).on_hover_text(
+                                        "The game runs at 60 fps. Automatic picks a rate that shows it evenly, \
+                                         and uses G-Sync or FreeSync when it's on. Without them, 144 and \
+                                         165 Hz stutter.",
+                                    );
+                                });
+                            }
                             ui.horizontal(|ui| {
+                                if !pc::WINE && !self.settings.pc_windowed {
+                                    ui.checkbox(&mut self.settings.pc_vsync, "VSync").on_hover_text(
+                                        "Never tears. Off, it can feel a little quicker but may tear.",
+                                    );
+                                }
                                 ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
                                 ui.checkbox(&mut self.settings.pc_baby_menu, "Baby menu").on_hover_text(
                                     "The developers' LEGO Options debug menu, listed in Extras, \
@@ -3228,11 +3250,20 @@ fn game_text(
 
 /// A page's content column: margins, and no wider than reads well.
 fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    page_body_from(ui, 34, add);
+}
+
+/// A page under the Play tabs, which leave the space above it.
+fn tab_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    page_body_from(ui, 12, add);
+}
+
+fn page_body_from(ui: &mut egui::Ui, top: i8, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .inner_margin(Margin {
             left: 40,
             right: 40,
-            top: 34,
+            top,
             bottom: 32,
         })
         .show(ui, |ui| {

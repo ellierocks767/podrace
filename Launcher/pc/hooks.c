@@ -5,6 +5,7 @@
 
 static BOOL trace;
 
+#include "crash.h"
 #include "link.h"
 #include "snapshot.h"
 #include "effects.h"
@@ -66,9 +67,11 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)size;
     if (linked && link_retry())
         return;
+    crash_state(WATCH_LOAD, TRUE);
     load();
     if (done)
         done();
+    crash_state(WATCH_LOAD, FALSE);
     pin_fpu();
 }
 
@@ -184,7 +187,9 @@ static BOOL redirect(BYTE *site, DWORD target, void *hook) {
 static int __attribute__((fastcall)) reset_device(void *device) {
     snapshot_device_reset(FALSE);
     present_recovering(TRUE);
+    crash_state(WATCH_RESET, TRUE);
     int result = ((int(__attribute__((fastcall)) *)(void *))0x53a210)(device);
+    crash_state(WATCH_RESET, FALSE);
     present_recovering(FALSE);
     snapshot_device_reset(TRUE);
     return result;
@@ -393,15 +398,7 @@ static BOOL plain_d3dx(void) {
     return patch(0x54a59d, (const BYTE[]){0x0f, 0x84}, (const BYTE[]){0x90, 0xe9}, 2);
 }
 
-BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
-    (void)reserved;
-    if (event == DLL_PROCESS_DETACH) {
-        stats_finish("exit");
-        return TRUE;
-    }
-    if (event != DLL_PROCESS_ATTACH)
-        return TRUE;
-    DisableThreadLibraryCalls(dll);
+static BOOL install(void) {
     if ((uintptr_t)GetModuleHandleW(NULL) != 0x400000)
         return FALSE;
     // JP 1.0 calls the renderer here after preparing the frame. Refuse any
@@ -425,8 +422,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if (length && (length >= sizeof(size) || sscanf(size, "%4ux%4u", &width, &height) != 2 ||
                    width < 640 || width > 3840 || height < 480 || height > 2160))
         return FALSE;
-    BOOL borderless = width && !use_window &&
-                      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+    BOOL borderless = width && !use_window && on_wine();
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     pacing_init(trace);
     if (!present_hook_display(use_window, borderless, width, height, trace))
@@ -458,11 +454,14 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     stats_init(linked, replay_playing());
     stats_hook_exit();
     if (linked && (!n || !effects_install(redirect) || !smooth_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena) ||
-                   !redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
-                   !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
-                   !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
-                   !redirect((BYTE *)0x52175f, 0x53a210, reset_device)))
+                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+        return FALSE;
+    // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.
+    if (!redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x51eb42, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x51eb6e, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x52175f, 0x53a210, reset_device) ||
+        !redirect((BYTE *)0x53a34e, 0x539f30, present_find_mode))
         return FALSE;
     if ((linked || replay_playing()) &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
@@ -491,4 +490,20 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
          !redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad)))
         return FALSE;
     return redirect(site, 0x51f160, present) && (!linked || link_start());
+}
+
+BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
+    (void)reserved;
+    if (event == DLL_PROCESS_DETACH) {
+        stats_finish("exit");
+        return TRUE;
+    }
+    if (event != DLL_PROCESS_ATTACH)
+        return TRUE;
+    DisableThreadLibraryCalls(dll);
+    if (!install())
+        return FALSE;
+    // Last, because Windows unloads this DLL again if anything above fails.
+    crash_install();
+    return TRUE;
 }

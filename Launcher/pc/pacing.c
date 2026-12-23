@@ -115,7 +115,8 @@ static void init_pace_timer(void) {
     }
 }
 
-static void sleep_until_ms(double target_ms) {
+void pacing_sleep_until(double target_ms) {
+    init_pace_timer();
     double now = pacing_now_ms();
     if (now >= target_ms)
         return;
@@ -166,7 +167,10 @@ static int latent_sync_enabled = -1; // -1 until read from PODRACE_PC_LATENT_SYN
 static struct {
     BOOL fullscreen_vsync;
     LeadEstimate lead;
+    BOOL hold;
     BOOL locked;
+    BOOL aimed;   // target is this frame's vblank
+    BOOL arrived; // and steering has caught up with it
     BOOL measuring;
     BOOL skip_next;
     int multiple;
@@ -189,7 +193,11 @@ static unsigned test_hitch_every;
 static unsigned test_hitch_ms;
 static unsigned test_hitch_frames;
 
+static _Atomic(long) measured_millihz;
+
 static void publish_clock(const VblankFit *fit) {
+    atomic_store_explicit(&measured_millihz, vblank_fit_valid(fit) ? lround(1000000.0 / fit->period) : 0,
+                          memory_order_relaxed);
     AcquireSRWLockExclusive(&vblank_lock);
     vblank_clock.valid = vblank_fit_valid(fit);
     vblank_clock.anchor = fit->anchor;
@@ -261,6 +269,26 @@ static void *find_d3dkmt_proc(HMODULE gdi, HMODULE win32u, const char *gdi_name,
     return (void *)fn;
 }
 
+static BOOL timer_release;
+
+// What the display did even when its rate is too uneven to fit.
+static float vblank_gap[256];
+static _Atomic(unsigned) vblank_gap_count;
+
+static int compare_gaps(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
+void pacing_vblank_gaps(double at[3]) {
+    float sorted[ARRAYSIZE(vblank_gap)];
+    unsigned count = min(atomic_load(&vblank_gap_count), (unsigned)ARRAYSIZE(vblank_gap));
+    memcpy(sorted, vblank_gap, count * sizeof(*sorted));
+    qsort(sorted, count, sizeof(*sorted), compare_gaps);
+    for (int i = 0; i < 3; ++i)
+        at[i] = count ? sorted[count * (i ? i == 1 ? 50 : 95 : 5) / 100] : 0.0;
+}
+
 static DWORD WINAPI vblank_worker(void *unused) {
     (void)unused;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -280,18 +308,19 @@ static DWORD WINAPI vblank_worker(void *unused) {
     CloseAdapterFn close_fn =
         (CloseAdapterFn)find_d3dkmt_proc(gdi, win32u, "D3DKMTCloseAdapter", "NtGdiDdDDICloseAdapter");
     if (!open_fn || !wait_fn || !close_fn) {
-        if (trace_enabled)
+        if (trace_enabled || timer_release)
             fprintf(stderr, "Podrace PC: latent sync: off, no D3DKMT vblank events here\n");
         return 0;
     }
     VblankFit fit;
     vblank_fit_reset(&fit);
     uint32_t events = 0, failures = 0;
+    double last_event = 0.0;
     for (;;) {
         HMONITOR monitor = current_watched_monitor();
         OpenAdapterFromHdc adapter;
         if (!open_monitor_adapter(open_fn, monitor, &adapter)) {
-            if (trace_enabled)
+            if (trace_enabled || timer_release)
                 fprintf(stderr, "Podrace PC: latent sync: off, cannot open display adapter\n");
             break;
         }
@@ -305,11 +334,17 @@ static DWORD WINAPI vblank_worker(void *unused) {
             double t = pacing_now_ms();
             if (status != 0) {
                 ++failures;
-                if (trace_enabled)
+                if (trace_enabled || timer_release)
                     fprintf(stderr, "Podrace PC: latent sync: vblank wait failed (%#lx)\n",
                             (unsigned long)status);
                 break;
             }
+            if (last_event > 0.0) {
+                unsigned next = atomic_load(&vblank_gap_count);
+                vblank_gap[next % ARRAYSIZE(vblank_gap)] = (float)(t - last_event);
+                atomic_store(&vblank_gap_count, next + 1 < 0x7fffff00u ? next + 1 : 256);
+            }
+            last_event = t;
             vblank_fit_add(&fit, t);
             publish_clock(&fit);
             ++events;
@@ -320,7 +355,8 @@ static DWORD WINAPI vblank_worker(void *unused) {
                     fprintf(stderr, "Podrace PC: latent sync: display refreshes at %.4f Hz (vblank source %u)\n",
                             1000.0 / fit.period, adapter.source);
             }
-            if (!logged && since_open >= 600) {
+            // A variable display has no steady rate while the game loads.
+            if (!logged && since_open >= 600 && !timer_release) {
                 if (trace_enabled)
                     fprintf(stderr, "Podrace PC: latent sync: off, %u vblank events without a steady refresh\n",
                             since_open);
@@ -335,7 +371,7 @@ static DWORD WINAPI vblank_worker(void *unused) {
         vblank_fit_reset(&fit);
         publish_clock(&fit);
         if (failures >= 8) {
-            if (trace_enabled)
+            if (trace_enabled || timer_release)
                 fprintf(stderr, "Podrace PC: latent sync: off after %u vblank events\n", events);
             break;
         }
@@ -344,7 +380,76 @@ static DWORD WINAPI vblank_worker(void *unused) {
     return 0;
 }
 
-static double vsync_steer(double start_ms, double step_period_ms) {
+static double release_at, release_wait = RELEASE_INITIAL_MS;
+static UINT mode_hz;
+static ScanoutObservation scanout;
+
+void pacing_timer_release(BOOL enabled, UINT hz, BOOL fixed) {
+    mode_hz = hz;
+    // A mode this slow leaves variable refresh no room.
+    scanout = (ScanoutObservation){.state = fixed || (hz && hz <= 65) ? 0 : -1};
+    timer_release = enabled;
+    release_at = 0.0;
+    release_wait = RELEASE_INITIAL_MS;
+}
+
+double pacing_measured_hz(void) {
+    return atomic_load_explicit(&measured_millihz, memory_order_relaxed) / 1000.0;
+}
+
+// At a high mode rate, an event every 16.67 ms at a stable phase of
+// Present is consistent with VRR. The event API cannot prove scanout.
+BOOL pacing_observed_fixed(void) { return timer_release && scanout.state == 0; }
+
+void pacing_observe_release(double call_ms) {
+    if (!timer_release || mode_hz <= 65)
+        return;
+    AcquireSRWLockShared(&vblank_lock);
+    double period = vblank_clock.period;
+    double anchor = vblank_clock.anchor;
+    BOOL valid = vblank_clock.valid;
+    ReleaseSRWLockShared(&vblank_lock);
+    int previous = scanout.state;
+    observe_scanout(&scanout, mode_hz, call_ms, valid ? period : 0.0, anchor);
+    if (scanout.state != previous) {
+        fprintf(stderr, "Podrace PC: measured %.3f Hz, vblanks %s; pacing=%s\n", 1000.0 / period,
+                scanout.state ? "track Present (consistent with VRR)" : "at fixed mode rate",
+                scanout.state                                          ? "QPC release"
+                : refreshes_per_step(period, PACE_STEP_MS, 0.003) ? "QPC release aligned to fixed refresh"
+                                                                       : "QPC release, uneven frame holds");
+    }
+}
+
+static double steer_release(double start_ms) {
+    if (scanout.state != 0)
+        return 0.0;
+    AcquireSRWLockShared(&vblank_lock);
+    double period = vblank_clock.period, anchor = vblank_clock.anchor;
+    BOOL valid = vblank_clock.valid;
+    ReleaseSRWLockShared(&vblank_lock);
+    // Without VSync the picture changes as soon as it's sent, so send it just before the vblank.
+    double margin = sync_state.fullscreen_vsync ? 1.0 : 0.15;
+    return valid ? release_shift(start_ms + release_wait, anchor, period, margin) : 0.0;
+}
+
+BOOL pacing_ready(double ready_ms) {
+    if (!timer_release || !sync_state.measuring)
+        return TRUE;
+    BOOL late = release_at > 0.0 && ready_ms > release_at;
+    lead_add_cpu(&sync_state.lead, ready_ms - sync_state.step_start);
+    if (late)
+        lead_late(&sync_state.lead);
+    else
+        lead_on_time(&sync_state.lead);
+    if (lead_ready(&sync_state.lead))
+        release_wait = release_offset(release_wait, lead_value(&sync_state.lead, RELEASE_MAX_MS));
+    return !late;
+}
+
+double pacing_release_wait(void) { return release_wait; }
+
+static double vsync_steer(double start_ms, double step_period_ms, BOOL starting_over) {
+    sync_state.aimed = FALSE;
     if (latent_sync_enabled != 1)
         return 0.0;
     AcquireSRWLockShared(&vblank_lock);
@@ -365,9 +470,13 @@ static double vsync_steer(double start_ms, double step_period_ms) {
     }
     double lead = lead_value(&sync_state.lead, 0.8 * step_period_ms);
     double finish = start_ms + lead;
-    double shift = vblank_correction(finish, anchor, period, 0.3, 0.5);
+    double shift = starting_over ? vblank_snap(finish, anchor, period)
+                                 : vblank_correction(finish, anchor, period, 0.3, 0.5);
     double moved = finish + shift;
-    sync_state.target = moved - vblank_phase(moved, anchor, period);
+    double phase = vblank_phase(moved, anchor, period);
+    sync_state.target = moved - phase;
+    sync_state.aimed = TRUE;
+    sync_state.arrived = fabs(phase) <= VBLANK_ARRIVED_MS;
     if (!sync_state.locked || multiple != sync_state.multiple) {
         sync_state.locked = TRUE;
         sync_state.multiple = multiple;
@@ -434,7 +543,7 @@ void pacing_shutdown(void) {
     pace_timer_init = FALSE;
 }
 
-void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync) {
+void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync, BOOL hold) {
     if (latent_sync_enabled < 0) {
         char value[8] = {0};
         GetEnvironmentVariableA("PODRACE_PC_LATENT_SYNC", value, sizeof(value));
@@ -448,6 +557,8 @@ void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync) {
     atomic_store_explicit(&watched_monitor_handle, monitor, memory_order_relaxed);
     atomic_store_explicit(&watched_windowed, windowed, memory_order_relaxed);
     sync_state.fullscreen_vsync = !windowed && vsync;
+    sync_state.hold = !windowed && !vsync && hold;
+    sync_state.aimed = FALSE;
     lead_reset(&sync_state.lead);
     sync_state.measuring = FALSE;
     sync_state.skip_next = FALSE;
@@ -462,7 +573,7 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
         return FALSE;
     if (test_vblank_hz() > 0.0)
         return TRUE;
-    if (refresh_hz > 0 && refreshes_per_step(1000.0 / (double)refresh_hz, PACE_STEP_MS, 0.003) == 0)
+    if (!timer_release && refresh_hz > 0 && !refresh_fits_steps(refresh_hz))
         return FALSE;
     HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
     HMODULE win32u = GetModuleHandleW(L"win32u.dll");
@@ -489,18 +600,24 @@ void pacing_wait(BOOL (*pending)(void)) {
     double now = pacing_now_ms();
     BOOL behind = pace_sched.has_deadline && now > pace_sched.deadline &&
                   now - pace_sched.deadline <= PACE_CATCHUP_MAX_MS;
-    double base = (!pace_sched.has_deadline || now - pace_sched.deadline > PACE_CATCHUP_MAX_MS)
-                      ? now
-                      : pace_sched.deadline;
-    double shift = behind ? 0.0 : vsync_steer(base, PACE_STEP_MS);
+    BOOL starting_over = !pace_sched.has_deadline || now - pace_sched.deadline > PACE_CATCHUP_MAX_MS;
+    // Behind, a frame has no vblank of its own: it's shown as soon as it's ready.
+    double shift = 0.0;
+    if (behind)
+        sync_state.aimed = FALSE;
+    else if (timer_release)
+        shift = steer_release(starting_over ? now : pace_sched.deadline);
+    else
+        shift = vsync_steer(starting_over ? now : pace_sched.deadline, PACE_STEP_MS, starting_over);
     double target = pace_plan_target(&pace_sched, now, PACE_STEP_MS, shift);
+    release_at = target + release_wait;
     if (target > now) {
         // A known correction costs several milliseconds before the next Present.
         // Give it a head start without advancing any subsequent deadline.
         if (pending && target - now > 2.0)
-            sleep_until_ms(target - 2.0);
+            pacing_sleep_until(target - 2.0);
         if (!pending || !pending())
-            sleep_until_ms(target);
+            pacing_sleep_until(target);
         now = pacing_now_ms();
         if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
             pace_sched.deadline = now + PACE_STEP_MS;
@@ -514,7 +631,7 @@ void pacing_wait(BOOL (*pending)(void)) {
 }
 
 BOOL vsync_before_present(double now_ms) {
-    if (!sync_state.measuring)
+    if (timer_release || !sync_state.measuring)
         return TRUE;
     if (sync_state.skip_next) {
         sync_state.skip_next = FALSE;
@@ -526,7 +643,22 @@ BOOL vsync_before_present(double now_ms) {
     return TRUE;
 }
 
-void vsync_after_present(double presented_ms, double done_ms) {
+// The game's work varies by milliseconds from frame to frame. Shown as soon as it's drawn, a
+// quick frame tears that far above the bottom of the screen. The Present itself takes a moment.
+double vsync_hold_until(void) {
+    if (timer_release)
+        return release_at;
+    return sync_state.measuring && sync_state.hold && sync_state.locked && sync_state.aimed
+               ? sync_state.target - 0.15
+               : 0.0;
+}
+
+void vsync_after_present(double presented_ms, double done_ms, BOOL missed) {
+    if (timer_release) {
+        release_at = 0.0;
+        sync_state.measuring = FALSE;
+        return;
+    }
     if (!sync_state.measuring)
         return;
     sync_state.measuring = FALSE;
@@ -534,12 +666,18 @@ void vsync_after_present(double presented_ms, double done_ms) {
     lead_add_cpu(&sync_state.lead, sync_state.present_start - sync_state.step_start);
     if (sync_state.skip_cooldown > 0)
         --sync_state.skip_cooldown;
-    if (!sync_state.locked) {
+    if (!sync_state.locked || !sync_state.aimed) {
         lead_add_gpu(&sync_state.lead, done_ms - sync_state.present_start);
         return;
     }
+    // Still on the way to its vblank, a frame that misses it doesn't mean the lead is short.
+    if (!sync_state.arrived) {
+        if (!missed && done_ms <= sync_state.target)
+            lead_add_gpu(&sync_state.lead, done_ms - sync_state.present_start);
+        return;
+    }
     // Late: GPU finished after the vblank this frame aimed for, so the flip waits a refresh.
-    if (done_ms > sync_state.target + 0.25) {
+    if (missed || done_ms > sync_state.target + 0.25) {
         ++sync_state.late;
         lead_late(&sync_state.lead);
         // With fullscreen VSync and one back buffer, two late frames in a row mean the flip

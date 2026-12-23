@@ -5,6 +5,9 @@
 #include <math.h>
 #include <stdio.h>
 #include "pacing.h"
+#ifdef _WIN32
+#include "picture.h"
+#endif
 
 static void test_whole_multiple_rates(void) {
     const double step = 1000.0 / 60.0;
@@ -35,6 +38,28 @@ static void test_whole_multiple_rates(void) {
     assert(refreshes_per_step(-16.0, step, tol) == 0);
 }
 
+static void test_refresh_choice(void) {
+    const unsigned ultrawide[] = {60, 100, 165}, wide[] = {59, 60, 100, 119, 120, 144, 165};
+    const unsigned fast[] = {60, 144, 240}, plain[] = {59, 60, 75}, odd[] = {75, 144};
+
+    assert(pick_refresh(wide, 7, 0) == 120);
+    assert(pick_refresh(fast, 3, 0) == 240);
+    // Even frames at 60 Hz look smoother than uneven ones at 165.
+    assert(pick_refresh(ultrawide, 3, 0) == 60);
+    assert(pick_refresh(plain, 3, 0) == 60);
+    assert(pick_refresh(odd, 2, 0) == 144);
+    assert(pick_refresh(NULL, 0, 60) == 0);
+
+    assert(pick_refresh(ultrawide, 3, 60) == 60);
+    assert(pick_refresh(ultrawide, 3, 165) == 165);
+    // A rate the display lacks at this resolution falls back to automatic.
+    assert(pick_refresh(wide, 7, 240) == 120);
+    assert(pick_refresh(ultrawide, 3, 120) == 60);
+
+    assert(refresh_fits_steps(59) && refresh_fits_steps(119) && refresh_fits_steps(240));
+    assert(!refresh_fits_steps(0) && !refresh_fits_steps(75) && !refresh_fits_steps(165));
+}
+
 static void test_vblank_fit_and_steering(void) {
     VblankFit fit;
     vblank_fit_reset(&fit);
@@ -61,6 +86,13 @@ static void test_vblank_fit_and_steering(void) {
     assert(fabs(vblank_correction(fit.anchor + 0.2, fit.anchor, period, 0.3, 0.5) + 0.1) < 1e-6);
     assert(fabs(vblank_correction(fit.anchor + 5.0, fit.anchor, period, 0.3, 0.5) + 0.3) < 1e-6);
     assert(fabs(vblank_correction(fit.anchor - 5.0, fit.anchor, period, 0.3, 0.5) - 0.3) < 1e-6);
+
+    // Starting over, a frame lands on a vblank at once and only ever by waiting.
+    for (int i = 0; i < 40; ++i) {
+        double finish = fit.anchor + i * 0.7, shift = vblank_snap(finish, fit.anchor, period);
+        assert(shift >= 0.0 && shift <= period);
+        assert(fabs(vblank_phase(finish + shift, fit.anchor, period)) < 1e-6);
+    }
 
     // A mode-change / long stall gap resets the fit cleanly.
     vblank_fit_add(&fit, 100.0 + next_idx * period + 500.0);
@@ -163,8 +195,96 @@ static void test_hitch_catchup_and_stall_cap(void) {
 static BOOL correction(void) { return TRUE; }
 #endif
 
+#ifdef _WIN32
+static void test_picture(void) {
+    const UINT sizes[][4] = {{3440, 1440, 1920, 1440}, {1920, 1080, 1440, 1080}, {1280, 1024, 1280, 960},
+                             {640, 480, 640, 480},     {1600, 1200, 1600, 1200}, {1366, 768, 1024, 768}};
+    for (int i = 0; i < 6; ++i) {
+        UINT w = sizes[i][0], h = sizes[i][1];
+        picture_size(&w, &h);
+        assert(w == sizes[i][2] && h == sizes[i][3]);
+    }
+    RECT r = picture_on(3440, 1440);
+    assert(r.left == 760 && r.top == 0 && r.right == 2680 && r.bottom == 1440);
+    r = picture_on(1080, 1920); // a screen on its side
+    assert(r.left == 0 && r.top == 555 && r.right == 1080 && r.bottom == 1365);
+}
+#endif
+
+// Variable refresh: the panel follows the releases, and nothing may pull on the clock.
+static void test_variable_release(void) {
+    PaceSchedule clock = {0};
+    VblankFit fit = {0};
+    ScanoutObservation seen = {.state = -1};
+    double previous = 0.0;
+    for (unsigned frame = 0; frame < 36000; ++frame) {
+        double release = pace_plan_target(&clock, previous, PACE_STEP_MS, 0.0) + RELEASE_INITIAL_MS;
+        observe_scanout(&seen, 165, release, vblank_fit_valid(&fit) ? fit.period : 0, fit.anchor);
+        vblank_fit_add(&fit, release + 0.2);
+        assert(!frame || fabs(release - previous - PACE_STEP_MS) < 1e-7);
+        assert(frame < 100 || seen.state == 1);
+        previous = release;
+    }
+    assert(fabs(previous - RELEASE_INITIAL_MS - 35999 * PACE_STEP_MS) < 1e-5);
+}
+
+// Fixed refresh for ten minutes: with a rate that fits, every frame is held equally long even
+// though the display's clock isn't the timer's.
+static void test_fixed_release(void) {
+    static const double rates[] = {59.94, 59.951, 60.0, 119.88, 120.1, 240.0, 164.9};
+    for (size_t r = 0; r < sizeof(rates) / sizeof(*rates); ++r) {
+        double period = 1000.0 / rates[r], flip = 0.0, start = 0.0;
+        int fits = refreshes_per_step(period, PACE_STEP_MS, 0.003);
+        PaceSchedule clock = {0};
+        unsigned uneven = 0;
+        for (unsigned frame = 0; frame < 36000; ++frame) {
+            double wanted = clock.has_deadline ? clock.deadline : 0.0;
+            double anchor = floor(wanted / period) * period;
+            start = pace_plan_target(&clock, wanted, PACE_STEP_MS,
+                                     release_shift(wanted + RELEASE_INITIAL_MS, anchor, period, 1.0));
+            // One frame misses its refresh and must not disturb the ones after it.
+            double sent = start + RELEASE_INITIAL_MS + (frame == 20000 ? 3.0 : 0.0);
+            double next = ceil(sent / period) * period;
+            if (frame > 200 && frame != 20000 && frame != 20001)
+                uneven += fabs(next - flip - PACE_STEP_MS) > 0.06;
+            flip = next;
+        }
+        if (fits)
+            assert(uneven == 0 && fabs(start / 35999 - fits * period) < 0.001);
+        else
+            assert(uneven > 0 && fabs(start - 35999 * PACE_STEP_MS) < 1e-5);
+    }
+}
+
+static void test_release_offset(void) {
+    // A slower frame needs more at once, a quick spell gives it back unnoticed.
+    assert(release_offset(4.0, 6.0) == 6.0);
+    assert(release_offset(4.0, 50.0) == RELEASE_MAX_MS);
+    assert(fabs(release_offset(4.0, 2.0) - 3.98) < 1e-9);
+    double offset = RELEASE_INITIAL_MS;
+    for (int i = 0; i < 600; ++i)
+        offset = release_offset(offset, 1.5);
+    assert(fabs(offset - 1.5) < 1e-9);
+}
+
+static void test_variable_choice(void) {
+    static const unsigned ultrawide[] = {60, 100, 165}, common[] = {60, 120, 144}, office[] = {60, 75};
+    assert(pick_variable(ultrawide, 3, 1) == 165 && pick_variable(ultrawide, 3, -1) == 165);
+    assert(pick_variable(common, 3, 1) == 144 && pick_variable(common, 3, -1) == 120);
+    assert(pick_variable(office, 2, 1) == 75);
+    assert(pick_variable(NULL, 0, -1) == 0);
+}
+
 int main(void) {
+    test_variable_release();
+    test_fixed_release();
+    test_release_offset();
+    test_variable_choice();
+#ifdef _WIN32
+    test_picture();
+#endif
     test_whole_multiple_rates();
+    test_refresh_choice();
     test_vblank_fit_and_steering();
     test_lead_estimate();
     test_hitch_catchup_and_stall_cap();
