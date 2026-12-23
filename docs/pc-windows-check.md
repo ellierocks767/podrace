@@ -35,6 +35,7 @@
    once (one player presses it). Export both logs before restarting if anything went wrong.
 3. Disconnect one network for about five seconds, reconnect and check that both games
    resume in the same place. Continue through Episode I, aiming for an hour of play.
+   For the short first session, stop after about 45 minutes instead.
    Swap hosts once after exporting both logs. The new host supplies the saves.
 4. For each problem note the time, frame if visible, room, action, ping, who felt it and
    what each screen did. Capture a short clip if possible. Stop on a desync and save logs.
