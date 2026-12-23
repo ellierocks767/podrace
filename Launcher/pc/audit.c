@@ -40,6 +40,13 @@ void audit_arena(void *base, unsigned size) {
     length = size;
 }
 
+BOOL audit_counter(DWORD address) {
+    for (unsigned i = 0; i < ARRAYSIZE(counters); ++i)
+        if (address >= counters[i].start && address < counters[i].end)
+            return TRUE;
+    return FALSE;
+}
+
 const char *audit_name(unsigned frame) { return names[frame % AUDIT_GROUPS]; }
 
 static uint32_t mix(uint32_t hash, DWORD value) {

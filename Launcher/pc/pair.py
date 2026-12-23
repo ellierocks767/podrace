@@ -274,6 +274,9 @@ class Progress:
         self.expect_drift = expect_drift
         self.drifted = set()
         self.diverge = diverge  # Frames where P2's game is changed, for a repair.
+        # Everything has been checked again long before this many frames have passed. The tour's
+        # opening crawl has to end first.
+        self.wait = 1200 if any(1650 < test < 2760 for test in diverge) else 64
         self.repairs = []
         self.gave_up = False
         self.refused = refused
@@ -321,8 +324,7 @@ class Progress:
                     self.moved.add(level)
 
     def near_test(self, frame):
-        # Everything has been checked again long before this many frames have passed.
-        if not self.refused and not any(test <= frame <= test + 64 for test in self.diverge):
+        if not self.refused and not any(test <= frame <= test + self.wait for test in self.diverge):
             raise RuntimeError(f"The games differed again at frame {frame}")
 
     def verify(self, args, folder):
@@ -522,8 +524,10 @@ def pair_local(args, root):
             if args.lose_device:
                 # Not on the same frame, as only one player leaves the game at a time.
                 seat_env["PODRACE_PC_TEST_LOSE"] = str(args.lose_device + 7 * seat)
-            if args.desync_test:
+            if args.desync_test or args.repair_refused:
                 seat_env["PODRACE_PC_REPAIR"] = "0"
+            if args.door_test is not None:
+                seat_env["PODRACE_PC_TEST_DOOR"] = str(args.door_test)
             if seat == 1 and args.desync_test:
                 seat_env["PODRACE_PC_TEST_DESYNC"] = "300"
             if seat == 1 and diverge:
@@ -885,7 +889,14 @@ def build_parser():
     parser.add_argument(
         "--repair-refused",
         action="store_true",
-        help="expect the --repair-test frame to be too close to a load, and both games to report a desync",
+        help="turn repairs off, and expect both games to report the --repair-test desync",
+    )
+    parser.add_argument(
+        "--door-test",
+        type=int,
+        choices=(0, 1),
+        metavar="SEAT",
+        help="with --tour --repair-test 1649, only this player reaches the next room until the repair",
     )
     parser.add_argument(
         "--drift-test", action="store_true", help="change P2's level behind the state hash and expect only the audit to see it"

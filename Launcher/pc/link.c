@@ -25,6 +25,7 @@ enum {
     MAX_TIMEOUT_MS = 120000,
     RECONNECT_AFTER_MS = 1500,
     STUN_RETRY_MS = 5000,
+    AGREE_MS = 5000,
 };
 static SOCKET sock;
 static HANDLE changed, transmit;
@@ -352,8 +353,10 @@ static int receive(DWORD now) {
         stun_mapped = TRUE;
     }
     if (has_peer_token && endpoint.sin_port && addr.sin_port == endpoint.sin_port &&
-        addr.sin_addr.s_addr == endpoint.sin_addr.s_addr && repair_receive(data.bytes, n, token))
+        addr.sin_addr.s_addr == endpoint.sin_addr.s_addr && repair_receive(data.bytes, n, token)) {
+        SetEvent(changed); // The game may be waiting for it before a load.
         return 0;
+    }
     Packet *p = &data.packet;
     if (n != sizeof(*p) || !has_peer_token || !accept_packet(p, &local, &peer, token))
         return 0;
@@ -642,7 +645,8 @@ static WORD scripted(unsigned frame, WORD mask) {
 // publishable start-of-step hash, so it can be one frame further ahead.
 // first is zero outside a reversible stretch of gameplay.
 static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
-static BOOL verifying, desync, retry, tour, fallback, soak;
+static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
+static BOOL verifying, desync, retry, tour, fallback, soak, repaired;
 static int *step_flag;
 static WORD used[HISTORY][2];
 static uint32_t hashes[HISTORY];
@@ -736,6 +740,7 @@ BOOL link_correction_pending(void) {
     return pending;
 }
 
+// For the partner's next packet, or a tenth of a second.
 static void wait_packet(void) {
     // Network waits do not create hitch catch-up debt.
     double wait_start = pacing_now_ms();
@@ -746,16 +751,12 @@ static void wait_packet(void) {
     // A partner still loading or reconnecting can take seconds. Its network thread
     // keeps sending meanwhile, so count time here instead of waiting for a silence.
     static double pumped;
-    DWORD result;
-    do {
-        result = WaitForSingleObject(changed, 100);
-        double now = pacing_now_ms();
-        if (now - pumped >= 100) {
-            pumped = now;
-            link_waiting();
-        }
-    } while (result == WAIT_TIMEOUT);
+    WaitForSingleObject(changed, 100);
     double wait_end = pacing_now_ms();
+    if (wait_end - pumped >= 100) {
+        pumped = wait_end;
+        link_waiting();
+    }
     if (playing_wait)
         stats_wait_end(wait_end);
     EnterCriticalSection(&lock);
@@ -780,19 +781,24 @@ static void wait_inputs(void) {
 
 static unsigned publish(void) {
     unsigned mismatch = 0;
+    BOOL news = FALSE;
     EnterCriticalSection(&lock);
     while (local.confirmed < live && local.confirmed <= confirmed) {
         unsigned f = ++local.confirmed;
+        news = TRUE;
         local.hash[f % HISTORY] = hashes[f % HISTORY];
         if (f == test_desync)
             local.hash[f % HISTORY] ^= 1;
         local.audit[f % HISTORY] = audits[f % HISTORY];
         report_state(f, local.hash[f % HISTORY], FALSE);
     }
-    while (local.checked < local.confirmed && local.checked < peer.confirmed) {
+    // After a repair, the steps past confirmed are still to be replayed.
+    while (local.checked < local.confirmed && local.checked < peer.confirmed &&
+           local.checked <= confirmed) {
         unsigned f = ++local.checked;
+        news = TRUE;
         uint32_t ours = local.hash[f % HISTORY], theirs = peer.hash[f % HISTORY];
-        int repair = !desync && ours != theirs ? repair_mismatch(f) : REPAIR_KNOWN;
+        int repair = !desync && (ours != theirs || repair_owed(f)) ? repair_mismatch(f) : REPAIR_KNOWN;
         if (repair != REPAIR_KNOWN) {
             fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", f, ours, theirs);
             // Both seats log the same frame, so the two logs show which value differs.
@@ -814,7 +820,9 @@ static unsigned publish(void) {
         if (trace && !(f % 60))
             fprintf(stderr, "PC checked %u desync=%d\n", f, desync);
     }
-    SetEvent(transmit);
+    // Both games can be waiting here for each other, so don't answer a packet with nothing new.
+    if (news)
+        SetEvent(transmit);
     LeaveCriticalSection(&lock);
     return mismatch;
 }
@@ -852,56 +860,119 @@ static void advance(WORD pads[2], BOOL save) {
         used[i][1 - seat] = predict(&remote, previous[1 - seat], indices[i][1 - seat]);
     }
     memcpy(pads, used[i], sizeof(used[i]));
-    effects_begin(cursor, cursor > confirmed || link_replaying());
+    effects_begin(cursor, cursor > confirmed || cursor <= heard || link_replaying());
     if (!verifying)
         replay_confirm(confirmed, cursor, HISTORY, used, hashes);
     cost_mark(COST_OTHER);
 }
 
-static void resolve(WORD pads[2], BOOL allow) {
+// Takes in the partner's newest pads. Whether the game may run this step.
+static BOOL refresh(unsigned frame, BOOL allow) {
     EnterCriticalSection(&lock);
-    while (!can_advance(&local, &peer, partner_index(live), allow))
-        wait_packet();
+    BOOL can = can_advance(&local, &peer, partner_index(frame), allow);
     remote = peer;
     LeaveCriticalSection(&lock);
-    // Only a contiguous prefix of final inputs may commit. Rebuild the
-    // abandoned future from the very first incorrect prediction.
-    while (confirmed + 1 < live && ready(&remote, partner_index(confirmed + 1))) {
+    return can;
+}
+
+// Only a contiguous prefix of final inputs may commit. The first incorrect prediction before
+// `end`, or 0.
+static unsigned commit(unsigned end) {
+    while (confirmed + 1 < end && ready(&remote, partner_index(confirmed + 1))) {
         unsigned f = confirmed + 1;
-        if (used[f % HISTORY][1 - seat] != partner_pad(f)) {
-            if (trace)
-                fprintf(stderr, "PC correction %u depth=%u\n", f, live - f);
-            ++corrected;
-            smooth_before();
-            rewind_to(f);
-            advance(pads, TRUE);
-            return;
-        }
-        effects_commit(++confirmed);
+        if (used[f % HISTORY][1 - seat] != partner_pad(f))
+            return f;
+        // A repair replays steps whose sounds the player has heard.
+        if (++confirmed > heard)
+            effects_commit(confirmed);
     }
-    if (ready(&remote, partner_index(live)))
-        confirmed = live;
-    unsigned mismatch = publish();
-    repair_test_dump(confirmed);
-    if (mismatch) {
-        // Rebuild from the last agreed start-of-step using only real pads.
-        // If the mismatch predates this room, keep the local progress intact.
-        wait_inputs();
-        if (first && step_flag && mismatch > first && snapshot_has(mismatch - 1))
-            rewind_to(mismatch - 1);
-        allow = FALSE;
-    }
-    if (repair_step()) {
-        advance(pads, TRUE);
-        return;
-    }
+    return 0;
+}
+
+static void check_gave_up(void) {
     if (repair_gave_up()) {
         status_line("desync", "The games no longer match");
         desync = TRUE;
     }
+}
+
+// The partner may be holding a load until the games have compared their steps, so keep comparing
+// and repairing while waiting for its pads.
+static void resolve(WORD pads[2], BOOL allow) {
+    for (;;) {
+        BOOL can = refresh(live, allow);
+        unsigned wrong = commit(live);
+        if (wrong) {
+            if (trace)
+                fprintf(stderr, "PC correction %u depth=%u\n", wrong, live - wrong);
+            ++corrected;
+            smooth_before();
+            rewind_to(wrong);
+            advance(pads, TRUE);
+            return;
+        }
+        if (can && ready(&remote, partner_index(live)))
+            confirmed = live;
+        unsigned mismatch = publish();
+        repair_test_dump(confirmed);
+        if (mismatch) {
+            // Rebuild from the last agreed start-of-step using only real pads.
+            // If the mismatch predates this room, keep the local progress intact.
+            wait_inputs();
+            if (first && step_flag && mismatch > first && snapshot_has(mismatch - 1))
+                rewind_to(mismatch - 1);
+            can = TRUE;
+            allow = FALSE;
+        }
+        if (repair_step()) {
+            advance(pads, TRUE);
+            return;
+        }
+        check_gave_up();
+        if (can)
+            break;
+        EnterCriticalSection(&lock);
+        if (!can_advance(&local, &peer, partner_index(live), allow))
+            wait_packet();
+        LeaveCriticalSection(&lock);
+    }
     if (!allow)
         end_history();
     advance(pads, allow);
+}
+
+// While this step can't go on: compare what is confirmed and move a repair along. TRUE when this
+// game has to go back for one.
+static BOOL tend(void) {
+    publish();
+    if (!repair_pending())
+        repair_step();
+    check_gave_up();
+    return repair_pending();
+}
+
+// A load or a file operation ends the history, and a repair needs it. So before one, both games
+// compare every step up to here, which costs at most the time a packet takes. Then a difference is
+// always repaired in the room it happened in. The partner may not come to the same load when the
+// games have come apart, or may have left, so this doesn't wait for ever.
+static BOOL agree(double since) {
+    if (desync || agreed == cursor || !first || !link_predicting() || !remote.rollback || !repair_enabled())
+        return TRUE;
+    if (repair_active())
+        return FALSE;
+    if (local.checked < cursor && pacing_now_ms() - since < AGREE_MS)
+        return FALSE;
+    if (trace)
+        fprintf(stderr, "PC agreed %u before a load, waited_us=%.0f\n", cursor,
+                (pacing_now_ms() - since) * 1000);
+    agreed = cursor;
+    return TRUE;
+}
+
+static void wait_locked(void) {
+    EnterCriticalSection(&lock);
+    wait_packet();
+    LeaveCriticalSection(&lock);
 }
 
 void link_frame(WORD pads[2]) {
@@ -927,6 +998,13 @@ void link_frame(WORD pads[2]) {
         } else {
             hashes[cursor % HISTORY] = hash;
             audits[cursor % HISTORY] = parts;
+            if (cursor <= local.confirmed && !desync) {
+                // Only after a repair: what went out was the old game's.
+                EnterCriticalSection(&lock);
+                local.hash[cursor % HISTORY] = hash;
+                local.audit[cursor % HISTORY] = parts;
+                LeaveCriticalSection(&lock);
+            }
         }
         if (cursor < live) {
             // An irreversible operation or a desync ended the history partway through
@@ -1014,13 +1092,14 @@ void link_frame(WORD pads[2]) {
 }
 
 // repair.c's view of the game thread's state. It holds the lock around both of these.
-static void repair_wait(void) {
-    while (!can_advance(&local, &peer, live - 1, FALSE))
-        wait_packet();
+static BOOL repair_pads(uint32_t index) {
     remote = peer;
+    return ready(&remote, index);
 }
 
 static void repair_replaying(unsigned frame) {
+    heard = confirmed > heard ? confirmed : heard;
+    repaired = TRUE;
     smooth_before();
     replay_origin = frame;
     cost_begin();
@@ -1034,7 +1113,7 @@ static void start_repair(void) {
         .live = &live, .cursor = &cursor, .confirmed = &confirmed, .first = &first,
         .indices = indices, .hashes = hashes, .audits = audits, .step_flag = &step_flag,
         .state_hash = state_hash, .state = state_words, .audit = audit,
-        .wait_inputs = repair_wait, .replaying = repair_replaying,
+        .pads_ready = repair_pads, .replaying = repair_replaying,
     });
 }
 
@@ -1047,11 +1126,37 @@ BOOL link_retry(void) {
             retry = TRUE;
         return TRUE;
     }
+    if (first && step_flag && !retry) {
+        for (double since = pacing_now_ms();; wait_locked()) {
+            // Every pad up to here is known, so every prediction before it was right.
+            commit(cursor);
+            if (tend()) {
+                retry = TRUE;
+                return TRUE;
+            }
+            if (agree(since))
+                break;
+        }
+    }
     if (first) {
         // An irreversible operation ends the current snapshot history.
         end_history();
     }
     return retry;
+}
+
+// A room is about to be built, inside a step or between two rooms' loops, where step_flag is NULL.
+// Any history has ended, so this compares what agree() didn't have to.
+void link_room(void) {
+    if (!cursor || first || desync || !link_predicting() || !remote.rollback || !repair_enabled())
+        return;
+    for (double since = pacing_now_ms();; wait_locked()) {
+        publish();
+        if (desync || local.checked >= cursor || pacing_now_ms() - since >= AGREE_MS)
+            break;
+    }
+    if (!desync && local.checked >= cursor)
+        repair_reseed(cursor);
 }
 
 void link_step(int *flag) {
@@ -1061,33 +1166,59 @@ void link_step(int *flag) {
     retry = FALSE;
 }
 
+// Goes back to the start of this step and stays there until the host's image has been applied or
+// the repair is given up.
+static void repair_here(void) {
+    rewind_to(cursor);
+    while (repair_pending() && !repair_step())
+        wait_locked();
+    check_gave_up();
+}
+
 BOOL link_settle(WORD pads[2]) {
     // Test-only doors. Ask the same outer loop as a story door to load
     // the room, with no save-file edits, intro movie or unlock requirement.
     unsigned chapter1 = soak ? 4800 : 1650, chapter2 = soak ? 12900 : 3750;
+    // PODRACE_PC_TEST_DOOR=SEAT opens the first one for that player only, as when the games have come
+    // apart. The host's game is the right one, so the partner's does the same once it is repaired.
+    const char *only = getenv("PODRACE_PC_TEST_DOOR");
+    if (only && seat && !repaired)
+        chapter1 = atoi(only) ? chapter1 : 0;
+    else if (only && atoi(only))
+        chapter1 += 50;
     if ((tour || soak) && !verifying && (cursor == chapter1 || cursor == chapter2)) {
         *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
         *(float *)0x7732d0 = 1;
     }
     if (!first || verifying || (predictable() && !retry))
         return FALSE;
-    if (ready(&remote, partner_index(cursor)) && !retry) {
+    BOOL known = ready(&remote, partner_index(cursor));
+    for (double since = pacing_now_ms();; wait_locked()) {
+        BOOL can = refresh(cursor, FALSE);
+        unsigned wrong = commit(cursor);
+        if (wrong) {
+            rewind_to(wrong);
+            retry = FALSE;
+            advance(pads, TRUE);
+            return TRUE;
+        }
+        if (tend()) {
+            repair_here();
+            retry = FALSE;
+            advance(pads, TRUE);
+            return TRUE;
+        }
+        // Otherwise the step runs again, and comes back here with every pad known.
+        if (can && (!known || retry || agree(since)))
+            break;
+    }
+    if (known && !retry) {
         // This step may be the room's last. Don't carry its snapshots into the next room,
         // whose first step can be predictable already.
         end_history();
         return FALSE;
     }
-    EnterCriticalSection(&lock);
-    while (!can_advance(&local, &peer, partner_index(cursor), FALSE))
-        wait_packet();
-    remote = peer;
-    LeaveCriticalSection(&lock);
-    unsigned f = confirmed + 1;
-    while (f < cursor && used[f % HISTORY][1 - seat] == partner_pad(f)) {
-        effects_commit(f);
-        confirmed = f++;
-    }
-    rewind_to(f);
+    rewind_to(cursor);
     retry = FALSE;
     if (cursor == live)
         confirmed = live;

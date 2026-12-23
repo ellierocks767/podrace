@@ -262,14 +262,22 @@ the time. The game shows `REPAIRED` for the rest of the run, the launcher says s
 file becomes format version 3, which marks the run in the replay list. Such a run still
 counts, but Podrace never presents it as a clean one.
 
-A repair is refused, and both games show `DESYNC` as before, when something has been loaded or saved
-since the games last agreed, when the difference is older than the room, after three failed attempts,
-after five seconds, or for a fourth desync in a minute. `PODRACE_PC_REPAIR=0` turns repairs off.
+A load or a save ends what a repair can go back to. So before one, both games wait until every step up
+to it has been compared, and finish any repair first. That normally takes as long as a packet does, and
+at most five seconds. In a cutscene or the opening crawl there is nothing to go back to. A difference
+there is logged as `the games differ at frame N, to repair in the next room`, both games then set up
+that room with the same random numbers, and a repair is made as it begins.
+
+A repair is refused, and both games show `DESYNC`, after three failed attempts, after five seconds, for a
+fourth desync in a minute, or when no room begins within a minute of a difference outside one.
+`PODRACE_PC_REPAIR=0` turns repairs off. [pc-determinism.md](../docs/pc-determinism.md) lists what keeps
+the games the same in the first place.
 
 `--tour --repair-test 3250,3580` changes Player 2's place, the random numbers and one word in every audited
 part of the level on those frames, and expects both games to report each repair and nothing to differ
-again. Add `--loss 5` to test it on a bad link. `--tour --repair-test 1649 --repair-refused` does it just
-before a load and expects both to report a desync. With `PODRACE_PC_TEST_DUMP=300`, each game writes
+again. Add `--loss 5` to test it on a bad link. Frame 1649 is just before a load: with `--door-test 0` or
+`--door-test 1` only that player reaches the next room until the repair. `--repair-refused` turns
+repairs off and expects both to report a desync. With `PODRACE_PC_TEST_DUMP=300`, each game writes
 its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compare.
 
 ## Playing a run

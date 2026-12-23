@@ -36,7 +36,7 @@ build anything.
   start a second ninja while one is running, or rerun a filter that just passed.
 - **Benchmarks, loopbacks and sync tests** are for a finished change whose result is a number, not
   for deciding where to edit.
-- **Launcher-only changes** stay in `Launcher/`: `cargo test -p podrace --lib` once.
+- **Launcher-only changes** stay in `Launcher/`: `cargo test -p podrace` once.
   Don't configure the emulator for those.
 - **Long runs go in the background.** Start a build, pair, loopback or soak that may pass
   5 minutes in the background and wait on it; foreground commands stop at 10 minutes.

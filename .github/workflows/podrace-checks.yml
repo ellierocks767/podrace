@@ -129,12 +129,13 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: podrace-watch-test
-          path: ${{ runner.temp }}/pc/watch-test.exe
+          name: podrace-pc-tests
+          path: ${{ runner.temp }}/pc/*-test.exe
           if-no-files-found: error
           retention-days: 1
 
-  # Crashes and freezes a stand-in for the game and checks what the runner logs.
+  # The PC tests that need Windows. watch-test crashes and freezes a stand-in for the game and checks
+  # what the runner logs.
   pc-windows:
     needs: [pc]
     if: ${{ !cancelled() && needs.pc.result == 'success' }}
@@ -143,12 +144,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: podrace-watch-test
-          path: watch-test
-      - name: Crash and freeze reports
+          name: podrace-pc-tests
+          path: pc-tests
+      - name: Crash reports, rollback memory and input
         run: |
-          .\watch-test\watch-test.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in 'watch-test', 'snapshot-test', 'input-test') {
+            & ".\pc-tests\$test.exe"
+            if ($LASTEXITCODE -ne 0) { Write-Output "$test failed: $LASTEXITCODE"; exit 1 }
+          }
 
   emulator:
     needs: [compat]

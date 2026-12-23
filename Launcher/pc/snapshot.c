@@ -9,7 +9,8 @@
 #include <stdlib.h>
 
 // JP 1.0 has one writable section (.data, including zero fill). Keep the
-// simulation ranges. In particular skip the CRT at 789da0 and 33afce0,
+// simulation ranges. In particular skip the CRT at 789da0 and 33afce0
+// except the seed of rand() (789db0), which one kind of particle uses,
 // loader (78afc0), renderer scratch, audio lock (2c1c028), DirectSound
 // manager (2e14cf0), physical DirectInput state and file handles. Rewind
 // the two logical pads, including button edges, at 2f52340, and the pad
@@ -19,6 +20,9 @@
 // Also skip what only the renderer uses: its queues of glows (32e6300) and
 // of materials and sprites (3311420), which are empty between frames, and
 // the sine table (338fc20), which never changes once the game has started.
+// The clocks of the game's two systems of timed animations (2ee1a64 and 2f53e08) decide when their
+// events fire, and 2f53df4 counts the entries of the table at 33237c0. How the rest of .data was
+// sorted into saved and skipped is in docs/pc-determinism.md.
 typedef struct {
     BYTE *base;
     unsigned size;
@@ -28,11 +32,12 @@ typedef struct {
 #endif
 #define REGION(start, end) {JP_DATA(start), (end) - (start)}
 static const Range image[] = {
-    REGION(0x74f000, 0x775aa0),   REGION(0x775aa4, 0x77c000),   REGION(0x78aff0, 0x7a5380),
-    REGION(0x2c1b588, 0x2c1c028), REGION(0x2f52130, 0x2f52134), REGION(0x2f52340, 0x2f52480),
-    REGION(0x2f53ae4, 0x2f53d00), REGION(0x3289a78, 0x32e6300), REGION(0x32ed540, 0x3311420),
-    REGION(0x33236a0, 0x3363bb8), REGION(0x3368460, 0x3385d20), REGION(0x3387000, 0x338fc20),
-    REGION(0x33afc20, 0x33afce0),
+    REGION(0x74f000, 0x775aa0),   REGION(0x775aa4, 0x77c000),   REGION(0x789db0, 0x789db4),
+    REGION(0x78aff0, 0x7a5380),   REGION(0x2c1b588, 0x2c1c028), REGION(0x2ee1a64, 0x2ee1a68),
+    REGION(0x2f52130, 0x2f52134), REGION(0x2f52340, 0x2f52480), REGION(0x2f53ae4, 0x2f53d00),
+    REGION(0x2f53df4, 0x2f53df8), REGION(0x2f53e08, 0x2f53e0c), REGION(0x3289a78, 0x32e6300),
+    REGION(0x32ed540, 0x3311420), REGION(0x33236a0, 0x3363bb8), REGION(0x3368460, 0x3385d20),
+    REGION(0x3387000, 0x338fc20), REGION(0x33afc20, 0x33afce0),
 };
 
 enum { PAGE = 4096, SLOTS = 2 * WINDOW + 1 };
