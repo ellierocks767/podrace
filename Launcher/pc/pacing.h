@@ -384,7 +384,13 @@ void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync, BOOL 
 BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz);
 BOOL vsync_before_present(double now_ms);
 double vsync_hold_until(void); // when to show this frame, or 0 for as soon as it's drawn
-void pacing_sleep_until(double target_ms);
+typedef struct {
+    double wait_late_ms; // worst blocked wait return past its requested wake time
+    double deadline_late_ms; // return past the spin deadline, when entered before it
+} PaceWake;
+PaceWake pacing_sleep_until(double target_ms);
+PaceWake pacing_step_wake(void);
+size_t pacing_format_timer(char *text, size_t cap);
 // `missed`: the GPU was still drawing at the vblank, so done_ms isn't known.
 void vsync_after_present(double presented_ms, double done_ms, BOOL missed);
 void vsync_report(void);

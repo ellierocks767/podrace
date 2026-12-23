@@ -156,13 +156,18 @@ static int present(int a, int b) {
         reset_hotkey();
         pacing_test_hitch();
     }
-    if (live_step)
+    if (live_step) {
         stats_step_begin();
+        present_begin_render();
+    }
     int result = ((int (*)(int, int))0x51f160)(a, b);
     sampled = FALSE;
-    present_clear_sample();
-    if (live_step)
+    if (live_step) {
+        present_end_render();
         stats_step_end(pacing_now_ms());
+    } else {
+        present_clear_sample();
+    }
     if (live_step && !replay_fast())
         pacing_wait(linked ? link_correction_pending : NULL);
     pin_fpu();

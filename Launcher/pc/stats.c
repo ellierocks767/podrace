@@ -50,6 +50,14 @@ static struct {
     StatsHist input_ms;
     StatsHist play_frame, play_input;
     uint64_t on_time;
+    BOOL picture_timing;
+    StatsPictures pictures;
+    StatsHist gpu_ms;
+    uint64_t gpu_release[GPU_RELEASE_STATES];
+    uint64_t gpu_invalid;
+    uint64_t gpu_targeted, gpu_late_min;
+    const char *gpu_error_stage;
+    long gpu_error;
 
     // Linked-run metrics.
     StatsHist rtt_ms;
@@ -245,6 +253,30 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
         append_fmt(buf, cap, &pos, " play_input_ms=%.2f/%.2f/%.2f",
                    stats_hist_percentile(&g.play_input, .50),
                    stats_hist_percentile(&g.play_input, .99), g.play_input.max_val);
+    if (g.picture_timing) {
+        append_fmt(buf, cap, &pos, " play_late=%llu step_wake_gt0.1=%llu hold_wake_gt0.1=%llu",
+                   (unsigned long long)g.pictures.late, (unsigned long long)g.pictures.step_wake_miss,
+                   (unsigned long long)g.pictures.hold_wake_miss);
+        if (g.gpu_ms.count) {
+            append_fmt(buf, cap, &pos, " gpu_ms=%.2f/%.2f/%.2f samples=%llu",
+                       stats_hist_percentile(&g.gpu_ms, .50), stats_hist_percentile(&g.gpu_ms, .99),
+                       g.gpu_ms.max_val, (unsigned long long)g.gpu_ms.count);
+        } else {
+            append_fmt(buf, cap, &pos, " gpu_ms=n/a");
+        }
+        append_fmt(buf, cap, &pos,
+                   " gpu_release=ready_by:%llu/pending_at:%llu/marker_after:%llu/unknown:%llu/no_target:%llu"
+                   " gpu_late_min=%llu/%llu gpu_invalid=%llu",
+                   (unsigned long long)g.gpu_release[GPU_READY_BY_RELEASE],
+                   (unsigned long long)g.gpu_release[GPU_PENDING_AT_RELEASE],
+                   (unsigned long long)g.gpu_release[GPU_MARKER_AFTER_RELEASE],
+                   (unsigned long long)g.gpu_release[GPU_RELEASE_UNKNOWN],
+                   (unsigned long long)g.gpu_release[GPU_NO_TARGET],
+                   (unsigned long long)g.gpu_late_min, (unsigned long long)g.gpu_targeted,
+                   (unsigned long long)g.gpu_invalid);
+        if (g.gpu_error_stage)
+            append_fmt(buf, cap, &pos, " gpu_query_error=%s:0x%08lx", g.gpu_error_stage, (unsigned long)g.gpu_error);
+    }
     if (g.input_ms.count) {
         append_fmt(buf, cap, &pos, " input_ms=%.1f/%.1f/%.1f",
                    stats_hist_percentile(&g.input_ms, 0.50),
@@ -314,7 +346,23 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
             append_fmt(buf, cap, &pos, " drift=no");
     }
 
+    if (g.picture_timing)
+        pos += pacing_format_timer(buf + pos, cap - pos);
     append_fmt(buf, cap, &pos, "\n");
+    return pos;
+}
+
+static size_t format_late_pictures(char *buf, size_t cap, const char *prefix) {
+    size_t pos = 0;
+    for (unsigned i = 0; i < STATS_WORST_PICTURES && g.pictures.worst[i].picture; ++i) {
+        const StatsPicture *p = &g.pictures.worst[i];
+        append_fmt(buf, cap, &pos,
+                   "%slate picture=%llu t=%.3fs interval_ms=%.2f between=%.2f game=%.2f copy_flush=%.2f"
+                   " hold=%.2f present=%.2f step_wait_late=%.2f step_late=%.2f hold_wait_late=%.2f hold_late=%.2f\n",
+                   prefix, (unsigned long long)p->picture, p->at_ms / 1000.0, p->interval_ms,
+                   p->between_ms, p->game_ms, p->copy_ms, p->hold_ms, p->present_ms,
+                   p->step_wait_late_ms, p->step_late_ms, p->hold_wait_late_ms, p->hold_late_ms);
+    }
     return pos;
 }
 
@@ -415,7 +463,7 @@ static void share_summary(double now_ms) {
     if (now_ms - shared < 1000.0)
         return;
     shared = now_ms;
-    char text[1800];
+    char text[sizeof(((Watch *)0)->summaries[0])];
     const char *prefix = "Podrace PC: ";
     size_t used = 0, skip = strlen(prefix);
     char line[1536];
@@ -423,8 +471,9 @@ static void share_summary(double now_ms) {
         used = (size_t)snprintf(text, sizeof(text), "%s", line + skip);
     AcquireSRWLockShared(&stats_lock);
     format_report_locked(line, sizeof(line), "summary", "last second not counted", now_ms);
+    append_fmt(text, sizeof(text), &used, "%s", line + skip);
+    format_late_pictures(text + used, sizeof(text) - used, "");
     ReleaseSRWLockShared(&stats_lock);
-    snprintf(text + used, sizeof(text) - used, "%s", line + skip);
     crash_summary(text);
 }
 
@@ -455,10 +504,11 @@ void stats_step_end(double now_ms) {
     share_summary(now_ms);
 }
 
-void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
-                          double sample_to_present_ms, BOOL has_sample) {
+BOOL stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
+                          double sample_to_present_ms, BOOL has_sample, StatsPicture *picture,
+                          const StatsGpuRelease *gpu_release) {
     if (!InterlockedCompareExchange(&stats_initialized, 0, 0))
-        return;
+        return FALSE;
     BOOL cur_gameplay = in_gameplay();
     BOOL ready = room_ready();
     crash_frame(TRUE);
@@ -468,6 +518,10 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
     int len = 0;
     AcquireSRWLockExclusive(&stats_lock);
     ++g.shown;
+    if (picture)
+        g.picture_timing = TRUE;
+    if (cur_gameplay && gpu_release)
+        ++g.gpu_release[*gpu_release];
     g.step_accounted = TRUE;
     g.current_stall_ms = 0.0;
     // A room can change with no intervening loading-screen Present. Keep that
@@ -489,6 +543,12 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
                 ++g.on_time;
             if (has_sample)
                 stats_hist_add(&g.play_input, sample_to_present_ms);
+            if (picture) {
+                picture->picture = g.shown;
+                picture->at_ms = now_ms - g.start_ms;
+                picture->interval_ms = interval_ms;
+                stats_picture_add(&g.pictures, picture);
+            }
         }
         stats_spikes_add(&g.spikes, interval_ms, g.has_prev_gameplay && g.prev_gameplay,
                          cur_gameplay != FALSE);
@@ -501,6 +561,28 @@ void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
     if (len > 0 && (size_t)len < sizeof(transition))
         write_log_line(transition, (size_t)len);
     maybe_emit_periodic(now_ms);
+    return cur_gameplay;
+}
+
+void stats_record_gpu(double ms, BOOL has_target, BOOL finished_late) {
+    AcquireSRWLockExclusive(&stats_lock);
+    if (ms < 0.0)
+        ++g.gpu_invalid;
+    else {
+        stats_hist_add(&g.gpu_ms, ms);
+        if (has_target)
+            ++g.gpu_targeted;
+        if (finished_late)
+            ++g.gpu_late_min;
+    }
+    ReleaseSRWLockExclusive(&stats_lock);
+}
+
+void stats_gpu_error(const char *stage, long error) {
+    AcquireSRWLockExclusive(&stats_lock);
+    g.gpu_error_stage = stage;
+    g.gpu_error = error;
+    ReleaseSRWLockExclusive(&stats_lock);
 }
 
 void stats_record_catchup(double now_ms) {
@@ -670,8 +752,11 @@ void stats_finish(const char *reason) {
         locked = TryAcquireSRWLockExclusive(&stats_lock);
     }
     size_t len = format_report_locked(line, sizeof(line), "summary", reason, now);
+    char pictures[1536];
+    size_t pictures_len = format_late_pictures(pictures, sizeof(pictures), "Podrace PC: ");
     if (locked)
         ReleaseSRWLockExclusive(&stats_lock);
     write_log_line(line, len);
+    write_log_line(pictures, pictures_len);
     crash_summary(NULL);
 }

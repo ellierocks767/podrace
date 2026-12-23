@@ -210,6 +210,73 @@ static inline void stats_spikes_add(StatsSpikes *s, double interval_ms, bool pre
     }
 }
 
+enum { STATS_WORST_PICTURES = 4 };
+#define STATS_LATE_PICTURE_MS (1000.0 / 60.0 + 1.0)
+#define STATS_WAKE_MISS_MS 0.1
+
+typedef enum {
+    GPU_NO_TARGET,
+    GPU_READY_BY_RELEASE,
+    GPU_PENDING_AT_RELEASE,
+    GPU_MARKER_AFTER_RELEASE,
+    GPU_RELEASE_UNKNOWN,
+    GPU_RELEASE_STATES
+} StatsGpuRelease;
+
+typedef struct {
+    uint64_t picture;
+    double at_ms, interval_ms, between_ms, game_ms, copy_ms, hold_ms, present_ms;
+    double step_wait_late_ms, step_late_ms, hold_wait_late_ms, hold_late_ms;
+} StatsPicture;
+
+typedef struct {
+    uint64_t late, step_wake_miss, hold_wake_miss;
+    StatsPicture worst[STATS_WORST_PICTURES];
+} StatsPictures;
+
+static inline void stats_picture_add(StatsPictures *s, const StatsPicture *p) {
+    if (p->step_late_ms > STATS_WAKE_MISS_MS)
+        ++s->step_wake_miss;
+    if (p->hold_late_ms > STATS_WAKE_MISS_MS)
+        ++s->hold_wake_miss;
+    if (p->interval_ms <= STATS_LATE_PICTURE_MS)
+        return;
+    ++s->late;
+    for (unsigned i = 0; i < STATS_WORST_PICTURES; ++i) {
+        if (p->interval_ms <= s->worst[i].interval_ms)
+            continue;
+        for (unsigned j = STATS_WORST_PICTURES - 1; j > i; --j)
+            s->worst[j] = s->worst[j - 1];
+        s->worst[i] = *p;
+        break;
+    }
+}
+
+// QPC and D3D9 GPU timestamps have independent origins. A ready query proves the marker
+// finished by the end of GetData. A pending query can still be waiting in the driver/runtime.
+static inline StatsGpuRelease stats_gpu_release(double target, double issued, double probe_start,
+                                                double probe_end, bool ready, bool pending) {
+    if (target <= 0.0)
+        return GPU_NO_TARGET;
+    if (issued > target)
+        return GPU_MARKER_AFTER_RELEASE;
+    if (ready && probe_end <= target)
+        return GPU_READY_BY_RELEASE;
+    if (pending && probe_start >= target)
+        return GPU_PENDING_AT_RELEASE;
+    return GPU_RELEASE_UNKNOWN;
+}
+
+static inline double stats_gpu_elapsed_ms(uint64_t start, uint64_t end, uint64_t hz, bool disjoint) {
+    return disjoint || !hz || end < start ? -1.0 : (double)(end - start) * 1000.0 / (double)hz;
+}
+
+// The first GPU marker can't execute before the CPU submits it. This gives a lower bound
+// on when the last marker finished, even without a shared CPU/GPU clock origin.
+static inline bool stats_gpu_finished_late(double deadline, double start_submit, double end_submit, double ms) {
+    return deadline > 0.0 && fmax(end_submit, start_submit + ms) > deadline;
+}
+
 // Measure the visible transition envelope. It includes fades and any loading
 // screens. A menu or a pause that returns to the same room is not a transition.
 typedef struct {
@@ -258,8 +325,11 @@ void stats_log_startup(const char *gpu, UINT width, UINT height, UINT refresh_hz
                        BOOL vblank_on);
 void stats_step_begin(void);
 void stats_step_end(double now_ms);
-void stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
-                          double sample_to_present_ms, BOOL has_sample);
+BOOL stats_record_present(double now_ms, double interval_ms, BOOL has_interval,
+                          double sample_to_present_ms, BOOL has_sample, StatsPicture *picture,
+                          const StatsGpuRelease *gpu_release);
+void stats_record_gpu(double ms, BOOL has_target, BOOL finished_late);
+void stats_gpu_error(const char *stage, long error);
 void stats_record_catchup(double now_ms);
 void stats_record_drop(double now_ms);
 void stats_record_focus(BOOL active);
