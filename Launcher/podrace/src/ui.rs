@@ -2150,7 +2150,8 @@ impl App {
                                     (Some((w, h)), format!("{w} × {h}"))
                                 }));
                                 combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes).on_hover_text(
-                                    "How sharply the game draws. Its picture is always 4:3, with black \
+                                    "How sharply the game draws. 640 × 480 is softer, like GameCube, and can \
+                                     look smoother in motion. The picture is always 4:3, with black \
                                      bars on a wider screen instead of stretching.",
                                 );
                             });

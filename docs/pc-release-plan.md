@@ -33,7 +33,7 @@ These shipped differences from the stock game need a moderator's answer before 1
 
 ## Where it stands
 
-Built and released as of beta 0.7.36:
+Merged to `main` as of #203:
 
 - **Rooms:** PC rooms, host saves for both players, quick restart, ping display and replays.
 - **Link:** direct UDP with hole punching and reconnect. There is no relay.
@@ -51,8 +51,28 @@ frames at a 107 ms round trip with 2% simulated loss.
 through the desktop's compositor: 3,096 frames of play took 39 ms on average to appear, and 51 never
 did. The player saw hitches. That is why Windows now always uses its own Direct3D.
 
-**Not checked by anyone yet:** the new display path in play on Windows, matched stock timing, input
-delay against stock, and a connection between two real networks.
+**The same PC on #203** (165 Hz, G-Sync on, VSync on, exclusive fullscreen, solo, one player). The
+numbers come from the release logs and end when Direct3D's Present returns, so they leave out GPU
+time and the display.
+
+| Picture | Gameplay frames | Within 1 ms | Frame p50 / p99 / worst ms | Pad to Present p50 / p99 / worst ms |
+|---|---:|---:|---|---|
+| 1920×1440 | 8,254 | 99.8% | 16.66 / 16.99 / 34.33 | 5.24 / 11.07 / 23.56 |
+| 640×480 | 2,841 | 99.6% | 16.66 / 17.03 / 30.67 | 6.17 / 11.25 / 26.97 |
+
+The player called pacing and camera great at 1920×1440, but characters looked less smooth than on
+GameCube. 640×480 fixed that: "damn near the best experience" for speedrunning on PC. The game data
+isn't the reason. All 845 GameCube character animations have the same bytes as the PC's, and so do
+the settings in the 141 character files both have. A frame-by-frame recording at 1920×1440 showed
+steady movement and a new pose every running frame. The likely reason is that a softer picture hides
+the steps between frames, but GPU time hasn't been measured yet. Both versions' data also starts
+jumps without blending, so the pose changes in one frame. That is the original look: leave it alone.
+
+A few late frames remain. In five of the six examined, the time went into showing the picture, not
+into the game's own work. The cause isn't known.
+
+**Not checked by anyone yet:** matched stock timing, input delay against stock, and a connection
+between two real networks.
 
 ## How the launcher and the game talk
 
