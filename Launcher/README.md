@@ -175,11 +175,12 @@ For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/de
 once to put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
-To test packet history, the STUN decoder, snapshots, input, pacing, stats and the crash and freeze
-reports without a game, run these commands from `Launcher/`.
+To test packet history, the STUN decoder, repair messages, snapshots, input, pacing, stats and the
+crash and freeze reports without a game, run these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
+cc -O2 -Wall -Wextra -Werror pc/repair-test.c -o target/repair-test && target/repair-test
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
@@ -187,7 +188,8 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -l
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c pc/devices.c \
+  pc/effects.c pc/pacing.c pc/present.c pc/repair.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c \
+  pc/devices.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -lhid -lsetupapi -lole32 \
   -o target/input-test.exe && wine target/input-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \
@@ -221,11 +223,11 @@ swap code for RNG and pad state while skipping redundant GPU draws and presentat
 Replayed frames also put off device state until the next shown frame, which
 `PODRACE_PC_STATE_FILTER=0` turns off to check a wrong picture.
 The check covers both RNG streams, room and mode flags, and each player's position, flags,
-action and health. A sync test mismatch fails the test. A confirmed peer mismatch in a
-normal game disables prediction and retries from the last matching snapshot if it is
-still in the current room's history. Neither path transfers raw process memory to the peer.
-After a mismatch both games show `DESYNC` at the bottom right and log their full state for that
-frame, so the two logs show which value differs. `--desync-test` sends one wrong hash to check this.
+action and health. A sync test mismatch fails the test. After a confirmed peer mismatch in a normal
+game both log their full state for that frame, so the two logs show which value differs, and
+[the guest is repaired from the host](#repairing-a-desync). When that can't be done, both games show
+`DESYNC` at the bottom right, stop predicting and play on apart. `--desync-test` turns repairs off
+and sends one wrong hash to check this.
 Behind that check, each frame of play also hashes one of eight parts of the level in turn: scenery,
 force, AI, characters, lights, triggers, pickups and counters. A difference there is only logged,
 as `PC audit frame N PART`, since it may never reach the players; it names what drifted first when a
@@ -239,7 +241,32 @@ and again twice while the game recovers.
 `--d3d9 FILE` puts a `d3d9.dll` beside the game, to test another Direct3D.
 To test two machines, run `--seat 0 --relay-listen ADDRESS:PORT` on one and
 `--seat 1 --relay-connect ADDRESS:PORT` on the other, with the same test options on both.
-Lockstep keeps the level running but cannot repair persistent differences outside that history.
+
+### Repairing a desync
+
+Both games start a room from the same state. `pc/repair.c` keeps a copy of every page the game
+writes to, as it was when the room began: about 150 pages, or 0.6 MB, and 1.6 MB of globals. When a
+confirmed hash differs, the host sends each word that has changed since then, for its newest
+confirmed frame, in packets beside the inputs at up to 4 Mbit/s. The guest checks the whole message,
+puts the words over its own copy of the room's beginning, and replays to the present on both
+players' real pads. The host never stops. The guest's own addresses (Direct3D objects, heap blocks)
+are never overwritten: those that move are matched to its own. After three
+tries with a Direct3D object that has no match, the repair is refused.
+
+Both logs then have a `Podrace PC: repaired desync` line with the frame, what differed, the bytes and
+the time. The game shows `REPAIRED` for the rest of the run, the launcher says so, and the replay
+file becomes format version 3, which marks the run in the replay list. **Whether such a run counts is
+for moderators to decide.** Podrace never presents it as a clean one.
+
+A repair is refused, and both games show `DESYNC` as before, when something has been loaded or saved
+since the games last agreed, when the difference is older than the room, after three failed attempts,
+after five seconds, or for a fourth desync in a minute. `PODRACE_PC_REPAIR=0` turns repairs off.
+
+`--tour --repair-test 3250,3580` changes Player 2's place, the random numbers and one word in every audited
+part of the level on those frames, and expects both games to report each repair and nothing to differ
+again. Add `--loss 5` to test it on a bad link. `--tour --repair-test 1649 --repair-refused` does it just
+before a load and expects both to report a desync. With `PODRACE_PC_TEST_DUMP=300`, each game writes
+its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compare.
 
 ## Playing a run
 

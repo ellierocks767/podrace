@@ -11,6 +11,7 @@ static BOOL trace;
 #include "effects.h"
 #include "pacing.h"
 #include "present.h"
+#include "repair.h"
 #include "replay.h"
 #include "smooth.h"
 #include "stats.h"
@@ -259,6 +260,9 @@ static int __cdecl ping_text(char *out, const char *format, int fps) {
     if (link_desynced())
         return snprintf(out, 16, "DESYNC");
     int ping = ping_shown ? link_ping_ms() : -1;
+    const char *notice = repair_notice(ping);
+    if (notice)
+        return snprintf(out, 16, "%s", notice);
     if (ping < 0) {
         out[0] = '\0';
         return 0;

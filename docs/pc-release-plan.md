@@ -392,6 +392,8 @@ gets its own issue with both logs and its frame number.
 - [ ] Ask the moderators about the table above, and what they need to see in a recording.
 - [ ] A leaderboard setting that turns off practice tools and shows it is on, with the Podrace
   version and both players' settings, somewhere a recording captures.
+- [ ] Ask whether a run with a repaired desync counts. Its logs, replay file and screen all say it was
+  repaired; the guest's game took the host's state for one frame and replayed to the present.
 - [ ] Apply what the moderators decide.
 
 Exit: a moderator can tell from a video which version and settings a run used.

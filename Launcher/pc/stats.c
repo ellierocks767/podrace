@@ -2,6 +2,7 @@
 // Always-on, cheap run statistics written to stderr (pc-run.log / pc-game.log).
 // Fixed-size static histograms only: no heap allocation, no per-frame I/O,
 // and no state touched by snapshots or rollback replays.
+#include "repair.h"
 #include "stats.h"
 #include "stock.h"
 #include "audit.h"
@@ -335,6 +336,8 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
             append_fmt(buf, cap, &pos, " desync=frame:%u", g.desync_frame);
         else
             append_fmt(buf, cap, &pos, " desync=no");
+        if (repair_count())
+            append_fmt(buf, cap, &pos, " repaired=%u", repair_count());
         const char *separator = " drift=";
         for (unsigned i = 0; i < AUDIT_GROUPS; ++i) {
             if (!g.drift[i])

@@ -871,6 +871,9 @@ impl App {
                             if let Some(detail) = &run.desync {
                                 ui.add_space(8.0);
                                 banner_fixed(ui, &crate::desync_notice(detail), BAD);
+                            } else if !run.repairs.is_empty() {
+                                ui.add_space(8.0);
+                                banner_fixed(ui, &crate::repair_notice(&run.repairs), BAD);
                             }
                         }
                     } else {
@@ -3248,6 +3251,9 @@ fn pc_replay_card(
             if !compat.is_compatible() {
                 pill(ui, "Incompatible version", BAD);
             }
+            if let Some(label) = replay.desync_label() {
+                pill(ui, &label, BAD);
+            }
             if replay.truncated {
                 pill(ui, "Incomplete", ACCENT);
             }
@@ -5554,6 +5560,7 @@ mod tests {
             size: 24_576,
             format_version: pc_replays::FORMAT_VERSION,
             truncated: true,
+            repairs: 0,
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 320.0))),

@@ -3,12 +3,90 @@
 static unsigned char data[0x33b2000 - 0x740000];
 #define JP_DATA(address) (data + ((address) - 0x740000))
 #include "snapshot.c"
+#include "repair-address.h"
 
 BOOL link_predicting(void) { return TRUE; }
 static BOOL fallback;
 void link_fallback(void) { fallback = TRUE; }
 
+// What repair.c does with these: keep each page as it was when the history began.
+static BYTE *kept[4 + 1024];
+void repair_history(unsigned frame) {
+    (void)frame;
+    memset(kept, 0, sizeof(kept));
+    for (unsigned page = snapshot_arena_pages(); page < snapshot_pages(); ++page) {
+        unsigned size;
+        const BYTE *live = snapshot_place(page, &size);
+        kept[page] = malloc(PAGE);
+        memcpy(kept[page], live, size);
+    }
+}
+void repair_touch(unsigned page, const BYTE *before) {
+    if (!kept[page])
+        kept[page] = memcpy(malloc(PAGE), before, PAGE);
+}
+void repair_device_word(unsigned page, unsigned word, DWORD before, DWORD now) {
+    if (((DWORD *)kept[page])[word] == before)
+        ((DWORD *)kept[page])[word] = now;
+}
+static const BYTE *kept_page(unsigned page) { return kept[page]; }
+
+// A repair reads a kept frame in place, and puts the memory back to how the history began.
+static void repair(BYTE *heap, DWORD *rng, DWORD *audio) {
+    static const BYTE *view[ARRAYSIZE(kept)];
+    snapshot_reset();
+    memset(heap, 0, 4 * PAGE);
+    heap[3 * PAGE] = 5;
+    *rng = 100;
+    for (unsigned f = 100; f <= 120; ++f) {
+        assert(snapshot_save(f, f));
+        *rng = f + 1;
+        heap[f % 2 * PAGE] = f + 1;
+    }
+    unsigned size, globals = snapshot_arena_pages();
+    assert(globals == 4 && kept[0] && kept[1] && !kept[2] && !kept[3]);
+    assert(snapshot_view(110, view) == 110);
+    assert(view[0][0] == 109 && view[1][0] == 110 && view[3][0] == 5 && heap[0] == 121);
+    BYTE *first = snapshot_place(globals, &size);
+    assert(first == JP_DATA(0x74f000) && size == PAGE);
+    unsigned block = globals + (0x76b000 - 0x74f000) / PAGE;
+    assert(snapshot_place(block, &size) == JP_DATA(0x76b000) && ((DWORD *)view[block])[9] == 110);
+    // A write after the last save is undone too, in a page the history never touched.
+    heap[2 * PAGE] = 77;
+    *audio = 88;
+    assert(snapshot_rebase(kept_page));
+    assert(*rng == 100 && !heap[0] && !heap[PAGE] && !heap[2 * PAGE] && heap[3 * PAGE] == 5);
+    assert(*audio == 88 && !snapshot_has(120));
+    assert(!snapshot_rebase(kept_page)); // No history to undo.
+    heap[2 * PAGE] = 9;
+    assert(snapshot_save(110, 0));
+    heap[2 * PAGE] = 10;
+    int flag;
+    snapshot_load(110, &flag);
+    assert(heap[2 * PAGE] == 9 && !heap[0] && *rng == 100);
+}
+
+// Only a real object counts, not a number that leads into a library some other way.
+static void objects(void) {
+    typedef HRESULT(WINAPI * CreateStream)(void *, BOOL, void **);
+    HMODULE ole = LoadLibraryA("ole32.dll");
+    CreateStream create = (CreateStream)(void *)GetProcAddress(ole, "CreateStreamOnHGlobal");
+    void *stream = NULL;
+    assert(create && create(NULL, TRUE, &stream) == S_OK);
+    DWORD table = *(DWORD *)stream, *fake = malloc(8);
+    assert(system_object((DWORD)stream));
+    fake[0] = table;
+    assert(system_object((DWORD)fake));
+    assert(!system_object(table));      // Inside a library, and leads to its code.
+    fake[0] = (DWORD)ole;
+    assert(!system_object((DWORD)fake)); // Leads to a library, but not to a table of functions.
+    fake[0] = (DWORD)fake;
+    assert(!system_object((DWORD)fake));
+    assert(!system_object(0) && !system_object(0xfffffff8));
+}
+
 int main(void) {
+    objects();
     // Stand in for JP's .data. Exercise the actual inclusion list, including
     // the gaps for the audio thread, loader and device state.
     BYTE *heap = snapshot_arena(4 * PAGE, NULL, 0);
@@ -76,6 +154,7 @@ int main(void) {
     assert(*surface == 0x2000 && surface[1] == 74 && *rng == 74);
     snapshot_load(71, &flag);
     assert(!*surface && surface[1] == 71);
+    repair(heap, rng, audio);
     assert(!fallback);
     // A failed write watch requires a full restore, including pages with no undo.
     snapshot_reset();

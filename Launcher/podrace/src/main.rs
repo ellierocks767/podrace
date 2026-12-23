@@ -199,6 +199,8 @@ struct Run {
     playing: bool,
     /// The two games stopped matching during this run; play carries on in lockstep.
     desync: Option<String>,
+    /// Where the two games stopped matching and Podrace repaired it ("frame 1200").
+    repairs: Vec<String>,
     /// The other player's game ended first.
     peer_ended: bool,
     /// Spectator mode: the watcher stopped watching and the host plays on.
@@ -235,6 +237,10 @@ impl Run {
             }
             return false;
         }
+        if status == "repaired" {
+            self.repairs.push(detail);
+            return false;
+        }
         match status.as_str() {
             "playing" => self.playing = true,
             "linked" => self.path = detail.clone(),
@@ -248,6 +254,19 @@ impl Run {
         }
         false
     }
+}
+
+/// Shown until the run ends, and written in the lobby's log after it.
+fn repair_notice(repairs: &[String]) -> String {
+    let times = match repairs.len() {
+        1 => "once".to_string(),
+        n => format!("{n} times"),
+    };
+    format!(
+        "The games stopped matching and Podrace repaired it {times} ({}). You can play on, but \
+         this isn't a clean run. Its log and replay say so. Ask a moderator before submitting it.",
+        repairs.join(", ")
+    )
 }
 
 fn desync_notice(detail: &str) -> String {
@@ -1139,7 +1158,9 @@ impl App {
                             None => "the game crashed".to_string(),
                         }
                     };
-                    if reason == "end of the replay" {
+                    if let Some(note) = reason.strip_prefix("end of the replay;") {
+                        self.error = Some(format!("Finished watching {}.{note}.", playback.title));
+                    } else if reason == "end of the replay" {
                         self.notice = Some(format!(
                             "Finished watching {} — every checkpoint matched.",
                             playback.title
@@ -1323,9 +1344,12 @@ impl App {
                     });
                 }
                 if let Some(run) = &mut self.run {
+                    let repairs = run.repairs.len();
                     if run.on_status(status, detail) {
                         self.log
                             .push(desync_notice(run.desync.as_deref().unwrap_or("")));
+                    } else if run.repairs.len() > repairs {
+                        self.log.push(repair_notice(&run.repairs));
                     }
                 }
             }
@@ -1760,6 +1784,7 @@ impl App {
                     stop_reason: None,
                     playing: false,
                     desync: None,
+                    repairs: Vec::new(),
                     peer_ended: false,
                     watcher_left: false,
                     path: String::new(),
@@ -1942,6 +1967,7 @@ impl App {
             stop_reason: None,
             playing: false,
             desync: None,
+            repairs: Vec::new(),
             peer_ended: false,
             watcher_left: false,
             path: String::new(),
@@ -2591,6 +2617,7 @@ mod tests {
             stop_reason: None,
             playing: false,
             desync: None,
+            repairs: Vec::new(),
             peer_ended: false,
             watcher_left: false,
             path: String::new(),
@@ -2627,6 +2654,13 @@ mod tests {
         assert_eq!(run.status, "playing");
         assert_eq!(run.detail, "Reconnected (28 ms RTT)");
         assert_eq!(run.desync.as_deref(), Some("frame 1200"));
+
+        // A repair is kept for the whole run and doesn't end it.
+        assert!(!run.on_status("repaired".into(), "frame 900".into()));
+        assert!(!run.on_status("repaired".into(), "frame 1100".into()));
+        assert_eq!(run.status, "playing");
+        let notice = super::repair_notice(&run.repairs);
+        assert!(notice.contains("2 times (frame 900, frame 1100)") && notice.contains("isn't a clean run"));
 
         // "ended" still transitions cleanly so GameExited sees run.status == "ended".
         assert!(!run.on_status("ended".into(), "reset".into()));

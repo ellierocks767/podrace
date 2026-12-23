@@ -15,6 +15,12 @@ BOOL replay_fast(void);
 void replay_confirm(unsigned confirmed, unsigned cursor, unsigned history_len,
                     const WORD (*used)[2], const uint32_t *hashes);
 
+// A desync, and what became of it, in the file at once and with its frames. Any of these makes the
+// file format version 3, so that no Podrace takes it for a run without one.
+enum { REPLAY_DESYNC = 1, REPLAY_REPAIRED, REPLAY_GAVE_UP };
+void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, unsigned through,
+                  uint32_t cause);
+
 // Feed the next recorded frame's inputs and verify periodic state hashes.
 void replay_play_frame(WORD pads[2]);
 
