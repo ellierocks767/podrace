@@ -77,6 +77,9 @@ pub struct Settings {
     /// The PC game's Baby menu for practice: solo, and as the host's room setting
     /// (RoomSettings::baby_menu).
     pub pc_baby_menu: bool,
+    /// Save solo PC runs as replays. Off by default: level music and the opening movies don't play
+    /// while recording.
+    pub pc_record_solo: bool,
     /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
     /// (PODRACE_PC_SHOW_PING). Each player's own choice.
     pub pc_show_ping: bool,
@@ -135,6 +138,7 @@ impl Default for Settings {
             pc_game: None,
             pc_windowed: false,
             pc_baby_menu: false,
+            pc_record_solo: false,
             pc_show_ping: true,
             play_pc: false,
             replays_pc: false,

@@ -1,24 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Saved PC co-op replays, stored as single self-contained `.podrace-pc` files under
+//! Saved PC replays, solo and co-op, stored as single self-contained `.podrace-pc` files under
 //! `<data>/Replays/PC`.
 //!
-//! Sibling format to GameCube's `PODR` (`replays.rs`), using a distinct `"PODP"` magic so a
-//! GameCube replay can never be opened as a PC replay or vice versa:
-//! - 8-byte header: `"PODP"` + `u16` LE version + `u16` LE flags (0)
-//! - Sequential chunks: `u8` tag + `u32` LE len + `payload[len]`
-//!   - `0x01` META:   UTF-8 JSON of `PcMeta` (written by the launcher before starting the game)
-//!   - `0x02` SAVES:  starting save files (`pc_saves::Saves`, written by the launcher)
-//!   - `0x03` FRAMES: `u32` first_frame (1-based) + `u16` frame_count + `u16` hash_count +
-//!                    `frame_count * (u16 pad0, u16 pad1)` + `hash_count * (u32 frame, u32 hash)`
-//!                    (appended asynchronously by `podrace-pc.dll`)
-//!   - `0x05` DESYNC: `u32` kind (1 found, 2 repaired, 3 not repaired) + five `u32` for the DLL's
-//!                    playback. A file with one is format version 3, so older launchers refuse it
-//!                    instead of showing a clean run.
-//!   - `0x04` FOOTER: `u32` total_frames + `u32` total_hashes + `"ENDP"` (optional on crash)
+//! `docs/pc-replay-format.md` is the format's specification, and `Launcher/pc/replay-format.h` the
+//! game's side of it. This file writes the header, META and SAVES before the game starts,
+//! `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
+//! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -30,16 +21,16 @@ pub const FPS: u32 = replays::FPS;
 
 pub const MAGIC: &[u8; 4] = b"PODP";
 const GAMECUBE_MAGIC: &[u8; 4] = b"PODR";
-/// What this Podrace records. Version 2 pads can hold a stick position (Launcher/pc/pad-word.h);
-/// version 1 is the same without them, and still plays.
-pub const FORMAT_VERSION: u16 = 2;
-/// Version 2, for a run whose games desynced. `podrace-pc.dll` writes it over `FORMAT_VERSION` the
-/// moment they do.
-pub const FORMAT_DESYNCED: u16 = 3;
+/// What this Podrace records: every chunk ends in a checksum, and the game's own state is in the
+/// file. Versions 1 to 3 still play. Rises only when the framing changes, never for a new chunk.
+pub const FORMAT_VERSION: u16 = 4;
+/// Version 2 of a run whose games desynced. From version 4 the DESYNC chunks alone say so.
+const FORMAT_DESYNCED: u16 = 3;
+const FORMAT_CHECKSUMS: u16 = 4;
 const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
+const CHECKSUM_SIZE: u64 = 4;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
-const FOOTER_CHUNK_SIZE: u64 = CHUNK_HEADER_SIZE + 12;
 
 pub const TAG_META: u8 = 0x01;
 pub const TAG_SAVES: u8 = 0x02;
@@ -49,7 +40,7 @@ pub const TAG_DESYNC: u8 = 0x05;
 const DESYNC_REPAIRED: u32 = 2;
 
 fn readable(format_version: u16) -> bool {
-    (1..=FORMAT_DESYNCED).contains(&format_version)
+    (1..=FORMAT_VERSION).contains(&format_version)
 }
 
 fn yes() -> bool {
@@ -64,6 +55,8 @@ pub struct PcMeta {
     pub game: String,
     /// Podrace launcher version when recorded.
     pub version: String,
+    /// The commit that build came from. Empty for a build made by hand.
+    pub commit: String,
     /// `podrace_proto::LINK_COMPAT` when recorded.
     pub link_compat: Option<u32>,
     /// When the run started, in seconds since 1970 (UTC).
@@ -74,7 +67,8 @@ pub struct PcMeta {
     pub me: String,
     pub partner: String,
     pub solo: bool,
-    /// Options that change simulation or boot.
+    /// The settings that change what the game does, the same for both players in a room. The game's
+    /// own options are in SAVES. `baby_menu` is the practice menu: a run with it on is practice.
     pub baby_menu: bool,
     #[serde(default = "yes")]
     pub all_effects: bool,
@@ -123,7 +117,8 @@ impl Compatibility {
                 if *old < *current_compat {
                     Some(format!(
                         "Made by an older version ({ver}, link {old}; this Podrace is link \
-                         {current_compat}). Playback may desync."
+                         {current_compat}). Playback may differ. To play it \
+                         exactly, use the Podrace that made it, from the releases page."
                     ))
                 } else {
                     Some(format!(
@@ -144,7 +139,8 @@ impl Compatibility {
                 };
                 Some(format!(
                     "Made by {ver} without compatibility info (this Podrace is link \
-                     {current_compat}). Playback may desync."
+                     {current_compat}). Playback may differ. To play it \
+                         exactly, use the Podrace that made it, from the releases page."
                 ))
             }
         }
@@ -162,14 +158,21 @@ pub struct PcReplay {
     /// True when the file has no clean footer (e.g. the game crashed or was killed), yet still
     /// contains readable frames.
     pub truncated: bool,
+    /// The games stopped matching during play.
+    pub desynced: bool,
     /// Desyncs that Podrace repaired during play. See `desync_label`.
     pub repairs: u32,
+}
+
+/// The commit this Podrace was built from, where the build knows it.
+pub fn commit() -> String {
+    option_env!("GITHUB_SHA").unwrap_or_default().to_string()
 }
 
 impl PcReplay {
     /// What to call a run whose games stopped matching. None for a clean one.
     pub fn desync_label(&self) -> Option<String> {
-        if self.format_version != FORMAT_DESYNCED {
+        if !self.desynced {
             return None;
         }
         Some(match self.repairs {
@@ -264,14 +267,168 @@ pub fn root(data: &Path) -> PathBuf {
     replays::root(data).join("PC")
 }
 
-fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
-    let len = u32::try_from(payload.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
-    let mut header = [0u8; 5];
-    header[0] = tag;
-    header[1..5].copy_from_slice(&len.to_le_bytes());
-    file.write_all(&header)?;
-    file.write_all(payload)
+/// Writes chunks in the current format, each with a checksum of it and everything before it.
+struct Writer {
+    file: File,
+    sum: crc32fast::Hasher,
+}
+
+impl Writer {
+    fn new(mut file: File) -> io::Result<Self> {
+        let mut header = [0u8; HEADER_SIZE as usize];
+        header[0..4].copy_from_slice(MAGIC);
+        header[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+        file.write_all(&header)?;
+        let mut sum = crc32fast::Hasher::new();
+        sum.update(&header);
+        Ok(Self { file, sum })
+    }
+
+    fn chunk(&mut self, tag: u8, payload: &[u8]) -> io::Result<()> {
+        let len = u32::try_from(payload.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "replay chunk too large"))?;
+        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
+        header[0] = tag;
+        header[1..5].copy_from_slice(&len.to_le_bytes());
+        self.sum.update(&header);
+        self.sum.update(payload);
+        let sum = self.sum.clone().finalize();
+        self.file.write_all(&header)?;
+        self.file.write_all(payload)?;
+        self.file.write_all(&sum.to_le_bytes())?;
+        self.sum = crc32fast::Hasher::new_with_initial(sum);
+        Ok(())
+    }
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Everything in a file up to its footer, or to where it was cut short or damaged.
+#[derive(Default)]
+struct Contents {
+    meta: Option<PcMeta>,
+    /// None when the file has none, an error when they can't be used.
+    saves: Option<Result<pc_saves::Saves, OpenError>>,
+    frames: u32,
+    hashes: u32,
+    desynced: bool,
+    repairs: u32,
+    /// The file has its footer, so it holds the whole run.
+    complete: bool,
+}
+
+struct Reader {
+    file: BufReader<File>,
+    version: u16,
+    len: u64,
+    /// Bytes not read yet.
+    left: u64,
+    sum: u32,
+}
+
+impl Reader {
+    fn open(path: &Path) -> Result<Self, OpenError> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        if len < HEADER_SIZE {
+            return Err(OpenError::InvalidFormat);
+        }
+        let mut file = BufReader::with_capacity(64 << 10, file);
+        let mut header = [0u8; HEADER_SIZE as usize];
+        file.read_exact(&mut header)?;
+        if &header[0..4] == GAMECUBE_MAGIC {
+            return Err(OpenError::GameCubeReplay);
+        }
+        if &header[0..4] != MAGIC {
+            return Err(OpenError::InvalidFormat);
+        }
+        Ok(Self {
+            file,
+            version: u16::from_le_bytes([header[4], header[5]]),
+            len,
+            left: len - HEADER_SIZE,
+            sum: crc32fast::hash(&header),
+        })
+    }
+
+    /// The next chunk's tag, length and payload, or None at the end of the file or where it's cut
+    /// short or damaged. Without `check`, skips the checksum and reads only META and the start of
+    /// the others, enough to list a file.
+    fn next(&mut self, check: bool) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
+        const START: u64 = 12;
+        if self.left < CHUNK_HEADER_SIZE {
+            return Ok(None);
+        }
+        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
+        self.file.read_exact(&mut header)?;
+        self.left -= CHUNK_HEADER_SIZE;
+        let tag = header[0];
+        let len = u64::from(word(&header, 1));
+        let sum_size = if self.version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
+        if len + sum_size > self.left {
+            return Ok(None);
+        }
+        self.left -= len + sum_size;
+        let want = if check || tag == TAG_META { len } else { len.min(START) };
+        let mut payload = vec![0u8; want as usize];
+        self.file.read_exact(&mut payload)?;
+        if check && sum_size != 0 {
+            let mut stored = [0u8; CHECKSUM_SIZE as usize];
+            self.file.read_exact(&mut stored)?;
+            let mut sum = crc32fast::Hasher::new_with_initial(self.sum);
+            sum.update(&header);
+            sum.update(&payload);
+            self.sum = sum.finalize();
+            if self.sum != u32::from_le_bytes(stored) {
+                return Ok(None);
+            }
+        } else {
+            self.file.seek_relative((len - want + sum_size) as i64)?;
+        }
+        Ok(Some((tag, len as usize, payload)))
+    }
+
+    /// Reads the file through. `check` reads every byte and stops at the first damage; without it
+    /// the saves are left out.
+    fn contents(&mut self, check: bool) -> io::Result<Contents> {
+        let mut found = Contents { desynced: self.version == FORMAT_DESYNCED, ..Default::default() };
+        while let Some((tag, len, payload)) = self.next(check)? {
+            match tag {
+                TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
+                TAG_SAVES if check => {
+                    found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
+                }
+                TAG_FRAMES => {
+                    if len < 8 {
+                        break;
+                    }
+                    let frames = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
+                    let hashes = usize::from(u16::from_le_bytes([payload[6], payload[7]]));
+                    if len != 8 + frames * 4 + hashes * 8
+                        || u64::from(word(&payload, 0)) != u64::from(found.frames) + 1
+                    {
+                        break;
+                    }
+                    found.frames = found.frames.saturating_add(frames as u32);
+                    found.hashes = found.hashes.saturating_add(hashes as u32);
+                }
+                TAG_DESYNC if len >= 4 => {
+                    found.desynced = true;
+                    found.repairs += u32::from(word(&payload, 0) == DESYNC_REPAIRED);
+                }
+                TAG_FOOTER => {
+                    found.complete = len == 12
+                        && &payload[8..12] == FOOTER_MAGIC
+                        && word(&payload, 0) == found.frames;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
 }
 
 fn encode_saves(saves: &pc_saves::Saves) -> io::Result<Vec<u8>> {
@@ -326,22 +483,6 @@ fn decode_saves(mut data: &[u8]) -> Option<pc_saves::Saves> {
     Some(saves)
 }
 
-fn read_header(file: &mut File) -> Result<u16, OpenError> {
-    let file_len = file.metadata()?.len();
-    if file_len < HEADER_SIZE {
-        return Err(OpenError::InvalidFormat);
-    }
-    let mut header = [0u8; 8];
-    file.read_exact(&mut header)?;
-    if &header[0..4] == GAMECUBE_MAGIC {
-        return Err(OpenError::GameCubeReplay);
-    }
-    if &header[0..4] != MAGIC {
-        return Err(OpenError::InvalidFormat);
-    }
-    Ok(u16::from_le_bytes([header[4], header[5]]))
-}
-
 /// Creates a new single-file `.podrace-pc` replay with its header, metadata and starting saves
 /// already synced on disk so `podrace-pc.dll` can append frames asynchronously.
 pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result<PathBuf> {
@@ -354,17 +495,12 @@ pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result
         path = root.join(format!("{base}-{n}.{EXTENSION}"));
         n += 1;
     }
-    let mut file = File::create(&path)?;
-    let mut header = [0u8; 8];
-    header[0..4].copy_from_slice(MAGIC);
-    header[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-    file.write_all(&header)?;
-    let meta_bytes =
+    let mut writer = Writer::new(File::create(&path)?)?;
+    let meta =
         serde_json::to_vec(meta).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    write_chunk(&mut file, TAG_META, &meta_bytes)?;
-    let saves_bytes = encode_saves(saves)?;
-    write_chunk(&mut file, TAG_SAVES, &saves_bytes)?;
-    file.sync_all()?;
+    writer.chunk(TAG_META, &meta)?;
+    writer.chunk(TAG_SAVES, &encode_saves(saves)?)?;
+    writer.file.sync_all()?;
     Ok(path)
 }
 
@@ -388,115 +524,34 @@ pub fn delete(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Inspects a PC replay file, returning its summary metadata and frame/hash counts. Tolerates a
-/// missing footer or a truncated tail chunk left by a crash or killed game.
+/// Lists a PC replay file: its metadata, length and desyncs. Reads one cut short by a crash up to
+/// there. Checksums are left to `open_for_playback`, so a folder of long runs lists quickly.
 pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    let format_version = read_header(&mut file)?;
-
-    let mut footer: Option<(u32, u32)> = None;
-    if readable(format_version) && file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
-        file.seek(SeekFrom::End(-(FOOTER_CHUNK_SIZE as i64)))?;
-        let mut tail = [0u8; 17];
-        if file.read_exact(&mut tail).is_ok()
-            && tail[0] == TAG_FOOTER
-            && u32::from_le_bytes([tail[1], tail[2], tail[3], tail[4]]) == 12
-            && &tail[13..17] == FOOTER_MAGIC
-        {
-            footer = Some((
-                u32::from_le_bytes([tail[5], tail[6], tail[7], tail[8]]),
-                u32::from_le_bytes([tail[9], tail[10], tail[11], tail[12]]),
-            ));
-        }
-    }
-
-    file.seek(SeekFrom::Start(HEADER_SIZE))?;
-    let mut pos = HEADER_SIZE;
-    let mut meta: Option<PcMeta> = None;
-    let mut scanned_frames: u32 = 0;
-    let mut scanned_hashes: u32 = 0;
-    let mut repairs: u32 = 0;
-
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        file.read_exact(&mut ch)?;
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
-        }
-        match tag {
-            TAG_META => {
-                let mut buf = vec![0u8; len as usize];
-                if file.read_exact(&mut buf).is_ok() {
-                    meta = serde_json::from_slice(&buf).ok();
-                }
-                pos += len;
-                if footer.is_some() && format_version != FORMAT_DESYNCED {
-                    // Clean footer already gives frame and hash totals; no need to scan further.
-                    break;
-                }
-            }
-            TAG_DESYNC if format_version == FORMAT_DESYNCED && len >= 4 => {
-                let mut kind = [0u8; 4];
-                file.read_exact(&mut kind)?;
-                repairs += (u32::from_le_bytes(kind) == DESYNC_REPAIRED) as u32;
-                pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
-                    break;
-                }
-            }
-            TAG_FRAMES if readable(format_version) && len >= 8 => {
-                let mut prefix = [0u8; 8];
-                file.read_exact(&mut prefix)?;
-                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
-                let frame_count = u16::from_le_bytes([prefix[4], prefix[5]]) as u64;
-                let hash_count = u16::from_le_bytes([prefix[6], prefix[7]]) as u64;
-                let expected = 8 + frame_count * 4 + hash_count * 8;
-                if expected != len || first != scanned_frames + 1 {
-                    break;
-                }
-                scanned_frames = scanned_frames.saturating_add(frame_count as u32);
-                scanned_hashes = scanned_hashes.saturating_add(hash_count as u32);
-                pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
-                    break;
-                }
-            }
-            TAG_FOOTER if readable(format_version) && len == 12 => {
-                let mut body = [0u8; 12];
-                if file.read_exact(&mut body).is_ok() && &body[8..12] == FOOTER_MAGIC {
-                    footer = Some((
-                        u32::from_le_bytes([body[0], body[1], body[2], body[3]]),
-                        u32::from_le_bytes([body[4], body[5], body[6], body[7]]),
-                    ));
-                }
-                pos += len;
-            }
-            _ => {
-                pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
-    let (frames, hashes) = footer.unwrap_or((scanned_frames, scanned_hashes));
-    if readable(format_version) && frames == 0 {
+    let mut reader = Reader::open(path)?;
+    let known = readable(reader.version);
+    let found = if known {
+        reader.contents(false)?
+    } else {
+        // Only META, which later formats are meant to keep first, to say what the file is.
+        let meta = match reader.next(false)? {
+            Some((TAG_META, _, payload)) => serde_json::from_slice(&payload).ok(),
+            _ => None,
+        };
+        Contents { meta, ..Default::default() }
+    };
+    if known && found.frames == 0 {
         return Err(OpenError::NoFrames);
     }
     Ok(PcReplay {
         path: path.to_path_buf(),
-        meta: meta.unwrap_or_default(),
-        frames,
-        hashes,
-        size: file_len,
-        format_version,
-        truncated: readable(format_version) && footer.is_none(),
-        repairs,
+        meta: found.meta.unwrap_or_default(),
+        frames: found.frames,
+        hashes: found.hashes,
+        size: reader.len,
+        format_version: reader.version,
+        truncated: known && !found.complete,
+        desynced: found.desynced,
+        repairs: found.repairs,
     })
 }
 
@@ -522,81 +577,23 @@ pub fn list(root: &Path) -> Vec<PcReplay> {
     replays
 }
 
-/// Opens a PC replay for playback, validating its format, starting saves, and presence of frames.
+/// Opens a PC replay for playback, checking every byte. A damaged file opens up to the damage.
 /// Refuses GameCube (`PODR`) files and unsupported format versions.
 pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    let format_version = read_header(&mut file)?;
-    if !readable(format_version) {
-        return Err(OpenError::UnsupportedFormat(format_version));
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
     }
-
-    let mut pos = HEADER_SIZE;
-    let mut meta: Option<PcMeta> = None;
-    let mut saves: Option<pc_saves::Saves> = None;
-    let mut frames: u32 = 0;
-
-    while pos + CHUNK_HEADER_SIZE <= file_len {
-        let mut ch = [0u8; 5];
-        if file.read_exact(&mut ch).is_err() {
-            break;
-        }
-        let tag = ch[0];
-        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
-        pos += CHUNK_HEADER_SIZE;
-        if len > file_len - pos {
-            break;
-        }
-        match tag {
-            TAG_META => {
-                let mut buf = vec![0u8; len as usize];
-                file.read_exact(&mut buf)?;
-                meta = serde_json::from_slice(&buf).ok();
-                pos += len;
-            }
-            TAG_SAVES => {
-                let mut buf = vec![0u8; len as usize];
-                file.read_exact(&mut buf)?;
-                saves = Some(decode_saves(&buf).ok_or(OpenError::InvalidSaves)?);
-                pos += len;
-            }
-            TAG_FRAMES if len >= 8 => {
-                let mut prefix = [0u8; 8];
-                if file.read_exact(&mut prefix).is_err() {
-                    break;
-                }
-                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
-                let frame_count = u16::from_le_bytes([prefix[4], prefix[5]]) as u64;
-                let hash_count = u16::from_le_bytes([prefix[6], prefix[7]]) as u64;
-                let expected = 8 + frame_count * 4 + hash_count * 8;
-                if expected != len || first != frames + 1 {
-                    break;
-                }
-                frames = frames.saturating_add(frame_count as u32);
-                pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
-                    break;
-                }
-            }
-            TAG_FOOTER => break,
-            _ => {
-                pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
-    if frames == 0 {
+    let found = reader.contents(true)?;
+    let saves = found.saves.transpose()?;
+    if found.frames == 0 {
         return Err(OpenError::NoFrames);
     }
     Ok(PcPlaybackData {
         path: path.to_path_buf(),
-        meta: meta.unwrap_or_default(),
+        meta: found.meta.unwrap_or_default(),
         saves: saves.unwrap_or_default(),
-        frames,
+        frames: found.frames,
     })
 }
 
@@ -632,11 +629,13 @@ pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Seek, SeekFrom};
 
     fn sample_meta() -> PcMeta {
         PcMeta {
             game: podrace_proto::PC_JP_1_0.into(),
             version: "0.7.29".into(),
+            commit: "0123abcd".into(),
             link_compat: Some(podrace_proto::LINK_COMPAT),
             started: 1_796_481_845,
             room: "ABCD".into(),
@@ -659,8 +658,33 @@ mod tests {
         ])
     }
 
+    /// Carries on from the last chunk's checksum, as podrace-pc.dll does.
+    fn append(path: &Path, tag: u8, payload: &[u8]) {
+        let mut file = fs::OpenOptions::new().read(true).append(true).open(path).unwrap();
+        file.seek(SeekFrom::End(-4)).unwrap();
+        let mut last = [0u8; 4];
+        file.read_exact(&mut last).unwrap();
+        let sum = crc32fast::Hasher::new_with_initial(u32::from_le_bytes(last));
+        Writer { file, sum }.chunk(tag, payload).unwrap();
+    }
+
+    /// The file as an older Podrace wrote it: another version, and no checksums.
+    fn as_version(path: &Path, version: u16) -> PathBuf {
+        let bytes = fs::read(path).unwrap();
+        let mut old = bytes[..8].to_vec();
+        old[4..6].copy_from_slice(&version.to_le_bytes());
+        let mut at = 8;
+        while at < bytes.len() {
+            let end = at + 5 + word(&bytes, at + 1) as usize;
+            old.extend_from_slice(&bytes[at..end]);
+            at = end + 4;
+        }
+        let out = path.with_file_name(format!("v{version}.{EXTENSION}"));
+        fs::write(&out, old).unwrap();
+        out
+    }
+
     fn append_frames_chunk(path: &Path, first: u32, pads: &[(u16, u16)], hashes: &[(u32, u32)]) {
-        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
         let mut payload = Vec::new();
         payload.extend_from_slice(&first.to_le_bytes());
         payload.extend_from_slice(&(pads.len() as u16).to_le_bytes());
@@ -673,16 +697,15 @@ mod tests {
             payload.extend_from_slice(&frame.to_le_bytes());
             payload.extend_from_slice(&hash.to_le_bytes());
         }
-        write_chunk(&mut file, TAG_FRAMES, &payload).unwrap();
+        append(path, TAG_FRAMES, &payload);
     }
 
     fn append_footer(path: &Path, total_frames: u32, total_hashes: u32) {
-        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
         let mut payload = Vec::with_capacity(12);
         payload.extend_from_slice(&total_frames.to_le_bytes());
         payload.extend_from_slice(&total_hashes.to_le_bytes());
         payload.extend_from_slice(FOOTER_MAGIC);
-        write_chunk(&mut file, TAG_FOOTER, &payload).unwrap();
+        append(path, TAG_FOOTER, &payload);
     }
 
     #[test]
@@ -802,13 +825,9 @@ mod tests {
         // Corrupt SAVES chunk with path traversal.
         let bad_saves = root.path().join("bad_saves.podrace-pc");
         {
-            let mut file = File::create(&bad_saves).unwrap();
-            let mut hdr = [0u8; 8];
-            hdr[0..4].copy_from_slice(MAGIC);
-            hdr[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-            file.write_all(&hdr).unwrap();
             let bad = pc_saves::Saves::from([("../evil".into(), vec![0; 4])]);
-            write_chunk(&mut file, TAG_SAVES, &encode_saves(&bad).unwrap()).unwrap();
+            let mut writer = Writer::new(File::create(&bad_saves).unwrap()).unwrap();
+            writer.chunk(TAG_SAVES, &encode_saves(&bad).unwrap()).unwrap();
         }
         append_frames_chunk(&bad_saves, 1, &vec![(0, 0); 60], &[(1, 1)]);
         assert!(matches!(
@@ -817,24 +836,17 @@ mod tests {
         ));
 
         // A future format version.
-        let future = root.path().join("future.podrace-pc");
-        {
-            let mut file = File::create(&future).unwrap();
-            let mut hdr = [0u8; 8];
-            hdr[0..4].copy_from_slice(MAGIC);
-            hdr[4..6].copy_from_slice(&(FORMAT_DESYNCED + 1).to_le_bytes());
-            file.write_all(&hdr).unwrap();
-            let meta_bytes = serde_json::to_vec(&sample_meta()).unwrap();
-            write_chunk(&mut file, TAG_META, &meta_bytes).unwrap();
-        }
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &[(0, 0); 60], &[(1, 1)]);
+        let future = as_version(&path, FORMAT_VERSION + 1);
         assert!(matches!(
             open_for_playback(&future),
-            Err(OpenError::UnsupportedFormat(4))
+            Err(OpenError::UnsupportedFormat(5))
         ));
         let summary = load(&future).unwrap();
-        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(4));
+        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(5));
         assert!(!summary.can_play());
-        assert!(summary.compatibility().message().unwrap().contains("v4"));
+        assert!(summary.compatibility().message().unwrap().contains("v5"));
     }
 
     #[test]
@@ -844,15 +856,10 @@ mod tests {
         append_frames_chunk(&path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         assert_eq!(load(&path).unwrap().desync_label(), None);
 
-        // As replay.c does it: the version first, then what happened.
         let event = |kind: u32| {
-            let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-            file.seek(SeekFrom::Start(4)).unwrap();
-            file.write_all(&FORMAT_DESYNCED.to_le_bytes()).unwrap();
-            file.seek(SeekFrom::End(0)).unwrap();
             let words = [kind, 0, 40, 45, 60, 1];
             let payload: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            write_chunk(&mut file, TAG_DESYNC, &payload).unwrap();
+            append(&path, TAG_DESYNC, &payload);
         };
         event(1);
         let crashed = load(&path).unwrap();
@@ -865,9 +872,77 @@ mod tests {
         assert_eq!((replay.frames, replay.truncated), (120, false));
         assert!(replay.can_play() && replay.compatibility().is_compatible());
         assert_eq!(open_for_playback(&path).unwrap().frames, 120);
+        // Version 3 said so in its header, and may have stopped before saying more.
+        assert!(load(&as_version(&path, FORMAT_DESYNCED)).unwrap().desynced);
         // A copy to share says the same.
         let copy = import(&path, root.path()).unwrap();
         assert_eq!(load(&copy).unwrap().repairs, 1);
+    }
+
+    /// The same bytes as pc/replay-test.c holds: what a 1.0 file is, for good.
+    #[test]
+    fn writes_the_bytes_the_format_promises() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixed.podrace-pc");
+        let mut writer = Writer::new(File::create(&path).unwrap()).unwrap();
+        writer.chunk(TAG_META, b"{}").unwrap();
+        writer.chunk(TAG_FOOTER, b"").unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            [
+                b'P', b'O', b'D', b'P', 4, 0, 0, 0, // header
+                1, 2, 0, 0, 0, b'{', b'}', 0x62, 0x71, 0x31, 0xb6, // META
+                4, 0, 0, 0, 0, 0x90, 0x34, 0xe5, 0x94, // FOOTER
+            ]
+        );
+    }
+
+    #[test]
+    fn every_older_version_still_opens() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &[(1, 2); 60], &[(1, 1)]);
+        append_footer(&path, 60, 1);
+        for version in 1..FORMAT_VERSION {
+            let old = as_version(&path, version);
+            let listed = load(&old).unwrap();
+            assert_eq!((listed.frames, listed.truncated), (60, false), "v{version}");
+            assert_eq!(listed.desynced, version == FORMAT_DESYNCED);
+            assert!(listed.can_play());
+            let opened = open_for_playback(&old).unwrap();
+            assert_eq!((opened.frames, opened.saves), (60, sample_saves()));
+        }
+        // Metadata from before a field existed reads too.
+        let old: PcMeta = serde_json::from_str(r#"{"version":"0.7.29","delay":3}"#).unwrap();
+        assert_eq!((old.delay, old.all_effects, old.commit.as_str()), (3, true, ""));
+    }
+
+    #[test]
+    fn a_cut_or_damaged_file_opens_up_to_there() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let start = fs::metadata(&path).unwrap().len() as usize;
+        append_frames_chunk(&path, 1, &[(1, 2); 60], &[(1, 1)]);
+        let second = fs::metadata(&path).unwrap().len() as usize;
+        // A chunk from a later Podrace is skipped.
+        append(&path, 0xee, b"later");
+        append_frames_chunk(&path, 61, &[(3, 4); 60], &[(61, 1)]);
+        append_footer(&path, 120, 2);
+        assert_eq!(open_for_playback(&path).unwrap().frames, 120);
+
+        let whole = fs::read(&path).unwrap();
+        let bad = root.path().join("bad.podrace-pc");
+        for at in start..whole.len() {
+            fs::write(&bad, &whole[..at]).unwrap();
+            let cut = open_for_playback(&bad).map_or(0, |r| r.frames);
+            assert_eq!(cut >= 60, at >= second, "cut at {at}");
+            assert!(load(&bad).is_none_or(|r| r.truncated), "cut at {at}");
+            let mut flipped = whole.clone();
+            flipped[at] ^= 0x10;
+            fs::write(&bad, &flipped).unwrap();
+            let damaged = open_for_playback(&bad).map_or(0, |r| r.frames);
+            assert_eq!(damaged >= 60, at >= second, "damaged at {at}");
+        }
     }
 
     #[test]

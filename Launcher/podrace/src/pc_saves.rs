@@ -99,6 +99,41 @@ fn read(dir: &Path) -> std::io::Result<Saves> {
     Ok(saves)
 }
 
+/// The saves a solo game started from `install` will read, for its replay.
+pub fn solo(install: &Path) -> std::io::Result<Saves> {
+    let mut saves = read(install)?;
+    if let Some(dir) = virtual_store(install) {
+        saves.extend(read(&dir)?);
+    }
+    if !valid(&saves) {
+        return Err(std::io::Error::other("the game folder has more saves than the game makes"));
+    }
+    Ok(saves)
+}
+
+/// Where Windows puts what the game writes when its own folder is read-only, as in Program Files.
+/// The game reads files there before the ones in its folder.
+fn virtual_store(install: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dir = virtual_path(&PathBuf::from(std::env::var_os("LOCALAPPDATA")?), install)?;
+    dir.is_dir().then_some(dir)
+}
+
+fn virtual_path(local: &Path, install: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut dir = local.join("VirtualStore");
+    for part in install.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => {}
+            Component::Normal(name) => dir.push(name),
+            _ => return None,
+        }
+    }
+    Some(dir)
+}
+
 /// Writes through a temporary file, so a crash never leaves half a save.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
@@ -582,6 +617,25 @@ mod tests {
             ("lsw_0/CODE.BIN".to_string(), vec![3; 4]),
             ("lsw_5/LSW.BIN".to_string(), vec![4; 532]),
         ])
+    }
+
+    #[test]
+    fn solo_saves_come_from_the_game_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("LSW_0")).unwrap();
+        std::fs::write(dir.path().join("LSW_0/lsw.bin"), [1; 532]).unwrap();
+        std::fs::write(dir.path().join("swlego.bin"), [2; OPTIONS_SIZE]).unwrap();
+        let saves = solo(dir.path()).unwrap();
+        assert_eq!(saves.keys().collect::<Vec<_>>(), [OPTIONS, "lsw_0/LSW.BIN"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_virtual_store_mirrors_the_path_without_its_drive() {
+        assert_eq!(
+            virtual_path(Path::new(r"C:\Local"), Path::new(r"C:\Program Files (x86)\Game")),
+            Some(PathBuf::from(r"C:\Local\VirtualStore\Program Files (x86)\Game"))
+        );
     }
 
     #[test]

@@ -440,6 +440,8 @@ fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<Bou
 pub struct SoloGame {
     child: Child,
     pub log: PathBuf,
+    /// The replay file it's writing, for the launcher to finish once it closes.
+    pub replay: Option<PathBuf>,
     log_file: Arc<Mutex<Option<BoundedLog>>>,
     pipes_done: Vec<Receiver<()>>,
     logged_exit: bool,
@@ -789,7 +791,8 @@ fn prepare_command(
 }
 
 /// Starts the game solo from its own folder, as its shortcut does. `log` gets bounded output and
-/// the process exit status.
+/// the process exit status. `record` is a replay file already holding its META and SAVES.
+#[allow(clippy::too_many_arguments)]
 pub fn launch(
     install: &Install,
     prefix: &Path,
@@ -797,9 +800,10 @@ pub fn launch(
     display: Display,
     players: [crate::pc_input::Player; 2],
     baby_menu: bool,
+    record: Option<PathBuf>,
 ) -> Result<SoloGame, String> {
     let log = &rotate_log(log);
-    let command = prepare_command(
+    let mut command = prepare_command(
         install,
         &install.root,
         prefix,
@@ -810,7 +814,13 @@ pub fn launch(
         None,
         None,
     )?;
-    spawn_solo(command, log)
+    if let Some(record) = &record {
+        let wine = needs_wine(&find_runner()?);
+        command.env("PODRACE_PC_RECORD", env_path(record, wine));
+    }
+    let mut game = spawn_solo(command, log)?;
+    game.replay = record;
+    Ok(game)
 }
 
 fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
@@ -839,6 +849,7 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
     Ok(SoloGame {
         child,
         log: log.to_path_buf(),
+        replay: None,
         log_file,
         pipes_done,
         logged_exit: false,

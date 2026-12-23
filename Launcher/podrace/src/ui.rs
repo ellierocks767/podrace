@@ -1671,7 +1671,7 @@ impl App {
                         (
                             true,
                             "GGPO (PC)",
-                            "Saved co-op runs from the Japanese PC release.",
+                            "Saved runs from the Japanese PC release.",
                             self.pc_playback.is_some(),
                         ),
                     ] {
@@ -1865,7 +1865,7 @@ impl App {
                     page_header(
                         ui,
                         "PC Replays",
-                        "Watch your saved PC co-op runs. Playback uses each replay's recorded saves and never touches yours.",
+                        "Watch your saved PC runs. Playback uses each replay's recorded saves and never touches yours.",
                     );
                     self.banners(ui);
                     if !has_pc_install {
@@ -1915,8 +1915,22 @@ impl App {
                             if let Some(mismatch) = &playback.mismatch {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!("State hash mismatch: {mismatch}"))
+                                        RichText::new(format!("Not as recorded: {mismatch}"))
                                             .color(BAD),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            if let Some(last) = playback.corrections.last() {
+                                let n = playback.corrections.len();
+                                let times = if n == 1 { "once".into() } else { format!("{n} times") };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "Put back to the recording {times}, last at {}.",
+                                            crate::correction_time(last)
+                                        ))
+                                        .color(ACCENT),
                                     )
                                     .wrap(),
                                 );
@@ -1924,8 +1938,9 @@ impl App {
                         });
                     }
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.settings.save_replays, "Save replays")
+                        ui.checkbox(&mut self.settings.save_replays, "Save co-op replays")
                             .on_hover_text("Save each linked PC co-op run to watch again.");
+                        record_solo_checkbox(ui, &mut self.settings.pc_record_solo);
                         if ui.button("Import…").clicked() {
                             do_import = true;
                         }
@@ -1950,7 +1965,7 @@ impl App {
                             heading(ui, "No PC replays yet");
                             ui.label(
                                 RichText::new(
-                                    "Linked PC co-op runs you play from now on are saved here, or you can import a .podrace-pc file.",
+                                    "Linked PC co-op runs you play from now on are saved here, and solo runs when you turn that on. You can also import a .podrace-pc file.",
                                 )
                                 .color(WEAK),
                             );
@@ -2178,7 +2193,7 @@ impl App {
                                     );
                                 });
                             }
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if !pc::WINE && !self.settings.pc_windowed {
                                     ui.checkbox(&mut self.settings.pc_vsync, "VSync").on_hover_text(
                                         "Never tears. Off, it can feel a little quicker but may tear.",
@@ -2193,6 +2208,7 @@ impl App {
                                     "During a linked run, the game shows the round trip to your partner \
                                      in the bottom-right corner, where its frame counter would go.",
                                 );
+                                record_solo_checkbox(ui, &mut self.settings.pc_record_solo);
                             });
                         });
                         ui.horizontal(|ui| {
@@ -3175,6 +3191,13 @@ fn playback_status(playback: &crate::Playback) -> String {
 fn pc_play_progress(detail: &str) -> Option<(u32, u32)> {
     let (at, total) = detail.split_once('/')?;
     Some((at.parse().ok()?, total.parse().ok()?))
+}
+
+fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
+    ui.checkbox(on, "Record solo runs").on_hover_text(
+        "Save each run you play locally as a replay. Level music and the opening movies are off \
+         while recording, so it plays back the same every time.",
+    );
 }
 
 fn pc_playback_status(playback: &crate::PcPlayback) -> String {
@@ -5554,12 +5577,14 @@ mod tests {
                 all_effects: true,
                 delay: 2,
                 exe_sha256: pc::JP_SHA256.into(),
+                commit: String::new(),
             },
             frames: 60 * 95,
             hashes: 190,
             size: 24_576,
             format_version: pc_replays::FORMAT_VERSION,
             truncated: true,
+            desynced: false,
             repairs: 0,
         };
         let raw = egui::RawInput {

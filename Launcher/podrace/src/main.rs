@@ -269,6 +269,84 @@ fn repair_notice(repairs: &[String]) -> String {
     )
 }
 
+/// How playing a PC replay back ended.
+#[derive(Debug, PartialEq, Eq)]
+enum PlaybackResult {
+    /// The whole recording played exactly as recorded, and the run itself never desynced.
+    Verified,
+    /// It played to the end, but the file doesn't prove the run by itself.
+    Unclear(String),
+    /// It played differently, or the game stopped.
+    Failed(String),
+    /// The game was closed before the end.
+    Closed,
+}
+
+fn playback_result(playback: &PcPlayback, code: Option<i32>) -> PlaybackResult {
+    use PlaybackResult::*;
+    if playback.status != "ended" {
+        return match (&playback.mismatch, code) {
+            (Some(mismatch), _) => {
+                Failed(format!("The PC replay played differently from the recording. {mismatch}."))
+            }
+            (None, Some(0)) => Closed,
+            (None, Some(code)) => {
+                Failed(format!("The PC replay stopped: the game stopped (code {code})."))
+            }
+            (None, None) => Failed("The PC replay stopped: the game crashed.".into()),
+        };
+    }
+    let (result, notes) = playback
+        .detail
+        .split_once("; ")
+        .map_or((playback.detail.as_str(), None), |(result, notes)| (result, Some(notes)));
+    if matches!(result, "closed" | "stopped") {
+        return Closed;
+    }
+    if result == "Verified" && notes.is_none() && playback.corrections.is_empty() {
+        return Verified;
+    }
+    let mut why = if result == "Verified" {
+        "It played exactly as recorded".to_string()
+    } else {
+        result.to_string()
+    };
+    if !playback.corrections.is_empty() {
+        const SHOWN: usize = 6;
+        let mut places: Vec<String> = playback
+            .corrections
+            .iter()
+            .take(SHOWN)
+            .map(|place| correction_time(place))
+            .collect();
+        if playback.corrections.len() > SHOWN {
+            places.push(format!("{} more", playback.corrections.len() - SHOWN));
+        }
+        why.push_str(&format!(", at {}", places.join(", ")));
+    }
+    why.push('.');
+    if !result.starts_with("Verified") && !result.starts_with("Failed") {
+        why.push_str(" The game was put back to the recording there, so this isn't verified.");
+    }
+    if let Some(notes) = notes {
+        why.push_str(&format!(" Also: {notes}."));
+    }
+    if result == "Verified" || result.starts_with("Played with") {
+        Unclear(why)
+    } else {
+        Failed(format!("The PC replay didn't play as recorded. {why}"))
+    }
+}
+
+/// "Put right at frame 2822" as the time in the replay it names.
+fn correction_time(place: &str) -> String {
+    place
+        .rsplit(' ')
+        .next()
+        .and_then(|frame| frame.parse().ok())
+        .map_or_else(|| place.to_string(), replays::duration)
+}
+
 fn desync_notice(detail: &str) -> String {
     let detail = detail.trim().trim_end_matches('.');
     if detail.is_empty() {
@@ -310,8 +388,10 @@ struct PcPlayback {
     stopping: bool,
     status: String,
     detail: String,
-    /// The first frame hash mismatch reported by playback, if any.
+    /// Where the game first ran differently from the recording and couldn't be put right.
     mismatch: Option<String>,
+    /// The places where playback put the game back to the recording.
+    corrections: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -565,7 +645,11 @@ impl App {
             Ok(Some(status)) => {
                 let log = game.log.clone();
                 let code = status.code();
+                let replay = game.replay.take();
                 self.pc_game = None;
+                if let Some(path) = replay {
+                    self.finish_pc_replay(path);
+                }
                 // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again.
                 if code == Some(pc::RESET_CODE) {
                     self.start_pc();
@@ -583,7 +667,11 @@ impl App {
                 }
             }
             Err(_) => {
+                let replay = game.replay.take();
                 self.pc_game = None;
+                if let Some(path) = replay {
+                    self.finish_pc_replay(path);
+                }
             }
         }
         false
@@ -617,14 +705,50 @@ impl App {
         let display = self.settings.pc_display();
         let players = self.settings.pc_players;
         let baby_menu = self.settings.pc_baby_menu;
+        let record = self.settings.pc_record_solo.then(|| {
+            let meta = pc_replays::PcMeta {
+                game: podrace_proto::PC_JP_1_0.to_string(),
+                version: VERSION.to_string(),
+                link_compat: Some(podrace_proto::LINK_COMPAT),
+                started: replays::now(),
+                room: String::new(),
+                seat: 0,
+                me: self.settings.name.trim().to_string(),
+                partner: String::new(),
+                solo: true,
+                baby_menu,
+                all_effects: true,
+                delay: 0,
+                exe_sha256: pc::JP_SHA256.to_string(),
+                commit: pc_replays::commit(),
+            };
+            (pc_replays::root(&self.dirs.data), meta)
+        });
         let log = self.dirs.data.join("pc-game.log");
         let tx = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
-            let _ = tx.send(Event::PcStarted(pc::launch(
-                &install, &prefix, &log, display, players, baby_menu,
-            )));
+            let start = || {
+                // Asked to record, so it doesn't start a run that wouldn't be.
+                let replay = match record {
+                    Some((root, meta)) => Some(
+                        pc_saves::solo(&install.root)
+                            .and_then(|saves| pc_replays::create(&root, &meta, &saves))
+                            .map_err(|e| format!("Couldn't start recording: {e}"))?,
+                    ),
+                    None => None,
+                };
+                pc::launch(
+                    &install, &prefix, &log, display, players, baby_menu, replay.clone(),
+                )
+                .inspect_err(|_| {
+                    if let Some(path) = &replay {
+                        let _ = pc_replays::delete(path);
+                    }
+                })
+            };
+            let _ = tx.send(Event::PcStarted(start()));
             wake();
         });
     }
@@ -1126,6 +1250,8 @@ impl App {
                         if playback.mismatch.is_none() {
                             playback.mismatch = Some(detail);
                         }
+                    } else if status == "corrected" {
+                        playback.corrections.push(detail);
                     } else {
                         playback.status = status;
                         playback.detail = detail;
@@ -1143,32 +1269,20 @@ impl App {
                         .as_ref()
                         .map(|g| g.log.display().to_string())
                         .unwrap_or_else(|| self.dirs.data.join("pc-replay.log").display().to_string());
-                    if let Some(mismatch) = playback.mismatch {
-                        self.error = Some(format!(
-                            "PC replay desynced: {mismatch}. Log: {log_path}"
-                        ));
-                        return;
-                    }
-                    let reason = if playback.status == "ended" {
-                        playback.detail
-                    } else {
-                        match code {
-                            Some(0) => "closed".to_string(),
-                            Some(code) => format!("the game stopped (code {code})"),
-                            None => "the game crashed".to_string(),
+                    let title = &playback.title;
+                    match playback_result(&playback, code) {
+                        PlaybackResult::Verified => {
+                            self.notice = Some(format!(
+                                "Verified: {title} played back exactly as it was recorded."
+                            ));
                         }
-                    };
-                    if let Some(note) = reason.strip_prefix("end of the replay;") {
-                        self.error = Some(format!("Finished watching {}.{note}.", playback.title));
-                    } else if reason == "end of the replay" {
-                        self.notice = Some(format!(
-                            "Finished watching {} — every checkpoint matched.",
-                            playback.title
-                        ));
-                    } else if !matches!(reason.as_str(), "closed" | "stopped") {
-                        self.error = Some(format!(
-                            "The PC replay stopped: {reason}. Log: {log_path}"
-                        ));
+                        PlaybackResult::Unclear(why) => {
+                            self.error = Some(format!("Watched {title}. {why}"));
+                        }
+                        PlaybackResult::Failed(why) => {
+                            self.error = Some(format!("{why} Log: {log_path}"));
+                        }
+                        PlaybackResult::Closed => {}
                     }
                 }
             }
@@ -1924,6 +2038,7 @@ impl App {
                 all_effects: true,
                 delay,
                 exe_sha256: pc::JP_SHA256.to_string(),
+                commit: pc_replays::commit(),
             };
             match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &saves) {
                 Ok(path) => Some(path),
@@ -2206,6 +2321,7 @@ impl App {
             status: "starting".into(),
             detail: String::new(),
             mismatch: None,
+            corrections: Vec::new(),
         });
         let playback_dir = pc_saves::playback_dir(&self.dirs.data);
         let log = self.dirs.data.join("pc-replay.log");
@@ -2514,6 +2630,48 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_an_exact_whole_clean_playback_reads_as_verified() {
+        use super::PlaybackResult::*;
+        let result = |status: &str, detail: &str, corrections: &[&str], code| {
+            let playback = super::PcPlayback {
+                game: None,
+                path: Default::default(),
+                title: "a run".into(),
+                total_frames: 6000,
+                stopping: false,
+                status: status.into(),
+                detail: detail.into(),
+                mismatch: None,
+                corrections: corrections.iter().map(|c| c.to_string()).collect(),
+            };
+            super::playback_result(&playback, code)
+        };
+        assert_eq!(result("ended", "Verified", &[], Some(0)), Verified);
+        assert_eq!(
+            result("ended", "Verified; the recording stops early", &[], Some(0)),
+            Unclear("It played exactly as recorded. Also: the recording stops early.".into())
+        );
+        let corrected = result(
+            "ended",
+            "Played with 1 correction",
+            &["Put right at frame 3600"],
+            Some(6),
+        );
+        assert_eq!(
+            corrected,
+            Unclear(
+                "Played with 1 correction, at 1:00. The game was put back to the recording there, \
+                 so this isn't verified."
+                    .into()
+            )
+        );
+        let failed = result("ended", "Failed: different from frame 60 on (hash)", &[], Some(5));
+        assert!(matches!(failed, Failed(why) if why.contains("different from frame 60")));
+        assert_eq!(result("playing", "60/6000", &[], Some(0)), Closed);
+        assert!(matches!(result("playing", "60/6000", &[], None), Failed(_)));
+    }
 
     #[test]
     fn link_events_carry_their_run_generation() {
