@@ -70,17 +70,22 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)size;
     if (linked && link_retry())
         return;
+    unsigned frame = linked ? link_current() : replay_current();
+    if (!linked)
+        replay_leaving();
+    replay_note(EVENT_LOAD, frame);
     crash_state(WATCH_LOAD, TRUE);
     load();
     if (done)
         done();
     crash_state(WATCH_LOAD, FALSE);
+    replay_note(EVENT_LOADED, frame);
     pin_fpu();
 }
 
 static void build_room(void *world) {
-    if (linked)
-        link_room();
+    BOOL reseeded = linked && link_room();
+    replay_room_built(linked ? link_current() : replay_current(), reseeded);
     ((void (*)(void *))0x453f00)(world);
 }
 
@@ -93,11 +98,13 @@ static int linked_pad(int port) {
 
 static void update(int *flag) {
     if (!linked) {
+        replay_step(flag);
         if (!sampled)
             sample_frame();
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
         tour_door(replay_current(), 0);
+        replay_step(NULL);
         return;
     }
     link_step(flag);
@@ -130,10 +137,9 @@ static void reset_hotkey(void) {
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     if (!take_reset(down, pid == GetCurrentProcessId()))
         return;
-    if (linked) {
-        replay_close();
+    replay_close();
+    if (linked)
         link_reset();
-    }
     stats_finish("reset");
     TerminateProcess(GetCurrentProcess(), 4);
 }
@@ -471,9 +477,12 @@ static BOOL install(void) {
         return FALSE;
     stats_init(linked, replay_playing());
     stats_hook_exit();
-    if (linked && (!n || !effects_install(redirect) || !smooth_install(redirect) ||
-                   !replayed_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+    // What makes a run the same every time it's played.
+    BOOL steady = linked || replay_playing() || replay_recording();
+    if (((linked || replay_recording()) && !n) ||
+        (linked && (!effects_install(redirect) || !smooth_install(redirect) ||
+                    !replayed_install(redirect))) ||
+        (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.
     if (!redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
@@ -482,7 +491,7 @@ static BOOL install(void) {
         !redirect((BYTE *)0x52175f, 0x53a210, reset_device) ||
         !redirect((BYTE *)0x53a34e, 0x539f30, present_find_mode))
         return FALSE;
-    if ((linked || replay_playing()) &&
+    if (steady &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
          !redirect((BYTE *)0x528f58, 0x4a5e10, trig_table) || !camera_math() ||
          !redirect((BYTE *)0x458859, 0x457220, update) ||

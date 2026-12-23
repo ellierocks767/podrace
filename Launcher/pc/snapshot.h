@@ -4,6 +4,12 @@
 #include "window.h"
 
 void *snapshot_arena(unsigned size, const char *file, int line);
+// Whether the next step, given Update's flag, can be undone. The opening menus, the pause menu, saves,
+// cutscenes and fades between rooms can: link_retry() confirms each file operation inside them. A
+// step with a load queued can't, and neither can one after a fade has finished, because the game may
+// leave the room's loop there and replace the arena. Exact only once Update returns.
+BOOL snapshot_undoable(const int *flag);
+BOOL snapshot_allowed(const int *flag); // And saved, which takes an arena of ours.
 void snapshot_reset(void);
 BOOL snapshot_has(unsigned frame);
 BOOL snapshot_save(unsigned frame, int flag);

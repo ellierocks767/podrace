@@ -12,7 +12,7 @@ BOOL link_predicting(void);
 BOOL link_replaying(void);
 BOOL link_correction_pending(void);
 BOOL link_retry(void);
-void link_room(void); // Just before the game builds a room.
+BOOL link_room(void); // Just before the game builds a room.
 unsigned link_current(void);
 double link_sample_ms(unsigned frame);
 void link_fallback(void);

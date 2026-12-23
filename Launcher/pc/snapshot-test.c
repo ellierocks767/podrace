@@ -6,6 +6,8 @@ static unsigned char data[0x33b2000 - 0x740000];
 #include "repair-address.h"
 
 BOOL link_predicting(void) { return TRUE; }
+BOOL replay_playing(void) { return FALSE; }
+BOOL replay_recording_alone(void) { return FALSE; }
 static BOOL fallback;
 void link_fallback(void) { fallback = TRUE; }
 
