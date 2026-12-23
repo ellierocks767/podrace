@@ -114,6 +114,18 @@ before it reuses `pc-link`.
 Press **Ctrl+Shift+R** in the game window to restart quickly. On its own the game closes and
 reopens. In a room both games close and reopen, linked again, from the host's saves.
 
+Podrace records every co-op run, and solo runs when **Record solo runs** is on, as `.podrace-pc` files
+in the Replays folder. Each holds the run's inputs, starting saves and settings, and the game's state
+in every room and every 30 seconds. **Watch** plays one back and compares it with the recording:
+
+- **Verified:** the inputs alone gave the recorded run from start to end.
+- **Played with corrections:** it differed somewhere, and a state from the file put it right. That is
+  good for watching, not for verifying.
+- **Failed:** it differed, and the file had no later state to go on from.
+
+A recording that stopped early or is damaged still plays up to that point, and the result says so.
+[The format](../docs/pc-replay-format.md) is written down, and later releases keep opening these files.
+
 **Auto** uses one frame of input delay during rollback.
 Each game repeats the last remote input for up to eight steps and replays from the first
 wrong prediction when the real input arrives. A fixed delay of 1–6 frames still works.
@@ -179,21 +191,22 @@ For a development build, put LLVM-MinGW on `PATH` and run `pc/build.sh target/de
 once to put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing,
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
-To test packet history, the STUN decoder, repair messages, snapshots, input, pacing, stats and the
-crash and freeze reports without a game, run these commands from `Launcher/`.
+To test packet history, the STUN decoder, repair messages, replay files, snapshots, input, pacing,
+stats and the crash and freeze reports without a game, run these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
 cc -O2 -Wall -Wextra -Werror pc/repair-test.c -o target/repair-test && target/repair-test
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
+cc -O2 -Wall -Wextra -Werror pc/replay-test.c -o target/replay-test && target/replay-test
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c pc/cost.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/cost.c pc/effects.c pc/pacing.c pc/present.c pc/repair.c pc/replay.c pc/replayed.c pc/smooth.c \
-  pc/stats.c pc/crash.c pc/devices.c \
+  pc/cost.c pc/effects.c pc/pacing.c pc/present.c pc/repair.c pc/replay.c pc/replay-write.c pc/replayed.c \
+  pc/smooth.c pc/stats.c pc/crash.c pc/devices.c pc/tour.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -lhid -lsetupapi -lole32 \
   -o target/input-test.exe && wine target/input-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \
@@ -259,8 +272,7 @@ tries with a Direct3D object that has no match, the repair is refused.
 
 Both logs then have a `Podrace PC: repaired desync` line with the frame, what differed, the bytes and
 the time. The game shows `REPAIRED` for the rest of the run, the launcher says so, and the replay
-file becomes format version 3, which marks the run in the replay list. Such a run still
-counts, but Podrace never presents it as a clean one.
+file records it, which marks the run in the replay list. Such a run still counts, but Podrace never presents it as a clean one.
 
 A load or a save ends what a repair can go back to. So before one, both games wait until every step up
 to it has been compared, and finish any repair first. That normally takes as long as a packet does, and

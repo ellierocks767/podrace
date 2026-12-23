@@ -17,6 +17,7 @@
 #include "smooth.h"
 #include "stats.h"
 #include "stun.h"
+#include "tour.h"
 
 enum {
     MAX_CANDIDATES = 32,
@@ -561,81 +562,27 @@ BOOL link_start(void) {
     return changed && transmit && start_thread(network);
 }
 
-// Hash only game values, never allocation addresses, device data or padding.
-// JP Action_SnapToPosition writes the world vector at player + 0x68.
-typedef struct {
-    uint32_t level, cutscene, menu, paused, game_seed, nu_seed;
-    struct {
-        uint32_t flags, action, health;
-        float position[3];
-    } player[2];
-} GameState;
-static GameState states[HISTORY];
+static uint32_t states[HISTORY][STATE_WORDS]; // What each hash covers.
 
-static uint32_t state_hash(unsigned frame) {
-    BYTE *level = *(BYTE **)0x7731fc;
-    int id = level ? *(int *)(level + 0x198) : -1;
-    GameState state = {
-        .level = id,
-        .cutscene = *(DWORD *)0x32a02e8,
-        .menu = *(DWORD *)0x77b248,
-        .paused = *(DWORD *)0x78b348,
-        .game_seed = *(DWORD *)0x76b024,
-        .nu_seed = *(DWORD *)0x2c1b588,
-    };
-    _Static_assert(sizeof(state) == 18 * 4, "State hash must not include padding");
-    for (unsigned i = 0; i < 2; ++i) {
-        BYTE *player = ((BYTE **)0x78b2b4)[i];
-        if (level && player) {
-            state.player[i].flags = *(DWORD *)(player + 0x204);
-            state.player[i].action = *(DWORD *)(player + 0xf14);
-            state.player[i].health = 0x10000 | *(WORD *)(player + 0x1070);
-            memcpy(state.player[i].position, player + 0x68, sizeof(state.player[i].position));
-        }
-    }
-    uint32_t hash = 2166136261u;
-    for (unsigned i = 0; i < sizeof(state); ++i)
-        hash = (hash ^ ((BYTE *)&state)[i]) * 16777619u;
-    states[frame % HISTORY] = state;
-    return hash;
-}
+static uint32_t state_hash(unsigned frame) { return game_state(states[frame % HISTORY]); }
 
 static void report_state(unsigned frame, uint32_t hash, BOOL always) {
     if (always || (trace && frame % 30 == 1)) {
-        GameState state = states[frame % HISTORY];
+        const uint32_t *state = states[frame % HISTORY];
         fprintf(stderr, "PC state %u %08x level=%d cut=%u menu=%u rng=%x,%x", frame, hash,
-                (int)state.level, state.cutscene, state.menu, state.game_seed, state.nu_seed);
+                (int)state[WORD_LEVEL], state[WORD_CUTSCENE], state[WORD_MENU], state[WORD_FIRST_SEED],
+                state[WORD_NU_SEED]);
         for (unsigned i = 0; i < 2; ++i) {
-            const float *pos = state.player[i].position;
-            if (state.player[i].health)
+            const uint32_t *player = state + WORD_PLAYERS + i * PLAYER_WORDS;
+            float pos[3];
+            memcpy(pos, player + PLAYER_POSITION, sizeof(pos));
+            if (player[PLAYER_HEALTH])
                 fprintf(stderr, " p%u=%.3f,%.3f,%.3f", i + 1, pos[0], pos[1], pos[2]);
         }
-        fprintf(stderr, " paused=%u health=%u,%u\n", state.paused,
-                state.player[0].health & 0xffff, state.player[1].health & 0xffff);
+        fprintf(stderr, " paused=%u health=%u,%u\n", state[WORD_PAUSED],
+                state[WORD_PLAYERS + PLAYER_HEALTH] & 0xffff,
+                state[WORD_PLAYERS + PLAYER_WORDS + PLAYER_HEALTH] & 0xffff);
     }
-}
-
-static WORD scripted(unsigned frame, WORD mask) {
-    static FILE *file;
-    static unsigned next, value, current;
-    if (frame == 1 && getenv("PODRACE_PC_SCRIPT")) {
-        file = fopen(getenv("PODRACE_PC_SCRIPT"), "r");
-        if (!file)
-            finish("Cannot open input script");
-    }
-    if (!file)
-        return mask;
-    while (next <= frame) {
-        current = value;
-        int fields = fscanf(file, "%u %x", &next, &value);
-        if (fields == EOF) {
-            next = UINT32_MAX;
-            break;
-        }
-        if (fields != 2 || value > 0xffff || !pad_valid((uint16_t)value))
-            finish("Invalid input script");
-    }
-    return current;
 }
 
 // The retail loop is the advance callback. A rewind returns through exactly
@@ -646,7 +593,7 @@ static WORD scripted(unsigned frame, WORD mask) {
 // first is zero outside a reversible stretch of gameplay.
 static unsigned live, cursor, confirmed, first, depth, corrected, replayed, tested, replay_origin;
 static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
-static BOOL verifying, desync, retry, tour, fallback, soak, repaired;
+static BOOL verifying, desync, retry, fallback, repaired;
 static int *step_flag;
 static WORD used[HISTORY][2];
 static uint32_t hashes[HISTORY];
@@ -686,15 +633,8 @@ static BOOL gameplay(void) {
 
 static BOOL playing(void) { return step_flag && gameplay(); }
 
-// Whether the next step can run on predicted inputs and be undone. The opening menus, the pause
-// menu, saves, cutscenes and fades between rooms can: link_retry() confirms each file operation
-// inside them. A step with a load queued can't, and neither can one after a fade has finished,
-// because the game may leave the room's loop there and replace the arena. Exact only once Update
-// returns.
-static BOOL predictable(void) {
-    return step_flag && *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 &&
-           !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 1.0f;
-}
+// Whether the next step can run on predicted inputs and be undone.
+static BOOL predictable(void) { return snapshot_undoable(step_flag); }
 
 // Only while playing: loading and cutscenes stream into the same memory. A sync test
 // compares one game with itself, so it covers everything that can be predicted.
@@ -740,6 +680,8 @@ BOOL link_correction_pending(void) {
     return pending;
 }
 
+static BOOL waited; // For the replay: a wait has begun and no step has followed it yet.
+
 // For the partner's next packet, or a tenth of a second.
 static void wait_packet(void) {
     // Network waits do not create hitch catch-up debt.
@@ -747,6 +689,10 @@ static void wait_packet(void) {
     BOOL playing_wait = local.delay && peer.delay;
     if (playing_wait)
         stats_wait_begin(wait_start);
+    if (playing_wait && !waited) {
+        waited = TRUE; // Waits in a row are one.
+        replay_note(EVENT_WAIT, cursor);
+    }
     LeaveCriticalSection(&lock);
     // A partner still loading or reconnecting can take seconds. Its network thread
     // keeps sending meanwhile, so count time here instead of waiting for a silence.
@@ -816,7 +762,7 @@ static unsigned publish(void) {
             repair_drift(f);
         if (mine != its && stats_record_drift(f))
             fprintf(stderr, "PC audit frame %u %s local=%04x peer=%04x level=%d\n", f, audit_name(f),
-                    mine, its, (int)states[f % HISTORY].level);
+                    mine, its, (int)states[f % HISTORY][WORD_LEVEL]);
         if (trace && !(f % 60))
             fprintf(stderr, "PC checked %u desync=%d\n", f, desync);
     }
@@ -828,11 +774,16 @@ static unsigned publish(void) {
 }
 
 static void end_history(void) {
+    if (!verifying)
+        replay_leave(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at});
     snapshot_reset();
     first = 0;
 }
 
 static void advance(WORD pads[2], BOOL save) {
+    if (waited)
+        replay_note(EVENT_WAITED, cursor);
+    waited = FALSE;
     if (save && step_flag) {
         if (!first)
             first = cursor;
@@ -847,12 +798,7 @@ static void advance(WORD pads[2], BOOL save) {
             end_history();
         }
     }
-    if (tour && cursor == 1450) {
-        // Test only: turn on autosaves and ask for one. Here, so that a replay asks again.
-        *(int *)0x77be74 = 0;
-        *(int *)0x2f53ba0 = 1;
-        ((int (*)(void))0x4fe2d0)();
-    }
+    tour_step(cursor); // Here, so that a replay does it again.
     unsigned i = cursor % HISTORY;
     if (!verifying) {
         const uint32_t *previous = indices[(cursor - 1) % HISTORY];
@@ -862,7 +808,7 @@ static void advance(WORD pads[2], BOOL save) {
     memcpy(pads, used[i], sizeof(used[i]));
     effects_begin(cursor, cursor > confirmed || cursor <= heard || link_replaying());
     if (!verifying)
-        replay_confirm(confirmed, cursor, HISTORY, used, hashes);
+        replay_confirm(&(ReplayHistory){confirmed, cursor, HISTORY, used, hashes, states, sampled_at});
     cost_mark(COST_OTHER);
 }
 
@@ -1049,16 +995,16 @@ void link_frame(WORD pads[2]) {
         if (live == 1) {
             const char *k = getenv("PODRACE_PC_SYNCTEST");
             depth = k ? atoi(k) : 0;
-            tour = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
-                   !strcmp(getenv("PODRACE_PC_TOUR"), "1");
-            soak = getenv("PODRACE_PC_SCRIPT") && getenv("PODRACE_PC_TOUR") &&
-                   !strcmp(getenv("PODRACE_PC_TOUR"), "2");
+            if (getenv("PODRACE_PC_SCRIPT"))
+                tour_init();
             if (depth > WINDOW)
                 finish("Invalid sync test depth");
         }
         smooth_step(depth != 0);
         sampled_at[live % HISTORY] = pacing_now_ms();
-        WORD mask = scripted(live, pads[seat]);
+        WORD mask = pads[seat];
+        if (!tour_script(live, &mask))
+            finish("Cannot read the input script");
         repair_diverge(live);
         hashes[live % HISTORY] = state_hash(live);
         audits[live % HISTORY] = audit(live);
@@ -1105,7 +1051,7 @@ static void repair_replaying(unsigned frame) {
     cost_begin();
 }
 
-static const uint32_t *state_words(unsigned frame) { return (uint32_t *)&states[frame % HISTORY]; }
+static const uint32_t *state_words(unsigned frame) { return states[frame % HISTORY]; }
 
 static void start_repair(void) {
     repair_init(&(RepairLink){
@@ -1146,17 +1092,17 @@ BOOL link_retry(void) {
 }
 
 // A room is about to be built, inside a step or between two rooms' loops, where step_flag is NULL.
-// Any history has ended, so this compares what agree() didn't have to.
-void link_room(void) {
+// Any history has ended, so this compares what agree() didn't have to. TRUE
+// if it set the random numbers.
+BOOL link_room(void) {
     if (!cursor || first || desync || !link_predicting() || !remote.rollback || !repair_enabled())
-        return;
+        return FALSE;
     for (double since = pacing_now_ms();; wait_locked()) {
         publish();
         if (desync || local.checked >= cursor || pacing_now_ms() - since >= AGREE_MS)
             break;
     }
-    if (!desync && local.checked >= cursor)
-        repair_reseed(cursor);
+    return !desync && local.checked >= cursor && repair_reseed(cursor);
 }
 
 void link_step(int *flag) {
@@ -1176,20 +1122,17 @@ static void repair_here(void) {
 }
 
 BOOL link_settle(WORD pads[2]) {
-    // Test-only doors. Ask the same outer loop as a story door to load
-    // the room, with no save-file edits, intro movie or unlock requirement.
-    unsigned chapter1 = soak ? 4800 : 1650, chapter2 = soak ? 12900 : 3750;
-    // PODRACE_PC_TEST_DOOR=SEAT opens the first one for that player only, as when the games have come
-    // apart. The host's game is the right one, so the partner's does the same once it is repaired.
+    // PODRACE_PC_TEST_DOOR=SEAT opens the first test door for that player only, as when the games
+    // have come apart. The host's game is the right one, so the partner's does the same once it is
+    // repaired.
     const char *only = getenv("PODRACE_PC_TEST_DOOR");
+    int late = 0;
     if (only && seat && !repaired)
-        chapter1 = atoi(only) ? chapter1 : 0;
+        late = atoi(only) ? 0 : -1000000; // Never.
     else if (only && atoi(only))
-        chapter1 += 50;
-    if ((tour || soak) && !verifying && (cursor == chapter1 || cursor == chapter2)) {
-        *(int *)0x772438 = cursor == chapter1 ? 2 : 8;
-        *(float *)0x7732d0 = 1;
-    }
+        late = 50;
+    if (!verifying)
+        tour_door(cursor, late);
     if (!first || verifying || (predictable() && !retry))
         return FALSE;
     BOOL known = ready(&remote, partner_index(cursor));

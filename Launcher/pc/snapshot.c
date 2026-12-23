@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "replay.h"
 #include "snapshot.h"
 #include "audit.h"
 #include "cost.h"
@@ -76,7 +77,7 @@ static LONGLONG clock_ticks(void) {
 void *snapshot_arena(unsigned size, const char *file, int line) {
     typedef void *(*Allocate)(unsigned, const char *, int);
     Allocate original = (Allocate)0x528920;
-    if (!link_predicting()) {
+    if (!link_predicting() && !replay_playing() && !replay_recording_alone()) {
         void *block = original(size, file, line);
         audit_arena(block, size);
         return block;
@@ -97,7 +98,8 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
             VirtualFree(initial, 0, MEM_RELEASE);
         free(shadow);
         free(dirty);
-        link_fallback();
+        if (link_predicting())
+            link_fallback();
         void *block = original(size, file, line);
         audit_arena(block, size);
         return block;
@@ -276,6 +278,13 @@ BOOL snapshot_save(unsigned frame, int flag) {
     ++saves;
     return TRUE;
 }
+
+BOOL snapshot_undoable(const int *flag) {
+    return flag && *(int *)0x3295bd0 == -1 && *(int *)0x769704 == -1 &&
+           !*(DWORD *)0x79cb8c && *(float *)0x7732d0 < 1.0f;
+}
+
+BOOL snapshot_allowed(const int *flag) { return arena && snapshot_undoable(flag); }
 
 BOOL snapshot_has(unsigned frame) {
     return frame && latest >= frame && latest - frame < SLOTS && ring[frame % SLOTS].frame == frame;

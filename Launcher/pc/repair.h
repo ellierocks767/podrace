@@ -4,6 +4,7 @@
 #pragma once
 #include <stdint.h>
 #include <windows.h>
+#include "replay-format.h"
 
 struct Packet;
 
@@ -36,8 +37,9 @@ int repair_mismatch(unsigned frame);
 void repair_drift(unsigned frame);
 // TRUE while a difference from before this room is still to be repaired.
 BOOL repair_owed(unsigned frame);
-// Game thread, just before a room loads: the same random numbers for both, if the games differ.
-void repair_reseed(unsigned frame);
+// Game thread, just before a room loads: the same random numbers for both, if the games differ. TRUE
+// if it set them.
+BOOL repair_reseed(unsigned frame);
 
 // Game thread. At the start of a live step: TRUE when the game went back to a repaired frame.
 BOOL repair_step(void);
@@ -59,3 +61,14 @@ void repair_device_word(unsigned page, unsigned word, DWORD before, DWORD now);
 unsigned repair_count(void);
 // What the player sees in place of the ping, or NULL. Fits in 16 bytes.
 const char *repair_notice(int ping);
+
+// For a replay's states, which hold the game's memory as its changes since the room began.
+void repair_alone(void);    // Outside co-op, before the first snapshot.
+unsigned state_base(void);  // The frame the room began at, or 0.
+// Of a kept frame. The caller frees the data.
+BOOL state_build(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash, uint8_t **data,
+                 uint32_t *size);
+// The frame saved last becomes that state. FALSE, with the reason, before anything has changed.
+BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why);
+// Names the words of a state that differ.
+void repair_cause_text(uint32_t mask, char *out, unsigned size);

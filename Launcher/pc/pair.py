@@ -8,6 +8,7 @@ run one side with --seat 0 --relay-listen 0.0.0.0:PORT and the other with
 """
 
 import argparse
+import atexit
 import hashlib
 import heapq
 import ipaddress
@@ -19,6 +20,7 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -231,6 +233,25 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     )
 
 
+def silence(env):
+    """Send the games' sound to an output of their own that nobody hears.
+
+    It keeps time like a real one, so the games run as they would with speakers.
+    """
+    if subprocess.run(["pactl", "info"], capture_output=True).returncode:
+        return  # no sound server to play through
+    sink = f"podrace_test_{os.getpid()}"
+    module = subprocess.run(
+        ["pactl", "load-module", "module-null-sink", f"sink_name={sink}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    # The games have stopped by then, so none can move to the real output.
+    atexit.register(subprocess.run, ["pactl", "unload-module", module])
+    env["PULSE_SINK"] = sink
+
+
 def prepare_env(args):
     if os.name == "nt":
         return dict(os.environ)
@@ -244,6 +265,7 @@ def prepare_env(args):
     )
     if not (args.prefix / "system.reg").exists():
         subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)
+    silence(env)
     return env
 
 
@@ -709,6 +731,90 @@ def pair_local(args, root):
     print(summary, flush=True)
 
 
+def play(args, root):
+    """Play a replay to its end, and report what the game said of it."""
+    extra = {
+        "PODRACE_PC_REPLAY": str(args.play.resolve()),
+        "PODRACE_PC_REPLAY_FAST": "1",
+        "PODRACE_PC_LINK": "",
+        "PODRACE_PC_SCRIPT": "",
+        "PODRACE_PC_TOUR": "2" if args.soak is not None else "1" if args.tour else "",
+    }
+    game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
+    events = queue.Queue()
+    for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
+        threading.Thread(target=pump_stream, args=(stream, 0, kind, events), daemon=True).start()
+    deadline = time.monotonic() + args.timeout
+    ended, streams = None, 2
+    try:
+        while streams:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The replay didn't end in time")
+            try:
+                _, kind, line = events.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if line is None:
+                streams -= 1
+                continue
+            text = line.decode(errors="replace").strip()
+            if '"status":"playing"' not in text:
+                print(text, flush=True)
+            if kind == "stdout" and text.startswith("lk ") and '"status":"ended"' in text:
+                ended = json.loads(text[3:])
+        game.wait(10)
+    finally:
+        if game.poll() is None:
+            game.kill()
+            game.wait()
+    if not ended:
+        raise RuntimeError(f"The replay never ended (rc={game.returncode})")
+    if game.returncode != args.expect:
+        raise RuntimeError(f"Expected exit code {args.expect}, not {game.returncode}")
+    print(f"Replay ended: {ended.get('detail')}", flush=True)
+
+
+def solo(args, root):
+    """Play the script alone while recording it, as a solo run is."""
+    extra = {
+        "PODRACE_PC_LINK": "",
+        "PODRACE_PC_RECORD": str(args.record.resolve()),
+        "PODRACE_PC_TEST_QUIT": str(args.frames),
+    }
+    game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
+    events = queue.Queue()
+    for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
+        threading.Thread(target=pump_stream, args=(stream, 0, kind, events), daemon=True).start()
+    deadline = time.monotonic() + args.timeout
+    reached, recorded, streams = 0, None, 2
+    try:
+        while streams:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"The solo run only got to frame {reached}")
+            try:
+                _, _, line = events.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if line is None:
+                streams -= 1
+                continue
+            text = line.decode(errors="replace").strip()
+            if text.startswith("PC solo frame="):
+                reached = int(text.split()[2].split("=")[1])
+                continue
+            print(text, flush=True)
+            if text.startswith("Podrace PC: replay recorded"):
+                recorded = text
+        game.wait(10)
+    finally:
+        if game.poll() is None:
+            game.kill()
+            game.wait()
+    if reached + 60 <= args.frames or not recorded or "INCOMPLETE" in recorded:
+        raise RuntimeError(f"The solo recording is incomplete: frame {reached}, {recorded}")
+    print(f"Solo run recorded to frame {reached}", flush=True)
+
+
 def open_relay(args):
     if args.relay_listen:
         host, port = args.relay_listen.rsplit(":", 1)
@@ -913,6 +1019,9 @@ def build_parser():
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
+    parser.add_argument("--solo", action="store_true", help="play P1's script alone, recording it to --record")
+    parser.add_argument("--play", type=Path, metavar="FILE", help="play a replay to its end instead, unpaced")
+    parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     return parser
 
 
@@ -930,6 +1039,8 @@ def validate_args(parser, args):
         or args.jitter < 0
     ):
         parser.error("Expected finite nonnegative latency and jitter, and loss below 100 percent")
+    if args.solo and not args.record:
+        parser.error("--solo needs --record")
     if args.frames is None:
         args.frames = 4200 if args.tour else 6780
     if args.seat is not None and args.synctest:
@@ -944,6 +1055,7 @@ def validate_args(parser, args):
 
 
 def main(argv=None):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # stop the games on the way out
     parser = build_parser()
     args = parser.parse_args(argv)
     validate_args(parser, args)
@@ -953,9 +1065,17 @@ def main(argv=None):
     args.runner = (args.build / "podrace-pc.exe").resolve()
     if hashlib.sha256(args.exe.read_bytes()).hexdigest() != JP:
         parser.error("Expected the stock Japanese 1.0 executable")
+    if not args.play:
+        # The game continues a recording that is already there.
+        for old in filter(None, (args.record, args.record_guest)):
+            old.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
-        if args.seat is None:
+        if args.play:
+            play(args, Path(temp))
+        elif args.solo:
+            solo(args, Path(temp))
+        elif args.seat is None:
             pair_local(args, Path(temp))
         else:
             pair_remote(args, Path(temp))

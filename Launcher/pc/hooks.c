@@ -16,6 +16,7 @@ static BOOL trace;
 #include "replayed.h"
 #include "smooth.h"
 #include "stats.h"
+#include "tour.h"
 static BOOL linked;
 #include "input.h"
 
@@ -69,17 +70,22 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)size;
     if (linked && link_retry())
         return;
+    unsigned frame = linked ? link_current() : replay_current();
+    if (!linked)
+        replay_leaving();
+    replay_note(EVENT_LOAD, frame);
     crash_state(WATCH_LOAD, TRUE);
     load();
     if (done)
         done();
     crash_state(WATCH_LOAD, FALSE);
+    replay_note(EVENT_LOADED, frame);
     pin_fpu();
 }
 
 static void build_room(void *world) {
-    if (linked)
-        link_room();
+    BOOL reseeded = linked && link_room();
+    replay_room_built(linked ? link_current() : replay_current(), reseeded);
     ((void (*)(void *))0x453f00)(world);
 }
 
@@ -90,12 +96,35 @@ static int linked_pad(int port) {
     return ((int (*)(int))0x456590)(port);
 }
 
+// The step that pushes characters apart (0x4d2e10, or 0x4d38c0 in some levels) takes 64 flags for who
+// stays put when shoved. Its caller at 0x432a80 never fills them in, here or on the GameCube, so the
+// game uses whatever is left on the stack. The game's own leftovers are the same in every room: all set
+// but the first and seventh, so Player 1 gives way and Player 2 doesn't. The fifth is whatever drawing
+// left there, or our own calls: set in co-op, clear in a replay. Pass what co-op has always had.
+static void push_apart(DWORD target, void *ai, int count, void **list, float dt) {
+    DWORD fixed[64];
+    for (int i = 0; i < 64; ++i)
+        fixed[i] = i != 0 && i != 6;
+    ((void (*)(void *, int, void **, DWORD *, float))target)(ai, count, list, fixed, dt);
+}
+static void push_apart_2d(void *ai, int count, void **list, DWORD *fixed, float dt) {
+    (void)fixed;
+    push_apart(0x4d2e10, ai, count, list, dt);
+}
+static void push_apart_other(void *ai, int count, void **list, DWORD *fixed, float dt) {
+    (void)fixed;
+    push_apart(0x4d38c0, ai, count, list, dt);
+}
+
 static void update(int *flag) {
     if (!linked) {
+        replay_step(flag);
         if (!sampled)
             sample_frame();
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
+        tour_door(replay_current(), 0);
+        replay_step(NULL);
         return;
     }
     link_step(flag);
@@ -128,10 +157,9 @@ static void reset_hotkey(void) {
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     if (!take_reset(down, pid == GetCurrentProcessId()))
         return;
-    if (linked) {
-        replay_close();
+    replay_close();
+    if (linked)
         link_reset();
-    }
     stats_finish("reset");
     TerminateProcess(GetCurrentProcess(), 4);
 }
@@ -469,9 +497,12 @@ static BOOL install(void) {
         return FALSE;
     stats_init(linked, replay_playing());
     stats_hook_exit();
-    if (linked && (!n || !effects_install(redirect) || !smooth_install(redirect) ||
-                   !replayed_install(redirect) ||
-                   !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
+    // What makes a run the same every time it's played.
+    BOOL steady = linked || replay_playing() || replay_recording();
+    if (((linked || replay_recording()) && !n) ||
+        (linked && (!effects_install(redirect) || !smooth_install(redirect) ||
+                    !replayed_install(redirect))) ||
+        (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.
     if (!redirect((BYTE *)0x51eab8, 0x53a210, reset_device) ||
@@ -480,9 +511,11 @@ static BOOL install(void) {
         !redirect((BYTE *)0x52175f, 0x53a210, reset_device) ||
         !redirect((BYTE *)0x53a34e, 0x539f30, present_find_mode))
         return FALSE;
-    if ((linked || replay_playing()) &&
+    if (steady &&
         (!keep_active() || !synced_controls() || !stream_ready() || !menu_clocks() ||
          !redirect((BYTE *)0x528f58, 0x4a5e10, trig_table) || !camera_math() ||
+         !redirect((BYTE *)0x433959, 0x4d38c0, push_apart_other) ||
+         !redirect((BYTE *)0x433982, 0x4d2e10, push_apart_2d) ||
          !redirect((BYTE *)0x458859, 0x457220, update) ||
          !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||

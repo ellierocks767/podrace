@@ -126,6 +126,8 @@ jobs:
           "$RUNNER_TEMP/pacing-test"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/stats-test.c -lm -o "$RUNNER_TEMP/stats-test"
           "$RUNNER_TEMP/stats-test"
+          cc -O2 -Wall -Wextra -Werror Launcher/pc/replay-test.c -o "$RUNNER_TEMP/replay-test"
+          "$RUNNER_TEMP/replay-test"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

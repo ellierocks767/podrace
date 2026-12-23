@@ -238,25 +238,23 @@ static void put_fix(RepairWords *fixes, uint32_t place, uint32_t kind, uint32_t 
     ++built.addresses;
 }
 
-// The game's random numbers.
-static const DWORD seeds[] = {0x76b024, 0x77a51c, 0x77a624, 0x789db0, 0x798d5c, 0x2c1b588};
-
 // The games can come apart where nothing is saved, such as in a cutscene, and begin a room already
 // different. A room is set up from its files and the random numbers, which repair_reseed() makes the
 // same first. That leaves the random numbers since and the game's own counters, so send those
 // whether they have changed or not.
+static BOOL building_state; // For a file, which can't ask what differs.
 static BOOL uneven(void) { return epoch && drifted == epoch; }
 
 static BOOL carried(DWORD address) {
-    for (unsigned i = 0; i < ARRAYSIZE(seeds); ++i)
-        if (address == seeds[i])
+    for (unsigned i = 0; i < ROOM_SEEDS; ++i)
+        if (address == replay_seeds[i])
             return TRUE;
     return audit_counter(address);
 }
 
 // Calls visit() for every word that differs between the frame and the room's beginning.
 static BOOL changes(const BYTE **view, BOOL (*visit)(uint32_t place, DWORD value)) {
-    BOOL all = uneven();
+    BOOL all = building_state || uneven();
     for (unsigned page = 0; page < base_pages; ++page) {
         const DWORD *now = (const DWORD *)view[page], *then = (const DWORD *)base[page];
         if (!then)
@@ -303,14 +301,17 @@ static BOOL send_word(uint32_t place, DWORD value) {
     return !run_words.full && !fix_words.full;
 }
 
-static unsigned build(unsigned frame, uint8_t **data, uint32_t *total) {
+// Fills run_words and fix_words, which the caller frees.
+static unsigned gather(unsigned frame, int *flag) {
+    memset(&run_words, 0, sizeof(run_words));
+    memset(&fix_words, 0, sizeof(fix_words));
     // A place has 25 bits.
     if (snapshot_pages() != base_pages || base_pages > 1u << 15)
         return WHY_LOAD;
     const BYTE **view = malloc(base_pages * sizeof(*view));
     if (!view)
         return WHY_SIZE;
-    int flag = snapshot_view(frame, view);
+    *flag = snapshot_view(frame, view);
     blocks_start = 0xffffffff;
     blocks_end = 0;
     for (unsigned page = arena_pages; page < base_pages; ++page) {
@@ -323,8 +324,6 @@ static unsigned build(unsigned frame, uint8_t **data, uint32_t *total) {
     memset(&region, 0, sizeof(region));
     memset(suspects, 0, sizeof(suspects));
     memset(&built, 0, sizeof(built));
-    memset(&run_words, 0, sizeof(run_words));
-    memset(&fix_words, 0, sizeof(fix_words));
     suspect_count = open_run = 0;
     BOOL fits = changes(view, note_word);
     if (fits) {
@@ -332,8 +331,14 @@ static unsigned build(unsigned frame, uint8_t **data, uint32_t *total) {
         fits = changes(view, send_word);
     }
     free(view);
+    return fits ? WHY_NOTHING : WHY_SIZE;
+}
+
+static unsigned build(unsigned frame, uint8_t **data, uint32_t *total) {
+    int flag;
+    unsigned why = gather(frame, &flag);
     uint32_t size = sizeof(RepairImage) + (run_words.used + fix_words.used) * 4;
-    uint8_t *out = fits && size <= REPAIR_MAX ? malloc(size) : NULL;
+    uint8_t *out = !why && size <= REPAIR_MAX ? malloc(size) : NULL;
     if (out) {
         RepairImage image = {
             .frame = frame,
@@ -358,7 +363,7 @@ static unsigned build(unsigned frame, uint8_t **data, uint32_t *total) {
     }
     free(run_words.words);
     free(fix_words.words);
-    return out ? WHY_NOTHING : WHY_SIZE;
+    return why || out ? why : WHY_SIZE;
 }
 
 // --- The guest's side ---------------------------------------------------------
@@ -404,6 +409,37 @@ static BOOL own_value(const RepairFix *f, DWORD *value) {
     return address >= PIECES && address < PIECES_END;
 }
 
+static BOOL match_fixes(const RepairFix *fixes, uint32_t count, DWORD *values) {
+    for (uint32_t i = 0; i < count; ++i) {
+        if (own_value(&fixes[i], &values[i]))
+            continue;
+        fprintf(stderr, "Podrace PC: repair can't match the address at %08lx (kind %u, here %08lx)\n",
+                page_start(fixes[i].place / REPAIR_WORDS) + fixes[i].place % REPAIR_WORDS * 4,
+                (unsigned)fixes[i].kind, values[i]);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// The memory as the room began, then everything that is different by now.
+static BOOL restore(const uint32_t *runs, uint32_t run_count, const RepairFix *fixes, uint32_t fix_count,
+                    DWORD *values) {
+    if (!snapshot_rebase(base_page))
+        return FALSE;
+    for (uint32_t i = 0; i < fix_count; ++i)
+        if (fixes[i].kind == FIX_ALIAS)
+            values[i] = ((DWORD *)page_start(fixes[i].from / REPAIR_WORDS))[fixes[i].from % REPAIR_WORDS];
+    for (uint32_t i = 0; i < run_count;) {
+        uint32_t head = runs[i++], count = (head & 127) + 1;
+        for (uint32_t n = 0; n < count; ++n)
+            write_word((head >> 7) + n, runs[i++]);
+    }
+    for (uint32_t i = 0; i < fix_count; ++i)
+        write_word(fixes[i].place, values[i]);
+    keeping = TRUE;
+    return TRUE;
+}
+
 // Checks everything before it writes anything. Sets keeping once the state is the host's.
 static unsigned apply(const RepairReceiver *message, unsigned *frame, uint32_t *cause) {
     if (!epoch || base_lost || !*game.first || snapshot_pages() != base_pages)
@@ -427,34 +463,17 @@ static unsigned apply(const RepairReceiver *message, unsigned *frame, uint32_t *
     DWORD *values = malloc((image->fixes + 1) * sizeof(*values));
     if (!values)
         return WHY_SIZE;
-    for (uint32_t i = 0; i < image->fixes; ++i) {
-        if (own_value(&fixes[i], &values[i]))
-            continue;
-        fprintf(stderr, "Podrace PC: repair can't match the address at %08lx (kind %u, here %08lx)\n",
-                page_start(fixes[i].place / REPAIR_WORDS) + fixes[i].place % REPAIR_WORDS * 4,
-                (unsigned)fixes[i].kind, values[i]);
+    if (!match_fixes(fixes, image->fixes, values)) {
         free(values);
         return WHY_ADDRESS;
     }
     uint32_t old[ARRAYSIZE(causes)];
     memcpy(old, game.state(image->frame), sizeof(old));
     game.replaying(image->frame);
-    if (!snapshot_rebase(base_page)) {
-        free(values);
-        return WHY_LOAD;
-    }
-    for (uint32_t i = 0; i < image->fixes; ++i)
-        if (fixes[i].kind == FIX_ALIAS)
-            values[i] = ((DWORD *)page_start(fixes[i].from / REPAIR_WORDS))[fixes[i].from % REPAIR_WORDS];
-    for (uint32_t i = 0; i < image->runs;) {
-        uint32_t head = runs[i++], count = (head & 127) + 1;
-        for (uint32_t n = 0; n < count; ++n)
-            write_word((head >> 7) + n, runs[i++]);
-    }
-    for (uint32_t i = 0; i < image->fixes; ++i)
-        write_word(fixes[i].place, values[i]);
+    BOOL restored = restore(runs, image->runs, fixes, image->fixes, values);
     free(values);
-    keeping = TRUE;
+    if (!restored)
+        return WHY_LOAD;
     *frame = image->frame;
     unsigned slot = image->frame % HISTORY;
     game.hashes[slot] = game.state_hash(image->frame);
@@ -466,6 +485,181 @@ static unsigned apply(const RepairReceiver *message, unsigned *frame, uint32_t *
         if (old[i] != now[i])
             *cause |= 1u << i;
     return game.hashes[slot] == image->hash ? WHY_NOTHING : WHY_DIFFERS;
+}
+
+// --- States in a replay -------------------------------------------------------
+
+// Pages are numbered as this build cuts the memory, so a file names places by address instead: the
+// globals by their own, the arena from PLACE_ARENA and each collision block from PLACE_BLOCKS.
+static uint32_t lasting[MAX_BLOCKS]; // Where each page after the arena starts.
+
+static uint32_t name_pages(void) {
+    uint32_t block = 0, at = 0, sizes = 2166136261u;
+    DWORD end = 0;
+    for (unsigned page = arena_pages; page < base_pages; ++page) {
+        DWORD start = page_start(page);
+        if (start >= IMAGE_START && start < IMAGE_END) {
+            lasting[page - arena_pages] = start;
+            continue;
+        }
+        at = start == end ? at + PAGE : PLACE_BLOCKS + block++ * PLACE_BLOCK;
+        end = start + page_size(page);
+        lasting[page - arena_pages] = at;
+        sizes = ((sizes ^ at) * 16777619u ^ page_size(page)) * 16777619u;
+    }
+    return sizes;
+}
+
+static uint32_t to_file(uint32_t place) {
+    unsigned page = place / REPAIR_WORDS;
+    return page < arena_pages ? PLACE_ARENA + place * 4
+                              : lasting[page - arena_pages] + place % REPAIR_WORDS * 4;
+}
+
+// FALSE for a place this build doesn't keep.
+static BOOL from_file(uint32_t at, uint32_t *place) {
+    static unsigned last;
+    if (at % 4)
+        return FALSE;
+    if (at >= PLACE_ARENA && at - PLACE_ARENA < arena_pages * PAGE) {
+        *place = (at - PLACE_ARENA) / 4;
+        return TRUE;
+    }
+    unsigned count = base_pages - arena_pages;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned n = (last + i) % count;
+        if (at - lasting[n] < page_size(arena_pages + n)) {
+            last = n;
+            *place = (arena_pages + n) * REPAIR_WORDS + (at - lasting[n]) / 4;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+void repair_alone(void) {
+    enabled = TRUE;
+    trace = GetEnvironmentVariableA("PODRACE_PC_TRACE", NULL, 0) != 0;
+}
+
+unsigned state_base(void) { return base_lost ? 0 : epoch; }
+
+BOOL state_build(unsigned frame, uint32_t reason, uint32_t level, uint32_t hash, uint8_t **data,
+                 uint32_t *size) {
+    int flag;
+    if (!state_base() || base_pages - arena_pages > MAX_BLOCKS)
+        return FALSE;
+    building_state = TRUE;
+    BOOL fits = gather(frame, &flag) == WHY_NOTHING;
+    building_state = FALSE;
+    uint32_t fixes = fix_words.used / 4, at = 0;
+    // A run's head becomes two words, and a run has at least one more.
+    uint32_t *out = fits ? malloc(sizeof(StateHead) + (run_words.used * 3 / 2 + fixes * STATE_FIX_WORDS) * 4)
+                         : NULL;
+    if (out) {
+        uint32_t layout = name_pages();
+        at = sizeof(StateHead) / 4;
+        for (uint32_t i = 0; i < run_words.used;) {
+            uint32_t head = run_words.words[i++], count = (head & 127) + 1;
+            out[at++] = to_file(head >> 7);
+            out[at++] = count;
+            memcpy(out + at, run_words.words + i, count * 4);
+            at += count;
+            i += count;
+        }
+        StateHead head = {
+            .frame = frame,
+            .base = epoch,
+            .reason = reason,
+            .level = level,
+            .hash = hash,
+            .flag = (uint32_t)flag,
+            .arena = page_start(0),
+            .arena_size = arena_pages * PAGE,
+            .layout = layout,
+            .runs = at - sizeof(StateHead) / 4,
+            .fixes = fixes,
+        };
+        memcpy(out, &head, sizeof(head));
+        for (uint32_t i = 0; i < fixes; ++i) {
+            const RepairFix *f = (const RepairFix *)fix_words.words + i;
+            out[at++] = to_file(f->place);
+            out[at++] = f->kind;
+            out[at++] = f->kind == FIX_BLOCK   ? to_file(f->from * REPAIR_WORDS) + f->value
+                        : f->kind == FIX_ALIAS ? to_file(f->from)
+                                               : 0;
+        }
+        *data = (uint8_t *)out;
+        *size = at * 4;
+    }
+    free(run_words.words);
+    free(fix_words.words);
+    return out != NULL;
+}
+
+// A state from a file in this build's own terms.
+static BOOL read_state(const StateHead *head, const uint32_t *words, RepairWords *runs, RepairFix *fixes,
+                       uint32_t *fix_count) {
+    uint32_t run = 0, place;
+    for (uint32_t i = 0; i < head->runs;) {
+        uint32_t at = words[i++], count = words[i++];
+        for (uint32_t n = 0; n < count; ++n, ++i)
+            if (from_file(at + n * 4, &place))
+                repair_change(runs, &run, place, words[i]);
+            else if (at + n * 4 >= IMAGE_END)
+                return FALSE; // A global this build leaves alone is all that may be missing.
+    }
+    const uint32_t *f = words + head->runs;
+    for (uint32_t i = 0; i < head->fixes; ++i, f += STATE_FIX_WORDS) {
+        RepairFix fix = {.kind = f[1]};
+        if (!from_file(f[0], &fix.place)) {
+            if (f[0] >= IMAGE_END)
+                return FALSE;
+            continue;
+        }
+        if (fix.kind == FIX_BLOCK) {
+            if (!from_file(f[2] & ~3u, &place))
+                return FALSE;
+            fix.from = place / REPAIR_WORDS;
+            fix.value = place % REPAIR_WORDS * 4 + f[2] % 4;
+        } else if (fix.kind == FIX_ALIAS ? !from_file(f[2], &fix.from) : fix.kind != FIX_OWN) {
+            return FALSE;
+        }
+        fixes[(*fix_count)++] = fix;
+    }
+    return !runs->full;
+}
+
+BOOL state_apply(const StateHead *head, const uint8_t *data, const char **why) {
+    *why = "the memory is laid out differently";
+    if (state_base() != head->base || snapshot_pages() != base_pages ||
+        base_pages - arena_pages > MAX_BLOCKS || head->arena != page_start(0) ||
+        head->arena_size != arena_pages * PAGE || head->layout != name_pages())
+        return FALSE;
+    uint32_t bytes = (head->runs + head->fixes * STATE_FIX_WORDS) * 4, fix_count = 0;
+    uint32_t *words = malloc(bytes + 4);
+    RepairFix *fixes = malloc((head->fixes + 1) * sizeof(*fixes));
+    DWORD *values = malloc((head->fixes + 1) * sizeof(*values));
+    RepairWords runs = {0};
+    BOOL ok = words && fixes && values;
+    if (ok) {
+        memcpy(words, data, bytes); // It may not be aligned in the file.
+        memset(&region, 0, sizeof(region));
+        *why = "it has a place this Podrace doesn't know";
+        ok = read_state(head, words, &runs, fixes, &fix_count);
+    }
+    if (ok) {
+        *why = "an address has no match in this game";
+        ok = match_fixes(fixes, fix_count, values);
+    }
+    ok = ok && restore(runs.words, runs.used, fixes, fix_count, values);
+    free(runs.words);
+    free(values);
+    free(fixes);
+    free(words);
+    if (ok)
+        *why = NULL;
+    return ok;
 }
 
 // --- What happens when --------------------------------------------------------
@@ -675,13 +869,14 @@ BOOL repair_owed(unsigned frame) { return owed && epoch && frame > epoch && *gam
 
 // Setting up a room draws from the random numbers to place and time things. Both games have compared
 // every step up to this one, so they owe a repair together or not at all.
-void repair_reseed(unsigned frame) {
+BOOL repair_reseed(unsigned frame) {
     if (!owed)
-        return;
-    for (unsigned i = 0; i < ARRAYSIZE(seeds); ++i)
-        *(DWORD *)seeds[i] = (frame + i) * 0x9e3779b1u;
+        return FALSE;
+    for (unsigned i = 0; i < ROOM_SEEDS; ++i)
+        *(DWORD *)replay_seeds[i] = (frame + i) * 0x9e3779b1u;
     fprintf(stderr, "Podrace PC: the games load a room apart at frame %u, with the same random numbers\n",
             frame);
+    return TRUE;
 }
 
 void repair_drift(unsigned frame) {
@@ -703,7 +898,7 @@ BOOL repair_gave_up(void) {
     return news;
 }
 
-static void cause_text(uint32_t mask, char *out, unsigned size) {
+void repair_cause_text(uint32_t mask, char *out, unsigned size) {
     unsigned used = 0;
     snprintf(out, size, "nothing found");
     for (unsigned i = 0; i < 32; ++i) {
@@ -721,7 +916,7 @@ static void finished(unsigned bytes) {
     ++seq;
     phase = IDLE;
     audit_cause = 0;
-    cause_text(cause, what, sizeof(what));
+    repair_cause_text(cause, what, sizeof(what));
     fprintf(stderr,
             "Podrace PC: repaired desync %u: the games differed at frame %u, %s took the host's state "
             "at frame %u and matched again through frame %u, cause=%s bytes=%u ms=%.0f\n",

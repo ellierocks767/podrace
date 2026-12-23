@@ -247,6 +247,8 @@ static void sample_frame(void) {
         sample();
     if (linked)
         link_frame(frame_input);
+    else if (replay_recording_alone())
+        replay_record_step(frame_input);
     pin_fpu();
     sampled = TRUE;
 }

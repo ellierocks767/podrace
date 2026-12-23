@@ -1,75 +1,44 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// PC replay recording and playback (PODP chunked container).
-//
-// Header (8 bytes): "PODP" + u16 LE version + u16 LE flags (0). Version 2 pads can hold a stick
-//                   position (pad-word.h). Version 1 is the same without them.
-// Chunks: u8 tag + u32 LE len + payload[len]
-//   0x01 META:   UTF-8 JSON metadata (written by launcher)
-//   0x02 SAVES:  starting save files blob (written by launcher)
-//   0x03 FRAMES: u32 first_frame (1-based) + u16 frame_count (N) + u16 hash_count (H)
-//                + N * (u16 pad0, u16 pad1) + H * (u32 frame, u32 hash)
-//   0x05 DESYNC: u32 kind (1 found, 2 repaired, 3 not repaired) + u32 recording seat + u32 first
-//                frame that differed + u32 frame repaired at, or given up at + u32 last frame whose
-//                hash the repair replaced + u32 cause (repair.c). Only in version 3, which is
-//                version 2 with at least one of these.
-//   0x04 FOOTER: u32 total_frames + u32 total_hashes + "ENDP" (optional on crash)
-#include "pad-word.h"
+// Plays a replay back and says whether the game did the same again. Where it didn't, the next state
+// in the file that fits puts it right, so that one difference doesn't cost the rest of the run.
 #include "replay.h"
+#include "pad-word.h"
+#include "repair.h"
+#include "snapshot.h"
+#include "tour.h"
 
-#include <stdatomic.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-    PODP_VERSION = 2,
-    PODP_HEADER_SIZE = 8,
-    PODP_CHUNK_HDR = 5,
-    PODP_TAG_META = 0x01,
-    PODP_TAG_SAVES = 0x02,
-    PODP_TAG_FRAMES = 0x03,
-    PODP_TAG_FOOTER = 0x04,
-    PODP_TAG_DESYNC = 0x05,
-    PODP_VERSION_DESYNC = 3,
-    DESYNC_WORDS = 6,
-    MAX_DESYNCS = 64,
-    REC_RING_SIZE = 4096, // Must be a power of two (~68 seconds buffer).
-    REC_BATCH_FRAMES = 30,
-    REC_MAX_CHUNK = 600,
-    DEFAULT_HASH_EVERY = 30,
-};
+enum { DESYNC_WORDS = 6, MAX_DESYNCS = 64 };
+enum { VERIFIED = 0, FAILED = 5, CORRECTED = 6 }; // How the process ends.
 
-static const BYTE PODP_MAGIC[4] = {'P', 'O', 'D', 'P'};
-static const BYTE PODR_MAGIC[4] = {'P', 'O', 'D', 'R'};
-static const BYTE PODP_FOOTER_MAGIC[4] = {'E', 'N', 'D', 'P'};
+const uintptr_t replay_seeds[ROOM_SEEDS] = {0x76b024, 0x77a51c, 0x77a624, 0x789db0, 0x798d5c, 0x2c1b588};
 
-static void put_u16(BYTE *p, uint16_t v) {
-    p[0] = (BYTE)(v & 0xffu);
-    p[1] = (BYTE)((v >> 8) & 0xffu);
+static void say(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    fputs("Podrace PC: ", stderr);
+    vfprintf(stderr, format, args);
+    fputc('\n', stderr);
+    fflush(stderr);
+    va_end(args);
 }
 
-static void put_u32(BYTE *p, uint32_t v) {
-    p[0] = (BYTE)(v & 0xffu);
-    p[1] = (BYTE)((v >> 8) & 0xffu);
-    p[2] = (BYTE)((v >> 16) & 0xffu);
-    p[3] = (BYTE)((v >> 24) & 0xffu);
-}
-
-static uint16_t get_u16(const BYTE *p) {
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static uint32_t get_u32(const BYTE *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-           ((uint32_t)p[3] << 24);
-}
-
-static void emit_lk(const char *line) {
+// A line for the launcher.
+static void emit_lk(const char *status, const char *format, ...) {
+    char detail[320], line[400];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(detail, sizeof(detail), format, args);
+    va_end(args);
+    snprintf(line, sizeof(line), "lk {\"status\":\"%s\",\"detail\":\"%s\"}\n", status, detail);
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!out || out == INVALID_HANDLE_VALUE)
-        return;
-    DWORD written = 0;
-    WriteFile(out, line, (DWORD)strlen(line), &written, NULL);
+    DWORD written;
+    if (out && out != INVALID_HANDLE_VALUE)
+        WriteFile(out, line, (DWORD)strlen(line), &written, NULL);
 }
 
 // Normalize a Unix absolute path to Z:\... when running under Wine so CLI tests
@@ -95,27 +64,25 @@ static BOOL resolve_env_path(const WCHAR *var, WCHAR *out, DWORD cap) {
     return TRUE;
 }
 
-// Same 72-byte FNV-1a game state hash as link.c's state_hash().
-typedef struct {
-    uint32_t level, cutscene, menu, paused, game_seed, nu_seed;
+uint32_t game_state(uint32_t words[STATE_WORDS]) {
     struct {
-        uint32_t flags, action, health;
-        float position[3];
-    } player[2];
-} ReplayGameState;
-_Static_assert(sizeof(ReplayGameState) == 18 * 4, "State hash must not include padding");
-
-static uint32_t compute_state_hash(void) {
-    BYTE *level = *(BYTE **)0x7731fc;
-    int id = level ? *(int *)(level + 0x198) : -1;
-    ReplayGameState state = {
-        .level = (uint32_t)id,
+        uint32_t level, cutscene, menu, paused, first_seed, nu_seed;
+        struct {
+            uint32_t flags, action, health;
+            float position[3];
+        } player[2];
+    } state = {
+        .level = (uint32_t)-1,
         .cutscene = *(DWORD *)0x32a02e8,
         .menu = *(DWORD *)0x77b248,
         .paused = *(DWORD *)0x78b348,
-        .game_seed = *(DWORD *)0x76b024,
+        .first_seed = *(DWORD *)0x76b024,
         .nu_seed = *(DWORD *)0x2c1b588,
     };
+    _Static_assert(sizeof(state) == STATE_WORDS * 4, "The hash must not include padding");
+    BYTE *level = *(BYTE **)0x7731fc;
+    if (level)
+        state.level = *(DWORD *)(level + 0x198);
     for (unsigned i = 0; i < 2; ++i) {
         BYTE *player = ((BYTE **)0x78b2b4)[i];
         if (level && player) {
@@ -125,398 +92,173 @@ static uint32_t compute_state_hash(void) {
             memcpy(state.player[i].position, player + 0x68, sizeof(state.player[i].position));
         }
     }
+    memcpy(words, &state, sizeof(state));
     uint32_t hash = 2166136261u;
-    const BYTE *bytes = (const BYTE *)&state;
     for (unsigned i = 0; i < sizeof(state); ++i)
-        hash = (hash ^ bytes[i]) * 16777619u;
+        hash = (hash ^ ((const BYTE *)&state)[i]) * 16777619u; // FNV-1a.
     return hash;
 }
 
-// --- Recording (lock-free SPSC ring + background writer thread) --------------
+// --- The file ------------------------------------------------------------------------------------
 
 typedef struct {
-    uint32_t frame;
-    uint16_t pad[2];
-    uint32_t hash;
-    uint8_t has_hash;
-} RecEntry;
+    uint32_t frame, hash;
+    const uint8_t *words; // The state it's the hash of, or NULL.
+} Check;
+typedef struct {
+    StateHead head;
+    const uint8_t *data;
+} State;
 
-static BOOL rec_active;
-static BOOL rec_trace;
-static HANDLE rec_file = INVALID_HANDLE_VALUE;
-static HANDLE rec_wake;
-static HANDLE rec_thread;
-static unsigned rec_last;
-static unsigned rec_hash_every = DEFAULT_HASH_EVERY;
-static RecEntry rec_ring[REC_RING_SIZE];
-static _Atomic uint32_t rec_head;
-static _Atomic uint32_t rec_tail;
-static _Atomic int rec_stopping;
-static _Atomic int rec_closed;
-static _Atomic int rec_overflowed;
+static uint8_t *file_data; // Kept, as states and rooms point into it.
+static uint16_t (*pads)[2];
+static Check *checks;
+static State *states;
+static const uint8_t **rooms;
+static uint32_t frame_count, check_count, state_count, room_count;
+static uint32_t pads_room, checks_room, states_room, rooms_room;
+static uint32_t desyncs[MAX_DESYNCS][DESYNC_WORDS];
+static unsigned desync_count;
+static char note[200]; // Ends every line about the result.
 
-// Background writer chunk buffer (only touched by writer thread).
-static BYTE rec_chunk_buf[PODP_CHUNK_HDR + 8 + REC_MAX_CHUNK * 4 + REC_MAX_CHUNK * 8];
-static uint32_t rec_written_frames;
-static uint32_t rec_written_hashes;
-
-static BOOL write_all(HANDLE file, const BYTE *data, DWORD len) {
-    DWORD offset = 0;
-    while (offset < len) {
-        DWORD wrote = 0;
-        if (!WriteFile(file, data + offset, len - offset, &wrote, NULL) || wrote == 0)
-            return FALSE;
-        offset += wrote;
-    }
-    return TRUE;
-}
-
-static BOOL flush_batch(uint32_t tail, uint32_t count) {
-    if (count == 0)
+static BOOL grow(void *array, uint32_t *room, uint32_t need, size_t size) {
+    if (need <= *room)
         return TRUE;
-    uint32_t first_frame = rec_ring[tail & (REC_RING_SIZE - 1)].frame;
-    uint16_t hash_count = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (rec_ring[(tail + i) & (REC_RING_SIZE - 1)].has_hash)
-            ++hash_count;
-    }
-    uint32_t payload_len = 8u + count * 4u + (uint32_t)hash_count * 8u;
-    rec_chunk_buf[0] = PODP_TAG_FRAMES;
-    put_u32(rec_chunk_buf + 1, payload_len);
-    BYTE *p = rec_chunk_buf + PODP_CHUNK_HDR;
-    put_u32(p, first_frame);
-    put_u16(p + 4, (uint16_t)count);
-    put_u16(p + 6, hash_count);
-    p += 8;
-    for (uint32_t i = 0; i < count; ++i) {
-        const RecEntry *e = &rec_ring[(tail + i) & (REC_RING_SIZE - 1)];
-        put_u16(p, e->pad[0]);
-        put_u16(p + 2, e->pad[1]);
-        p += 4;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        const RecEntry *e = &rec_ring[(tail + i) & (REC_RING_SIZE - 1)];
-        if (e->has_hash) {
-            put_u32(p, e->frame);
-            put_u32(p + 4, e->hash);
-            p += 8;
-        }
-    }
-    if (!write_all(rec_file, rec_chunk_buf, PODP_CHUNK_HDR + payload_len))
+    uint32_t next = *room ? *room : 256;
+    while (next < need)
+        next *= 2;
+    void *mem = realloc(*(void **)array, next * size);
+    if (!mem)
         return FALSE;
-    rec_written_frames += count;
-    rec_written_hashes += hash_count;
+    *(void **)array = mem;
+    *room = next;
     return TRUE;
 }
 
-static uint32_t rec_events[MAX_DESYNCS][DESYNC_WORDS];
-static _Atomic uint32_t rec_event_count;
-
-// Game thread. The first event is kept whatever happens, and it's what marks the file.
-void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, unsigned through,
-                  uint32_t cause) {
-    uint32_t n = atomic_load_explicit(&rec_event_count, memory_order_relaxed);
-    if (!rec_active || n == MAX_DESYNCS)
-        return;
-    const uint32_t event[DESYNC_WORDS] = {kind, seat, mismatch, at, through, cause};
-    memcpy(rec_events[n], event, sizeof(event));
-    atomic_store_explicit(&rec_event_count, n + 1, memory_order_release);
-    SetEvent(rec_wake);
+static BOOL load_frames(const PodpChunk *c) {
+    if (c->size < 8)
+        return FALSE;
+    uint32_t first = get_u32(c->data), frames = get_u16(c->data + 4), hashes = get_u16(c->data + 6);
+    if (c->size != 8 + frames * 4 + hashes * 8 || first != frame_count + 1 ||
+        !grow(&pads, &pads_room, frame_count + frames, sizeof(*pads)) ||
+        !grow(&checks, &checks_room, check_count + hashes, sizeof(*checks)))
+        return FALSE;
+    const uint8_t *p = c->data + 8;
+    for (uint32_t i = 0; i < frames; ++i, p += 4) {
+        uint16_t *pad = pads[frame_count + i];
+        pad[0] = get_u16(p);
+        pad[1] = get_u16(p + 2);
+        if (!pad_valid(pad[0]) || !pad_valid(pad[1]))
+            return FALSE;
+    }
+    frame_count += frames;
+    for (uint32_t i = 0; i < hashes; ++i, p += 8) {
+        uint32_t frame = get_u32(p);
+        if (frame >= first && frame <= frame_count &&
+            (!check_count || frame > checks[check_count - 1].frame))
+            checks[check_count++] = (Check){frame, get_u32(p + 4), NULL};
+    }
+    return TRUE;
 }
 
-static BOOL write_event(const uint32_t *event) {
-    BYTE version[2], chunk[PODP_CHUNK_HDR + DESYNC_WORDS * 4];
-    LARGE_INTEGER at = {.QuadPart = 4}, end = {0};
-    put_u16(version, PODP_VERSION_DESYNC);
-    chunk[0] = PODP_TAG_DESYNC;
-    put_u32(chunk + 1, DESYNC_WORDS * 4);
-    for (unsigned i = 0; i < DESYNC_WORDS; ++i)
-        put_u32(chunk + PODP_CHUNK_HDR + i * 4, event[i]);
-    return SetFilePointerEx(rec_file, at, NULL, FILE_BEGIN) &&
-           write_all(rec_file, version, sizeof(version)) &&
-           SetFilePointerEx(rec_file, end, NULL, FILE_END) && write_all(rec_file, chunk, sizeof(chunk)) &&
-           FlushFileBuffers(rec_file);
+static void load_summary(const PodpChunk *c) {
+    static uint32_t at; // Both come in order, a summary after its frames or before.
+    for (uint32_t i = 0; i + SUMMARY_BYTES <= c->size; i += SUMMARY_BYTES) {
+        uint32_t frame = get_u32(c->data + i);
+        while (at < check_count && checks[at].frame < frame)
+            ++at;
+        if (at < check_count && checks[at].frame == frame)
+            checks[at].words = c->data + i + 8;
+    }
 }
 
-static DWORD WINAPI writer_thread(void *unused) {
-    (void)unused;
-    BOOL io_ok = TRUE;
-    uint32_t events = 0;
-    for (;;) {
-        WaitForSingleObject(rec_wake, 500);
-        for (; io_ok && events < atomic_load_explicit(&rec_event_count, memory_order_acquire); ++events)
-            io_ok = write_event(rec_events[events]);
-        for (;;) {
-            uint32_t tail = atomic_load_explicit(&rec_tail, memory_order_relaxed);
-            uint32_t head = atomic_load_explicit(&rec_head, memory_order_acquire);
-            uint32_t avail = head - tail;
-            if (avail == 0)
-                break;
-            // Write contiguous batches of at most REC_MAX_CHUNK frames.
-            uint32_t count = avail > REC_MAX_CHUNK ? REC_MAX_CHUNK : avail;
-            if (io_ok)
-                io_ok = flush_batch(tail, count);
-            atomic_store_explicit(&rec_tail, tail + count, memory_order_release);
+enum { WHOLE, STOPS_EARLY, DAMAGED };
+
+// Reads up to the footer, or to where the file stops making sense.
+static int load_chunks(PodpReader *r) {
+    PodpChunk c;
+    while (podp_next(r, &c)) {
+        StateHead head;
+        if (c.tag == PODP_FOOTER)
+            return c.size >= 4 && get_u32(c.data) == frame_count ? WHOLE : DAMAGED;
+        if (c.tag == PODP_FRAMES) {
+            if (!load_frames(&c))
+                return DAMAGED;
+        } else if (c.tag == PODP_SUMMARY) {
+            load_summary(&c);
+        } else if (c.tag == PODP_DESYNC && c.size >= DESYNC_WORDS * 4 && desync_count < MAX_DESYNCS) {
+            for (unsigned i = 0; i < DESYNC_WORDS; ++i)
+                desyncs[desync_count][i] = get_u32(c.data + i * 4);
+            ++desync_count;
+        } else if (c.tag == PODP_ROOM && c.size >= ROOM_WORDS * 4) {
+            if (!grow(&rooms, &rooms_room, room_count + 1, sizeof(*rooms)))
+                return STOPS_EARLY;
+            rooms[room_count++] = c.data;
+        } else if (podp_state(&c, &head)) {
+            if (!grow(&states, &states_room, state_count + 1, sizeof(*states)))
+                return STOPS_EARLY;
+            states[state_count++] = (State){head, c.data};
         }
-        if (atomic_load_explicit(&rec_stopping, memory_order_acquire)) {
-            uint32_t tail = atomic_load_explicit(&rec_tail, memory_order_relaxed);
-            uint32_t head = atomic_load_explicit(&rec_head, memory_order_acquire);
-            if (tail == head &&
-                (!io_ok || events == atomic_load_explicit(&rec_event_count, memory_order_acquire)))
+    }
+    return r->damaged ? DAMAGED : STOPS_EARLY;
+}
+
+// The guest's file still holds the pads and hashes of the steps that its repair replaced. Its game
+// is the host's from the first state after that.
+static void settle_repairs(void) {
+    for (unsigned i = 0; i < desync_count; ++i) {
+        uint32_t *d = desyncs[i];
+        for (uint32_t s = 0; d[0] == REPLAY_REPAIRED && s < state_count; ++s)
+            if (states[s].head.reason == STATE_REPAIR && states[s].head.frame > d[4]) {
+                if (states[s].head.frame - d[4] < 60)
+                    d[4] = states[s].head.frame - 1;
                 break;
-        }
-    }
-    if (io_ok && rec_written_frames > 0 &&
-        !atomic_load_explicit(&rec_overflowed, memory_order_acquire)) {
-        BYTE footer[PODP_CHUNK_HDR + 12];
-        footer[0] = PODP_TAG_FOOTER;
-        put_u32(footer + 1, 12);
-        put_u32(footer + PODP_CHUNK_HDR, rec_written_frames);
-        put_u32(footer + PODP_CHUNK_HDR + 4, rec_written_hashes);
-        memcpy(footer + PODP_CHUNK_HDR + 8, PODP_FOOTER_MAGIC, 4);
-        write_all(rec_file, footer, sizeof(footer));
-        FlushFileBuffers(rec_file);
-    }
-    if (rec_file != INVALID_HANDLE_VALUE) {
-        CloseHandle(rec_file);
-        rec_file = INVALID_HANDLE_VALUE;
-    }
-    if (rec_trace) {
-        fprintf(stderr, "Podrace PC: replay recorded frames=%u hashes=%u\n", rec_written_frames,
-                rec_written_hashes);
-        fflush(stderr);
-    }
-    return 0;
-}
-
-static void(WINAPI *real_exit_process)(UINT);
-
-static void WINAPI hooked_exit_process(UINT code) {
-    replay_close();
-    real_exit_process(code);
-}
-
-static void hook_exit_process(void) {
-    BYTE *base = (BYTE *)GetModuleHandleW(NULL);
-    IMAGE_NT_HEADERS *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    IMAGE_IMPORT_DESCRIPTOR *imports =
-        (void *)(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
-    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
-    void *target = k32 ? (void *)GetProcAddress(k32, "ExitProcess") : NULL;
-    if (!target)
-        return;
-    for (; imports->Name; ++imports) {
-        if (_stricmp((char *)(base + imports->Name), "kernel32.dll"))
-            continue;
-        void **slot = (void **)(base + imports->FirstThunk);
-        for (; *slot; ++slot) {
-            if (*slot != target)
-                continue;
-            DWORD old;
-            if (VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) {
-                real_exit_process = (void(WINAPI *)(UINT)) * slot;
-                *slot = (void *)hooked_exit_process;
-                VirtualProtect(slot, sizeof(void *), old, &old);
             }
-            return;
-        }
     }
 }
 
-static BOOL init_recording(const WCHAR *path) {
-    rec_file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
-    if (rec_file == INVALID_HANDLE_VALUE) {
-        fprintf(stderr, "Podrace PC: could not open replay file for recording (%lu)\n",
-                GetLastError());
-        fflush(stderr);
-        return FALSE;
+static BOOL replaced(uint32_t frame) {
+    for (unsigned i = 0; i < desync_count; ++i) {
+        const uint32_t *d = desyncs[i];
+        if (d[0] == REPLAY_REPAIRED && d[1] == 1 && frame >= d[2] && frame <= d[4])
+            return TRUE;
     }
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(rec_file, &size)) {
-        CloseHandle(rec_file);
-        rec_file = INVALID_HANDLE_VALUE;
-        return FALSE;
-    }
-    if (size.QuadPart == 0) {
-        BYTE hdr[PODP_HEADER_SIZE] = {0};
-        memcpy(hdr, PODP_MAGIC, 4);
-        put_u16(hdr + 4, PODP_VERSION);
-        if (!write_all(rec_file, hdr, sizeof(hdr))) {
-            CloseHandle(rec_file);
-            rec_file = INVALID_HANDLE_VALUE;
-            return FALSE;
-        }
-    } else if (size.QuadPart >= PODP_HEADER_SIZE) {
-        BYTE hdr[PODP_HEADER_SIZE];
-        DWORD got = 0;
-        if (!ReadFile(rec_file, hdr, sizeof(hdr), &got, NULL) || got != sizeof(hdr) ||
-            memcmp(hdr, PODP_MAGIC, 4) != 0 || get_u16(hdr + 4) != PODP_VERSION) {
-            fprintf(stderr, "Podrace PC: refusing to append to non-PODP replay file\n");
-            fflush(stderr);
-            CloseHandle(rec_file);
-            rec_file = INVALID_HANDLE_VALUE;
-            return FALSE;
-        }
-        LARGE_INTEGER zero = {0};
-        if (!SetFilePointerEx(rec_file, zero, NULL, FILE_END)) {
-            CloseHandle(rec_file);
-            rec_file = INVALID_HANDLE_VALUE;
-            return FALSE;
-        }
-    } else {
-        fprintf(stderr, "Podrace PC: replay file header is truncated\n");
-        fflush(stderr);
-        CloseHandle(rec_file);
-        rec_file = INVALID_HANDLE_VALUE;
-        return FALSE;
-    }
-
-    char every[16] = {0};
-    if (GetEnvironmentVariableA("PODRACE_PC_HASH_EVERY", every, sizeof(every))) {
-        unsigned parsed = (unsigned)strtoul(every, NULL, 10);
-        if (parsed >= 1 && parsed <= 600)
-            rec_hash_every = parsed;
-    }
-
-    rec_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!rec_wake) {
-        CloseHandle(rec_file);
-        rec_file = INVALID_HANDLE_VALUE;
-        return FALSE;
-    }
-    rec_thread = CreateThread(NULL, 64 * 1024, writer_thread, NULL, 0, NULL);
-    if (!rec_thread) {
-        CloseHandle(rec_wake);
-        rec_wake = NULL;
-        CloseHandle(rec_file);
-        rec_file = INVALID_HANDLE_VALUE;
-        return FALSE;
-    }
-    SetThreadPriority(rec_thread, THREAD_PRIORITY_BELOW_NORMAL);
-    hook_exit_process();
-    rec_active = TRUE;
-    if (rec_trace) {
-        fprintf(stderr, "Podrace PC: recording replay (hash every %u frames)\n", rec_hash_every);
-        fflush(stderr);
-    }
-    return TRUE;
+    return FALSE;
 }
 
-static void push_recorded_frame(uint32_t frame, WORD pad0, WORD pad1, uint32_t hash) {
-    if (!rec_active || atomic_load_explicit(&rec_overflowed, memory_order_relaxed))
-        return;
-    uint32_t head = atomic_load_explicit(&rec_head, memory_order_relaxed);
-    uint32_t tail = atomic_load_explicit(&rec_tail, memory_order_acquire);
-    if (head - tail >= REC_RING_SIZE) {
-        atomic_store_explicit(&rec_overflowed, 1, memory_order_release);
-        fprintf(stderr, "Podrace PC: replay ring buffer overflow at frame %u\n", frame);
-        return;
+static void describe(const PodpReader *r, int end) {
+    unsigned found = 0, repaired = 0;
+    for (unsigned i = 0; i < desync_count; ++i) {
+        const uint32_t *d = desyncs[i];
+        found += d[0] == REPLAY_DESYNC;
+        repaired += d[0] == REPLAY_REPAIRED;
+        say("replay %s frame=%u at=%u through=%u cause=%08x",
+            d[0] == REPLAY_DESYNC     ? "desync found"
+            : d[0] == REPLAY_REPAIRED ? "desync repaired"
+                                      : "desync not repaired",
+            d[2], d[3], d[4], d[5]);
     }
-    RecEntry *e = &rec_ring[head & (REC_RING_SIZE - 1)];
-    e->frame = frame;
-    e->pad[0] = pad0;
-    e->pad[1] = pad1;
-    e->hash = hash;
-    e->has_hash = (frame == 1 || (frame % rec_hash_every) == 0) ? 1 : 0;
-    atomic_store_explicit(&rec_head, head + 1, memory_order_release);
-    if (head + 1 - tail >= REC_BATCH_FRAMES)
-        SetEvent(rec_wake);
+    if (desync_count || r->version == 3)
+        snprintf(note, sizeof(note), "; NOT A CLEAN RUN: the games desynced %u time%s, %u repaired",
+                 found, found == 1 ? "" : "s", repaired);
+    size_t used = strlen(note);
+    if (end == STOPS_EARLY)
+        snprintf(note + used, sizeof(note) - used, "; the recording stops early");
+    if (end == DAMAGED)
+        snprintf(note + used, sizeof(note) - used,
+                 "; the file is damaged, so nothing after %u:%02u could be checked",
+                 frame_count / 3600, frame_count / 60 % 60);
 }
 
-void replay_confirm(unsigned confirmed, unsigned cursor, unsigned history_len,
-                    const WORD (*used)[2], const uint32_t *hashes) {
-    if (!rec_active || !history_len)
-        return;
-    unsigned limit = confirmed < cursor ? confirmed : cursor;
-    while (rec_last < limit) {
-        unsigned f = ++rec_last;
-        unsigned i = f % history_len;
-        push_recorded_frame(f, used[i][0], used[i][1], hashes[i]);
-    }
-}
+// --- Playing it ----------------------------------------------------------------------------------
 
-void replay_close(void) {
-    if (!rec_active)
-        return;
-    if (atomic_exchange_explicit(&rec_closed, 1, memory_order_acq_rel) != 0)
-        return;
-    atomic_store_explicit(&rec_stopping, 1, memory_order_release);
-    if (rec_wake)
-        SetEvent(rec_wake);
-    if (rec_thread) {
-        WaitForSingleObject(rec_thread, 2000);
-        CloseHandle(rec_thread);
-        rec_thread = NULL;
-    }
-    if (rec_wake) {
-        CloseHandle(rec_wake);
-        rec_wake = NULL;
-    }
-    rec_active = FALSE;
-}
-
-// --- Playback ----------------------------------------------------------------
-
-typedef struct {
-    uint32_t frame;
-    uint32_t hash;
-} ReplayHash;
-
-static BOOL play_active;
-static BOOL play_fast_mode;
-static BOOL play_strict_mode;
-static uint16_t (*play_pads)[2];
-static uint32_t play_count;
-static uint32_t play_cap;
-static ReplayHash *play_hashes;
-static uint32_t play_hash_count;
-static uint32_t play_hash_cap;
-static uint32_t play_frame;
-static uint32_t play_hash_idx;
-static uint32_t play_hashes_checked;
-static uint32_t play_mismatch_frame;
-static uint32_t play_mismatch_expected;
-static uint32_t play_mismatch_actual;
-
-static BOOL read_all(HANDLE file, BYTE *buf, DWORD len) {
-    DWORD offset = 0;
-    while (offset < len) {
-        DWORD got = 0;
-        if (!ReadFile(file, buf + offset, len - offset, &got, NULL) || got == 0)
-            return FALSE;
-        offset += got;
-    }
-    return TRUE;
-}
-
-static BOOL ensure_pads(uint32_t need) {
-    if (need <= play_cap)
-        return TRUE;
-    uint32_t next = play_cap ? play_cap * 2 : 4096;
-    while (next < need)
-        next *= 2;
-    void *mem = realloc(play_pads, (size_t)next * sizeof(*play_pads));
-    if (!mem)
-        return FALSE;
-    play_pads = mem;
-    play_cap = next;
-    return TRUE;
-}
-
-static BOOL ensure_hashes(uint32_t need) {
-    if (need <= play_hash_cap)
-        return TRUE;
-    uint32_t next = play_hash_cap ? play_hash_cap * 2 : 256;
-    while (next < need)
-        next *= 2;
-    void *mem = realloc(play_hashes, (size_t)next * sizeof(*play_hashes));
-    if (!mem)
-        return FALSE;
-    play_hashes = mem;
-    play_hash_cap = next;
-    return TRUE;
-}
+static BOOL playing, fast, strict;
+static uint32_t frame, next_check, next_state, next_base, next_room;
+static uint32_t checked, skipped, differences, corrections;
+static BOOL apart; // The game isn't where the file says.
+static uint32_t first_apart;
+static char first_what[200];
+static int *step_flag;
 
 static DWORD WINAPI playback_commands(void *unused) {
     (void)unused;
@@ -535,7 +277,7 @@ static DWORD WINAPI playback_commands(void *unused) {
             buffer[used] = 0;
             char quote;
             if (sscanf(buffer, "lk { \"stop\" : %c", &quote) == 1 && quote == '"') {
-                emit_lk("lk {\"status\":\"ended\",\"detail\":\"stopped\"}\n");
+                emit_lk("ended", "stopped");
                 TerminateProcess(GetCurrentProcess(), 0);
             }
             used = 0;
@@ -544,283 +286,247 @@ static DWORD WINAPI playback_commands(void *unused) {
     return 0;
 }
 
-static uint32_t play_desyncs[MAX_DESYNCS][DESYNC_WORDS];
-static unsigned play_desync_count, play_skipped;
-static char play_note[96]; // Ends every line about the result of a run with a desync.
-
-static void describe_desyncs(unsigned version) {
-    unsigned found = 0, repaired = 0;
-    for (unsigned i = 0; i < play_desync_count; ++i) {
-        const uint32_t *d = play_desyncs[i];
-        found += d[0] == REPLAY_DESYNC;
-        repaired += d[0] == REPLAY_REPAIRED;
-        fprintf(stderr, "Podrace PC: replay %s frame=%u at=%u through=%u cause=%08x\n",
-                d[0] == REPLAY_DESYNC     ? "desync found"
-                : d[0] == REPLAY_REPAIRED ? "desync repaired"
-                                          : "desync not repaired",
-                d[2], d[3], d[4], d[5]);
-    }
-    if (version == PODP_VERSION_DESYNC)
-        snprintf(play_note, sizeof(play_note), "; NOT A CLEAN RUN: the games desynced %u time%s, %u repaired",
-                 found, found == 1 ? "" : "s", repaired);
-}
-
-// The guest's file still holds the pads and hashes of the steps that its repair replaced.
-static BOOL replaced(uint32_t frame) {
-    for (unsigned i = 0; i < play_desync_count; ++i) {
-        const uint32_t *d = play_desyncs[i];
-        if (d[0] == REPLAY_REPAIRED && d[1] == 1 && frame >= d[2] && frame <= d[4])
-            return TRUE;
-    }
+static BOOL refuse(HANDLE file, const char *why) {
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    say("%s", why);
+    emit_lk("ended", "%s", why);
     return FALSE;
 }
 
 static BOOL init_playback(const WCHAR *path) {
     HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) {
-        fprintf(stderr, "Podrace PC: could not open replay file (%lu)\n", GetLastError());
-        fflush(stderr);
-        emit_lk("lk {\"status\":\"ended\",\"detail\":\"Could not open the replay file\"}\n");
-        return FALSE;
-    }
-    LARGE_INTEGER file_size;
-    if (!GetFileSizeEx(file, &file_size) || file_size.QuadPart < PODP_HEADER_SIZE) {
-        CloseHandle(file);
-        fprintf(stderr, "Podrace PC: replay file is too short\n");
-        fflush(stderr);
-        emit_lk("lk {\"status\":\"ended\",\"detail\":\"Replay file is invalid or empty\"}\n");
-        return FALSE;
-    }
-    BYTE hdr[PODP_HEADER_SIZE];
-    if (!read_all(file, hdr, sizeof(hdr))) {
-        CloseHandle(file);
-        return FALSE;
-    }
-    if (memcmp(hdr, PODR_MAGIC, 4) == 0) {
-        CloseHandle(file);
-        fprintf(stderr, "Podrace PC: refusing to open GameCube (PODR) replay on PC\n");
-        fflush(stderr);
-        emit_lk("lk {\"status\":\"ended\",\"detail\":\"This is a GameCube replay, not a PC replay\"}\n");
-        return FALSE;
-    }
-    uint16_t version = get_u16(hdr + 4);
-    if (memcmp(hdr, PODP_MAGIC, 4) != 0 || !version || version > PODP_VERSION_DESYNC) {
-        CloseHandle(file);
-        fprintf(stderr, "Podrace PC: unsupported replay format (version %u)\n", version);
-        fflush(stderr);
-        emit_lk("lk {\"status\":\"ended\",\"detail\":\"Unsupported PC replay format\"}\n");
-        return FALSE;
-    }
-
-    uint64_t pos = PODP_HEADER_SIZE;
-    uint64_t total_len = (uint64_t)file_size.QuadPart;
-    while (pos + PODP_CHUNK_HDR <= total_len) {
-        BYTE ch[PODP_CHUNK_HDR];
-        if (!read_all(file, ch, sizeof(ch)))
-            break;
-        BYTE tag = ch[0];
-        uint32_t len = get_u32(ch + 1);
-        pos += PODP_CHUNK_HDR;
-        if ((uint64_t)len > total_len - pos)
-            break; // Truncated tail from a crash: keep all complete chunks before it.
-        if (tag == PODP_TAG_FRAMES) {
-            if (len < 8)
-                break;
-            BYTE *payload = malloc(len);
-            if (!payload || !read_all(file, payload, len)) {
-                free(payload);
-                break;
-            }
-            uint32_t first = get_u32(payload);
-            uint16_t frame_count = get_u16(payload + 4);
-            uint16_t hash_count = get_u16(payload + 6);
-            uint64_t expected_len = 8ull + (uint64_t)frame_count * 4ull + (uint64_t)hash_count * 8ull;
-            if (expected_len != len || first != play_count + 1) {
-                free(payload);
-                break;
-            }
-            if (!ensure_pads(play_count + frame_count) ||
-                !ensure_hashes(play_hash_count + hash_count)) {
-                free(payload);
-                CloseHandle(file);
-                return FALSE;
-            }
-            const BYTE *p = payload + 8;
-            BOOL valid = TRUE;
-            for (uint16_t i = 0; i < frame_count; ++i) {
-                uint16_t p0 = get_u16(p);
-                uint16_t p1 = get_u16(p + 2);
-                if (!pad_valid(p0) || !pad_valid(p1)) {
-                    valid = FALSE;
-                    break;
-                }
-                play_pads[play_count + i][0] = p0;
-                play_pads[play_count + i][1] = p1;
-                p += 4;
-            }
-            if (!valid) {
-                free(payload);
-                break;
-            }
-            for (uint16_t i = 0; i < hash_count; ++i) {
-                uint32_t f = get_u32(p);
-                uint32_t h = get_u32(p + 4);
-                p += 8;
-                if (f >= first && f < first + frame_count &&
-                    (play_hash_count == 0 || f > play_hashes[play_hash_count - 1].frame)) {
-                    play_hashes[play_hash_count].frame = f;
-                    play_hashes[play_hash_count].hash = h;
-                    ++play_hash_count;
-                }
-            }
-            play_count += frame_count;
-            free(payload);
-            pos += len;
-        } else if (tag == PODP_TAG_FOOTER) {
-            break;
-        } else if (tag == PODP_TAG_DESYNC && len == DESYNC_WORDS * 4) {
-            BYTE payload[DESYNC_WORDS * 4];
-            if (!read_all(file, payload, sizeof(payload)))
-                break;
-            for (unsigned i = 0; play_desync_count < MAX_DESYNCS && i < DESYNC_WORDS; ++i)
-                play_desyncs[play_desync_count][i] = get_u32(payload + i * 4);
-            play_desync_count += play_desync_count < MAX_DESYNCS;
-            pos += len;
-        } else {
-            pos += len;
-            LARGE_INTEGER next;
-            next.QuadPart = (LONGLONG)pos;
-            if (!SetFilePointerEx(file, next, NULL, FILE_BEGIN))
-                break;
-        }
-    }
+    if (file == INVALID_HANDLE_VALUE)
+        return refuse(file, "Could not open the replay file");
+    LARGE_INTEGER size;
+    DWORD got = 0;
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < PODP_HEADER_SIZE || size.QuadPart > 1 << 30 ||
+        !(file_data = malloc((size_t)size.QuadPart)) ||
+        !ReadFile(file, file_data, (DWORD)size.QuadPart, &got, NULL) || got != size.QuadPart)
+        return refuse(file, "Replay file is invalid or empty");
+    PodpReader r;
+    if (!memcmp(file_data, "PODR", 4))
+        return refuse(file, "This is a GameCube replay, not a PC replay");
+    if (!podp_open(&r, file_data, got))
+        return refuse(file, r.version > PODP_VERSION ? "This replay needs a newer Podrace"
+                                                     : "Unsupported PC replay format");
     CloseHandle(file);
+    int end = load_chunks(&r);
+    if (!frame_count)
+        return refuse(INVALID_HANDLE_VALUE, "Replay contains no frames");
+    settle_repairs();
+    describe(&r, end);
 
-    if (play_count == 0) {
-        fprintf(stderr, "Podrace PC: replay contains no frames\n");
-        fflush(stderr);
-        emit_lk("lk {\"status\":\"ended\",\"detail\":\"Replay contains no frames\"}\n");
-        return FALSE;
-    }
-
-    describe_desyncs(version);
-    play_fast_mode = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_FAST", NULL, 0) != 0;
-    play_strict_mode = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_STRICT", NULL, 0) != 0;
+    fast = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_FAST", NULL, 0) != 0;
+    strict = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_STRICT", NULL, 0) != 0;
     if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE) {
         HANDLE t = CreateThread(NULL, 64 * 1024, playback_commands, NULL, 0, NULL);
         if (t)
             CloseHandle(t);
     }
-
-    play_active = TRUE;
-    fprintf(stderr, "Podrace PC: playing replay (%u frames, %u hashes)\n", play_count,
-            play_hash_count);
-    fflush(stderr);
+    playing = TRUE;
+    repair_alone();
+    tour_init();
+    say("playing replay (%u frames, %u hashes, %u states)", frame_count, check_count, state_count);
     return TRUE;
 }
 
-void replay_play_frame(WORD pads[2]) {
-    if (!play_active)
-        return;
-    ++play_frame;
-    if (play_frame > play_count) {
-        if (play_mismatch_frame) {
-            char msg[192];
-            fprintf(stderr,
-                    "Podrace PC: replay finished with mismatch frame=%u expected=%08x actual=%08x "
-                    "frames=%u hashes=%u%s\n",
-                    play_mismatch_frame, play_mismatch_expected, play_mismatch_actual, play_count,
-                    play_hashes_checked, play_note);
-            fflush(stderr);
-            snprintf(msg, sizeof(msg),
-                     "lk {\"status\":\"ended\",\"detail\":\"hash mismatch at frame %u "
-                     "(expected %08x, got %08x)\"}\n",
-                     play_mismatch_frame, play_mismatch_expected, play_mismatch_actual);
-            emit_lk(msg);
-            TerminateProcess(GetCurrentProcess(), 5);
-        }
-        fprintf(stderr, "Podrace PC: replay complete frames=%u hashes=%u mismatches=0 skipped=%u%s\n",
-                play_count, play_hashes_checked, play_skipped, play_note);
-        fflush(stderr);
-        char msg[192];
-        snprintf(msg, sizeof(msg), "lk {\"status\":\"ended\",\"detail\":\"end of the replay%s\"}\n",
-                 play_note);
-        emit_lk(msg);
-        TerminateProcess(GetCurrentProcess(), 0);
-    }
-
-    uint32_t actual = compute_state_hash();
-    while (play_hash_idx < play_hash_count && play_hashes[play_hash_idx].frame < play_frame)
-        ++play_hash_idx;
-    if (play_hash_idx < play_hash_count && play_hashes[play_hash_idx].frame == play_frame &&
-        replaced(play_frame)) {
-        ++play_skipped;
-        ++play_hash_idx;
-    }
-    if (play_hash_idx < play_hash_count && play_hashes[play_hash_idx].frame == play_frame) {
-        uint32_t expected = play_hashes[play_hash_idx].hash;
-        ++play_hashes_checked;
-        if (actual != expected && !play_mismatch_frame) {
-            play_mismatch_frame = play_frame;
-            play_mismatch_expected = expected;
-            play_mismatch_actual = actual;
-            fprintf(stderr, "PC replay mismatch frame %u expected=%08x actual=%08x\n", play_frame,
-                    expected, actual);
-            fflush(stderr);
-            char msg[192];
-            snprintf(msg, sizeof(msg),
-                     "lk {\"status\":\"mismatch\",\"detail\":\"Frame %u differed "
-                     "(expected %08x, got %08x)\"}\n",
-                     play_frame, expected, actual);
-            emit_lk(msg);
-            if (play_strict_mode) {
-                snprintf(msg, sizeof(msg),
-                         "lk {\"status\":\"ended\",\"detail\":\"hash mismatch at frame %u "
-                         "(expected %08x, got %08x)\"}\n",
-                         play_frame, expected, actual);
-                emit_lk(msg);
-                TerminateProcess(GetCurrentProcess(), 5);
-            }
-        }
-        ++play_hash_idx;
-    }
-
-    if (play_frame == 1 || (play_frame % 60) == 0) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "lk {\"status\":\"playing\",\"detail\":\"%u/%u\"}\n",
-                 play_frame, play_count);
-        emit_lk(msg);
-    }
-    pads[0] = play_pads[play_frame - 1][0];
-    pads[1] = play_pads[play_frame - 1][1];
+static void finish(void) {
+    int result = apart ? FAILED : corrections ? CORRECTED : VERIFIED;
+    say("replay %s frames=%u hashes=%u mismatches=%u corrections=%u skipped=%u%s",
+        apart         ? "failed"
+        : corrections ? "corrected"
+                      : "complete",
+        frame_count, checked, differences, corrections, skipped, note);
+    if (apart)
+        emit_lk("ended", "Failed: different from frame %u on (%s)%s", first_apart, first_what, note);
+    else if (corrections)
+        emit_lk("ended", "Played with %u correction%s%s", corrections, corrections == 1 ? "" : "s", note);
+    else
+        emit_lk("ended", "Verified%s", note);
+    TerminateProcess(GetCurrentProcess(), result);
 }
 
-// --- Public entry points -----------------------------------------------------
+static void differs(uint32_t expected, uint32_t actual, const char *what) {
+    apart = TRUE;
+    first_apart = frame;
+    ++differences;
+    snprintf(first_what, sizeof(first_what), "%s", what);
+    say("replay mismatch frame=%u expected=%08x actual=%08x (%s)", frame, expected, actual, what);
+    emit_lk("mismatch", "Different at frame %u (%s)", frame, what);
+    if (strict)
+        finish();
+}
+
+static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
+    while (next_check < check_count && checks[next_check].frame < frame)
+        ++next_check;
+    if (next_check == check_count || checks[next_check].frame != frame)
+        return;
+    const Check *c = &checks[next_check];
+    if (replaced(frame)) {
+        ++skipped;
+        return;
+    }
+    ++checked;
+    if (actual == c->hash || apart)
+        return;
+    uint32_t mask = 0;
+    for (unsigned i = 0; c->words && i < STATE_WORDS; ++i)
+        mask |= (uint32_t)(get_u32(c->words + i * 4) != words[i]) << i;
+    char what[200] = "no details in this file";
+    if (mask)
+        repair_cause_text(mask, what, sizeof(what));
+    differs(c->hash, actual, what);
+}
+
+// The states of the file that belong to this step.
+static void use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
+    for (; next_state < state_count && states[next_state].head.frame <= frame; ++next_state) {
+        const State *s = &states[next_state];
+        const StateHead *h = &s->head;
+        if (h->frame != frame || (actual == h->hash && !apart))
+            continue;
+        BOOL quiet = h->reason == STATE_REPAIR && !apart; // The recording did the same.
+        if (!apart && !quiet)
+            differs(h->hash, actual, "its saved state");
+        const char *why = NULL;
+        BOOL tried = FALSE;
+        uint32_t words[STATE_WORDS];
+        if (!snapshot_allowed(step_flag))
+            why = "the game is loading";
+        else if (now[WORD_LEVEL] != h->level)
+            why = "the game is in another level";
+        else if (state_base() != h->base)
+            why = "its room began differently";
+        else if (!snapshot_save(frame, *step_flag))
+            why = "out of memory";
+        else if (tried = TRUE, !state_apply(h, s->data + sizeof(*h), &why))
+            why = why ? why : "it doesn't fit this game";
+        else {
+            *step_flag = (int)h->flag;
+            snapshot_save(frame, *step_flag);
+            actual = game_state(words);
+            if (actual != h->hash)
+                why = "the game still differs";
+        }
+        if (why) {
+            if (tried)
+                snapshot_load(frame, step_flag); // Half a state is worse than none.
+            say("replay state at frame %u not used: %s", frame, why);
+            if (quiet)
+                differs(h->hash, actual, "after a repair");
+            continue;
+        }
+        say("replay %s at frame %u", quiet ? "followed a repair" : "corrected", frame);
+        if (quiet)
+            continue;
+        ++corrections;
+        apart = FALSE;
+        emit_lk("corrected", "Put right at frame %u", frame);
+    }
+}
+
+// States are changes since the start of their room, so remember the game as it was there.
+static void begin_room(void) {
+    while (next_base < state_count && states[next_base].head.base < frame)
+        ++next_base;
+    if (next_base < state_count && states[next_base].head.base == frame && snapshot_allowed(step_flag)) {
+        snapshot_reset();
+        snapshot_save(frame, *step_flag);
+    }
+}
+
+// PODRACE_PC_TEST_APART=FRAME moves player 1 there, so that the playback has something to correct.
+static void test_apart(void) {
+    static int at = -1;
+    if (at < 0) {
+        char text[16] = {0};
+        GetEnvironmentVariableA("PODRACE_PC_TEST_APART", text, sizeof(text));
+        at = atoi(text);
+    }
+    BYTE *player = *(BYTE **)0x78b2b4;
+    if (at && frame >= (unsigned)at && player) {
+        *(float *)(player + 0x68) += 0.5f;
+        at = 0;
+    }
+}
+
+void replay_play_frame(WORD out[2]) {
+    if (!playing)
+        return;
+    if (++frame > frame_count)
+        finish();
+    test_apart();
+    uint32_t words[STATE_WORDS], actual = game_state(words);
+    check(words, actual);
+    use_states(words, actual);
+    begin_room();
+    tour_step(frame);
+    if (frame == 1 || frame % 60 == 0)
+        emit_lk("playing", "%u/%u", frame, frame_count);
+    out[0] = pads[frame - 1][0];
+    out[1] = pads[frame - 1][1];
+}
+
+// A room is built from the seeds as they are then.
+static void play_room(void) {
+    while (next_room < room_count && get_u32(rooms[next_room]) < frame)
+        ++next_room;
+    if (next_room == room_count || get_u32(rooms[next_room]) != frame)
+        return;
+    const uint8_t *room = rooms[next_room++];
+    BOOL same = TRUE;
+    for (unsigned i = 0; i < ROOM_SEEDS; ++i) {
+        uint32_t *seed = (uint32_t *)replay_seeds[i], value = get_u32(room + 12 + i * 4);
+        same = same && *seed == value;
+        *seed = value;
+    }
+    if (same || apart || get_u32(room + 8) & ROOM_RESEEDED)
+        return;
+    differs(0, 0, "random seeds as a room is built");
+    apart = FALSE; // They were all that differed.
+    ++corrections;
+    emit_lk("corrected", "Put right at frame %u", frame);
+}
+
+// --- Public entry points -------------------------------------------------------------------------
 
 BOOL replay_init(BOOL linked) {
-    rec_trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     WCHAR path[4096];
-    if (resolve_env_path(L"PODRACE_PC_REPLAY", path, (DWORD)(sizeof(path) / sizeof(path[0])))) {
+    const DWORD room = sizeof(path) / sizeof(path[0]);
+    if (resolve_env_path(L"PODRACE_PC_REPLAY", path, room)) {
         if (linked) {
-            fprintf(stderr, "Podrace PC: cannot link and play a replay at the same time\n");
-            fflush(stderr);
+            say("cannot link and play a replay at the same time");
             return FALSE;
         }
         return init_playback(path);
     }
-    if (linked &&
-        resolve_env_path(L"PODRACE_PC_RECORD", path, (DWORD)(sizeof(path) / sizeof(path[0])))) {
-        // The run matters more than its recording, so co-op goes on without one.
-        if (!init_recording(path)) {
-            fprintf(stderr, "Podrace PC: playing on without a replay\n");
-            fflush(stderr);
-        }
+    // The run matters more than its recording, so the game goes on without one.
+    if (resolve_env_path(L"PODRACE_PC_RECORD", path, room)) {
+        if (!replay_record(path, !linked))
+            say("playing on without a replay");
+        else if (!linked)
+            repair_alone();
     }
     return TRUE;
 }
 
-BOOL replay_recording(void) { return rec_active; }
-unsigned replay_current(void) { return play_frame; }
-BOOL replay_playing(void) { return play_active; }
-BOOL replay_fast(void) { return play_active && play_fast_mode; }
+void replay_step(int *flag) {
+    step_flag = flag;
+    replay_record_flag(flag);
+}
+
+void replay_leaving(void) { replay_record_leave(); }
+
+void replay_room_built(unsigned at, BOOL reseeded) {
+    if (playing)
+        play_room();
+    else
+        replay_room(at, reseeded);
+}
+
+unsigned replay_current(void) { return playing ? frame : replay_recorded(); }
+BOOL replay_playing(void) { return playing; }
+BOOL replay_fast(void) { return playing && fast; }

@@ -1,28 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Replays of the PC game: replay.c plays them and replay-write.c records them, in the format of
+// replay-format.h. A frame is one step of the game's main loop, counted from 1. What a file says
+// about frame N is about the game as that step begins.
 #pragma once
 #include <stdint.h>
 #include <windows.h>
+#include "replay-format.h"
 
-// Initialize PC replay recording (PODRACE_PC_RECORD) or playback (PODRACE_PC_REPLAY).
-// Returns FALSE if the requested replay mode cannot be initialized (e.g. invalid file).
-BOOL replay_init(BOOL linked);
+BOOL replay_init(BOOL linked); // FALSE if the game must not run.
 BOOL replay_recording(void);
+BOOL replay_recording_alone(void);
 BOOL replay_playing(void);
-unsigned replay_current(void);
+unsigned replay_current(void); // The step being played, or being recorded outside co-op.
 BOOL replay_fast(void);
 
-// Record newly confirmed linked frames from link.c's ring buffers (non-blocking).
-void replay_confirm(unsigned confirmed, unsigned cursor, unsigned history_len,
-                    const WORD (*used)[2], const uint32_t *hashes);
+// The words every check of the game's state covers, and their hash.
+uint32_t game_state(uint32_t words[STATE_WORDS]);
+extern const uintptr_t replay_seeds[ROOM_SEEDS]; // Where the game keeps its random seeds.
 
-// A desync, and what became of it, in the file at once and with its frames. Any of these makes the
-// file format version 3, so that no Podrace takes it for a run without one.
+// A game's last `length` steps, each at its frame modulo that. Those up to `confirmed` are final.
+typedef struct {
+    unsigned confirmed, cursor, length;
+    const WORD (*used)[2];
+    const uint32_t *hashes;
+    const uint32_t (*states)[STATE_WORDS];
+    const double *times;
+} ReplayHistory;
+void replay_confirm(const ReplayHistory *history); // Once the step at the cursor has been saved.
+void replay_leave(const ReplayHistory *history);   // Before the saved steps are forgotten.
+
+// Cause is what differed: bits 0 to 17 are the words of the game's state (see repair.c).
 enum { REPLAY_DESYNC = 1, REPLAY_REPAIRED, REPLAY_GAVE_UP };
 void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, unsigned through,
                   uint32_t cause);
+void replay_note(unsigned kind, unsigned frame); // EVENT_*
+void replay_room_built(unsigned frame, BOOL reseeded); // As a room's world is about to be built.
 
-// Feed the next recorded frame's inputs and verify periodic state hashes.
+// Playing or recording outside co-op. The flag is update's argument, NULL once it has run.
+void replay_step(int *flag);
+void replay_leaving(void); // The game is about to load something.
 void replay_play_frame(WORD pads[2]);
+void replay_record_step(WORD pads[2]);
 
-// Flush any buffered recording frames and append the footer before process exit.
 void replay_close(void);
+
+// Between replay.c and replay-write.c.
+BOOL replay_record(const WCHAR *path, BOOL alone);
+void replay_record_flag(const int *flag);
+void replay_record_leave(void);
+void replay_room(unsigned frame, BOOL reseeded);
+unsigned replay_recorded(void);

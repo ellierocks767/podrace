@@ -20,15 +20,15 @@ cc=i686-w64-mingw32-clang
 "$cc" -O2 -Wall -Wextra -Werror -municode runner.c watch.c pads.c devices.c \
   -lxinput9_1_0 -lhid -lsetupapi -lole32 -o "$out/podrace-pc.exe"
 "$cc" -O2 -Wall -Wextra -Werror -shared -DPODRACE_BUILD_VERSION="\"$ver\"" \
-  hooks.c link.c audit.c cost.c snapshot.c effects.c pacing.c present.c repair.c replay.c replayed.c \
-  stats.c smooth.c crash.c devices.c \
+  hooks.c link.c audit.c cost.c snapshot.c effects.c pacing.c present.c repair.c replay.c replay-write.c replayed.c \
+  stats.c smooth.c crash.c devices.c tour.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -lhid -lsetupapi -lole32 -o "$out/podrace-pc.dll"
 # Not part of a release: the checks run these on Windows.
 "$cc" -O2 -Wall -Wextra -Werror watch-test.c watch.c crash.c -o "$out/watch-test.exe"
 "$cc" -O2 -Wall -Wextra -Werror snapshot-test.c audit.c cost.c -o "$out/snapshot-test.exe"
 "$cc" -O2 -Wall -Wextra -Werror input-test.c \
-  link.c audit.c cost.c snapshot.c effects.c pacing.c present.c repair.c replay.c replayed.c \
-  stats.c smooth.c crash.c devices.c \
+  link.c audit.c cost.c snapshot.c effects.c pacing.c present.c repair.c replay.c replay-write.c replayed.c \
+  stats.c smooth.c crash.c devices.c tour.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -lhid -lsetupapi -lole32 -o "$out/input-test.exe"
