@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static void measure_scene(IDirect3DDevice9 *device);
+
 static BOOL replace(void **slot, void *hook, void **original) {
     if (*slot == hook)
         return TRUE;
@@ -27,6 +29,7 @@ static BOOL replace(void **slot, void *hook, void **original) {
 
 #include "presentation.h"
 #include "output.h"
+#include "gpu-timing.h"
 
 static const GUID kIID_IDirect3DDevice9Ex = {
     0xb18b10ce, 0x2649, 0x405a, {0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a},
@@ -44,11 +47,19 @@ static HRESULT(WINAPI *present_device)(IDirect3DDevice9 *, const RECT *, const R
 static HWND display_window;
 static IDirect3DDevice9 *display_device;
 static DWORD main_thread_id;
+static BOOL dpi_aware;
+
+static void measure_scene(IDirect3DDevice9 *device) {
+    if (gpu.available && device == display_device && GetCurrentThreadId() == main_thread_id &&
+        !link_replaying())
+        gpu_begin();
+}
 
 static BOOL cfg_use_window;
 static BOOL cfg_borderless;
 static BOOL cfg_trace;
 static BOOL cfg_cap_latency = TRUE;
+static BOOL cfg_gpu_timing;
 static BOOL cfg_fullscreen_vsync;
 static UINT cfg_width;
 static UINT cfg_height;
@@ -180,6 +191,7 @@ static double metric_stddev(const Metric *m) {
 static struct {
     BOOL has_sample;
     double sample_ms;
+    double render_start_ms;
     BOOL has_present;
     double last_present_ms;
     BOOL has_window_start;
@@ -219,6 +231,17 @@ void present_note_sample(void) {
 
 void present_clear_sample(void) {
     stats.has_sample = FALSE;
+}
+
+void present_begin_render(void) {
+    if (!stats.has_sample)
+        stats.render_start_ms = pacing_now_ms();
+}
+
+void present_end_render(void) {
+    present_clear_sample();
+    stats.render_start_ms = 0.0;
+    gpu_cancel();
 }
 
 static void release_frame_queries(void) {
@@ -344,7 +367,7 @@ static void wait_for_frame(BOOL measure) {
 
 // Sends the frame to the GPU, waits for its moment and says when it was drawn. A frame that isn't
 // drawn by then has missed it. One the GPU won't answer for goes out right away, at time 0.
-static double hold_frame(double until, BOOL *missed) {
+static double hold_frame(double until, BOOL *missed, double *copy_end, PaceWake *wake) {
     if (!frame_drawn || FAILED(frame_drawn->lpVtbl->Issue(frame_drawn, D3DISSUE_END)))
         return 0.0;
     HRESULT result;
@@ -355,10 +378,11 @@ static double hold_frame(double until, BOOL *missed) {
         if (result == S_FALSE)
             Sleep(0);
     } while (result == S_FALSE && now < until);
+    *copy_end = pacing_now_ms();
     *missed = result == S_FALSE;
     if (result != S_OK)
         return 0.0;
-    pacing_sleep_until(until);
+    *wake = pacing_sleep_until(until);
     return now;
 }
 
@@ -545,6 +569,15 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
     fprintf(stderr, "Podrace PC: display renderer=%s buffers=%u interval=%#x\n",
             using_dxvk ? "DXVK" : "system", shown->BackBufferCount, shown->PresentationInterval);
     if (!stock_mode) {
+        DWORD process_class = GetPriorityClass(GetCurrentProcess());
+        DWORD process_error = process_class ? 0 : GetLastError();
+        int thread_priority = GetThreadPriority(GetCurrentThread());
+        DWORD thread_error = thread_priority == THREAD_PRIORITY_ERROR_RETURN ? GetLastError() : 0;
+        fprintf(stderr,
+                "Podrace PC: scheduling: process_class=0x%lx(error=%lu) main_priority=%d(error=%lu)"
+                " mmcss_request=none cpu_placement=os dpi=%s\n",
+                process_class, process_error, thread_priority, thread_error,
+                dpi_aware ? "system-aware" : "request refused");
         last_report = pacing_now_ms();
         InterlockedExchange(&report_active, 1);
         fprintf(stderr, "Podrace PC: mode=%uHz measured=%.3fHz (0 unavailable) VRR=%s (%s) pacing=%s interval=%#x\n",
@@ -575,6 +608,7 @@ static void report_latency(double now_ms) {
 
 static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *source, const RECT *dest,
                                      HWND target, const RGNDATA *dirty) {
+    double present_start = pacing_now_ms();
     RECT client;
     if (cfg_borderless && !dest && !source && !target && GetClientRect(display_window, &client) &&
         client.right > 0 && client.bottom > 0) {
@@ -583,7 +617,6 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
-    double present_start = pacing_now_ms();
     // Rollback and catch-up skip presenting intermediate pictures. On a fast display catch-up
     // shows them, as they fit between its refreshes. The newest
     // frame is shown at once, even if it still predicts the partner's pad.
@@ -615,35 +648,40 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     BOOL drew = device != display_device || output_show(device);
     if (!is_main && device == display_device)
         crash_other_picture();
+    GpuFrame *gpu_frame = is_main ? gpu_end() : NULL;
+    BOOL gpu_ready = FALSE;
+    double copy_end;
     if (is_main && qpc_release) {
         // Direct3D otherwise keeps the frame's commands until the Present.
         if (frame_drawn && SUCCEEDED(frame_drawn->lpVtbl->Issue(frame_drawn, D3DISSUE_END)))
-            frame_drawn->lpVtbl->GetData(frame_drawn, NULL, 0, D3DGETDATA_FLUSH);
-        if (!pacing_ready(pacing_now_ms()))
+            gpu_ready = frame_drawn->lpVtbl->GetData(frame_drawn, NULL, 0, D3DGETDATA_FLUSH) == S_OK;
+        copy_end = pacing_now_ms();
+        if (!pacing_ready(copy_end))
             InterlockedIncrement(&late_frames);
+    } else {
+        copy_end = pacing_now_ms();
     }
     double hold = is_main ? vsync_hold_until() : 0.0;
+    PaceWake hold_wake = {0};
     BOOL missed = FALSE;
     double drawn = 0.0;
-    if (is_main && present_start - last_report >= 60000.0) {
-        last_report = present_start;
-        present_report();
-    }
     if (hold > 0.0) {
         if (pacing_now_ms() < hold)
             InterlockedIncrement(&held_frames);
         if (qpc_release) {
-            pacing_sleep_until(hold);
+            hold_wake = pacing_sleep_until(hold);
         } else {
-            drawn = hold_frame(hold, &missed);
+            drawn = hold_frame(hold, &missed, &copy_end, &hold_wake);
             if (missed || drawn > hold)
                 InterlockedIncrement(&late_frames);
         }
     }
+    StatsGpuRelease gpu_release = gpu_frame ? gpu_probe_release(gpu_frame, hold, copy_end, gpu_ready) : GPU_NO_TARGET;
     double call_start = pacing_now_ms();
     showing = TRUE;
     HRESULT result = present_device(device, source, dest, target, dirty);
     showing = 0;
+    double presented = pacing_now_ms();
     if (device != display_device)
         return result;
     if (FAILED(result)) {
@@ -664,7 +702,6 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         return result;
     }
 
-    double presented = pacing_now_ms();
     BOOL count_frame = FALSE;
     if (is_main) {
         if (!stats.has_window_start) {
@@ -678,6 +715,24 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
         double interval_ms = has_interval ? presented - stats.last_present_ms : 0.0;
         if (has_interval)
             metric_add(&stats.interval, interval_ms);
+        double game_start = stats.has_sample ? stats.sample_ms : stats.render_start_ms;
+        if (game_start <= 0.0)
+            game_start = present_start;
+        if (has_interval)
+            game_start = fmax(game_start, stats.last_present_ms);
+        game_start = fmin(game_start, present_start);
+        PaceWake step_wake = pacing_step_wake();
+        StatsPicture picture = {
+            .between_ms = has_interval ? game_start - stats.last_present_ms : 0.0,
+            .game_ms = present_start - game_start,
+            .copy_ms = copy_end - present_start,
+            .hold_ms = call_start - copy_end,
+            .present_ms = presented - call_start,
+            .step_wait_late_ms = step_wake.wait_late_ms,
+            .step_late_ms = step_wake.deadline_late_ms,
+            .hold_wait_late_ms = hold_wake.wait_late_ms,
+            .hold_late_ms = hold_wake.deadline_late_ms,
+        };
         stats.last_present_ms = presented;
         stats.has_present = TRUE;
         if (link_current()) {
@@ -690,7 +745,11 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
             metric_add(&stats.sample_to_present, sample_to_present);
             stats.has_sample = FALSE;
         }
-        stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample);
+        gpu_collect();
+        BOOL gameplay = stats_record_present(presented, interval_ms, has_interval, sample_to_present, has_sample,
+                                            &picture, gpu_frame ? &gpu_release : NULL);
+        if (gameplay && gpu_frame && gpu.available)
+            gpu_commit(gpu_frame, hold);
     }
 
     if (is_main && cap_rest && !--cap_rest) {
@@ -703,6 +762,10 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     if (is_main) {
         pacing_observe_release(call_start);
         vsync_after_present(presented, drawn > 0.0 ? drawn : pacing_now_ms(), missed);
+        if (presented - last_report >= 60000.0) {
+            last_report = presented;
+            present_report();
+        }
         if (cfg_trace && count_frame && ++stats.window_frames == 120)
             report_latency(presented);
     }
@@ -848,6 +911,7 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     if (device != display_device)
         return reset_original(device, display);
     release_frame_queries();
+    gpu_close();
     filter_forget();
     stats_invalidate();
     output_close(device);
@@ -856,6 +920,8 @@ static HRESULT WINAPI hooked_reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETE
     if (SUCCEEDED(result)) {
         log_display(device, display, "Reset");
         init_frame_queries(device);
+        if (cfg_gpu_timing)
+            gpu_open(device);
         watch_vblanks(device, display_window, display);
     }
     pin_fpu();
@@ -921,6 +987,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         flags |= D3DCREATE_MULTITHREADED;
     // Queries keep their device alive, and fullscreen allows only one.
     release_frame_queries();
+    gpu_close();
     filter_forget();
     display_window = display->hDeviceWindow ? display->hDeviceWindow : focus;
     output_close(NULL);
@@ -967,6 +1034,8 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     if (SUCCEEDED(result) && *out) {
         log_display(*out, display, "CreateDevice");
         init_frame_queries(*out);
+        if (cfg_gpu_timing)
+            gpu_open(*out);
         vrr = display_vrr(api->lpVtbl->GetAdapterMonitor(api, adapter));
         watch_vblanks(*out, display_window, &real);
         hook_focus();
@@ -1023,7 +1092,7 @@ static HRESULT WINAPI stock_present(IDirect3DDevice9 *device, const RECT *source
     double now = pacing_now_ms();
     if (SUCCEEDED(result)) {
         stats_record_present(now, now - stats.last_present_ms, stats.has_present,
-                             now - stats.sample_ms, stats.has_sample);
+                             now - stats.sample_ms, stats.has_sample, NULL, NULL);
         stats.last_present_ms = now;
     } else {
         stats_record_drop(now);
@@ -1107,9 +1176,12 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     wine_runtime = on_wine();
     // Otherwise Windows scales the window with the desktop, and blurs it.
     if (!stock_mode)
-        SetProcessDPIAware();
+        dpi_aware = SetProcessDPIAware();
 
     char env[16] = {0};
+    // An opt-out for measuring the cost of driver timestamp queries on the same presentation path.
+    cfg_gpu_timing = !wine_runtime &&
+                     !(GetEnvironmentVariableA("PODRACE_PC_GPU_TIMING", env, sizeof(env)) == 1 && env[0] == '0');
     if (GetEnvironmentVariableA("PODRACE_PC_MAX_FRAME_LATENCY", env, sizeof(env)) && env[0] == '0' &&
         env[1] == '\0')
         cfg_cap_latency = FALSE;

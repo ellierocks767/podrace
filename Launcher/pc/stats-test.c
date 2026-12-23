@@ -166,6 +166,44 @@ static void test_rooms(void) {
     assert(!stats_room_ready(&r, 8, true, 70, 5, false)); // device reset
 }
 
+static void test_late_pictures(void) {
+    StatsPictures pictures = {0};
+    const double intervals[] = {STATS_LATE_PICTURE_MS, 20, 30, 24, 21, 35, 22};
+    for (unsigned i = 0; i < sizeof(intervals) / sizeof(intervals[0]); ++i) {
+        StatsPicture p = {
+            .picture = i + 1,
+            .interval_ms = intervals[i],
+            .copy_ms = (double)i,
+            .step_late_ms = i == 0 ? 0.2 : 0,
+            .hold_late_ms = i == 1 ? 0.2 : STATS_WAKE_MISS_MS,
+        };
+        stats_picture_add(&pictures, &p);
+    }
+    assert(pictures.late == 6 && pictures.step_wake_miss == 1 && pictures.hold_wake_miss == 1);
+    assert(pictures.worst[0].picture == 6 && pictures.worst[0].copy_ms == 5);
+    assert(pictures.worst[1].picture == 3 && pictures.worst[1].interval_ms == 30);
+    assert(pictures.worst[2].picture == 4 && pictures.worst[3].picture == 7);
+}
+
+static void test_gpu_timing(void) {
+    assert(stats_gpu_release(0, 8, 9, 10, true, false) == GPU_NO_TARGET);
+    assert(stats_gpu_release(10, 11, 12, 13, true, false) == GPU_MARKER_AFTER_RELEASE);
+    assert(stats_gpu_release(10, 8, 9, 10, true, false) == GPU_READY_BY_RELEASE);
+    assert(stats_gpu_release(10, 8, 10, 11, false, true) == GPU_PENDING_AT_RELEASE);
+    assert(stats_gpu_release(10, 8, 9, 11, true, false) == GPU_RELEASE_UNKNOWN);
+    assert(stats_gpu_release(10, 8, 9, 11, false, true) == GPU_RELEASE_UNKNOWN);
+    assert(stats_gpu_release(10, 8, 11, 12, true, false) == GPU_RELEASE_UNKNOWN);
+
+    assert(stats_gpu_elapsed_ms(UINT64_MAX - 100, UINT64_MAX, 100000, false) == 1.0);
+    assert(stats_gpu_elapsed_ms(1, 2, 0, false) < 0.0);
+    assert(stats_gpu_elapsed_ms(1, 2, 100, true) < 0.0);
+    assert(stats_gpu_elapsed_ms(2, 1, 100, false) < 0.0);
+    assert(stats_gpu_finished_late(10, 8, 9, 3));
+    assert(stats_gpu_finished_late(10, 8, 11, 1));
+    assert(!stats_gpu_finished_late(10, 8, 9, 2));
+    assert(!stats_gpu_finished_late(0, 8, 9, 3));
+}
+
 int main(void) {
     test_rooms();
     test_empty_and_single();
@@ -173,6 +211,8 @@ int main(void) {
     test_uniform_and_bimodal_percentiles();
     test_merge();
     test_spikes_and_loss();
+    test_late_pictures();
+    test_gpu_timing();
     printf("stats tests passed\n");
     return 0;
 }

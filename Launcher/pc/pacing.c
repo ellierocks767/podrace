@@ -72,18 +72,23 @@ double pacing_now_ms(void) {
 static HANDLE pace_timer;
 static BOOL pace_timer_init;
 static BOOL pace_period_set;
+static volatile LONG timer_status_ready;
+static DWORD power_error, timer_error;
+static MMRESULT period_result;
+static PaceWake step_wake;
 
 // Windows 11 drops the timer resolution and clock speed of a covered or minimized window.
 // The partner waits for this side, so ask it not to. Older versions refuse; that's fine.
-static void keep_timer_resolution(void) {
+static DWORD keep_timer_resolution(void) {
     struct {
         ULONG version, control, state;
     } power = {1, 0x1 | 0x4, 0}; // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, both off
     typedef BOOL(WINAPI * SetProcessInformationFn)(HANDLE, int, void *, DWORD);
     SetProcessInformationFn set = (SetProcessInformationFn)(void *)GetProcAddress(
         GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation");
-    if (set)
-        set(GetCurrentProcess(), 4, &power, sizeof(power)); // ProcessPowerThrottling
+    if (!set)
+        return ERROR_PROC_NOT_FOUND;
+    return set(GetCurrentProcess(), 4, &power, sizeof(power)) ? ERROR_SUCCESS : GetLastError();
 }
 
 static void init_pace_timer(void) {
@@ -92,20 +97,24 @@ static void init_pace_timer(void) {
     pace_timer_init = TRUE;
     // The game sleeps 1 to 3 ms on its main thread, and so does the GPU wait. At Windows'
     // default resolution each can take 15.6 ms, a whole frame. Wine always sleeps 1 ms.
-    keep_timer_resolution();
-    timeBeginPeriod(1);
-    pace_period_set = TRUE;
+    power_error = keep_timer_resolution();
+    period_result = timeBeginPeriod(1);
+    pace_period_set = period_result == TIMERR_NOERROR;
     enum {
         MANUAL_RESET_FLAG = 0x00000001u,
         HIGH_RES_FLAG = 0x00000002u, // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+)
     };
     HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    timer_error = ERROR_PROC_NOT_FOUND;
     if (kernel32) {
         CreateWaitableTimerExWFn create_ex =
             (CreateWaitableTimerExWFn)(void *)GetProcAddress(kernel32, "CreateWaitableTimerExW");
-        if (create_ex)
+        if (create_ex) {
             pace_timer = create_ex(NULL, NULL, MANUAL_RESET_FLAG | HIGH_RES_FLAG, TIMER_ALL_ACCESS);
+            timer_error = pace_timer ? ERROR_SUCCESS : GetLastError();
+        }
     }
+    InterlockedExchange(&timer_status_ready, 1);
     if (pace_timer) {
         if (trace_enabled)
             fprintf(stderr, "Podrace PC: pacer: high-resolution waitable timer active\n");
@@ -115,11 +124,22 @@ static void init_pace_timer(void) {
     }
 }
 
-void pacing_sleep_until(double target_ms) {
+size_t pacing_format_timer(char *text, size_t cap) {
+    if (!InterlockedCompareExchange(&timer_status_ready, 0, 0))
+        return 0;
+    int n = snprintf(text, cap, " power_throttling=%s(%lu) timer_period_1ms=%s(%u) wait_timer=%s(%lu)",
+                     power_error ? "refused" : "off", power_error,
+                     period_result ? "refused" : "active", period_result,
+                     timer_error ? "Sleep" : "high-res", timer_error);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+PaceWake pacing_sleep_until(double target_ms) {
     init_pace_timer();
+    PaceWake wake = {0};
     double now = pacing_now_ms();
     if (now >= target_ms)
-        return;
+        return wake;
     if (pace_timer) {
         const double high_res_spin_ms = 0.35;
         while (target_ms - now > high_res_spin_ms) {
@@ -133,20 +153,28 @@ void pacing_sleep_until(double target_ms) {
             due.QuadPart = -ticks_100ns;
             SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE);
             WaitForSingleObject(pace_timer, 20);
-            now = pacing_now_ms();
+            double woke = pacing_now_ms();
+            wake.wait_late_ms = fmax(wake.wait_late_ms, woke - (now + ticks_100ns / 10000.0));
+            now = woke;
         }
     } else {
         const double fallback_spin_ms = 1.2;
         while (target_ms - now > fallback_spin_ms) {
             Sleep(1);
-            now = pacing_now_ms();
+            double woke = pacing_now_ms();
+            wake.wait_late_ms = fmax(wake.wait_late_ms, woke - (now + 1.0));
+            now = woke;
         }
     }
     while (now < target_ms) {
         YieldProcessor();
         now = pacing_now_ms();
     }
+    wake.deadline_late_ms = now - target_ms;
+    return wake;
 }
+
+PaceWake pacing_step_wake(void) { return step_wake; }
 
 // --- Vblank watcher thread and latent sync ------------------------------------
 
@@ -291,7 +319,9 @@ void pacing_vblank_gaps(double at[3]) {
 
 static DWORD WINAPI vblank_worker(void *unused) {
     (void)unused;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    BOOL raised = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    fprintf(stderr, "Podrace PC: scheduling: vblank priority HIGHEST %s(%lu)\n",
+            raised ? "active" : "refused", raised ? 0ul : GetLastError());
     double test_hz = test_vblank_hz();
     if (test_hz > 0.0) {
         run_test_vblanks(test_hz);
@@ -532,6 +562,7 @@ void pacing_shift_clock(double delta_ms) {
 }
 
 void pacing_shutdown(void) {
+    InterlockedExchange(&timer_status_ready, 0);
     if (pace_timer) {
         CloseHandle(pace_timer);
         pace_timer = NULL;
@@ -597,6 +628,7 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
 
 void pacing_wait(BOOL (*pending)(void)) {
     init_pace_timer();
+    step_wake = (PaceWake){0};
     double now = pacing_now_ms();
     BOOL behind = pace_sched.has_deadline && now > pace_sched.deadline &&
                   now - pace_sched.deadline <= PACE_CATCHUP_MAX_MS;
@@ -615,10 +647,15 @@ void pacing_wait(BOOL (*pending)(void)) {
         // A known correction costs several milliseconds before the next Present.
         // Give it a head start without advancing any subsequent deadline.
         if (pending && target - now > 2.0)
-            pacing_sleep_until(target - 2.0);
-        if (!pending || !pending())
-            pacing_sleep_until(target);
+            step_wake.wait_late_ms = pacing_sleep_until(target - 2.0).wait_late_ms;
+        BOOL finish_wait = !pending || !pending();
+        if (finish_wait) {
+            PaceWake wake = pacing_sleep_until(target);
+            step_wake.wait_late_ms = fmax(step_wake.wait_late_ms, wake.wait_late_ms);
+        }
         now = pacing_now_ms();
+        if (finish_wait)
+            step_wake.deadline_late_ms = fmax(0.0, now - target);
         if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
             pace_sched.deadline = now + PACE_STEP_MS;
             pace_sched.catching_up = false;

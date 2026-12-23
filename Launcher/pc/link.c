@@ -460,7 +460,9 @@ static DWORD WINAPI network(void *unused) {
         return 1;
     }
     // It only copies and sends; a late pad costs the other player a frame.
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    BOOL raised = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    fprintf(stderr, "Podrace PC: scheduling: link priority HIGHEST %s(%lu)\n",
+            raised ? "active" : "refused", raised ? 0ul : GetLastError());
     DWORD seen = clock_ms(), sent = 0;
     EnterCriticalSection(&lock);
     probe_start = seen;

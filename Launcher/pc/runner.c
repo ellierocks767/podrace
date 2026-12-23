@@ -218,10 +218,13 @@ int wmain(int argc, WCHAR **argv) {
     } else {
         // A cutscene or XInput-only play can look idle to Windows. Keep the
         // request on the waiting thread so it expires even if the game crashes.
-        if (linked && !SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED))
-            fprintf(stderr, "Podrace PC: could not inhibit idle sleep (%lu)\n", GetLastError());
+        BOOL keep_awake = !stock_timing();
+        if (keep_awake) {
+            keep_awake = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) != 0;
+            watch_log("scheduling: display and system idle inhibition %s", keep_awake ? "active" : "refused");
+        }
         result = watch_run();
-        if (linked)
+        if (keep_awake)
             SetThreadExecutionState(ES_CONTINUOUS);
     }
     if (result == 0xc0000135u)

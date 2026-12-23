@@ -28,7 +28,7 @@ typedef struct {
     volatile LONG resumed;     // the game's own filter let it go on after that
     DWORD pointers;            // that exception's EXCEPTION_POINTERS in the game
     volatile LONG summary;     // which text below is whole, from 1; 0 once the game wrote its own
-    char summaries[2][2048];
+    char summaries[2][4096];
     Fault last, crash;
 } Watch;
 

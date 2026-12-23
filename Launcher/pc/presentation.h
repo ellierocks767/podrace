@@ -440,7 +440,12 @@ static HRESULT WINAPI draw_indexed_up(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type
 
 // Overlays also draw from EndScene, where a frame that isn't shown has no place for them.
 static HRESULT WINAPI begin_scene(IDirect3DDevice9 *d) {
-    return !unfiltered(d) && link_replaying() ? D3D_OK : stock.BeginScene(d);
+    if (!unfiltered(d) && link_replaying())
+        return D3D_OK;
+    HRESULT result = stock.BeginScene(d);
+    if (SUCCEEDED(result))
+        measure_scene(d);
+    return result;
 }
 
 static HRESULT WINAPI end_scene(IDirect3DDevice9 *d) {
