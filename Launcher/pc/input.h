@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include <xinput.h>
+#include "pads.h"
 
 enum { LEFT, RIGHT, UP, DOWN, JUMP, ATTACK, SPECIAL, TAG, START, ACTIONS };
 typedef struct {
@@ -28,24 +28,11 @@ static BOOL parse_input(const char *text) {
             return FALSE;
         for (int i = 0; i < ACTIONS; ++i, text += 2) {
             b->code[i] = decode_byte(text);
-            if (b->device && b->code[i] >= 20)
+            if (b->device && b->code[i] >= PAD_CODES)
                 return FALSE;
         }
     }
     return TRUE;
-}
-
-static DWORD buttons(XINPUT_GAMEPAD pad) {
-    DWORD bits = pad.wButtons;
-    if (pad.sThumbLX < -XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
-        bits |= 1u << 16;
-    if (pad.sThumbLX > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
-        bits |= 1u << 17;
-    if (pad.sThumbLY > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
-        bits |= 1u << 18;
-    if (pad.sThumbLY < -XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
-        bits |= 1u << 19;
-    return bits;
 }
 
 static WORD actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {

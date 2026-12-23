@@ -69,9 +69,16 @@ cards from its own list. Podrace skips that slow query, so the game also starts 
 effects in the game's video options. In co-op both games use the host's options, and level music and
 ambience are off. Cutscenes and sound effects still play.
 
-In **PC controls**, choose Keyboard or an XInput controller slot for each player.
-Expand a player's bindings to change individual actions. Keyboard and controller bindings
-are saved separately. The left stick uses digital directions with a dead zone.
+**PC controls** lists the keyboard and each connected controller, by name. Press a button on a
+controller to see which one it is. Pick one for each player, then click an action and press the key
+or button for it, or use **Set all in order** to go through every action. Esc cancels, and
+right-clicking an action picks from a list instead. A key or button another action had swaps with
+this one's. Keyboard and controller bindings are saved separately. Sticks count as digital
+directions with a dead zone, and the triggers can be bound too.
+
+The list comes from the game's own runner, so it shows what the game can read: XInput (Xbox-style)
+controllers. The page names any other controller it finds, but the game can't use it. On Linux it
+shows what Wine gives the game, and the first look sets up Wine.
 By default Player 1 moves with WASD, jumps and confirms with J, attacks with K, uses the
 Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and numpad
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.

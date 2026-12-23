@@ -7,6 +7,8 @@
 #include "stock.h"
 #include "watch.h"
 
+int watch_pads(void);
+
 // The path of a file beside this helper.
 static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
     DWORD n = GetModuleFileNameW(NULL, path, size);
@@ -128,6 +130,8 @@ static BOOL load_hooks(HANDLE game) {
 int wmain(int argc, WCHAR **argv) {
     if (argc == 2 && !wcscmp(argv[1], L"--dxvk-probe"))
         return dxvk_probe();
+    if (argc == 2 && !wcscmp(argv[1], L"--pads"))
+        return watch_pads();
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     // Give the GUI child the launcher's handles explicitly so both linked `lk`
     // pipes and solo log redirection work on native Windows as well as Wine.
