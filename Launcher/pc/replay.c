@@ -375,7 +375,7 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
 }
 
 // The states of the file that belong to this step.
-static void use_states(uint32_t actual) {
+static void use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
     for (; next_state < state_count && states[next_state].head.frame <= frame; ++next_state) {
         const State *s = &states[next_state];
         const StateHead *h = &s->head;
@@ -385,14 +385,17 @@ static void use_states(uint32_t actual) {
         if (!apart && !quiet)
             differs(h->hash, actual, "its saved state");
         const char *why = NULL;
+        BOOL tried = FALSE;
         uint32_t words[STATE_WORDS];
         if (!snapshot_allowed(step_flag))
             why = "the game is loading";
+        else if (now[WORD_LEVEL] != h->level)
+            why = "the game is in another level";
         else if (state_base() != h->base)
             why = "its room began differently";
         else if (!snapshot_save(frame, *step_flag))
             why = "out of memory";
-        else if (!state_apply(h, s->data + sizeof(*h), &why))
+        else if (tried = TRUE, !state_apply(h, s->data + sizeof(*h), &why))
             why = why ? why : "it doesn't fit this game";
         else {
             *step_flag = (int)h->flag;
@@ -402,6 +405,8 @@ static void use_states(uint32_t actual) {
                 why = "the game still differs";
         }
         if (why) {
+            if (tried)
+                snapshot_load(frame, step_flag); // Half a state is worse than none.
             say("replay state at frame %u not used: %s", frame, why);
             if (quiet)
                 differs(h->hash, actual, "after a repair");
@@ -449,7 +454,7 @@ void replay_play_frame(WORD out[2]) {
     test_apart();
     uint32_t words[STATE_WORDS], actual = game_state(words);
     check(words, actual);
-    use_states(actual);
+    use_states(words, actual);
     begin_room();
     tour_step(frame);
     if (frame == 1 || frame % 60 == 0)

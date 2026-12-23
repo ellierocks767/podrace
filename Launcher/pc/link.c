@@ -680,6 +680,8 @@ BOOL link_correction_pending(void) {
     return pending;
 }
 
+static BOOL waited; // For the replay: a wait has begun and no step has followed it yet.
+
 // For the partner's next packet, or a tenth of a second.
 static void wait_packet(void) {
     // Network waits do not create hitch catch-up debt.
@@ -687,9 +689,10 @@ static void wait_packet(void) {
     BOOL playing_wait = local.delay && peer.delay;
     if (playing_wait)
         stats_wait_begin(wait_start);
-    static double waiting; // Waits in a row are one.
-    if (playing_wait && wait_start - waiting > 5)
+    if (playing_wait && !waited) {
+        waited = TRUE; // Waits in a row are one.
         replay_note(EVENT_WAIT, cursor);
+    }
     LeaveCriticalSection(&lock);
     // A partner still loading or reconnecting can take seconds. Its network thread
     // keeps sending meanwhile, so count time here instead of waiting for a silence.
@@ -702,7 +705,6 @@ static void wait_packet(void) {
     }
     if (playing_wait)
         stats_wait_end(wait_end);
-    waiting = wait_end;
     EnterCriticalSection(&lock);
     pacing_shift_clock(wait_end - wait_start);
 }
@@ -779,6 +781,9 @@ static void end_history(void) {
 }
 
 static void advance(WORD pads[2], BOOL save) {
+    if (waited)
+        replay_note(EVENT_WAITED, cursor);
+    waited = FALSE;
     if (save && step_flag) {
         if (!first)
             first = cursor;
