@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::pc_input::DEVICES;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
     pub vendor: u16,
@@ -15,7 +17,8 @@ pub struct Pad {
 }
 
 impl Pad {
-    pub fn name(&self) -> &'static str {
+    /// What to call an XInput controller.
+    pub fn maker(&self) -> &'static str {
         match self.vendor {
             0x045e => "Xbox controller",
             0x054c => "PlayStation controller",
@@ -27,11 +30,25 @@ impl Pad {
     }
 }
 
+/// The GameCube adapter, for when its ports can't be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Adapter {
+    #[default]
+    None,
+    Ready,
+    /// It isn't on WinUSB.
+    NoDriver,
+    /// Another program has it.
+    Busy,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
-    /// Every slot has been looked at.
+    /// Every device has been looked for.
     pub ready: bool,
-    pub pads: [Option<Pad>; 4],
+    /// By device number, less one (crate::pc_input::device).
+    pub pads: [Option<Pad>; DEVICES as usize],
+    pub adapter: Adapter,
     /// Controllers the system has that the game can't read.
     pub others: Vec<String>,
     pub error: Option<String>,
@@ -52,11 +69,19 @@ impl Seen {
         let slot = |n: &str| {
             n.parse::<usize>()
                 .ok()
-                .filter(|n| (1..=4).contains(n))
+                .filter(|n| (1..=DEVICES.into()).contains(n))
                 .map(|n| n - 1)
         };
         match words[..] {
             ["ready"] => self.ready = true,
+            ["adapter", state] => {
+                self.adapter = match state {
+                    "ready" => Adapter::Ready,
+                    "driver" => Adapter::NoDriver,
+                    "busy" => Adapter::Busy,
+                    _ => Adapter::None,
+                }
+            }
             ["gone", n] => {
                 if let Some(slot) = slot(n) {
                     self.pads[slot] = None;
@@ -174,19 +199,24 @@ mod tests {
         for line in [
             "pad 1 045e 0b13 00000000\r",
             "pad 3 0000 0000 00201000",
+            "pad 12 0000 0000 00000010",
+            "adapter busy",
             "others\tDualSense",
             "ready",
         ] {
             seen.read(line);
         }
         assert!(seen.ready);
-        assert_eq!(seen.pads[0].unwrap().name(), "Xbox controller");
+        assert_eq!(seen.pads[0].unwrap().maker(), "Xbox controller");
         assert_eq!(seen.pads[2].unwrap().held, 1 << 21 | 1 << 12);
+        assert_eq!(seen.pads[11].unwrap().held, 1 << 4);
+        assert_eq!(seen.adapter, Adapter::Busy);
         assert_eq!(seen.others, ["DualSense"]);
-        for line in ["gone 1", "others", "pad 9 0 0 0", "gone 0", "pad 2 x y z", ""] {
+        for line in ["gone 1", "others", "gone 12", "pad 13 0 0 0", "adapter none", "gone 0", "pad 2 x y z", ""] {
             seen.read(line);
         }
-        assert_eq!(seen.pads.map(|p| p.is_some()), [false, false, true, false]);
+        assert_eq!(seen.pads.iter().flatten().count(), 1);
+        assert_eq!(seen.adapter, Adapter::None);
         assert!(seen.others.is_empty());
     }
 }

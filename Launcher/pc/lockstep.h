@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "pad-word.h"
 #include "window.h"
 
 // One packet covers both peers' maximum lead, the prediction window and
@@ -73,7 +74,7 @@ static int accept_packet(const Packet *p, const Packet *local, const Packet *pee
         p->last > local->last + local->hold + 1 + (local->rollback && p->rollback ? WINDOW : 0))
         return 0;
     for (int i = 0; i < HISTORY; ++i)
-        if (p->input[i] >= 512)
+        if (!pad_valid(p->input[i]))
             return 0;
     // Already submitted pad samples cannot change, even on retransmission.
     for (unsigned age = p->last - peer->last; age < HISTORY && age < p->last; ++age) {
@@ -103,7 +104,7 @@ static int can_advance(const Packet *local, const Packet *peer, uint32_t index, 
 static uint16_t pad_at(const Packet *p, uint32_t previous, uint32_t index) {
     uint16_t mask = index ? p->input[index % HISTORY] : 0;
     for (uint32_t i = previous + 1; i < index; ++i)
-        mask |= p->input[i % HISTORY] & 0x1f0;
+        mask |= p->input[i % HISTORY] & PAD_BUTTONS;
     return mask;
 }
 

@@ -23,7 +23,7 @@ static void history(void) {
     sent.last = 8;
     assert(!accept_packet(&sent, &local, &peer, key));
     sent.last = 0;
-    sent.input[0] = 512;
+    sent.input[0] = 0xfe0f; // Past the stick's grid.
     assert(!accept_packet(&sent, &local, &peer, key));
     sent.input[0] = 0;
     peer = sent;

@@ -99,7 +99,32 @@ def tour(seat):
     yield 4190, 0
 
 
-def soak(seat, seed, frames):
+def stick(x, y):
+    # A stick position as pad-word.h packs it: 22 steps each way, right and down positive.
+    if x % 22 == 0 and y % 22 == 0:
+        return (x < 0) | (x > 0) << 1 | (y < 0) << 2 | (y > 0) << 3
+    cell = 16 + (x + 22) * 45 + y + 22
+    return cell >> 4 << 9 | cell & 15
+
+
+def gait(seat):
+    # Player 1 crosses the diner and back at each tilt, so the state lines show its speed: a round
+    # gate's corner as the game itself takes it, the same corner shaped, a little off it, half
+    # tilt, and keys.
+    for f, mask in walk(seat):
+        if f >= 1360:
+            break
+        yield f, mask
+    if not seat:
+        for i, (x, y) in enumerate(((16, 16), (22, 22), (22, 18), (12, 12), (22, 0), (16, 0))):
+            start = 1381 + 240 * i
+            yield start, stick(x, -y)
+            yield start + 60, 0
+            yield start + 120, stick(-x, y)
+            yield start + 180, 0
+
+
+def soak(seat, seed, frames, analog=False):
     # Use the normal title/new game/drop-in sequence. Leave both pads
     # neutral through room loads and pair Start presses around each pause.
     for frame, mask in walk(seat):
@@ -121,7 +146,10 @@ def soak(seat, seed, frames):
                 frame += 130
                 pause += 2400
                 continue
-            direction = rng.choice((0, 1, 2, 4, 8, 5, 6, 9, 10))
+            if analog and rng.random() < 0.8:
+                direction = stick(rng.randint(-22, 22), rng.randint(-22, 22))
+            else:
+                direction = rng.choice((0, 1, 2, 4, 8, 5, 6, 9, 10))
             action = rng.choice((0, 0, 16, 32, 32, 64, 128))
             yield frame, direction | action
             frame += rng.randint(3, 8)
@@ -163,7 +191,10 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if args.d3d9:
         shutil.copyfile(args.d3d9, folder / "d3d9.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
-    script = soak(seat, args.soak, args.frames) if args.soak is not None else (tour if args.tour else walk)(seat)
+    if args.soak is not None:
+        script = soak(seat, args.soak, args.frames, args.stick)
+    else:
+        script = (gait if args.gait else tour if args.tour else walk)(seat)
     (folder / "input.txt").write_text("".join(f"{f} {m:x}\n" for f, m in script))
     settings = dict(
         base_env,
@@ -817,6 +848,8 @@ def build_parser():
     parser.add_argument("--fullscreen", action="store_true", help="exclusive fullscreen, as on Windows")
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
+    parser.add_argument("--stick", action="store_true", help="with --soak, mostly analog directions")
+    parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     return parser

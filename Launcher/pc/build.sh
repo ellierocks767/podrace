@@ -17,9 +17,11 @@ if [ -n "$sha" ]; then
 fi
 : "${ver:=unknown}"
 cc=i686-w64-mingw32-clang
-"$cc" -O2 -Wall -Wextra -Werror -municode runner.c watch.c pads.c -lxinput9_1_0 -lhid -o "$out/podrace-pc.exe"
+"$cc" -O2 -Wall -Wextra -Werror -municode runner.c watch.c pads.c devices.c \
+  -lxinput9_1_0 -lhid -lsetupapi -lole32 -o "$out/podrace-pc.exe"
 "$cc" -O2 -Wall -Wextra -Werror -shared -DPODRACE_BUILD_VERSION="\"$ver\"" \
-  hooks.c link.c audit.c snapshot.c effects.c pacing.c present.c replay.c stats.c smooth.c crash.c \
-  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -o "$out/podrace-pc.dll"
+  hooks.c link.c audit.c snapshot.c effects.c pacing.c present.c replay.c stats.c smooth.c crash.c devices.c \
+  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
+  -lhid -lsetupapi -lole32 -o "$out/podrace-pc.dll"
 # Not part of a release: the checks run it on Windows.
 "$cc" -O2 -Wall -Wextra -Werror watch-test.c watch.c crash.c -o "$out/watch-test.exe"

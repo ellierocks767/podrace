@@ -4,7 +4,7 @@
 //!
 //! Sibling format to GameCube's `PODR` (`replays.rs`), using a distinct `"PODP"` magic so a
 //! GameCube replay can never be opened as a PC replay or vice versa:
-//! - 8-byte header: `"PODP"` + `u16` LE version (1) + `u16` LE flags (0)
+//! - 8-byte header: `"PODP"` + `u16` LE version + `u16` LE flags (0)
 //! - Sequential chunks: `u8` tag + `u32` LE len + `payload[len]`
 //!   - `0x01` META:   UTF-8 JSON of `PcMeta` (written by the launcher before starting the game)
 //!   - `0x02` SAVES:  starting save files (`pc_saves::Saves`, written by the launcher)
@@ -27,7 +27,13 @@ pub const FPS: u32 = replays::FPS;
 
 pub const MAGIC: &[u8; 4] = b"PODP";
 const GAMECUBE_MAGIC: &[u8; 4] = b"PODR";
-pub const FORMAT_VERSION: u16 = 1;
+/// What this Podrace records. Version 2 pads can hold a stick position (Launcher/pc/pad-word.h);
+/// version 1 is the same without them, and still plays.
+pub const FORMAT_VERSION: u16 = 2;
+
+fn readable(format_version: u16) -> bool {
+    (1..=FORMAT_VERSION).contains(&format_version)
+}
 const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
@@ -156,7 +162,7 @@ impl PcReplay {
     }
 
     pub fn compatibility(&self) -> Compatibility {
-        if self.format_version != FORMAT_VERSION {
+        if !readable(self.format_version) {
             return Compatibility::UnsupportedFormat(self.format_version);
         }
         if !self.meta.game.is_empty() && self.meta.game != podrace_proto::PC_JP_1_0 {
@@ -178,7 +184,7 @@ impl PcReplay {
     }
 
     pub fn can_play(&self) -> bool {
-        self.format_version == FORMAT_VERSION
+        readable(self.format_version)
             && self.frames > 0
             && !matches!(self.compatibility(), Compatibility::UnsupportedGame(_))
     }
@@ -368,7 +374,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     let format_version = read_header(&mut file)?;
 
     let mut footer: Option<(u32, u32)> = None;
-    if format_version == FORMAT_VERSION && file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
+    if readable(format_version) && file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
         file.seek(SeekFrom::End(-(FOOTER_CHUNK_SIZE as i64)))?;
         let mut tail = [0u8; 17];
         if file.read_exact(&mut tail).is_ok()
@@ -410,7 +416,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
                     break;
                 }
             }
-            TAG_FRAMES if format_version == FORMAT_VERSION && len >= 8 => {
+            TAG_FRAMES if readable(format_version) && len >= 8 => {
                 let mut prefix = [0u8; 8];
                 file.read_exact(&mut prefix)?;
                 let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
@@ -427,7 +433,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
                     break;
                 }
             }
-            TAG_FOOTER if format_version == FORMAT_VERSION && len == 12 => {
+            TAG_FOOTER if readable(format_version) && len == 12 => {
                 let mut body = [0u8; 12];
                 if file.read_exact(&mut body).is_ok() && &body[8..12] == FOOTER_MAGIC {
                     footer = Some((
@@ -447,7 +453,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     }
 
     let (frames, hashes) = footer.unwrap_or((scanned_frames, scanned_hashes));
-    if format_version == FORMAT_VERSION && frames == 0 {
+    if readable(format_version) && frames == 0 {
         return Err(OpenError::NoFrames);
     }
     Ok(PcReplay {
@@ -457,7 +463,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         hashes,
         size: file_len,
         format_version,
-        truncated: format_version == FORMAT_VERSION && footer.is_none(),
+        truncated: readable(format_version) && footer.is_none(),
     })
 }
 
@@ -489,7 +495,7 @@ pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let format_version = read_header(&mut file)?;
-    if format_version != FORMAT_VERSION {
+    if !readable(format_version) {
         return Err(OpenError::UnsupportedFormat(format_version));
     }
 
@@ -777,25 +783,25 @@ mod tests {
             Err(OpenError::InvalidSaves)
         ));
 
-        // Future format version (v2).
+        // A future format version.
         let future = root.path().join("future.podrace-pc");
         {
             let mut file = File::create(&future).unwrap();
             let mut hdr = [0u8; 8];
             hdr[0..4].copy_from_slice(MAGIC);
-            hdr[4..6].copy_from_slice(&2u16.to_le_bytes());
+            hdr[4..6].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
             file.write_all(&hdr).unwrap();
             let meta_bytes = serde_json::to_vec(&sample_meta()).unwrap();
             write_chunk(&mut file, TAG_META, &meta_bytes).unwrap();
         }
         assert!(matches!(
             open_for_playback(&future),
-            Err(OpenError::UnsupportedFormat(2))
+            Err(OpenError::UnsupportedFormat(3))
         ));
         let summary = load(&future).unwrap();
-        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(2));
+        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(3));
         assert!(!summary.can_play());
-        assert!(summary.compatibility().message().unwrap().contains("v2"));
+        assert!(summary.compatibility().message().unwrap().contains("v3"));
     }
 
     #[test]
