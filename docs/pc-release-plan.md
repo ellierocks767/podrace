@@ -9,7 +9,7 @@ the replay file is enough to verify the run, now and years from now.
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 22 December 2026, at 0.7.42 (#210). Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 23 December 2026, after 0.7.42. Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## Where we are
 
@@ -17,16 +17,13 @@ The features are built: rooms, direct link with reconnect, rollback up to 8 step
 repair, saves for both players, restart, replays, controllers, steady display, and logs that explain
 a failure. On one AMD machine, long simulated runs show no differences between the two games.
 
-What's left is mostly proof, and nearly all of it needs people:
+Ellie reports that testing the current build on Windows is mostly done. What isn't recorded yet:
 
 | Unknown | Why it matters |
 |---|---|
-| No co-op run on a Windows PC with a GPU | It is the setup 1.0 is for |
 | No link between two real home networks | There is no relay, so some pairs may never connect |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
 | Only the diner, *Negotiations* and *Invasion of Naboo* are tested | The other levels, their cutscenes and later saves could desync or crash |
-| 0.7.42 combines #210 and #211 with one 6,780-frame check | #210's long runs were made without live repair |
-| Desyncs are found by testing, not ruled out from the code | Repair should be a fallback, not how the game stays in sync |
 | A replay is inputs and a hash every half second | One difference spoils the rest, and most co-op updates risk one, so old files can't be relied on |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
@@ -56,12 +53,16 @@ Finish what #210 stopped, on `main` as it is now:
 - [ ] 8-step sync test through the tour.
 - [ ] 36,000-frame soak at 100 ms with 2% loss, with `--stick`.
 - [ ] Windows against Wine at 107 ms with 2% loss.
-- [ ] A refused repair, a save and load, and restarts in a row from either seat.
-- [ ] `input-test` and `snapshot-test` run in CI. Today they only run by hand.
+- [ ] A save and load, and restarts in a row from either seat.
+- [x] A refused repair.
+- [x] `input-test` and `snapshot-test` run in CI.
 
 **Done when:** no differences, and that version is named as the one for the first session.
 
 ### 2. First real session (Ellie and someone from the Discord, by 24 December)
+
+Ellie has mostly finished testing the current build on Windows. Tick what that covered; the rest still
+stands.
 
 [#171](https://github.com/ellierocks767/podrace/issues/171), with the [checklist](pc-windows-check.md).
 Keep it to about 45 minutes, because its job is to find problems while there is time to fix them.
@@ -81,18 +82,19 @@ Don't wait for priority 1 if a partner is free sooner. Ask the Discord for runne
 The two games must stay the same by design. Use lsw1-decomp and its PC symbol map to go from "no
 test has differed" to "we know why it can't". Write the result in `docs/pc-determinism.md`.
 
-- [ ] List everything a game step reads that could differ between two PCs: clocks, both random
+- [x] List everything a game step reads that could differ between two PCs: clocks, both random
   generators, controller state, file loads finishing, sound and movie positions, floating point,
   uninitialised memory, addresses, and settings such as resolution. Name the function for each, and
   how Podrace makes it the same.
-- [ ] List every writable global and heap block a step writes. Each is saved for rollback, rebuilt, or
+- [x] List every writable global and heap block a step writes. Each is saved for rollback, rebuilt, or
   never read by the game's logic, with the decomp function that shows it. `snapshot.c` picks its
   ranges by hand today, so check each gap between them.
-- [ ] Fix what the lists turn up, in as few `LINK_COMPAT` breaks as possible.
-- [ ] Mark what the decomp doesn't cover yet, and test those parts hardest in priority 5.
+- [x] Fix what the lists turn up, in as few `LINK_COMPAT` breaks as possible.
+- [ ] Test what the lists don't cover hardest in priority 5: see *What isn't covered* in
+  [pc-determinism.md](pc-determinism.md).
 - [ ] Make repair a fallback that can be trusted. Force one in every kind of room, on both seats,
-  during cutscenes and next to loads and saves. Today it refuses if anything was loaded or saved
-  since the games last agreed: close that gap or show it can't be reached.
+  during cutscenes and next to loads and saves. Loads, saves and cutscenes no longer make it refuse;
+  the levels outside the tour are still to do.
 - [ ] Treat every repair in real play as a bug, with an issue that ends in a cause.
 
 **Done when:** both lists have no unexplained row, and every forced repair recovers or has a written

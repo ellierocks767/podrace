@@ -77,6 +77,12 @@ static void load_now(Load load, Load done, void *data, DWORD size) {
     pin_fpu();
 }
 
+static void build_room(void *world) {
+    if (linked)
+        link_room();
+    ((void (*)(void *))0x453f00)(world);
+}
+
 // ReadPads and the in-level drop-out loop both call ReadPad once per port.
 static int linked_pad(int port) {
     if (!port && !sampled)
@@ -482,6 +488,7 @@ static BOOL install(void) {
          !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
          !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
+         !redirect((BYTE *)0x480e65, 0x453f00, build_room) ||
          !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
          !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
          !redirect((BYTE *)0x451c63, 0x401010, load_now) ||

@@ -35,6 +35,7 @@ enum {
     ANSWERS = 50,       // How often the host's refusal is repeated.
     BURST = 3,          // Repairs and attempts in a row, and repairs in BURST_FRAMES.
     BURST_FRAMES = 3600,
+    LOOSE_FRAMES = 3600, // How long to wait for a room to repair in.
 };
 
 enum {
@@ -77,7 +78,9 @@ static BYTE **base; // One per page. NULL while untouched since the room began.
 static BYTE *base_globals;
 static unsigned epoch, touched, base_pages, arena_pages;
 static BOOL keeping, base_lost;
-static unsigned drifted; // The room whose first audits already differed.
+static unsigned drifted; // The room that began with the games already different.
+static BOOL owed;        // A difference outside any room, to repair at the start of the next.
+static unsigned loose_since, loose; // The mismatches in a row that no room covers.
 
 // A history starts after each load, save and room change. After a repair it's still the same room.
 void repair_history(unsigned frame) {
@@ -235,8 +238,25 @@ static void put_fix(RepairWords *fixes, uint32_t place, uint32_t kind, uint32_t 
     ++built.addresses;
 }
 
+// The game's random numbers.
+static const DWORD seeds[] = {0x76b024, 0x77a51c, 0x77a624, 0x789db0, 0x798d5c, 0x2c1b588};
+
+// The games can come apart where nothing is saved, such as in a cutscene, and begin a room already
+// different. A room is set up from its files and the random numbers, which repair_reseed() makes the
+// same first. That leaves the random numbers since and the game's own counters, so send those
+// whether they have changed or not.
+static BOOL uneven(void) { return epoch && drifted == epoch; }
+
+static BOOL carried(DWORD address) {
+    for (unsigned i = 0; i < ARRAYSIZE(seeds); ++i)
+        if (address == seeds[i])
+            return TRUE;
+    return audit_counter(address);
+}
+
 // Calls visit() for every word that differs between the frame and the room's beginning.
 static BOOL changes(const BYTE **view, BOOL (*visit)(uint32_t place, DWORD value)) {
+    BOOL all = uneven();
     for (unsigned page = 0; page < base_pages; ++page) {
         const DWORD *now = (const DWORD *)view[page], *then = (const DWORD *)base[page];
         if (!then)
@@ -244,7 +264,8 @@ static BOOL changes(const BYTE **view, BOOL (*visit)(uint32_t place, DWORD value
         DWORD start = page_start(page);
         unsigned words = page_size(page) / 4;
         for (unsigned word = 0; word < words; ++word)
-            if (now[word] != then[word] && !console(start + word * 4) &&
+            if ((now[word] != then[word] || (all && carried(start + word * 4))) &&
+                !console(start + word * 4) &&
                 !visit(page * REPAIR_WORDS + word, now[word]))
                 return FALSE;
     }
@@ -399,7 +420,7 @@ static unsigned apply(const RepairReceiver *message, unsigned *frame, uint32_t *
         return WHY_LOAD;
     if (image->arena != page_start(0))
         return WHY_ADDRESS;
-    if (image->frame <= epoch || image->frame >= live || live - image->frame > LATEST)
+    if (image->frame <= epoch || image->frame > live || live - image->frame > LATEST)
         return WHY_LATE;
     if (!valid_indices(image) || (int)image->flag != **game.step_flag)
         return WHY_DATA;
@@ -509,6 +530,10 @@ static void send_report(unsigned kind, unsigned reason) {
     reported_at = 0;
 }
 
+BOOL repair_enabled(void) { return enabled; }
+BOOL repair_active(void) { return phase != IDLE && phase != OVER; }
+BOOL repair_pending(void) { return game.seat && phase == WAITING; }
+
 BOOL repair_busy(void) {
     return (phase == SENDING && sender.held < sender.count) || reporting || answers;
 }
@@ -604,9 +629,7 @@ static void give_up(unsigned reason) {
 static unsigned blocked(void) {
     if (!enabled || !game.local->rollback || !game.peer->rollback || !link_predicting())
         return WHY_OFF;
-    if (!epoch || base_lost || mismatch <= epoch)
-        return WHY_LOAD;
-    return drifted == epoch ? WHY_OLDER : WHY_NOTHING;
+    return !epoch || !*game.first || base_lost || mismatch <= epoch ? WHY_LOAD : WHY_NOTHING;
 }
 
 int repair_mismatch(unsigned frame) {
@@ -615,8 +638,25 @@ int repair_mismatch(unsigned frame) {
         return REPAIR_KNOWN;
     mismatch = frame;
     started = pacing_now_ms();
-    replay_event(REPLAY_DESYNC, game.seat, frame, frame, 0, 0);
     unsigned reason = blocked();
+    if (reason == WHY_LOAD && !base_lost) {
+        // There is nothing to repair from until a room begins.
+        BOOL news = !loose || frame > loose + 1;
+        owed = TRUE;
+        if (news)
+            loose_since = frame;
+        loose = frame;
+        if (frame - loose_since < LOOSE_FRAMES) {
+            if (news)
+                fprintf(stderr, "Podrace PC: the games differ at frame %u, to repair in the next room\n",
+                        frame);
+            return REPAIR_KNOWN;
+        }
+    }
+    if (owed)
+        drifted = epoch;
+    owed = FALSE;
+    replay_event(REPLAY_DESYNC, game.seat, frame, frame, 0, 0);
     if (!reason && start_count >= BURST && frame - starts[start_count % BURST] < BURST_FRAMES)
         reason = WHY_OFTEN;
     if (reason) {
@@ -628,6 +668,20 @@ int repair_mismatch(unsigned frame) {
     failed = 0;
     phase = game.seat ? WAITING : WANTED;
     return REPAIR_STARTED;
+}
+
+// The state that is compared every frame can come to match by itself while the rest still differs.
+BOOL repair_owed(unsigned frame) { return owed && epoch && frame > epoch && *game.first; }
+
+// Setting up a room draws from the random numbers to place and time things. Both games have compared
+// every step up to this one, so they owe a repair together or not at all.
+void repair_reseed(unsigned frame) {
+    if (!owed)
+        return;
+    for (unsigned i = 0; i < ARRAYSIZE(seeds); ++i)
+        *(DWORD *)seeds[i] = (frame + i) * 0x9e3779b1u;
+    fprintf(stderr, "Podrace PC: the games load a room apart at frame %u, with the same random numbers\n",
+            frame);
 }
 
 void repair_drift(unsigned frame) {
@@ -685,7 +739,7 @@ static void attempt_failed(unsigned reason) {
     fprintf(stderr, "Podrace PC: repair attempt %u failed: %s\n", seq, reason_text(reason));
     // A number that looks like an address on one frame rarely does on the next.
     if ((reason != WHY_LATE && reason != WHY_DIFFERS && reason != WHY_ADDRESS) || ++failed == BURST) {
-        give_up(reason);
+        give_up(reason == WHY_DIFFERS && uneven() ? WHY_OLDER : reason);
         return;
     }
     if (game.seat) {
@@ -699,13 +753,22 @@ static void attempt_failed(unsigned reason) {
 }
 
 // The newest frame that both players' real pads led to. A step's snapshot is saved when it runs,
-// so that can be the one before the step that is about to.
+// so that can be the one before the step that is about to. The guest may be waiting at a load and
+// go no further, so prefer a frame that it's known to have reached.
 static unsigned newest_confirmed(void) {
-    unsigned frame = *game.confirmed;
-    for (unsigned i = 0; i <= WINDOW && *game.first && frame > epoch && frame >= *game.first; ++i, --frame)
-        if (snapshot_has(frame))
-            return frame;
-    return 0;
+    unsigned reached = game.peer->confirmed, newest = 0;
+    for (unsigned frame = *game.confirmed; *game.first && frame > epoch && frame >= *game.first; --frame) {
+        if (snapshot_has(frame)) {
+            if (frame <= reached)
+                return frame;
+            newest = newest ? newest : frame;
+        } else if (newest) {
+            break;
+        } else if (*game.confirmed - frame > WINDOW) {
+            break;
+        }
+    }
+    return newest;
 }
 
 static void send_image(void) {
@@ -757,7 +820,8 @@ static void host_step(void) {
 static void check_replay(void) {
     Packet *local = game.local;
     const Packet *peer = game.peer;
-    for (unsigned f = image_frame; f <= local->confirmed; ++f) {
+    // Past these the replay has used predicted pads, or hasn't got there yet.
+    for (unsigned f = image_frame; f <= local->confirmed && f <= *game.confirmed + 1; ++f) {
         unsigned i = f % HISTORY;
         local->hash[i] = game.hashes[i];
         local->audit[i] = game.audits[i];
@@ -786,10 +850,13 @@ static void check_replay(void) {
 static BOOL apply_image(void) {
     // The host can be a few frames ahead. Wait until this game has reached the frame too.
     const RepairImage *image = (const void *)receiver.data;
-    if (receiver.total >= sizeof(*image) && image->frame >= *game.live &&
+    if (receiver.total >= sizeof(*image) && image->frame > *game.live &&
         image->frame - *game.live < LATEST && pacing_now_ms() - started < PATIENCE_MS)
         return FALSE;
-    game.wait_inputs();
+    // The host has played this frame, so its pad is on the way.
+    if (receiver.total >= sizeof(*image) && !game.pads_ready(image->index[1][0]) &&
+        pacing_now_ms() - started < PATIENCE_MS)
+        return FALSE;
     double before = pacing_now_ms();
     unsigned live = *game.live;
     cause = 0;
@@ -803,10 +870,8 @@ static BOOL apply_image(void) {
                 image_frame, live, (unsigned)receiver.total, (pacing_now_ms() - before) * 1000);
     differed = reason != WHY_NOTHING;
     phase = REPLAYING;
-    // Every pad up to the present is known, so nothing in the replay is a prediction. Its sounds
-    // were heard already, or belong to a moment that has passed.
     *game.first = *game.cursor = image_frame;
-    *game.confirmed = live - 1;
+    *game.confirmed = image_frame - 1;
     return TRUE;
 }
 
