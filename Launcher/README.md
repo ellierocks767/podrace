@@ -151,6 +151,10 @@ present-to-present and input-to-present percentiles, >25 ms and >50 ms frame int
 gameplay and menu/cutscene/load (`other`), and for linked runs RTT, estimated packet loss, active
 delay, rollbacks, replayed steps, replay time, partner wait and longest stall, reconnects,
 desync frame and `drift`: which parts of the level first differed between the players, and when.
+`replay_mean` and `replay_slowest` split a rollback's time, in milliseconds, into the restore (`load`),
+the saves (`watch` asks the system which pages were written, `written` keeps them, `compared` finds
+changed globals), the game's `steps`, the rest of its loop (`draw`), the hashes (`check`) and `other`.
+The slowest also gives its frame.
 
 To time the stock game on Windows, close Podrace. In the release folder type `cmd` in
 Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
@@ -185,11 +189,11 @@ cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && targe
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
-i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
+i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c pc/cost.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/repair.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c \
-  pc/devices.c \
+  pc/cost.c pc/effects.c pc/pacing.c pc/present.c pc/repair.c pc/replay.c pc/replayed.c pc/smooth.c \
+  pc/stats.c pc/crash.c pc/devices.c \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -lhid -lsetupapi -lole32 \
   -o target/input-test.exe && wine target/input-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \

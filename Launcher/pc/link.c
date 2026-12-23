@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "link.h"
 #include "audit.h"
+#include "cost.h"
 #include "snapshot.h"
 #include "effects.h"
 #include "lockstep.h"
@@ -646,7 +647,7 @@ static int *step_flag;
 static WORD used[HISTORY][2];
 static uint32_t hashes[HISTORY];
 static uint16_t audits[HISTORY];
-static LONGLONG replay_start, replay_ticks;
+static double replay_ms;
 static Packet remote;
 static double sampled_at[HISTORY];
 // Which pad each seat consumes on a frame, worked out again on every replay.
@@ -669,12 +670,6 @@ void link_fallback(void) {
         fprintf(stderr, "PC rollback switching to lockstep\n");
     fallback = TRUE;
     stats_record_fallback();
-}
-
-static LONGLONG timestamp(void) {
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return t.QuadPart;
 }
 
 // Plain gameplay: no menu, cutscene, save, load or room change.
@@ -769,8 +764,9 @@ static void wait_packet(void) {
 
 static void rewind_to(unsigned frame) {
     replay_origin = frame;
-    replay_start = timestamp();
+    cost_begin();
     snapshot_load(frame, step_flag);
+    cost_mark(COST_LOAD);
     cursor = frame;
 }
 
@@ -859,6 +855,7 @@ static void advance(WORD pads[2], BOOL save) {
     effects_begin(cursor, cursor > confirmed || link_replaying());
     if (!verifying)
         replay_confirm(confirmed, cursor, HISTORY, used, hashes);
+    cost_mark(COST_OTHER);
 }
 
 static void resolve(WORD pads[2], BOOL allow) {
@@ -888,8 +885,7 @@ static void resolve(WORD pads[2], BOOL allow) {
     repair_test_dump(confirmed);
     if (mismatch) {
         // Rebuild from the last agreed start-of-step using only real pads.
-        // Never restart a room or import process memory from the peer. If
-        // the mismatch predates this room, keep the local progress intact.
+        // If the mismatch predates this room, keep the local progress intact.
         wait_inputs();
         if (first && step_flag && mismatch > first && snapshot_has(mismatch - 1))
             rewind_to(mismatch - 1);
@@ -910,11 +906,13 @@ static void resolve(WORD pads[2], BOOL allow) {
 
 void link_frame(WORD pads[2]) {
     if (link_replaying()) {
+        cost_mark(COST_DRAW);
         ++replayed;
         ++cursor;
         repair_diverge(cursor);
         uint32_t hash = state_hash(cursor);
         uint16_t parts = audit(cursor);
+        cost_mark(COST_CHECK);
         choose_pads(cursor);
         if (verifying) {
             if (hash != hashes[cursor % HISTORY]) {
@@ -943,19 +941,21 @@ void link_frame(WORD pads[2]) {
             advance(pads, first != 0);
             return;
         }
-        LONGLONG elapsed = timestamp() - replay_start;
-        replay_ticks += elapsed;
+        double elapsed = cost_end(live, live - replay_origin, !verifying);
+        replay_ms += elapsed;
         if (!verifying && live > replay_origin) {
-            stats_record_rollback(live - replay_origin,
-                                  (double)elapsed * 1000.0 / (double)pacing_ticks_per_sec());
+            stats_record_rollback(live - replay_origin, elapsed);
             Smoothed by = smooth_after();
             if (trace && (by.moved > 0 || by.turned > 0 || by.camera > 0))
                 fprintf(stderr, "PC smoothed %u steps=%u moved=%.4f turned=%.3f camera=%.4f\n", live,
                         live - replay_origin, by.moved, by.turned, by.camera);
         }
-        if (verifying && trace && playing())
-            fprintf(stderr, "PC verify level=%d depth=%u replay_us=%.1f\n", *(int *)0x772434,
-                    depth, (double)elapsed * 1e6 / (double)pacing_ticks_per_sec());
+        if (verifying && trace && playing()) {
+            char costs[160];
+            cost_last(costs, sizeof(costs));
+            fprintf(stderr, "PC verify level=%d depth=%u replay_us=%.1f %s\n", *(int *)0x772434,
+                    depth, elapsed * 1000, costs);
+        }
         if (verifying && trace && !(live % 30))
             fprintf(stderr, "PC sync level=%d k=%u through=%u in=%s\n", *(int *)0x772434, depth, live,
                     *(DWORD *)0x2f53ccc     ? "save"
@@ -966,6 +966,7 @@ void link_frame(WORD pads[2]) {
                                             : "play");
         verifying = FALSE;
     } else {
+        cost_stop(); // One that rewound to the current step and replayed nothing.
         cursor = ++live;
         if (live == 1) {
             const char *k = getenv("PODRACE_PC_SYNCTEST");
@@ -1000,7 +1001,7 @@ void link_frame(WORD pads[2]) {
         if (trace && !(live % 60)) {
             fprintf(stderr, "PC rollback frame=%u corrected=%u tested=%u\n", live, corrected,
                     tested);
-            snapshot_report(replayed, replay_ticks);
+            snapshot_report(replayed, replay_ms);
         }
         if (depth && first && live - first >= depth && predictable()) {
             verifying = TRUE;
@@ -1022,7 +1023,7 @@ static void repair_wait(void) {
 static void repair_replaying(unsigned frame) {
     smooth_before();
     replay_origin = frame;
-    replay_start = timestamp();
+    cost_begin();
 }
 
 static const uint32_t *state_words(unsigned frame) { return (uint32_t *)&states[frame % HISTORY]; }
@@ -1054,6 +1055,8 @@ BOOL link_retry(void) {
 }
 
 void link_step(int *flag) {
+    if (!flag)
+        cost_mark(COST_STEP);
     step_flag = flag;
     retry = FALSE;
 }

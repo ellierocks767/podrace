@@ -369,6 +369,72 @@ prevents a one-refresh claim. Physical phase, other refresh rates, VRR,
 stock versus linked loads and native release log export still need the
 [Windows check](pc-windows-check.md).
 
+### Cheaper replays
+
+Every rollback is now timed by part, in the `stats` and `summary` lines and in the sync test's trace.
+Before cutting anything, a profile of 8-step replays (user code only, on Star under Wine) put 65% of
+the CPU samples in the game's drawing code. Most of that filled and then walked a queue of meshes
+that a replay never shows.
+
+**What changed.** Times are per 8-step replay, medians of one or two
+sync tour runs, with nothing sent to the renderer in either half. The queue was switched on and off between
+replays of one run, and messages and sounds, which fall in different parts, together in another. The snapshot changes were separate builds, run twice each.
+
+| Cut | Part | Before ms | After ms |
+|---|---|---:|---:|
+| Don't queue meshes, text and glows (`replayed.c`) | draw | 5.4–5.6 | 1.0 |
+| Leave window messages to the next frame shown | draw | 1.9–2.0 | 1.0 |
+| Leave the sound update to the next frame shown | steps | 5.1–5.5 | 1.2 |
+| Don't save the frame just loaded again | watch | 0.49–0.54 | 0.44–0.49 |
+| Leave the renderer's queues and the sine table out of the globals, swap blocks | compared | 0.46–0.56 | 0.30–0.38 |
+| Audit hash four words at a time | check | 0.35 | 0.17 |
+
+The sound figure is inflated here. Star has no sound device, so its mixer runs flat out and holds
+DirectSound's lock. Expect less on a real PC. The message figure is mostly trips to Wine's server.
+Not saving the loaded frame again helps its own part, but the whole replay's time didn't move beyond
+the noise between runs.
+
+A model is still tested against the view, posed and marked as on screen exactly as before, because
+gameplay reads all of that. The pass that draws characters into the shadow map also stays: R2's
+hover jets give off particles in it, which draws from the game's RNG.
+
+**Before and after.** Two processes on Star, Wine, software rendering, 640×480, each row one run of
+the 4,200-frame tour, main first and then this change. Star was busy (load 14–19 with 4 threads free),
+which hurts main most: its replays wait on Wine's server and the sound lock. Trust the direction, not
+the ratio. Triples are p50 / p99 / worst in ms. Neither run says anything about Windows.
+
+| 8-step sync test, 60 ms each way, 1% loss | Main | Now |
+|---|---|---|
+| Host, 8-step replay | 34.52 / 545.01 / 974.87 | 4.59 / 12.86 / 31.75 |
+| Guest, 8-step replay | 33.12 / 223.58 / 411.96 | 4.65 / 10.68 / 18.17 |
+| Replays over 16.7 ms, both seats | 3,802 of 4,212 | 13 of 4,215 |
+
+In the ordinary tour at 200 ms round trip, ±5 ms jitter and 2% loss, the guest's correction averaged
+4.12 ms for 6.8 steps. The slowest took 10.8 ms, against 659 ms on main. On a quieter Star (load 4–9), two sync runs
+with every cut but the hash one, and nothing sent to the renderer, gave 3.8–4.3 ms p50 and 5.8–6.3 ms p99.
+
+**Checks.** No differences and no audit drift in either tour, in the tour with a widescreen guest that
+loses its device every 600 frames, or in a 15,000-frame soak at 200 ms and 2% loss with 1,973
+rollbacks. The soak's slowest rollbacks took 19.1 and 25.6 ms on a busy machine, each in one part
+(steps or draw), so an 8-step replay can still miss a frame. The drift and desync tests still catch
+what they plant. The sync tour and the soak were run again on top of #209, but the soak used pads,
+not `--stick`. A bench build, which still had the arena cut below, also compared every saved word of
+a replay with the first run: 26 words differ now, against 6,604 and 13,860 on the two seats before.
+All 26 differed before too.
+
+One replay in the lost-device run took 586 ms, 582 of it in the drawing code, four frames after a
+planned device loss. The reset probably landed inside the replay, as it can on main.
+
+**Tried and left out.**
+
+- **Skipping the lost-device check in replays:** under 0.01 ms.
+- **Asking about only the used part of the arena:** saved 0.13 ms. Nothing wrote past it in the
+  three tour rooms, but that is no proof for every room, and a missed write would desync.
+- **Not advancing scrolling textures in replays,** as Cantina does: 9% of the steps' 0.8 ms, and it
+  would leave the two players' textures out of step.
+- **Not saving steps whose input is already known:** pads arrive one at a time, so in play only the
+  first replayed step qualifies, and that save is gone already.
+
 ## Step 2: the real test
 
 [One-page Windows and Surface checklist](pc-windows-check.md)

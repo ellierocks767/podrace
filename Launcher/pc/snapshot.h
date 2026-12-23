@@ -9,7 +9,7 @@ BOOL snapshot_has(unsigned frame);
 BOOL snapshot_save(unsigned frame, int flag);
 void snapshot_load(unsigned frame, int *flag);
 void snapshot_device_reset(BOOL done);
-void snapshot_report(unsigned replayed, LONGLONG elapsed);
+void snapshot_report(unsigned replayed, double replay_ms);
 
 // For a desync repair. Pages count through the arena, then through the blocks of the globals.
 unsigned snapshot_arena_pages(void);

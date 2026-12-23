@@ -154,6 +154,25 @@ int main(void) {
     assert(*surface == 0x2000 && surface[1] == 74 && *rng == 74);
     snapshot_load(71, &flag);
     assert(!*surface && surface[1] == 71);
+    // A replay saves the frame it starts from again, which must neither cost that frame its
+    // undo list nor hide what the frame changes next.
+    heap[0] = 1;
+    assert(snapshot_save(72, 7));
+    heap[0] = 2;
+    assert(snapshot_save(73, 8));
+    heap[0] = 3;
+    snapshot_load(72, &flag);
+    assert(flag == 7 && heap[0] == 1 && snapshot_save(72, flag));
+    heap[0] = 4;
+    *rng = 5;
+    assert(snapshot_save(73, 9));
+    heap[0] = 6;
+    snapshot_load(73, &flag);
+    assert(flag == 9 && heap[0] == 4 && *rng == 5);
+    snapshot_load(72, &flag);
+    assert(flag == 7 && heap[0] == 1 && *rng == 71);
+    snapshot_load(71, &flag);
+    assert(*rng == 71);
     repair(heap, rng, audio);
     assert(!fallback);
     // A failed write watch requires a full restore, including pages with no undo.

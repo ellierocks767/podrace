@@ -13,6 +13,7 @@ static BOOL trace;
 #include "present.h"
 #include "repair.h"
 #include "replay.h"
+#include "replayed.h"
 #include "smooth.h"
 #include "stats.h"
 static BOOL linked;
@@ -463,6 +464,7 @@ static BOOL install(void) {
     stats_init(linked, replay_playing());
     stats_hook_exit();
     if (linked && (!n || !effects_install(redirect) || !smooth_install(redirect) ||
+                   !replayed_install(redirect) ||
                    !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.

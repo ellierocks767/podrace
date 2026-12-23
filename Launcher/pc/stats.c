@@ -6,6 +6,7 @@
 #include "stats.h"
 #include "stock.h"
 #include "audit.h"
+#include "cost.h"
 #include "crash.h"
 #include "pacing.h"
 #include "present.h"
@@ -317,6 +318,9 @@ static size_t format_report_locked(char *buf, size_t cap, const char *kind, cons
         } else {
             append_fmt(buf, cap, &pos, " replay_ms=0.0/0.0");
         }
+        char costs[480];
+        cost_report(costs, sizeof(costs));
+        append_fmt(buf, cap, &pos, "%s", costs);
 
         // Include any in-progress partner wait (e.g. if network thread times out while
         // the main thread is blocked in wait_packet).

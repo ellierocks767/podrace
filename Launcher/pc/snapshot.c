@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "snapshot.h"
 #include "audit.h"
+#include "cost.h"
 #include "link.h"
 #include "repair.h"
 #include <emmintrin.h>
@@ -15,6 +16,9 @@
 // mapper's latch at 2f52130, which it sets when the menu mode changes and
 // clears once the pads are released. Without it, replaying from the frame
 // after an unpause opens the pause menu again.
+// Also skip what only the renderer uses: its queues of glows (32e6300) and
+// of materials and sprites (3311420), which are empty between frames, and
+// the sine table (338fc20), which never changes once the game has started.
 typedef struct {
     BYTE *base;
     unsigned size;
@@ -26,8 +30,9 @@ typedef struct {
 static const Range image[] = {
     REGION(0x74f000, 0x775aa0),   REGION(0x775aa4, 0x77c000),   REGION(0x78aff0, 0x7a5380),
     REGION(0x2c1b588, 0x2c1c028), REGION(0x2f52130, 0x2f52134), REGION(0x2f52340, 0x2f52480),
-    REGION(0x2f53ae4, 0x2f53d00), REGION(0x3289a78, 0x32ed530), REGION(0x32ed540, 0x3363bb8),
-    REGION(0x3368460, 0x3385d20), REGION(0x3387000, 0x33afce0),
+    REGION(0x2f53ae4, 0x2f53d00), REGION(0x3289a78, 0x32e6300), REGION(0x32ed540, 0x3311420),
+    REGION(0x33236a0, 0x3363bb8), REGION(0x3368460, 0x3385d20), REGION(0x3387000, 0x338fc20),
+    REGION(0x33afc20, 0x33afce0),
 };
 
 enum { PAGE = 4096, SLOTS = 2 * WINDOW + 1 };
@@ -45,14 +50,14 @@ static LONGLONG saving, loading, total;
 static BYTE *arena, **shadow;
 static void **dirty;
 static unsigned length;
-static BOOL watch_failed;
+static BOOL watch_failed, loaded;
 static Range terrain[4];
 
 // Undo pages are numbered through the arena first, then through the globals, which are cut into
 // blocks of up to a page. Nothing tracks writes to the globals, so a save compares them.
 static Range *blocks;
-static BYTE *block_shadow, *block_before;
-static unsigned block_count;
+static BYTE *block_before;
+static unsigned block_count, block_shadows;
 static unsigned *seen, stamp;
 
 static LONGLONG clock_ticks(void) {
@@ -110,7 +115,7 @@ static BOOL same(const BYTE *a, const BYTE *b, unsigned size) {
         if (_mm_movemask_epi8(_mm_cmpeq_epi8(d, _mm_setzero_si128())) != 0xffff)
             return FALSE;
     }
-    return !memcmp(a + i, b + i, size - i);
+    return i == size || !memcmp(a + i, b + i, size - i);
 }
 
 static unsigned cut(const Range *ranges, unsigned count, unsigned n) {
@@ -140,19 +145,30 @@ static BOOL layout(void) {
     free(blocks);
     blocks = NULL;
     block_count = cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
-    free(block_shadow);
     free(block_before);
     free(seen);
     blocks = malloc(block_count * sizeof(*blocks));
-    block_shadow = malloc(block_count * PAGE);
     block_before = malloc(block_count * PAGE);
     seen = calloc(length / PAGE + block_count, sizeof(*seen));
     stamp = 0;
-    if (!blocks || !block_shadow || !block_before || !seen)
+    if (!blocks || !block_before || !seen)
         return FALSE;
     cut(terrain, n, cut(image, ARRAYSIZE(image), 0));
+    // Never freed, as the undo lists trade buffers with the shadow.
+    if (block_shadows < block_count) {
+        BYTE **pages = realloc(shadow, (length / PAGE + block_count) * sizeof(*pages));
+        if (!pages)
+            return FALSE;
+        shadow = pages;
+        BYTE *data = VirtualAlloc(NULL, (block_count - block_shadows) * PAGE,
+                                  MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!data)
+            return FALSE;
+        for (; block_shadows < block_count; ++block_shadows, data += PAGE)
+            shadow[length / PAGE + block_shadows] = data;
+    }
     for (unsigned i = 0; i < block_count; ++i)
-        memcpy(block_shadow + i * PAGE, blocks[i].base, blocks[i].size);
+        memcpy(shadow[length / PAGE + i], blocks[i].base, blocks[i].size);
     return TRUE;
 }
 
@@ -187,7 +203,7 @@ static BOOL reserve(Snapshot *s, unsigned capacity) {
     return TRUE;
 }
 
-// Exchange ownership of a complete arena page. On save the old shadow becomes
+// Exchange ownership of a complete page or block. On save the old shadow becomes
 // the undo image. On restore the discarded future supplies the spare buffer.
 static void swap_page(struct Undo *undo, unsigned page) {
     BYTE *spare = undo->data;
@@ -200,7 +216,13 @@ static void swap_page(struct Undo *undo, unsigned page) {
 // same direction as Cantina's Image ring. No scan of the 80 MiB arena. The second window keeps
 // the last agreed frame available while the confirmed hashes make the return trip.
 BOOL snapshot_save(unsigned frame, int flag) {
+    // A replay starts from the frame it just loaded, which is still saved.
+    BOOL saved = loaded && frame == latest && !watch_failed;
+    loaded = FALSE;
+    if (saved)
+        return TRUE;
     LONGLONG start = clock_ticks();
+    cost_mark(COST_OTHER);
     if (!latest) {
         if (!layout())
             return FALSE;
@@ -212,6 +234,7 @@ BOOL snapshot_save(unsigned frame, int flag) {
         watch_steps = 0;
     if (!written(&count, reset))
         return FALSE;
+    cost_mark(COST_WATCH);
     Snapshot *s = &ring[latest % SLOTS];
     s->count = 0;
     if (latest && count + block_count > s->capacity) {
@@ -231,15 +254,15 @@ BOOL snapshot_save(unsigned frame, int flag) {
             swap_page(&s->pages[s->count++], page);
         memcpy(shadow[page], live, PAGE);
     }
+    cost_mark(COST_WRITTEN);
     for (unsigned i = 0; latest && i < block_count; ++i) {
-        BYTE *before = block_shadow + i * PAGE;
-        if (same(blocks[i].base, before, blocks[i].size))
+        unsigned page = length / PAGE + i;
+        if (same(blocks[i].base, shadow[page], blocks[i].size))
             continue;
-        struct Undo *undo = &s->pages[s->count++];
-        undo->page = length / PAGE + i;
-        memcpy(undo->data, before, blocks[i].size);
-        memcpy(before, blocks[i].base, blocks[i].size);
+        swap_page(&s->pages[s->count++], page);
+        memcpy(shadow[page], blocks[i].base, blocks[i].size);
     }
+    cost_mark(COST_COMPARED);
     total += (LONGLONG)s->count * PAGE;
     s = &ring[frame % SLOTS];
     s->frame = latest = frame;
@@ -267,14 +290,10 @@ void snapshot_load(unsigned frame, int *flag) {
             if (seen[u->page] == stamp)
                 continue;
             seen[u->page] = stamp;
-            if (u->page < arena_pages) {
-                swap_page(u, u->page);
-                memcpy(arena + u->page * PAGE, shadow[u->page], PAGE);
-            } else {
-                unsigned b = u->page - arena_pages;
-                memcpy(block_shadow + b * PAGE, u->data, blocks[b].size);
-                memcpy(blocks[b].base, u->data, blocks[b].size);
-            }
+            swap_page(u, u->page);
+            Range to = u->page < arena_pages ? (Range){arena + u->page * PAGE, PAGE}
+                                             : blocks[u->page - arena_pages];
+            memcpy(to.base, shadow[u->page], to.size);
         }
     }
     latest = frame;
@@ -291,13 +310,14 @@ void snapshot_load(unsigned frame, int *flag) {
     }
     for (unsigned i = 0; i < block_count; ++i)
         if (seen[arena_pages + i] != stamp &&
-            !same(blocks[i].base, block_shadow + i * PAGE, blocks[i].size))
-            memcpy(blocks[i].base, block_shadow + i * PAGE, blocks[i].size);
+            !same(blocks[i].base, shadow[arena_pages + i], blocks[i].size))
+            memcpy(blocks[i].base, shadow[arena_pages + i], blocks[i].size);
     // Exclude restore writes so overlapping replays cannot keep old pages dirty forever.
     watch_steps = 0;
     if (!watched || ResetWriteWatch(arena, length))
         link_fallback();
     *flag = ring[frame % SLOTS].flag;
+    loaded = TRUE;
     loading += clock_ticks() - start;
     ++loads;
 }
@@ -321,7 +341,7 @@ void snapshot_device_reset(BOOL done) {
             if (live[word] == before[word])
                 continue;
             repair_device_word(length / PAGE + b, word, before[word], live[word]);
-            DWORD *kept = (DWORD *)(block_shadow + b * PAGE) + word;
+            DWORD *kept = (DWORD *)shadow[length / PAGE + b] + word;
             if (*kept == before[word])
                 *kept = live[word];
             for (unsigned f = latest >= SLOTS ? latest - SLOTS + 1 : 1; f < latest; ++f) {
@@ -351,7 +371,7 @@ int snapshot_view(unsigned frame, const BYTE **pages) {
     for (unsigned i = 0; i < arena_pages; ++i)
         pages[i] = shadow[i];
     for (unsigned i = 0; i < block_count; ++i)
-        pages[arena_pages + i] = block_shadow + i * PAGE;
+        pages[arena_pages + i] = shadow[arena_pages + i];
     // Newest first, so that the oldest undo of a page wins, as in snapshot_load().
     for (unsigned f = latest; f-- > frame;) {
         const Snapshot *undo = &ring[f % SLOTS];
@@ -378,10 +398,11 @@ BOOL snapshot_rebase(const BYTE *(*base)(unsigned page)) {
             memcpy(live, base(page), size);
     }
     latest = 0;
+    loaded = FALSE;
     return TRUE;
 }
 
-void snapshot_report(unsigned replayed, LONGLONG elapsed) {
+void snapshot_report(unsigned replayed, double replay_ms) {
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
     double us = 1e6 / frequency.QuadPart;
@@ -390,5 +411,5 @@ void snapshot_report(unsigned replayed, LONGLONG elapsed) {
                 "PC snapshot bytes=%.0f saves=%u save_us=%.1f loads=%u restore_us=%.1f "
                 "replayed=%u replay_us=%.1f\n",
                 (double)total / saves, saves, saving * us / saves, loads,
-                loads ? loading * us / loads : 0, replayed, replayed ? elapsed * us / replayed : 0);
+                loads ? loading * us / loads : 0, replayed, replayed ? replay_ms * 1000 / replayed : 0);
 }
