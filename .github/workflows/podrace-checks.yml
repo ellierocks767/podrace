@@ -42,14 +42,13 @@ jobs:
       - name: LINK_COMPAT bumped if co-op changed
         run: Tools/podrace/check-link-compat.sh
 
-      # The same paths the release's "Emulator changed since the last release" leaves out.
+      # The release's rule, plus this file's own emulator job.
       - name: Emulator changed
         id: changes
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: |
-          if git diff --quiet "$BASE" HEAD -- . ':!Launcher' ':!Tools/podrace' ':!Data/Sys' ':!*.md' \
-            ':!.github/workflows/podrace-release.yml'; then
+          if Tools/podrace/emulator-unchanged.py "$BASE" --tests; then
             echo "emulator=" >> "$GITHUB_OUTPUT"
             echo "The emulator's sources are unchanged: no emulator build."
           else
