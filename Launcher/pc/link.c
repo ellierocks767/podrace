@@ -617,7 +617,7 @@ static WORD scripted(unsigned frame, WORD mask) {
             next = UINT32_MAX;
             break;
         }
-        if (fields != 2 || value >= 512)
+        if (fields != 2 || value > 0xffff || !pad_valid((uint16_t)value))
             finish("Invalid input script");
     }
     return current;

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// PC replay recording and playback (PODP v1 chunked container).
+// PC replay recording and playback (PODP chunked container).
 //
-// Header (8 bytes): "PODP" + u16 LE version (1) + u16 LE flags (0)
+// Header (8 bytes): "PODP" + u16 LE version + u16 LE flags (0). Version 2 pads can hold a stick
+//                   position (pad-word.h). Version 1 is the same without them.
 // Chunks: u8 tag + u32 LE len + payload[len]
 //   0x01 META:   UTF-8 JSON metadata (written by launcher)
 //   0x02 SAVES:  starting save files blob (written by launcher)
 //   0x03 FRAMES: u32 first_frame (1-based) + u16 frame_count (N) + u16 hash_count (H)
 //                + N * (u16 pad0, u16 pad1) + H * (u32 frame, u32 hash)
 //   0x04 FOOTER: u32 total_frames + u32 total_hashes + "ENDP" (optional on crash)
+#include "pad-word.h"
 #include "replay.h"
 
 #include <stdatomic.h>
@@ -16,7 +18,7 @@
 #include <string.h>
 
 enum {
-    PODP_VERSION = 1,
+    PODP_VERSION = 2,
     PODP_HEADER_SIZE = 8,
     PODP_CHUNK_HDR = 5,
     PODP_TAG_META = 0x01,
@@ -531,7 +533,7 @@ static BOOL init_playback(const WCHAR *path) {
         return FALSE;
     }
     uint16_t version = get_u16(hdr + 4);
-    if (memcmp(hdr, PODP_MAGIC, 4) != 0 || version != PODP_VERSION) {
+    if (memcmp(hdr, PODP_MAGIC, 4) != 0 || !version || version > PODP_VERSION) {
         CloseHandle(file);
         fprintf(stderr, "Podrace PC: unsupported replay format (version %u)\n", version);
         fflush(stderr);
@@ -577,7 +579,7 @@ static BOOL init_playback(const WCHAR *path) {
             for (uint16_t i = 0; i < frame_count; ++i) {
                 uint16_t p0 = get_u16(p);
                 uint16_t p1 = get_u16(p + 2);
-                if (p0 >= 512 || p1 >= 512) {
+                if (!pad_valid(p0) || !pad_valid(p1)) {
                     valid = FALSE;
                     break;
                 }

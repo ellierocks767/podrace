@@ -30,41 +30,100 @@ pub fn defaults(port: usize) -> Player {
         } else {
             [37, 39, 38, 40, 97, 98, 99, 101, 113]
         },
-        buttons: [16, 17, 18, 19, 12, 14, 13, 15, 4],
+        buttons: default_buttons(Kind::Xbox),
     }
 }
 
-pub fn choices(controller: bool) -> Vec<(u8, String)> {
-    if controller {
-        return [
-            (16, "Stick left"),
-            (17, "Stick right"),
-            (18, "Stick up"),
-            (19, "Stick down"),
-            (0, "D-pad up"),
-            (1, "D-pad down"),
-            (2, "D-pad left"),
-            (3, "D-pad right"),
-            (12, "A"),
-            (13, "B"),
-            (14, "X"),
-            (15, "Y"),
-            (8, "LB"),
-            (9, "RB"),
-            (4, "Start"),
-            (5, "Back"),
-            (6, "LS"),
-            (7, "RS"),
-            (20, "LT"),
-            (21, "RT"),
-            (22, "Right stick left"),
-            (23, "Right stick right"),
-            (24, "Right stick up"),
-            (25, "Right stick down"),
-        ]
-        .into_iter()
-        .map(|(code, name)| (code, name.into()))
-        .collect();
+/// Jump, attack, the Force and tag, where the game puts them on each console's controller.
+pub fn default_buttons(kind: Kind) -> [u8; 9] {
+    match kind {
+        Kind::GameCube => [16, 17, 18, 19, 12, 13, 14, 15, 4],
+        _ => [16, 17, 18, 19, 12, 14, 13, 15, 4],
+    }
+}
+
+/// What a player plays on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Keyboard,
+    Xbox,
+    GameCube,
+    PlayStation,
+}
+
+/// Device numbers past the keyboard, four of each kind (Launcher/pc/devices.h).
+pub const DEVICES: u8 = 12;
+
+/// A controller's kind and its number among those.
+pub fn device(controller: Option<u8>) -> (Kind, u8) {
+    match controller {
+        None | Some(0) => (Kind::Keyboard, 1),
+        Some(n @ 1..=4) => (Kind::Xbox, n),
+        Some(n @ 5..=8) => (Kind::GameCube, n - 4),
+        Some(n) => (Kind::PlayStation, n - 8),
+    }
+}
+
+const BUTTONS: [(u8, &str); 24] = [
+    (16, "Stick left"),
+    (17, "Stick right"),
+    (18, "Stick up"),
+    (19, "Stick down"),
+    (0, "D-pad up"),
+    (1, "D-pad down"),
+    (2, "D-pad left"),
+    (3, "D-pad right"),
+    (12, "A"),
+    (13, "B"),
+    (14, "X"),
+    (15, "Y"),
+    (8, "LB"),
+    (9, "RB"),
+    (20, "LT"),
+    (21, "RT"),
+    (4, "Start"),
+    (5, "Back"),
+    (6, "LS"),
+    (7, "RS"),
+    (22, "Right stick left"),
+    (23, "Right stick right"),
+    (24, "Right stick up"),
+    (25, "Right stick down"),
+];
+
+/// A button's name on this kind of controller, or None if it has no such button.
+fn button(kind: Kind, code: u8, xbox: &'static str) -> Option<&'static str> {
+    Some(match (kind, code) {
+        (Kind::GameCube, 5..=8) => return None,
+        (Kind::GameCube, 9) => "Z",
+        (Kind::GameCube, 20) => "L",
+        (Kind::GameCube, 21) => "R",
+        (Kind::GameCube, 22) => "C-stick left",
+        (Kind::GameCube, 23) => "C-stick right",
+        (Kind::GameCube, 24) => "C-stick up",
+        (Kind::GameCube, 25) => "C-stick down",
+        (Kind::PlayStation, 12) => "Cross",
+        (Kind::PlayStation, 13) => "Circle",
+        (Kind::PlayStation, 14) => "Square",
+        (Kind::PlayStation, 15) => "Triangle",
+        (Kind::PlayStation, 8) => "L1",
+        (Kind::PlayStation, 9) => "R1",
+        (Kind::PlayStation, 20) => "L2",
+        (Kind::PlayStation, 21) => "R2",
+        (Kind::PlayStation, 4) => "Options",
+        (Kind::PlayStation, 5) => "Share",
+        (Kind::PlayStation, 6) => "L3",
+        (Kind::PlayStation, 7) => "R3",
+        _ => xbox,
+    })
+}
+
+pub fn choices(kind: Kind) -> Vec<(u8, String)> {
+    if kind != Kind::Keyboard {
+        return BUTTONS
+            .into_iter()
+            .filter_map(|(code, xbox)| Some((code, button(kind, code, xbox)?.into())))
+            .collect();
     }
     let mut keys: Vec<_> = [
         (13, "Enter"),
@@ -135,11 +194,11 @@ fn symbol(_code: u8, us: char) -> char {
     us
 }
 
-pub fn name(controller: bool, code: u8) -> String {
-    choices(controller)
+pub fn name(kind: Kind, code: u8) -> String {
+    choices(kind)
         .into_iter()
         .find(|(c, _)| *c == code)
-        .map_or_else(|| format!("Key {code}"), |(_, name)| name)
+        .map_or_else(|| "None".into(), |(_, name)| name)
 }
 
 /// The keys or buttons held, a bit for each code.
@@ -177,7 +236,7 @@ pub fn keys_held(ctx: &eframe::egui::Context) -> Held {
     let mut held = Held::default();
     // egui can't tell the numpad's digits from the others.
     if ctx.input(|i| i.focused) {
-        for (code, _) in choices(false) {
+        for (code, _) in choices(Kind::Keyboard) {
             if unsafe { GetAsyncKeyState(code.into()) } < 0 {
                 held.add(code);
             }
@@ -236,13 +295,29 @@ fn key_code(key: eframe::egui::Key) -> Option<u8> {
         // Letters, digits, F keys, Enter, Space and the rest share their names.
         _ => key.name(),
     };
-    choices(false)
+    choices(Kind::Keyboard)
         .into_iter()
         .find(|(_, n)| n == name)
         .map(|(code, _)| code)
 }
 
 impl Player {
+    pub fn kind(&self) -> Kind {
+        device(self.controller).0
+    }
+
+    /// Changes device. Buttons left as they came become the new controller's own defaults.
+    pub fn choose(&mut self, controller: Option<u8>) {
+        let new = device(controller).0;
+        let untouched = [Kind::Xbox, Kind::GameCube]
+            .iter()
+            .any(|kind| self.buttons == default_buttons(*kind));
+        if new != Kind::Keyboard && untouched {
+            self.buttons = default_buttons(new);
+        }
+        self.controller = controller;
+    }
+
     /// The bindings for the device in use.
     pub fn codes(&self) -> &[u8; 9] {
         if self.controller.is_some() {
@@ -319,9 +394,28 @@ mod tests {
     }
 
     #[test]
+    fn a_new_controller_brings_its_defaults_unless_the_buttons_were_changed() {
+        let mut player = defaults(0);
+        player.choose(Some(6));
+        assert_eq!(player.kind(), Kind::GameCube);
+        assert_eq!(player.buttons, default_buttons(Kind::GameCube));
+        assert_eq!(name(player.kind(), player.buttons[5]), "B");
+        player.choose(None);
+        player.choose(Some(9));
+        assert_eq!(player.buttons, default_buttons(Kind::PlayStation));
+        assert_eq!(name(player.kind(), player.buttons[5]), "Square");
+        player.bind(4, 9);
+        let mine = player.buttons;
+        player.choose(Some(5));
+        assert_eq!(player.buttons, mine);
+        assert_eq!(player.encode(), "05101112130" .to_owned() + "90e0d0f04");
+        assert_eq!(device(Some(DEVICES)), (Kind::PlayStation, 4));
+    }
+
+    #[test]
     fn every_code_has_one_name() {
-        for controller in [false, true] {
-            let mut codes: Vec<u8> = choices(controller).into_iter().map(|(c, _)| c).collect();
+        for kind in [Kind::Keyboard, Kind::Xbox, Kind::GameCube, Kind::PlayStation] {
+            let mut codes: Vec<u8> = choices(kind).into_iter().map(|(c, _)| c).collect();
             let count = codes.len();
             codes.sort();
             codes.dedup();

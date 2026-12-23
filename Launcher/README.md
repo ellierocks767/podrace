@@ -73,12 +73,25 @@ ambience are off. Cutscenes and sound effects still play.
 controller to see which one it is. Pick one for each player, then click an action and press the key
 or button for it, or use **Set all in order** to go through every action. Esc cancels, and
 right-clicking an action picks from a list instead. A key or button another action had swaps with
-this one's. Keyboard and controller bindings are saved separately. Sticks count as digital
-directions with a dead zone, and the triggers can be bound too.
+this one's. Keyboard and controller bindings are saved separately.
 
-The list comes from the game's own runner, so it shows what the game can read: XInput (Xbox-style)
-controllers. The page names any other controller it finds, but the game can't use it. On Linux it
-shows what Wine gives the game, and the first look sets up Wine.
+The list comes from the game's own runner, so it shows what the game can read:
+
+- **Xbox-style (XInput) controllers.**
+- **DualSense and DualShock 4**, over USB or Bluetooth, on Windows. If Steam Input or DS4Windows
+  also presents one as an Xbox controller, it's listed twice: pick either.
+- **A GameCube adapter in Wii U mode**, on Windows, with the WinUSB driver Dolphin uses (the
+  **Controls** page sets it up). Only one program can use the adapter, so close Dolphin and pause
+  gc2sdl.
+
+On Linux the list is what Wine gives the game, and the first look sets up Wine. A GameCube adapter
+works there through gc2sdl, which presents Xbox controllers.
+
+The stick is analog, as in the original game, but its shape is corrected. The original takes the
+larger of the stick's two axes for how far it's pushed and runs from 80%. A round stick reaches only
+71% of each axis on a diagonal, so a full push there walks. Podrace stretches the circle to the
+square the game expects and keeps the angle, so the same push gives the same speed in every
+direction, no faster than the keyboard's. No Steam Input or DS4Windows gate setting is needed.
 By default Player 1 moves with WASD, jumps and confirms with J, attacks with K, uses the
 Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and numpad
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
@@ -174,8 +187,8 @@ i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -l
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c \
   -o target/snapshot-test.exe && wine target/snapshot-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c \
-  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
+  pc/effects.c pc/pacing.c pc/present.c pc/replay.c pc/smooth.c pc/stats.c pc/crash.c pc/devices.c \
+  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -lhid -lsetupapi -lole32 \
   -o target/input-test.exe && wine target/input-test.exe
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \
   -o target/watch-test.exe && wine target/watch-test.exe

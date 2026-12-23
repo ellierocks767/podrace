@@ -2299,7 +2299,7 @@ impl App {
         }
         match pc_controls_card(ui, &view) {
             Some(PcControl::Device(player, device)) => {
-                self.settings.pc_players[player].controller = device;
+                self.settings.pc_players[player].choose(device);
                 self.pc_binding = None;
             }
             Some(PcControl::Wait(player, action, all)) => {
@@ -2319,6 +2319,7 @@ impl App {
                 let mut default = defaults(player);
                 let player = &mut self.settings.pc_players[player];
                 default.controller = player.controller;
+                default.buttons = crate::pc_input::default_buttons(player.kind());
                 *player.codes_mut() = *default.codes();
                 self.pc_binding = None;
             }
@@ -3666,6 +3667,7 @@ impl PcControls<'_> {
 }
 
 fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
+    use crate::pc_pads::Adapter;
     let small = |ui: &mut egui::Ui, text: &str, color| {
         ui.add(egui::Label::new(RichText::new(text).size(13.0).color(color)).wrap());
     };
@@ -3698,11 +3700,27 @@ fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
                 } else {
                     small(ui, "Press a button on a controller and it lights up here.", WEAK);
                 }
+                match seen.adapter {
+                    Adapter::NoDriver => small(
+                        ui,
+                        "Found a GameCube adapter without its WinUSB driver. The Controls page can \
+                         set that up.",
+                        BAD,
+                    ),
+                    Adapter::Busy => small(
+                        ui,
+                        "Found a GameCube adapter that another program is using. Close Dolphin or \
+                         pause gc2sdl to play with it here.",
+                        BAD,
+                    ),
+                    Adapter::None | Adapter::Ready => {}
+                }
                 if !seen.others.is_empty() {
                     small(
                         ui,
                         &format!(
-                            "Found {}, but the game only reads controllers that act as an Xbox one.",
+                            "Found {}, which Podrace can't read here. Steam Input or a tool like it \
+                             can present it as an Xbox controller.",
                             seen.others.join(", ")
                         ),
                         BAD,
@@ -3730,9 +3748,9 @@ fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
 }
 
 fn pc_player_controls(ui: &mut egui::Ui, view: &PcControls, port: usize) -> Option<PcControl> {
-    use crate::pc_input::{choices, name, ACTIONS};
+    use crate::pc_input::{choices, device as kind_of, name, Kind, ACTIONS, DEVICES};
     let player = &view.players[port];
-    let controller = player.controller.is_some();
+    let kind = player.kind();
     let held = view.held(port);
     let mut action = None;
     list_row(ui, &format!("Player {}", port + 1), |ui| {
@@ -3751,18 +3769,24 @@ fn pc_player_controls(ui: &mut egui::Ui, view: &PcControls, port: usize) -> Opti
             }
         };
         device(None, "Keyboard".into(), false, TEXT);
-        for n in 1..=4u8 {
+        for n in 1..=DEVICES {
+            let (kind, number) = kind_of(Some(n));
+            let label = |pad: Option<crate::pc_pads::Pad>| match kind {
+                Kind::GameCube => format!("GameCube port {number}"),
+                Kind::PlayStation => format!("PlayStation controller {number}"),
+                _ => format!("{} {number}", pad.map_or("Controller", |p| p.maker())),
+            };
             if let Some(pad) = view.pad(n) {
-                device(Some(n), format!("{} {n}", pad.name()), pad.held != 0, TEXT);
+                device(Some(n), label(Some(pad)), pad.held != 0, TEXT);
             } else if player.controller == Some(n) {
                 let gone = view.seen.is_some_and(|s| s.ready);
                 let state = if gone { " (not connected)" } else { "" };
-                device(Some(n), format!("Controller {n}{state}"), false, WEAK);
+                device(Some(n), label(None) + state, false, WEAK);
             }
         }
     });
     ui.add_space(4.0);
-    let columns = ((ui.available_width() / 256.0) as usize).clamp(1, 3);
+    let columns = ((ui.available_width() / 272.0) as usize).clamp(1, 3);
     let rows = ACTIONS.len().div_ceil(columns);
     egui::Grid::new("actions").spacing([18.0, 6.0]).show(ui, |ui| {
         for row in 0..rows {
@@ -3778,10 +3802,10 @@ fn pc_player_controls(ui: &mut egui::Ui, view: &PcControls, port: usize) -> Opti
                     );
                     let code = player.codes()[i];
                     let waiting = view.waiting == Some((port, i));
-                    let text = match (waiting, controller) {
+                    let text = match (waiting, kind != Kind::Keyboard) {
                         (true, true) => RichText::new("Press a button…").color(INK),
                         (true, false) => RichText::new("Press a key…").color(INK),
-                        _ => RichText::new(name(controller, code)).color(TEXT),
+                        _ => RichText::new(name(kind, code)).color(TEXT),
                     };
                     let mut button =
                         egui::Button::new(text.size(14.0)).min_size(Vec2::new(136.0, 28.0));
@@ -3802,7 +3826,7 @@ fn pc_player_controls(ui: &mut egui::Ui, view: &PcControls, port: usize) -> Opti
                     }
                     response.context_menu(|ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for (code, name) in choices(controller) {
+                            for (code, name) in choices(kind) {
                                 if ui.button(name).clicked() {
                                     action = Some(PcControl::Bind(port, i, code));
                                     ui.close();
@@ -5151,8 +5175,10 @@ mod tests {
             ("pc_controls_waiting.png", Some((0, 4))),
         ] {
             if waiting.is_some() {
-                players[1].controller = Some(3);
-                seen.others = vec!["DualSense Wireless Controller".into()];
+                players[1].choose(Some(6));
+                seen.pads[8] = Some(Default::default());
+                seen.adapter = crate::pc_pads::Adapter::Busy;
+                seen.others = vec!["USB Gamepad".into()];
             }
             let img = rasterize_egui(900, 640, |ui| {
                 page_body(ui, |ui| {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "pads.h"
+#include <math.h>
+#include "devices.h"
+#include "pad-word.h"
 
 enum { LEFT, RIGHT, UP, DOWN, JUMP, ATTACK, SPECIAL, TAG, START, ACTIONS };
 typedef struct {
@@ -7,7 +9,7 @@ typedef struct {
 } Bindings;
 static Bindings players[2];
 
-// The frame payload is just one action mask per port. Never put device
+// The frame payload is just one word per port (pad-word.h). Never put device
 // indices, key codes, or host timestamps in a replay or synchronized input.
 static WORD frame_input[2];
 static BOOL sampled;
@@ -24,7 +26,7 @@ static BOOL parse_input(const char *text) {
         Bindings *b = &players[p];
         b->device = decode_byte(text);
         text += 2;
-        if (b->device > XUSER_MAX_COUNT)
+        if (b->device > DEV_LAST)
             return FALSE;
         for (int i = 0; i < ACTIONS; ++i, text += 2) {
             b->code[i] = decode_byte(text);
@@ -47,6 +49,54 @@ static WORD actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
     if ((mask & 12) == 12)
         mask &= ~12;
     return mask;
+}
+
+// The game takes a stick's larger axis for how far it's pushed, and only runs from 80% up. A round
+// gate stops at 71% of both axes on a diagonal, so full tilt there walks. Stretch the circle to the
+// square it expects, keeping the angle, so the same tilt gives the same speed in every direction.
+// Full speed also starts a little inside the rim, for a worn stick that no longer reaches it.
+static void shape_stick(const SHORT *axis, float steps[2]) {
+    float x = axis[0], y = axis[1], tilt = sqrtf(x * x + y * y);
+    float larger = fabsf(x) > fabsf(y) ? fabsf(x) : fabsf(y);
+    steps[0] = steps[1] = 0;
+    if (tilt <= XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
+        return;
+    tilt /= 0.9f * 32767;
+    float scale = (tilt < 1 ? tilt : 1) * STICK_STEPS / larger;
+    steps[0] = x * scale;
+    steps[1] = y * scale;
+}
+
+// How far a direction is pushed, in steps: a stick's by its tilt, a button's all the way.
+static float push(BYTE code, DWORD bits, const float stick[4]) {
+    int from = code >= CODE_RIGHT_STICK ? CODE_RIGHT_STICK : CODE_LEFT_STICK;
+    if (code < CODE_LEFT_STICK || code == CODE_LEFT_TRIGGER || code == CODE_RIGHT_TRIGGER)
+        return bits & (1u << code) ? STICK_STEPS : 0;
+    const float *axis = stick + (from == CODE_RIGHT_STICK ? 2 : 0);
+    static const float sign[4] = {-1, 1, 1, -1}; // Left, right, up, down.
+    float value = axis[(code - from) / 2] * sign[code - from];
+    return value > 0 ? value : 0;
+}
+
+// Keeps a step until the stick has clearly left it. A held stick's noise would otherwise change
+// the input on every frame, and each change is a correction for the partner.
+static int settle(float value, int before) {
+    if (value == 0)
+        return 0;
+    if (value > STICK_STEPS)
+        value = STICK_STEPS;
+    if (value < -STICK_STEPS)
+        value = -STICK_STEPS;
+    return fabsf(value - before) < 0.75f ? before : (int)lroundf(value);
+}
+
+static WORD stick_direction(const Bindings *b, const Pad *pad, DWORD bits, int before[2]) {
+    float stick[4];
+    shape_stick(pad->axis, stick);
+    shape_stick(pad->axis + 2, stick + 2);
+    before[0] = settle(push(b->code[RIGHT], bits, stick) - push(b->code[LEFT], bits, stick), before[0]);
+    before[1] = settle(push(b->code[DOWN], bits, stick) - push(b->code[UP], bits, stick), before[1]);
+    return pad_direction(before[0], before[1]);
 }
 
 // A complete reset chord can be queued while the game is loading. Consume it
@@ -102,8 +152,9 @@ static void sample(void) {
         const Bindings *b = &players[p];
         BYTE keys[256] = {0};
         DWORD bits = 0;
-        XINPUT_STATE state;
+        Pad pad = {0};
         static BOOL connected[2];
+        static int stick[2][2];
         static DWORD tried[2];
         // GetKeyboardState only knows the messages pumped so far. Ask for the
         // keys as they are now; the hook still catches taps between frames.
@@ -116,17 +167,18 @@ static void sample(void) {
             }
         // Windows can take milliseconds to look for a pad that isn't there.
         DWORD now = GetTickCount();
-        if (focused && b->device && (connected[p] || !tried[p] || now - tried[p] >= 1000)) {
+        if (focused && b->device && (b->device >= DEV_GAMECUBE || connected[p] || !tried[p] || now - tried[p] >= 1000)) {
             tried[p] = now;
-            BOOL ready = XInputGetState(b->device - 1, &state) == ERROR_SUCCESS;
+            BOOL ready = device_read(b->device, &pad);
             if (trace && ready != connected[p])
                 fprintf(stderr, "Podrace PC: P%d controller %d %s\n", p + 1, b->device,
                         ready ? "connected" : "disconnected");
             connected[p] = ready;
-            if (ready)
-                bits = buttons(state.Gamepad);
+            bits = pad_bits(&pad);
         }
         WORD mask = actions(b, bits, keys);
+        if (b->device)
+            mask = (mask & PAD_BUTTONS) | stick_direction(b, &pad, bits, stick[p]);
         if (trace && mask != frame_input[p])
             fprintf(stderr, "Podrace PC: P%d actions %03x\n", p + 1, mask);
         frame_input[p] = mask;
@@ -148,10 +200,19 @@ static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
     // Movement, cross, square, circle, triangle and start.
     static const BYTE slots[ACTIONS] = {0, 1, 2, 3, 10, 11, 9, 8, 20};
     static const BYTE menu[] = {0xcb, 0xcd, 0xc8, 0xd0, 0x1c};
+    int stick[2];
+    BOOL analog = pad_stick(mask, &stick[0], &stick[1]);
+    if (analog) {
+        // The menus' own direction keys, from where the game's menus count a stick as pushed.
+        // The stick itself goes in below.
+        const int edge = STICK_STEPS * 2 / 3 + 1;
+        mask = (mask & PAD_BUTTONS) | pad_direction(stick[0] / edge * STICK_STEPS, stick[1] / edge * STICK_STEPS);
+    }
     memcpy(saved, map, sizeof(saved));
     memset(map, 0xff, sizeof(saved));
     for (int i = 0; i < ACTIONS; ++i) {
-        map[slots[i]] = 0x60 + i;
+        if (!analog || i >= JUMP)
+            map[slots[i]] = 0x60 + i;
         if (mask & (1u << i)) {
             keys[0x60 + i] = 0x80;
             if (i <= JUMP)
@@ -168,6 +229,12 @@ static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
     *latch = old_latch;
     *count = old_count;
     memcpy(map, saved, sizeof(saved));
+    // The left stick's bytes, 0 to 255, and the same around 0.
+    for (int i = 0; analog && i < 2; ++i) {
+        int value = stick[i] * (stick[i] < 0 ? 128 : 127) / STICK_STEPS;
+        pad[0x7e + i] = (BYTE)(value + 128);
+        ((int *)(pad + 0x10))[i] = value;
+    }
 }
 
 static void sample_frame(void) {

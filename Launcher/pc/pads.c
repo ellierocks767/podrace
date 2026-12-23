@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // `podrace-pc.exe --pads`: tells the launcher's controls page which controllers the game can read
-// and what is held on them, through the same XInput (and on Linux the same Wine) as the game.
+// and what is held on them, through the same code (and on Linux the same Wine) as the game.
 //
-//   pad 1 045e 0b13 00001000   a controller's slot, vendor, product and held codes (pads.h)
+//   pad 1 045e 0b13 00001000   a device (devices.h), its vendor, product and held codes
 //   gone 1
-//   others<TAB>name<TAB>name   controllers Windows sees but XInput, so the game, does not
-//   ready                      every slot has been looked at once
-#include "pads.h"
+//   adapter ready              or none, driver (it needs WinUSB) or busy
+//   others<TAB>name<TAB>name   controllers Windows sees but the game can't read
+//   ready                      every device has been looked for once
+#include "devices.h"
+
 #include <hidsdi.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 // The launcher holds the other end of stdin, so this ends with it even if it crashes.
@@ -23,37 +24,13 @@ static DWORD WINAPI launcher_gone(void *unused) {
     return 0;
 }
 
-typedef struct {
-    XINPUT_CAPABILITIES base;
-    WORD vendor, product, version, reserved;
-    DWORD more[2];
-} CapabilitiesEx;
-typedef DWORD(WINAPI *GetCapabilitiesEx)(DWORD, DWORD, DWORD, CapabilitiesEx *);
-
-// XInput's public API doesn't say what a controller is. The newer library has it by number only.
-static void identify(DWORD slot, WORD *vendor, WORD *product) {
-    static GetCapabilitiesEx get;
-    static BOOL looked;
-    if (!looked) {
-        looked = TRUE;
-        HMODULE library = LoadLibraryExW(L"xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (library)
-            get = (GetCapabilitiesEx)(void *)GetProcAddress(library, MAKEINTRESOURCEA(108));
-    }
-    CapabilitiesEx found;
-    memset(&found, 0, sizeof(found));
-    if (get && get(1, slot, 0, &found) == ERROR_SUCCESS) {
-        *vendor = found.vendor;
-        *product = found.product;
-    }
-}
-
 static void add_other(RAWINPUTDEVICELIST device, char *line, size_t size) {
     RID_DEVICE_INFO info = {.cbSize = sizeof(info)};
     UINT length = sizeof(info);
     if (device.dwType != RIM_TYPEHID ||
         GetRawInputDeviceInfoW(device.hDevice, RIDI_DEVICEINFO, &info, &length) == (UINT)-1 ||
-        info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5))
+        info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5) ||
+        is_playstation(info.hid.dwVendorId, info.hid.dwProductId))
         return;
     WCHAR path[512], name[127] = L"";
     length = ARRAYSIZE(path);
@@ -101,31 +78,37 @@ int watch_pads(void) {
     if (!thread)
         return 1;
     CloseHandle(thread);
-    BOOL connected[XUSER_MAX_COUNT] = {0};
-    DWORD held[XUSER_MAX_COUNT] = {0};
-    WORD vendor[XUSER_MAX_COUNT] = {0}, product[XUSER_MAX_COUNT] = {0};
+    BOOL connected[DEV_LAST + 1] = {0};
+    DWORD held[DEV_LAST + 1] = {0};
+    WORD vendor[DEV_LAST + 1] = {0}, product[DEV_LAST + 1] = {0};
+    AdapterState adapter = ADAPTER_NONE;
     for (DWORD tick = 0;; ++tick) {
-        for (DWORD slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
-            // Looking for a controller that isn't there is slow: one empty slot at a time.
-            if (tick && !connected[slot] && tick % 128 != slot * 32)
+        for (BYTE device = DEV_XINPUT; device <= DEV_LAST; ++device) {
+            // Asking XInput for a controller that isn't there is slow: one empty slot at a time.
+            if (tick && device < DEV_GAMECUBE && !connected[device] &&
+                tick % 128 != (DWORD)(device - DEV_XINPUT) * 32)
                 continue;
-            XINPUT_STATE state;
-            BOOL here = XInputGetState(slot, &state) == ERROR_SUCCESS;
-            DWORD bits = here ? buttons(state.Gamepad) : 0;
-            if (here && !connected[slot]) {
-                vendor[slot] = product[slot] = 0;
-                identify(slot, &vendor[slot], &product[slot]);
-            }
-            if (here && (!connected[slot] || bits != held[slot]))
-                printf("pad %lu %04x %04x %08lx\n", slot + 1, vendor[slot], product[slot], bits);
-            else if (!here && connected[slot])
-                printf("gone %lu\n", slot + 1);
-            connected[slot] = here;
-            held[slot] = bits;
+            Pad pad;
+            BOOL here = device_read(device, &pad);
+            DWORD bits = pad_bits(&pad);
+            if (here && !connected[device])
+                device_identify(device, &vendor[device], &product[device]);
+            if (here && (!connected[device] || bits != held[device]))
+                printf("pad %u %04x %04x %08lx\n", device, vendor[device], product[device], bits);
+            else if (!here && connected[device])
+                printf("gone %u\n", device);
+            connected[device] = here;
+            held[device] = bits;
+        }
+        if (adapter != adapter_state()) {
+            static const char *const names[] = {"none", "ready", "driver", "busy"};
+            adapter = adapter_state();
+            printf("adapter %s\n", names[adapter]);
         }
         if (tick % 256 == 0)
             list_others();
-        if (!tick)
+        // The other threads' first look takes a moment.
+        if (tick == 40)
             puts("ready");
         if (fflush(stdout))
             return 0;
