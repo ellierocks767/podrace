@@ -255,7 +255,7 @@ void replay_room(unsigned frame, BOOL reseeded) {
 static WORD alone_pads[ALONE][2];
 static uint32_t alone_hashes[ALONE], alone_states[ALONE][STATE_WORDS];
 static double alone_times[ALONE];
-static unsigned cursor;
+static unsigned cursor, quit_at; // Quitting is for pair.py.
 static const int *step_flag;
 static BOOL saving;
 
@@ -296,6 +296,12 @@ void replay_record_step(WORD pads[2]) {
     memcpy(alone_pads[i], pads, sizeof(alone_pads[i]));
     ReplayHistory h = alone_history();
     replay_confirm(&h);
+    if (trace && cursor % 60 == 0) {
+        fprintf(stderr, "PC solo frame=%u hash=%08x\n", cursor, alone_hashes[i]);
+        fflush(stderr);
+    }
+    if (cursor == quit_at)
+        PostMessageA(*(HWND *)0x3014d4c, WM_CLOSE, 0, 0); // What the menu's Quit sends.
 }
 
 // --- Starting and stopping -----------------------------------------------------------------------
@@ -371,6 +377,8 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
         if (parsed >= 1 && parsed <= 600)
             hash_every = parsed;
     }
+    if (GetEnvironmentVariableA("PODRACE_PC_TEST_QUIT", every, sizeof(every)))
+        quit_at = (unsigned)strtoul(every, NULL, 10);
     began = pacing_now_ms();
     if (!open_file(path) || !(wake = CreateEventW(NULL, FALSE, FALSE, NULL)) ||
         !(thread = CreateThread(NULL, 64 * 1024, writer, NULL, 0, NULL))) {
