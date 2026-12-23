@@ -138,7 +138,12 @@ Linked games skip the opening movies and load assets synchronously. Set `PODRACE
 on either seat for delay-based lockstep throughout the run. In that mode **Auto** chooses 1–6 frames
 from the round-trip time.
 
-The initial connection waits up to two minutes for first-time Wine setup and firewall prompts.
+The initial connection waits up to two minutes for first-time Wine setup and firewall prompts. From
+20 seconds on, each player's launcher says what seems to be in the way and what to try: a partner whose
+game hasn't started, a firewall or VPN, or a network that doesn't allow direct connections. For the last
+one, [Tailscale](https://tailscale.com) on both PCs helps, or another network. If the games never link,
+the run ends with that reason. The log counts what arrived but holds no addresses.
+
 A short drop stalls both games. After 1.5 s of silence the link reports reconnecting, re-offers local and STUN addresses, and resumes from the last
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when

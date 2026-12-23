@@ -150,9 +150,7 @@ automated, two people have played it through.
 
 ### 6. Say why a connection failed (agent, by 27 December)
 
-Today the message only suggests the firewall.
-
-- [ ] Tell the players when their networks can't reach each other directly, and what to try.
+- [x] Tell the players when their networks can't reach each other directly, and what to try.
 - [ ] Count how many real pairs connect. If a normal home pair can't, a relay becomes a 1.0
   decision for Ellie. Otherwise it stays after 1.0.
 
