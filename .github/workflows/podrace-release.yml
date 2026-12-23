@@ -110,7 +110,7 @@ jobs:
             echo "Windows builds on GitHub's runner."
           fi
 
-      # A build that leaves the emulator's sources alone (launcher fixes, docs) takes the emulator
+      # A build that leaves the emulator's sources alone (launcher, PC version, docs, CI) takes the emulator
       # part from the last release instead of compiling it again, which takes most of each job. The
       # files stay byte for byte the same, so launchers update from the small update zip.
       - name: Emulator changed since the last release
@@ -125,10 +125,10 @@ jobs:
             [ "$(gh release view "$1" -R "$GITHUB_REPOSITORY" --json assets \
               --jq '[.assets[].name | select(endswith("-windows-x64.zip") or endswith("-linux-x64.zip"))] | length' 2>/dev/null)" = 2 ]
           }
-          # Not for a pushed tag: its own release doesn't exist yet. Any change to the workflow or
-          # the Linux package script rebuilds too.
+          # Not for a pushed tag: its own release doesn't exist yet. Changing how this workflow or
+          # the Linux package script builds the emulator rebuilds too.
           if [[ "$GITHUB_REF" != refs/tags/* ]] && [ -n "$last" ] &&
-            git diff --quiet "$last" HEAD -- . ':!Launcher' ':!Tools/podrace' ':!Data/Sys' ':!*.md' &&
+            Tools/podrace/emulator-unchanged.py "$last" &&
             has_zips "$last"; then
             echo "from=$last" >> "$GITHUB_OUTPUT"
             echo "The emulator is unchanged since $last: both builds reuse its emulator part."
