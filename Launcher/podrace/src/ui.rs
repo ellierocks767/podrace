@@ -138,6 +138,7 @@ impl eframe::App for App {
         let edge = nav.response.rect;
         ui.painter()
             .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
+        self.pc_controls_shown = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| match self.page {
@@ -147,6 +148,10 @@ impl eframe::App for App {
                 Page::Settings => self.settings_page(ui),
                 Page::Controls => self.controls_page(ui),
             });
+        if !self.pc_controls_shown {
+            self.pc_pads = None;
+            self.pc_binding = None;
+        }
         if self.settings != self.saved {
             self.settings.save(&self.dirs);
             self.saved = self.settings.clone();
@@ -2231,15 +2236,8 @@ impl App {
                             );
                         }
                     });
-                    card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        heading(ui, "PC controls");
-                        ui.add_enabled_ui(!starting && !running, |ui| {
-                            for (port, player) in self.settings.pc_players.iter_mut().enumerate() {
-                                ui.push_id(port, |ui| pc_bindings(ui, port, player));
-                            }
-                        });
-                    });
+                    let busy = starting || running;
+                    ui.add_enabled_ui(!busy, |ui| self.pc_controls(ui, busy));
                 });
             });
         if start {
@@ -2251,6 +2249,91 @@ impl App {
         if go_settings {
             self.page = Page::Settings;
         }
+    }
+
+    /// The PC game's controls. `busy` while the game is open: it reads the controllers then.
+    fn pc_controls(&mut self, ui: &mut egui::Ui, busy: bool) {
+        use crate::pc_input::{defaults, keys_held, ACTIONS};
+        const ESC: u8 = 27;
+        const START: usize = ACTIONS.len() - 1;
+        self.pc_controls_shown = true;
+        if busy {
+            self.pc_pads = None;
+            self.pc_binding = None;
+        } else if self.pc_pads.is_none() && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
+            self.look_for_pads();
+        }
+        let seen = self.pc_pads.as_ref().map(|w| w.seen());
+        let players = self.settings.pc_players;
+        let view = PcControls {
+            players: &players,
+            seen: seen.as_ref(),
+            keys: keys_held(ui.ctx()),
+            waiting: self.pc_binding.map(|b| (b.player, b.action)),
+        };
+        if let Some(mut waiting) = self.pc_binding {
+            // Keep Tab, Enter and Space from working the page.
+            ui.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)))
+            });
+            let player = &mut self.settings.pc_players[waiting.player];
+            let held = view.held(waiting.player);
+            // Esc cancels, except where it's the keyboard's own default.
+            let binds_esc = player.controller.is_none() && waiting.action == START;
+            let pressed = waiting.before.pressed(&held);
+            self.pc_binding = if view.keys.has(ESC) && !binds_esc {
+                None
+            } else if let Some(code) = pressed {
+                player.bind(waiting.action, code);
+                (waiting.all && waiting.action < START).then_some(PcBinding {
+                    action: waiting.action + 1,
+                    before: held,
+                    ..waiting
+                })
+            } else {
+                Some(waiting)
+            };
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(15));
+        }
+        match pc_controls_card(ui, &view) {
+            Some(PcControl::Device(player, device)) => {
+                self.settings.pc_players[player].controller = device;
+                self.pc_binding = None;
+            }
+            Some(PcControl::Wait(player, action, all)) => {
+                self.pc_binding = Some(PcBinding {
+                    player,
+                    action,
+                    all,
+                    before: view.held(player),
+                });
+            }
+            Some(PcControl::Stop) => self.pc_binding = None,
+            Some(PcControl::Bind(player, action, code)) => {
+                self.settings.pc_players[player].bind(action, code);
+                self.pc_binding = None;
+            }
+            Some(PcControl::Reset(player)) => {
+                let mut default = defaults(player);
+                let player = &mut self.settings.pc_players[player];
+                default.controller = player.controller;
+                *player.codes_mut() = *default.codes();
+                self.pc_binding = None;
+            }
+            Some(PcControl::Look) => self.look_for_pads(),
+            None => {}
+        }
+    }
+
+    fn look_for_pads(&mut self) {
+        let prefix = pc::prefix(&self.dirs.data);
+        let log = self.dirs.data.join("pc-game.log");
+        self.pc_pads = Some(crate::pc_pads::Watcher::start(
+            move || pc::pads_command(&prefix, &log),
+            self.wake.clone(),
+        ));
     }
 
     fn controls_page(&mut self, ui: &mut egui::Ui) {
@@ -3538,33 +3621,217 @@ fn list_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn pc_bindings(ui: &mut egui::Ui, port: usize, player: &mut crate::pc_input::Player) {
-    use crate::pc_input::{choices, defaults, ACTIONS};
+/// A PC action waiting for a key or button.
+#[derive(Clone, Copy)]
+pub struct PcBinding {
+    player: usize,
+    action: usize,
+    /// Go on to the next action after this one.
+    all: bool,
+    /// What was held already, which doesn't count.
+    before: crate::pc_input::Held,
+}
 
-    let label = format!("Player {}", port + 1);
-    list_row(ui, &label, |ui| {
-        let mut devices = vec![(None, "Keyboard".to_owned())];
-        devices.extend((1..=4).map(|n| (Some(n), format!("Controller {n} (XInput)"))));
-        combo(ui, "device", &mut player.controller, devices);
-    });
-    ui.collapsing(format!("{label} bindings"), |ui| {
-        let controller = player.controller.is_some();
-        let (bindings, reset) = if controller {
-            (&mut player.buttons, defaults(port).buttons)
-        } else {
-            (&mut player.keys, defaults(port).keys)
-        };
-        egui::Grid::new("bindings").spacing([18.0, 6.0]).show(ui, |ui| {
-            for (name, code) in ACTIONS.iter().zip(bindings.iter_mut()) {
-                ui.label(*name);
-                combo(ui, name, code, choices(controller));
-                ui.end_row();
+enum PcControl {
+    Device(usize, Option<u8>),
+    /// Wait for this action's key or button (and then the rest).
+    Wait(usize, usize, bool),
+    Stop,
+    Bind(usize, usize, u8),
+    Reset(usize),
+    Look,
+}
+
+/// What the PC controls card shows.
+struct PcControls<'a> {
+    players: &'a [crate::pc_input::Player; 2],
+    /// None before anything has looked for controllers (on Linux, that starts Wine).
+    seen: Option<&'a crate::pc_pads::Seen>,
+    keys: crate::pc_input::Held,
+    /// The player and action waiting.
+    waiting: Option<(usize, usize)>,
+}
+
+impl PcControls<'_> {
+    fn pad(&self, n: u8) -> Option<crate::pc_pads::Pad> {
+        *self.seen?.pads.get(usize::from(n).checked_sub(1)?)?
+    }
+
+    fn held(&self, player: usize) -> crate::pc_input::Held {
+        match self.players[player].controller {
+            None => self.keys,
+            Some(n) => crate::pc_input::Held::pad(self.pad(n).map_or(0, |p| p.held)),
+        }
+    }
+}
+
+fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
+    let small = |ui: &mut egui::Ui, text: &str, color| {
+        ui.add(egui::Label::new(RichText::new(text).size(13.0).color(color)).wrap());
+    };
+    let mut action = None;
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "PC controls");
+        small(
+            ui,
+            "Click an action, then press the key or button for it. Right-click picks from a list. \
+             In a room, the host plays with Player 1's controls and the guest with Player 2's.",
+            WEAK,
+        );
+        match view.seen {
+            None => {
+                if ui.button("Look for controllers").clicked() {
+                    action = Some(PcControl::Look);
+                }
             }
-        });
-        if ui.button("Reset bindings").clicked() {
-            *bindings = reset;
+            Some(seen) => {
+                if let Some(why) = &seen.error {
+                    small(ui, &format!("Couldn't look for controllers: {why}"), BAD);
+                    if ui.button("Try again").clicked() {
+                        action = Some(PcControl::Look);
+                    }
+                } else if !seen.ready {
+                    small(ui, "Looking for controllers…", WEAK);
+                } else if seen.pads.iter().all(Option::is_none) {
+                    small(ui, "No controller found. Plug one in and it shows up here.", WEAK);
+                } else {
+                    small(ui, "Press a button on a controller and it lights up here.", WEAK);
+                }
+                if !seen.others.is_empty() {
+                    small(
+                        ui,
+                        &format!(
+                            "Found {}, but the game only reads controllers that act as an Xbox one.",
+                            seen.others.join(", ")
+                        ),
+                        BAD,
+                    );
+                }
+            }
+        }
+        for port in 0..view.players.len() {
+            ui.push_id(port, |ui| {
+                if let Some(chosen) = pc_player_controls(ui, view, port) {
+                    action = Some(chosen);
+                }
+            });
+        }
+        let [one, two] = view.players;
+        if one.controller.is_some() && one.controller == two.controller {
+            small(
+                ui,
+                "Both players use the same controller. That's fine in a room, but not on one computer.",
+                BAD,
+            );
         }
     });
+    action
+}
+
+fn pc_player_controls(ui: &mut egui::Ui, view: &PcControls, port: usize) -> Option<PcControl> {
+    use crate::pc_input::{choices, name, ACTIONS};
+    let player = &view.players[port];
+    let controller = player.controller.is_some();
+    let held = view.held(port);
+    let mut action = None;
+    list_row(ui, &format!("Player {}", port + 1), |ui| {
+        let mut device = |value: Option<u8>, text: String, lit: bool, color| {
+            let chosen = player.controller == value;
+            let text = RichText::new(text).color(if chosen { INK } else { color });
+            let mut button = egui::Button::new(text);
+            if chosen {
+                button = button.fill(ACCENT);
+            }
+            if lit {
+                button = button.stroke(Stroke::new(2.0, GOOD));
+            }
+            if ui.add(button).clicked() && !chosen {
+                action = Some(PcControl::Device(port, value));
+            }
+        };
+        device(None, "Keyboard".into(), false, TEXT);
+        for n in 1..=4u8 {
+            if let Some(pad) = view.pad(n) {
+                device(Some(n), format!("{} {n}", pad.name()), pad.held != 0, TEXT);
+            } else if player.controller == Some(n) {
+                let gone = view.seen.is_some_and(|s| s.ready);
+                let state = if gone { " (not connected)" } else { "" };
+                device(Some(n), format!("Controller {n}{state}"), false, WEAK);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let columns = ((ui.available_width() / 256.0) as usize).clamp(1, 3);
+    let rows = ACTIONS.len().div_ceil(columns);
+    egui::Grid::new("actions").spacing([18.0, 6.0]).show(ui, |ui| {
+        for row in 0..rows {
+            for i in (row..ACTIONS.len()).step_by(rows) {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(104.0, 28.0), Sense::hover());
+                    ui.painter().text(
+                        rect.left_center(),
+                        Align2::LEFT_CENTER,
+                        ACTIONS[i],
+                        FontId::proportional(14.0),
+                        WEAK,
+                    );
+                    let code = player.codes()[i];
+                    let waiting = view.waiting == Some((port, i));
+                    let text = match (waiting, controller) {
+                        (true, true) => RichText::new("Press a button…").color(INK),
+                        (true, false) => RichText::new("Press a key…").color(INK),
+                        _ => RichText::new(name(controller, code)).color(TEXT),
+                    };
+                    let mut button =
+                        egui::Button::new(text.size(14.0)).min_size(Vec2::new(136.0, 28.0));
+                    if waiting {
+                        button = button.fill(ACCENT);
+                    } else if held.has(code) {
+                        button = button.stroke(Stroke::new(2.0, GOOD));
+                    }
+                    let response = ui.add(button);
+                    if response.clicked() {
+                        action = Some(if waiting {
+                            PcControl::Stop
+                        } else {
+                            PcControl::Wait(port, i, false)
+                        });
+                        // Leave Enter and Space to the binding, not this button.
+                        response.surrender_focus();
+                    }
+                    response.context_menu(|ui| {
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            for (code, name) in choices(controller) {
+                                if ui.button(name).clicked() {
+                                    action = Some(PcControl::Bind(port, i, code));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+            }
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let waiting = view.waiting.is_some_and(|(p, _)| p == port);
+        let response = ui.button(if waiting { "Stop" } else { "Set all in order" });
+        if response.clicked() {
+            action = Some(if waiting {
+                PcControl::Stop
+            } else {
+                PcControl::Wait(port, 0, true)
+            });
+            response.surrender_focus();
+        }
+        if ui.button("Reset").clicked() {
+            action = Some(PcControl::Reset(port));
+        }
+    });
+    action
 }
 
 fn combo<T: PartialEq + Clone>(
@@ -4867,6 +5134,39 @@ mod tests {
             });
         });
         img.save(dir.join("updates_settings.png")).unwrap();
+
+        // The PC controls: a controller found, then also one gone and an action waiting.
+        let mut players = std::array::from_fn(crate::pc_input::defaults);
+        players[0].controller = Some(1);
+        let mut seen = crate::pc_pads::Seen {
+            ready: true,
+            ..Default::default()
+        };
+        seen.pads[0] = Some(crate::pc_pads::Pad {
+            vendor: 0x045e,
+            held: 1 << 14,
+        });
+        for (file, waiting) in [
+            ("pc_controls.png", None),
+            ("pc_controls_waiting.png", Some((0, 4))),
+        ] {
+            if waiting.is_some() {
+                players[1].controller = Some(3);
+                seen.others = vec!["DualSense Wireless Controller".into()];
+            }
+            let img = rasterize_egui(900, 640, |ui| {
+                page_body(ui, |ui| {
+                    let view = PcControls {
+                        players: &players,
+                        seen: Some(&seen),
+                        keys: Default::default(),
+                        waiting,
+                    };
+                    pc_controls_card(ui, &view);
+                });
+            });
+            img.save(dir.join(file)).unwrap();
+        }
 
         let user = std::env::temp_dir().join(format!("podrace-ui-keys-{}", std::process::id()));
         controls::reset_defaults(&user).unwrap();

@@ -635,6 +635,9 @@ pub fn blocker(prefix: &Path, install: &Install) -> Option<String> {
 
 /// Makes the prefix on first use. It takes a while, so this runs off the UI thread.
 fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
+    // The controls page and the game can both be the first to need it.
+    static SETUP: Mutex<()> = Mutex::new(());
+    let _setup = SETUP.lock().unwrap_or_else(|e| e.into_inner());
     let marker = prefix.join(".podrace-ready");
     if marker.is_file() {
         return Ok(());
@@ -726,6 +729,24 @@ fn configure_env(
     } else if let Some(plan) = replay {
         command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
     }
+}
+
+/// Whether the runner can start at once: on Linux, Wine's first setup is done.
+pub fn prefix_ready(prefix: &Path) -> bool {
+    !WINE || prefix.join(".podrace-ready").is_file()
+}
+
+/// The runner, reporting the controllers the game can read (crate::pc_pads).
+pub fn pads_command(prefix: &Path, log: &Path) -> Result<Command, String> {
+    let runner = find_runner()?;
+    let mut command = if needs_wine(&runner) {
+        ensure_prefix(prefix, log)?;
+        wine_command(&runner, prefix)
+    } else {
+        Command::new(&runner)
+    };
+    command.arg("--pads");
+    Ok(command)
 }
 
 #[allow(clippy::too_many_arguments)]

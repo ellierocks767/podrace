@@ -13,6 +13,7 @@ mod game;
 mod net;
 mod pc;
 mod pc_input;
+mod pc_pads;
 mod pc_replays;
 mod pc_saves;
 mod replays;
@@ -374,6 +375,12 @@ struct App {
     pc_starting: bool,
     /// The PC game, while it runs.
     pc_game: Option<pc::SoloGame>,
+    /// Reads the controllers while the PC page shows its controls.
+    pc_pads: Option<pc_pads::Watcher>,
+    /// The PC action waiting for a key or button.
+    pc_binding: Option<ui::PcBinding>,
+    /// The PC controls were drawn this frame.
+    pc_controls_shown: bool,
 }
 
 impl App {
@@ -450,6 +457,9 @@ impl App {
             pc_check: None,
             pc_starting: false,
             pc_game: None,
+            pc_pads: None,
+            pc_binding: None,
+            pc_controls_shown: false,
         }
     }
 
@@ -476,6 +486,8 @@ impl App {
         let Some(exe) = self.exe.clone() else {
             return;
         };
+        // It runs the runner that the update replaces.
+        self.pc_pads = None;
         match update::apply(&self.install, &ready, &exe, true) {
             Ok(()) => {
                 self.update = None;
@@ -487,6 +499,7 @@ impl App {
 
     /// On closing: installs an update that's ready, for the next start.
     fn update_on_exit(&mut self) {
+        self.pc_pads = None;
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
             return;

@@ -78,7 +78,7 @@ int main(void) {
 
     assert(!parse_input("00"));
     assert(!parse_input("00414457534a4b4c491b05101112130c0e0d0f04"));
-    assert(!parse_input("00414457534a4b4c491b01141112130c0e0d0f04"));
+    assert(!parse_input("00414457534a4b4c491b011a1112130c0e0d0f04"));
     assert(parse_input("00414457534a4b4c491b01101112130c0e0d0f04"));
 
     BYTE keys[256] = {0};
@@ -88,6 +88,15 @@ int main(void) {
     assert(actions(&players[0], 0, keys) == expected);
     assert(actions(&players[1], buttons(pad), keys) == expected);
     assert(actions(&players[1], 0, keys) == 0);
+
+    // The triggers and the right stick bind too.
+    XINPUT_GAMEPAD ends = {.bLeftTrigger = 255, .bRightTrigger = XINPUT_GAMEPAD_TRIGGER_THRESHOLD};
+    assert(buttons(ends) == 1u << 20);
+    ends = (XINPUT_GAMEPAD){.bRightTrigger = 255, .sThumbRX = -32768, .sThumbRY = 32767};
+    assert(buttons(ends) == (1u << 21 | 1u << 22 | 1u << 24));
+    assert(parse_input("00414457534a4b4c491b01101112130c15140f19"));
+    assert(actions(&players[1], buttons(ends), keys) == 1 << ATTACK);
+    assert(parse_input("00414457534a4b4c491b01101112130c0e0d0f04"));
 
     keys['A'] = 0x80;
     pad.sThumbLX = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE;
