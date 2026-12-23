@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
+#include "connect.h"
 #include "lockstep.h"
 #include "stun.h"
 
@@ -209,7 +210,48 @@ static void reconnect_protocol(void) {
     assert(peer.hash[99 % HISTORY] == 0xdeadbeefu);
 }
 
+static void connect_reasons(void) {
+    // Only addresses that name a network.
+    static const uint32_t private_ips[] = {0x0a000001, 0x7f000001, 0x64400001, 0x647fffff, 0xa9fe0101,
+                                           0xac100001, 0xac1fffff, 0xc0a80101, 0xe0000001, 0};
+    static const uint32_t public_ips[] = {0x08080808, 0x643fffff, 0x64800000, 0xac0fffff, 0xac200000,
+                                          0xc0a90001, 0xcb007101};
+    for (unsigned i = 0; i < sizeof(private_ips) / sizeof(*private_ips); ++i)
+        assert(!public_ip(private_ips[i]));
+    for (unsigned i = 0; i < sizeof(public_ips) / sizeof(*public_ips); ++i)
+        assert(public_ip(public_ips[i]));
+
+    const Address steady[] = {{0xcb007101, 5000}}, varies[] = {{0xcb007101, 5000}, {0xcb007101, 5001}};
+    const Address far[] = {{0xc0a80105, 4000}, {0xc6336401, 6000}};
+    // Two adapters' private ports, and one port on two addresses, say nothing about the router.
+    const Address far_varies[] = {{0xc0a80105, 4000}, {0xc6336401, 6000}, {0xc6336401, 6001}};
+    const Address lan[] = {{0xc0a80105, 4000}, {0xc0a80105, 4001}, {0xcb007101, 6000}};
+    assert(!port_varies(steady, 1) && port_varies(varies, 2) && !port_varies(far, 2) && !port_varies(lan, 3));
+
+    const struct {
+        Attempt attempt;
+        const char *says;
+    } cases[] = {
+        {{0, 0, 0, steady, NULL, 1, 0}, "hasn't started"},
+        {{1, 1, 0, steady, far, 1, 2}, "yours can't reach theirs"},
+        {{1, 1, 1, steady, far, 1, 2}, "too poor"},
+        {{1, 0, 0, NULL, far, 0, 2}, "Your firewall, VPN"},
+        {{1, 0, 0, steady, lan, 1, 3}, "same network"},
+        {{1, 0, 0, varies, far_varies, 2, 3}, "Neither of your networks"},
+        {{1, 0, 0, varies, far, 2, 2}, "Your network makes"},
+        {{1, 0, 0, steady, far_varies, 1, 3}, "Your partner's network makes"},
+        {{1, 0, 0, steady, far, 1, 2}, "Nothing from your partner"},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        const char *reason = connect_problem(&cases[i].attempt);
+        assert(strstr(reason, cases[i].says));
+        // It goes into JSON as it is, and the launcher ends the sentence.
+        assert(!strpbrk(reason, "\"\\\n") && reason[strlen(reason) - 1] != '.' && strlen(reason) < 300);
+    }
+}
+
 int main(void) {
+    connect_reasons();
     history();
     maximum_lead();
     prediction();

@@ -377,6 +377,7 @@ class NatProxy:
         self.received = self.dropped = 0
         self.lock = threading.Lock()
         self.blackout = False
+        self.mute = None  # The seat whose own packets go nowhere.
         self.closed = False
         self.real_addr = [None, None]
         self.socks = [self._bind(host) for host in hosts]
@@ -486,6 +487,9 @@ class NatProxy:
                 if self.blackout or self.closed:
                     continue
                 self.received += 1
+                if self.mute is not None and idx == 1 - self.mute:
+                    self.dropped += 1
+                    continue
                 if loss_rng.random() < self.loss:
                     self.dropped += 1
                     continue
@@ -731,6 +735,74 @@ def pair_local(args, root):
     print(summary, flush=True)
 
 
+# What each seat must be told when the games can't link.
+CONNECT_TESTS = {
+    "silent": ("hasn't started", "hasn't started"),  # Neither gets the other's addresses.
+    "blocked": ("", ""),  # Nothing arrives. The reason depends on this machine's network.
+    "one-way": ("yours can't reach theirs", ""),  # Only P2's packets arrive.
+}
+
+
+def connect_test(args, root):
+    """Keep the games from linking, and expect each to say why, early and when it gives up."""
+    ids = [secrets.token_hex(8) for _ in range(2)]
+    run = secrets.token_hex(8)
+    env = prepare_env(args)
+    proxy = NatProxy(args)
+    proxy.blackout = args.connect_test == "blocked"
+    proxy.mute = 0 if args.connect_test == "one-way" else None
+    events = queue.Queue()
+    games, hints, ended = [], [[], []], [[], []]
+    try:
+        for seat in range(2):
+            game = launch_seat(args, root, seat, run, ids[seat], ids[1 - seat], env,
+                               {"PODRACE_PC_TIMEOUT_MS": "18000"})
+            games.append(game)
+            for kind, stream in (("stdout", game.stdout), ("stderr", game.stderr)):
+                threading.Thread(target=pump_stream, args=(stream, seat, kind, events), daemon=True).start()
+        deadline = time.monotonic() + args.timeout
+        streams = 4
+        while streams:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The games didn't give up in time")
+            try:
+                seat, kind, line = events.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if line is None:
+                streams -= 1
+            elif kind == "stderr" and line.startswith(b"Podrace PC: no link yet"):
+                print(seat, line.decode(errors="replace").strip(), flush=True)
+            elif kind == "stdout" and line.startswith(b"lk "):
+                msg = json.loads(line[3:])
+                if "signal" in msg:
+                    forwarded = proxy.rewrite_signal(seat, msg)
+                    if forwarded and args.connect_test != "silent":
+                        try:
+                            games[1 - seat].stdin.write(f"lk {json.dumps(forwarded)}\n".encode())
+                            games[1 - seat].stdin.flush()
+                        except OSError:
+                            pass
+                    continue
+                print(seat, msg.get("status"), msg.get("detail"), flush=True)
+                if msg.get("status") == "ended":
+                    ended[seat].append(msg["detail"])
+                elif msg.get("detail", "").startswith("No link yet. "):
+                    hints[seat].append(msg["detail"])
+                elif msg.get("status") == "playing":
+                    raise RuntimeError("The games linked")
+    finally:
+        for game in games:
+            stop_game(game)
+        proxy.close()
+    for seat, says in enumerate(CONNECT_TESTS[args.connect_test]):
+        if not hints[seat] or len(ended[seat]) != 1 or not ended[seat][0].startswith("couldn't connect. "):
+            raise RuntimeError(f"Seat {seat} didn't say why: hints={hints[seat]} ended={ended[seat]}")
+        if says not in hints[seat][-1] or says not in ended[seat][0]:
+            raise RuntimeError(f"Seat {seat} gave another reason than {says!r}: {ended[seat][0]}")
+    print(f"Connection test passed: both seats said why they couldn't connect ({args.connect_test})", flush=True)
+
+
 def play(args, root):
     """Play a replay to its end, and report what the game said of it."""
     extra = {
@@ -964,6 +1036,9 @@ def build_parser():
     parser.add_argument("--blackout-frame", type=int, default=1200)
     parser.add_argument("--address-change", action="store_true")
     parser.add_argument("--timeout-test", action="store_true")
+    parser.add_argument(
+        "--connect-test", choices=CONNECT_TESTS, help="keep the games from linking and expect each to say why"
+    )
     parser.add_argument("--latency", type=float, default=0.0, help="one-way UDP delay in ms")
     parser.add_argument(
         "--jitter",
@@ -1047,7 +1122,7 @@ def validate_args(parser, args):
         parser.error("Sync tests require local two-seat mode")
     if (args.seat is not None) != bool(args.relay_listen or args.relay_connect):
         parser.error("Use --seat with --relay-listen or --relay-connect for cross-machine runs")
-    if args.seat is not None and (args.blackout_secs > 0 or args.address_change or args.timeout_test):
+    if args.seat is not None and (args.blackout_secs > 0 or args.address_change or args.timeout_test or args.connect_test):
         parser.error("Blackout/timeout simulation requires local two-seat mode")
     if args.timeout_test and args.blackout_frame == 1200:
         args.blackout_frame = 120
@@ -1073,6 +1148,8 @@ def main(argv=None):
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
         if args.play:
             play(args, Path(temp))
+        elif args.connect_test:
+            connect_test(args, Path(temp))
         elif args.solo:
             solo(args, Path(temp))
         elif args.seat is None:

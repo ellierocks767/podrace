@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "link.h"
 #include "audit.h"
+#include "connect.h"
 #include "cost.h"
 #include "snapshot.h"
 #include "effects.h"
@@ -21,6 +22,7 @@
 
 enum {
     MAX_CANDIDATES = 32,
+    MAX_MAPPED = 8,
     DEFAULT_TIMEOUT_MS = 30000,
     MIN_TIMEOUT_MS = 3000,
     MAX_TIMEOUT_MS = 120000,
@@ -38,6 +40,10 @@ static uint32_t token[2], next_path_id;
 static SOCKADDR_IN candidates[MAX_CANDIDATES], endpoint;
 static unsigned count;
 static BOOL has_peer_token, reconnecting, stun_running, stun_mapped;
+// Before the first link, for saying why there isn't one.
+static BOOL heard_peer, peer_answered;
+static Address mapped[MAX_MAPPED];
+static unsigned mapped_count, stun_round;
 // The other launcher may still be creating its Wine prefix, or waiting for
 // the first Windows Firewall prompt. Use the normal drop limit once linked.
 static DWORD startup_timeout_ms = MAX_TIMEOUT_MS;
@@ -86,7 +92,7 @@ static void finish(const char *error) {
 }
 
 static void status_line(const char *status, const char *detail) {
-    char message[160];
+    char message[512];
     snprintf(message, sizeof(message), "lk {\"status\":\"%s\",\"detail\":\"%s\"}\n", status, detail);
     DWORD written;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, (DWORD)strlen(message), &written, NULL);
@@ -215,19 +221,23 @@ static void probe_stun_server(const char *host, const char *port, const BYTE req
 
 // DNS and STUN failure must not hold up a LAN game. Use the game socket so
 // the observed port is the same one that sends the punches. Fall back from
-// Cloudflare's STUN server to Google's (as Cantina's nat.rs does).
+// Cloudflare's STUN server to Google's (as Cantina's nat.rs does). While there is
+// no link the next try asks Google's first: a router that gives each server a
+// different port can't be reached on the one either saw.
 static DWORD WINAPI stun(void *unused) {
     (void)unused;
+    static const char *const servers[2][2] = {{"stun.cloudflare.com", "3478"}, {"stun.l.google.com", "19302"}};
     BYTE request[20];
     EnterCriticalSection(&lock);
     memcpy(request, binding, sizeof(request));
+    unsigned first = stun_round++ % 2;
     LeaveCriticalSection(&lock);
-    probe_stun_server("stun.cloudflare.com", "3478", request);
+    probe_stun_server(servers[first][0], servers[first][1], request);
     EnterCriticalSection(&lock);
     BOOL done = stun_mapped;
     LeaveCriticalSection(&lock);
     if (!done)
-        probe_stun_server("stun.l.google.com", "19302", request);
+        probe_stun_server(servers[!first][0], servers[!first][1], request);
     EnterCriticalSection(&lock);
     stun_running = FALSE;
     LeaveCriticalSection(&lock);
@@ -328,6 +338,28 @@ static void set_delay(const Packet *p, DWORD rtt) {
     local.hold = rollback ? choose_hold(local.delay, rtt) : local.delay;
 }
 
+static void add_mapped(uint32_t ip, uint16_t port) {
+    for (unsigned i = 0; i < mapped_count; ++i)
+        if (mapped[i].ip == ip && mapped[i].port == port)
+            return;
+    if (mapped_count < MAX_MAPPED)
+        mapped[mapped_count++] = (Address){ip, port};
+}
+
+// Caller holds `lock`. The log gets counts, never addresses: players post their logs.
+static const char *connect_state(void) {
+    Address theirs[MAX_CANDIDATES];
+    for (unsigned i = 0; i < count; ++i)
+        theirs[i] = (Address){ntohl(candidates[i].sin_addr.s_addr), ntohs(candidates[i].sin_port)};
+    Attempt attempt = {has_peer_token, heard_peer, peer_answered, mapped, theirs, mapped_count, count};
+    fprintf(stderr, "Podrace PC: no link yet: partner's addresses=%u heard=%d answered=%d public addresses=%u "
+                    "port varies=%d partner's port varies=%d same network=%d\n",
+            count, heard_peer, peer_answered, mapped_count, port_varies(mapped, mapped_count), port_varies(theirs, count),
+            same_network(&attempt));
+    fflush(stderr);
+    return connect_problem(&attempt);
+}
+
 // Only the network worker touches the endpoint. Accept the observed source
 // (NAT may have rewritten it) once it proves a return path with a fresh echo.
 static int receive(DWORD now) {
@@ -346,6 +378,7 @@ static int receive(DWORD now) {
     uint32_t ip;
     uint16_t port;
     if (!stun_mapped && mapped_address(binding, data.bytes, n, &ip, &port)) {
+        add_mapped(ntohl(ip), port);
         offer(ip, port);
         if (trace) {
             fprintf(stderr, "PC offered server-reflexive address\n");
@@ -361,6 +394,8 @@ static int receive(DWORD now) {
     Packet *p = &data.packet;
     if (n != sizeof(*p) || !has_peer_token || !accept_packet(p, &local, &peer, token))
         return 0;
+    heard_peer = TRUE;
+    peer_answered |= p->echo != 0;
     add_candidate(addr);
     if (endpoint.sin_port && (addr.sin_port != endpoint.sin_port ||
                               addr.sin_addr.s_addr != endpoint.sin_addr.s_addr)) {
@@ -472,7 +507,8 @@ static DWORD WINAPI network(void *unused) {
     BOOL raised = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     fprintf(stderr, "Podrace PC: scheduling: link priority HIGHEST %s(%lu)\n",
             raised ? "active" : "refused", raised ? 0ul : GetLastError());
-    DWORD seen = clock_ms(), sent = 0;
+    DWORD seen = clock_ms(), sent = 0, explained = seen;
+    const char *problem = NULL;
     EnterCriticalSection(&lock);
     probe_start = seen;
     last_reprobe = seen;
@@ -481,6 +517,7 @@ static DWORD WINAPI network(void *unused) {
         DWORD event = WaitForMultipleObjects(2, events, FALSE, repair_busy() ? 2 : 40);
         DWORD now = clock_ms();
         EnterCriticalSection(&lock);
+        BOOL was_heard = heard_peer;
         if (event == WAIT_OBJECT_0 + 1) {
             WSANETWORKEVENTS pending;
             WSAEnumNetworkEvents(sock, events[1], &pending);
@@ -488,15 +525,29 @@ static DWORD WINAPI network(void *unused) {
                 int got = receive(now);
                 if (got < 0)
                     break;
-                if (got > 0)
+                // Until there's a link, packets that only arrive one way don't count as progress.
+                if (got > 0 && (local.delay || !was_heard))
                     seen = now;
             }
         }
         BOOL had_link = local.delay != 0;
         if (event == WAIT_FAILED || now - seen >= (had_link ? timeout_ms : startup_timeout_ms)) {
+            // The launcher looks for both of these beginnings.
+            char detail[400] = "the other player stopped answering";
+            if (!had_link)
+                snprintf(detail, sizeof(detail), "couldn't connect. %s", connect_state());
             LeaveCriticalSection(&lock);
-            timeout_end(had_link ? "the other player stopped answering"
-                                 : "PC link timed out. Check both games started and allow LegoStarwars.exe through the firewall");
+            timeout_end(detail);
+        }
+        // Tell the players what looks wrong while they can still fix it.
+        if (!had_link && now - explained >= startup_timeout_ms / 6) {
+            explained = now;
+            const char *reason = connect_state();
+            if (reason != problem) {
+                char detail[400];
+                snprintf(detail, sizeof(detail), "No link yet. %s", problem = reason);
+                status_line("connecting", detail);
+            }
         }
         if (endpoint.sin_port && !reconnecting && now - seen >= RECONNECT_AFTER_MS) {
             begin_reconnect(now);

@@ -220,6 +220,20 @@ impl Run {
         }
     }
 
+    /// How this game ended. The PC runner says only "Game closed" when Podrace stops it.
+    fn ended_detail(&self, detail: String) -> String {
+        match &self.stop_reason {
+            Some(why) if self.mode == RoomMode::Pc && detail == "Game closed" => why.clone(),
+            _ => detail,
+        }
+    }
+
+    /// Why this game hadn't linked when the other player's gave up first.
+    fn never_linked(&self) -> Option<String> {
+        let why = self.detail.strip_prefix(NO_LINK_YET)?;
+        (self.status == "connecting" && !self.playing).then(|| format!("{NEVER_LINKED}{why}"))
+    }
+
     /// Applies a `lk` status update to this run. Returns true the first time a run desyncs.
     fn on_status(&mut self, status: String, detail: String) -> bool {
         if status == "desync" {
@@ -253,6 +267,21 @@ impl Run {
             self.detail = detail;
         }
         false
+    }
+}
+
+/// How the PC game's details begin while the games haven't linked, and when they never did. What
+/// follows is why, from that player's side (`Launcher/pc/connect.h`).
+const NO_LINK_YET: &str = "No link yet. ";
+const NEVER_LINKED: &str = "couldn't connect. ";
+
+/// What the other player hears about how this game ended. Why it couldn't connect speaks of "your
+/// partner", so it stays here: their own game gives them their side of it.
+fn reason_for_partner(detail: &str) -> &str {
+    if detail.starts_with(NEVER_LINKED) {
+        "couldn't connect"
+    } else {
+        detail
     }
 }
 
@@ -1433,12 +1462,16 @@ impl App {
                 }
             }
             Event::GameStatus(game::Kind::Link(_), status, detail) => {
+                let detail = match &self.run {
+                    Some(run) if status == "ended" => run.ended_detail(detail),
+                    _ => detail,
+                };
                 if status == "ended" {
                     let peer_ended = self.run.as_ref().is_some_and(|r| r.peer_ended);
                     if !peer_ended {
                         if let Some(lobby) = &self.lobby {
                             lobby.room.send(ClientMsg::Ended {
-                                reason: detail.clone(),
+                                reason: reason_for_partner(&detail).to_string(),
                             });
                         }
                     }
@@ -1698,6 +1731,7 @@ impl App {
                     // Ours ends too, saying why: the games can't go on apart.
                     Some(run) if run.status != "ended" && !run.stopping => {
                         run.peer_ended = true;
+                        let why = run.never_linked().unwrap_or(why);
                         run.stop(&why);
                     }
                     Some(_) => {}
@@ -2766,9 +2800,8 @@ mod tests {
         assert!(super::compatible_players(&pc("Host"), &old_pc, false).is_err());
     }
 
-    #[test]
-    fn desync_keeps_run_playing_persists_across_link_updates_and_preserves_end() {
-        let mut run = super::Run {
+    fn pc_run() -> super::Run {
+        super::Run {
             generation: 1,
             mode: super::RoomMode::Pc,
             game: None,
@@ -2785,7 +2818,33 @@ mod tests {
             watcher_left: false,
             path: String::new(),
             replay: None,
-        };
+        }
+    }
+
+    #[test]
+    fn each_player_reads_their_own_reason_for_no_link() {
+        let mut run = pc_run();
+        run.on_status("connecting".into(), "Starting PC link".into());
+        assert_eq!(run.never_linked(), None);
+        run.on_status("connecting".into(), "No link yet. Your network blocks it".into());
+        let why = run.never_linked().unwrap();
+        assert_eq!(why, "couldn't connect. Your network blocks it");
+        assert_eq!(super::reason_for_partner(&why), "couldn't connect");
+        assert_eq!(super::reason_for_partner("stopped"), "stopped");
+
+        // The runner doesn't repeat why Podrace stopped it.
+        assert_eq!(run.ended_detail("Game closed".into()), "Game closed");
+        run.stop(&why);
+        assert_eq!(run.ended_detail("Game closed".into()), why);
+        assert_eq!(run.ended_detail("PC game failed. See pc-run.log".into()), "PC game failed. See pc-run.log");
+
+        run.on_status("playing".into(), String::new());
+        assert_eq!(run.never_linked(), None);
+    }
+
+    #[test]
+    fn desync_keeps_run_playing_persists_across_link_updates_and_preserves_end() {
+        let mut run = pc_run();
 
         assert!(!run.on_status("playing".into(), "1 frame delay, 32 ms RTT".into()));
         assert!(run.playing);
