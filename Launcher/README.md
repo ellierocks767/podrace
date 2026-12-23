@@ -259,8 +259,8 @@ tries with a Direct3D object that has no match, the repair is refused.
 
 Both logs then have a `Podrace PC: repaired desync` line with the frame, what differed, the bytes and
 the time. The game shows `REPAIRED` for the rest of the run, the launcher says so, and the replay
-file becomes format version 3, which marks the run in the replay list. **Whether such a run counts is
-for moderators to decide.** Podrace never presents it as a clean one.
+file becomes format version 3, which marks the run in the replay list. Such a run still
+counts, but Podrace never presents it as a clean one.
 
 A repair is refused, and both games show `DESYNC` as before, when something has been loaded or saved
 since the games last agreed, when the difference is older than the room, after three failed attempts,
