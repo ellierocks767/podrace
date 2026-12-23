@@ -5,6 +5,10 @@
 a new game to the end on Windows. No desync stops the run, neither player feels the link, and a
 moderator can tell from the video what was used.
 
+**Who decides:** Ellie. She moderates the game, has run it for eight years and owns its Discord. What
+belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
+Agents bring her facts and a recommendation when something is borderline, and build what she rules.
+
 Updated 22 December 2026, at 0.7.42 (#210). Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## Where we are
@@ -22,8 +26,7 @@ What's left is mostly proof, and nearly all of it needs people:
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
 | Only the diner, *Negotiations* and *Invasion of Naboo* are tested | The other levels, their cutscenes and later saves could desync or crash |
 | 0.7.42 combines #210 and #211 with one 6,780-frame check | #210's long runs were made without live repair |
-| No stock timing on Windows | Runs are timed in real time, so a faster load is an advantage |
-| Moderators haven't been asked | They decide whether any of this counts |
+| No stock timing on Windows | Runs are timed in real time, so a load faster than stock would break our own rule |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
 remains of performance can't be settled under Wine, and it was holding up the unknowns that could
@@ -31,7 +34,7 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** After priorities 5 and 6, only fixes for problems found in testing. A new idea
+- **Feature freeze.** After priorities 4 and 5, only fixes for problems found in testing. A new idea
   goes under *After 1.0*.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
@@ -43,23 +46,9 @@ stop 1.0.
 
 ## Priorities
 
-In order of importance. 1 to 3 start now, side by side. Dates are targets.
+In order of importance. 1 and 2 start now, side by side. Dates are targets.
 
-### 1. Ask the moderators (Ellie, 22–23 December)
-
-It has the longest wait, over the holidays, and any answer could mean work. Send the table under
-*What a change may do*, and ask:
-
-1. Is each difference allowed? If not, is the fallback in the table enough?
-2. Does a run count if a desync was repaired? The guest's game takes the host's state for one frame
-   and replays to the present. Logs, replay and screen all say so.
-3. Runs are timed in real time. Podrace holds 60 fps where stock may run slower, and some co-op
-   loads finish sooner. What comparison do you want to see?
-4. What must a recording show?
-
-**Done when:** each answer is written into the table. Until then, assume a repaired run doesn't count.
-
-### 2. Prove the current build (agent, 22–23 December)
+### 1. Prove the current build (agent, 22–23 December)
 
 Finish what #210 stopped, on `main` as it is now:
 
@@ -71,11 +60,12 @@ Finish what #210 stopped, on `main` as it is now:
 
 **Done when:** no differences, and that version is named as the one for the first session.
 
-### 3. First real session (Ellie and a partner, by 24 December)
+### 2. First real session (Ellie and someone from the Discord, by 24 December)
 
 [#171](https://github.com/ellierocks767/podrace/issues/171), with the [checklist](pc-windows-check.md).
 Keep it to about 45 minutes, because its job is to find problems while there is time to fix them.
-Don't wait for priority 2 if a partner is free sooner.
+Don't wait for priority 1 if a partner is free sooner. Ask the Discord for runners with the Japanese
+1.0 PC release, noting their CPU and region, and keep the others for priorities 3 and 6.
 
 - [ ] Windows on both sides if possible, otherwise Star on Windows and Surface on Linux. Use two
   separate networks; two machines in one home don't count.
@@ -85,7 +75,7 @@ Don't wait for priority 2 if a partner is free sooner.
 
 **Done when:** both networks connected without router changes, and every problem has an issue.
 
-### 4. Cover all of Episode I (agent and players, by 27 December)
+### 3. Cover all of Episode I (agent and players, by 27 December)
 
 - [ ] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.
 - [ ] Cover the story transitions between levels, cutscenes, and continuing from a save.
@@ -94,18 +84,18 @@ Don't wait for priority 2 if a partner is free sooner.
 **Done when:** every Episode I level has passed a sync test and a short soak. If a level can't be
 automated, two people have played it through.
 
-### 5. Leaderboard mode (agent, by 27 December)
+### 4. Leaderboard mode (agent, by 27 December)
 
 Start with the parts no answer will change:
 
 - [ ] One setting that turns off practice tools, such as the Baby menu, for both players.
 - [ ] The Podrace version, both players' settings and the clean or repaired state, on screen at the
   start and end of a run, where a recording captures them.
-- [ ] Then whatever the moderators ask for.
+- [ ] Anything else Ellie wants to see when she verifies a run.
 
 **Done when:** someone who wasn't there can read all of that from a video.
 
-### 6. Say why a connection failed (agent, by 27 December)
+### 5. Say why a connection failed (agent, by 27 December)
 
 Today the message only suggests the firewall.
 
@@ -113,10 +103,10 @@ Today the message only suggests the firewall.
 - [ ] Count how many real pairs connect. If a normal home pair can't, a relay becomes a 1.0
   decision for Ellie. Otherwise it stays after 1.0.
 
-### 7. Release candidate (everyone, 27–30 December)
+### 6. Release candidate (everyone, 27–30 December)
 
 - [ ] Name one beta the candidate. Freeze `main` except for fixes to blockers.
-- [ ] Two or three more pairs play it, on different PCs and networks.
+- [ ] Two or three more pairs from the Discord play it, on different PCs and networks.
 - [ ] One full Episode I co-op run from a new game, on Windows, between two networks.
 - [ ] One emulator co-op session. 1.0 updates everyone, and the stable release is still 0.7.0 from
   9 December, so GameCube players get every change since then at once.
@@ -124,23 +114,22 @@ Today the message only suggests the firewall.
   link fault.
 - [ ] A guide for setup, the firewall prompt, controllers, what differs from stock, and how to send logs.
 
-### 8. Decide and release (Ellie, 30–31 December)
+### 7. Decide and release (Ellie, 30–31 December)
 
 Ship 1.0 only if all of these hold:
 
 - [ ] The full Episode I run finished with no repair, crash or freeze.
 - [ ] At least three pairs connected and played for an hour with nothing unexplained.
 - [ ] At least one of those pairs was Intel against AMD.
-- [ ] Priority 4 has no level left out.
-- [ ] The moderators have answered, or the release says plainly that leaderboard approval is pending.
+- [ ] Priority 3 has no level left out.
+- [ ] Ellie has settled every row under *What a change may do*, and the leaderboard rules match.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 
 Then merge a `chore(release):` commit for 1.0.0, install that beta from its release page, play one
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,
 promote a fixed 1.0.1; players already on 1.0 won't go back to 0.7.0 by themselves.
 
-**If a box is empty on the 31st,** keep the candidate as a beta and move the date. Pending
-moderators alone don't delay it. An unfinished Episode I run does.
+**If a box is empty on the 31st,** keep the candidate as a beta and move the date.
 
 ## Cut from 1.0
 
@@ -148,7 +137,7 @@ moderators alone don't delay it. An unfinished Episode I run does.
 |---|---|
 | Making replays cheaper still | Typical 8-step replays take 4.6 ms. Reopen only for a hitch someone sees |
 | Exact targets for 75, 144 and 165 Hz | Solo at 165 Hz already felt right. Record what testers see |
-| "One refresh less input delay than stock" as a gate | Measure it for the moderators, but don't hold 1.0 for it |
+| "One refresh less input delay than stock" as a gate | Runners judge it by feel; the logs back them up |
 | 99% of linked frames within 1 ms under Wine | Judge pacing by real Windows logs and what players feel |
 | Overlapping room waits with loading | 25–125 ms per load, and risky to change now |
 | Tuning Auto delay | Measured; it stays at 1 frame |
@@ -157,11 +146,10 @@ moderators alone don't delay it. An unfinished Episode I run does.
 
 | Risk | Sign | Answer |
 |---|---|---|
-| Moderators are away or say no | No reply by 28 December | Release with approval pending, or use the fallbacks |
-| No partner over the holidays | No session by 26 December | Ask in the community now; move the date rather than skip the test |
+| No partner over the holidays | No session by 26 December | Post in the Discord now; move the date rather than skip the test |
 | Intel and AMD differ | Repairs or audit differences in session 1 | Drop other work and find the first part that differs |
 | Home networks don't connect | One normal pair fails | Find the cause, then decide on a relay |
-| Late fixes break sync | A co-op change after the 28th | Repeat priority 2, or move the date |
+| Late fixes break sync | A co-op change after the 28th | Repeat priority 1, or move the date |
 
 ## What a change may do
 
@@ -173,16 +161,20 @@ Podrace PC is for real speedruns, so a change must be felt by runners without ch
 - **Practice only:** anything that changes the game itself, such as the Baby menu.
 - **Solo and co-op alike** where possible, so the two don't play differently.
 
-These shipped differences from the stock game need a moderator's answer before 1.0:
+Podrace ships with these differences from the stock game. Each stays as it is unless Ellie rules
+otherwise, and the last column says what changes then:
 
-| Difference | Where | If moderators object |
+| Difference | Where | If Ellie wants it changed |
 |---|---|---|
 | The opening movies don't play | Co-op only, before the title screen | Restore them and link after they end |
-| A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Decide with them; rollback needs the fixed step |
+| A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Solo could follow stock; co-op rollback needs the fixed step |
 | Level music and ambience don't play; cutscenes and sound effects do | Co-op only | Restore them once they play properly in co-op |
 | A stick pushed fully to a corner runs, where stock can drop to a walk. No faster than keys, and players already do it with Steam Input or DS4Windows | Solo and co-op | Pass the stick through unshaped |
-| Some loads finish at once instead of in the background | Co-op only | Match stock's load times once measured |
-| 60 fps is held where stock may run slower | Solo and co-op | Show matched timing from Windows and decide with them |
+| Some loads finish at once instead of in the background | Co-op only | Match stock's load times once measured on Windows |
+| 60 fps is held where stock may run slower | Solo and co-op | Compare matched timing from Windows, then decide |
+
+A run with a repaired desync doesn't count until Ellie says it does. In a repair, the guest's game
+takes the host's state for one frame and replays to the present. Logs, replay and screen all say so.
 
 ## How the launcher and the game talk
 
@@ -203,7 +195,7 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 ## After 1.0
 
 - Instant room retries, for practice only. Not tried yet.
-- A relay for players whose networks can't connect directly, unless priority 6 brings it forward.
+- A relay for players whose networks can't connect directly, unless priority 5 brings it forward.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors
