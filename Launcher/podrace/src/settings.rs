@@ -209,7 +209,14 @@ impl Settings {
         std::fs::read_to_string(dirs.config.join("settings.json"))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
+            .map(Self::with_offered_resolution)
             .unwrap_or_default()
+    }
+
+    /// Older launchers offered sizes the game doesn't have.
+    fn with_offered_resolution(mut self) -> Self {
+        self.pc_resolution = self.pc_resolution.map(crate::pc::nearest_resolution);
+        self
     }
 
     pub fn pc_display(&self) -> crate::pc::Display {
@@ -237,13 +244,35 @@ mod tests {
     fn pc_display_settings_are_independent_of_dolphin() {
         let mut s: Settings = serde_json::from_str(r#"{"resolution":3,"fullscreen":true}"#).unwrap();
         assert_eq!(s.pc_resolution, None);
-        s.pc_resolution = Some((1280, 720));
+        s.pc_resolution = Some((1024, 768));
         s.pc_windowed = true;
         let saved = serde_json::to_string(&s).unwrap();
         let loaded: Settings = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded, s);
         assert_eq!(loaded.resolution, 3);
         assert!(loaded.fullscreen);
+    }
+
+    #[test]
+    fn a_saved_size_the_game_lacks_becomes_the_nearest_it_has() {
+        for (saved, now) in [
+            ((640, 480), (640, 480)),
+            ((1600, 1200), (1600, 1200)),
+            ((1280, 960), (1280, 1024)),
+            ((1280, 720), (1024, 768)),
+            ((1920, 1080), (1280, 1024)),
+            ((3440, 1440), (1600, 1200)),
+        ] {
+            let s = Settings {
+                pc_resolution: Some(saved),
+                ..Settings::default()
+            };
+            assert_eq!(s.with_offered_resolution().pc_resolution, Some(now));
+        }
+        assert_eq!(
+            Settings::default().with_offered_resolution().pc_resolution,
+            None
+        );
     }
 
     #[test]

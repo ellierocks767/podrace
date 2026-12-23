@@ -29,6 +29,7 @@ These shipped differences from the stock game need a moderator's answer before 1
 |---|---|---|
 | The opening movies don't play | Co-op only, before the title screen | Restore them and link after they end |
 | A slow frame never makes one step move things further, so tricks that need lag act differently | Solo and co-op | Decide with them; rollback needs the fixed step |
+| Level music and ambience don't play; cutscenes and sound effects do | Co-op only | Restore them once they play properly in co-op |
 | Some loads finish at once instead of in the background | Co-op only | Measure against stock first (step 1) |
 
 ## Where it stands

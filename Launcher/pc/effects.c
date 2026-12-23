@@ -128,9 +128,19 @@ static void stream_volume(DWORD id, DWORD volume) {
 }
 static void stream_close_all(void) { stream((Event){.target = 0x4e7120}); }
 
+// Each track in the game's table has a kind: 0 for level music and ambience, 1 for a cutscene.
+static BOOL is_music(DWORD track) {
+    const DWORD *tracks = *(const DWORD **)0x2c13fec;
+    return !tracks[track * 5 + 2];
+}
+
 // Takes tagged options, ending with a 1. The longest of its callers passes eleven words.
+// All three pass the track as d. Music has trouble in co-op, so it never opens there. The game's
+// own music state still advances, and every other stream call ignores an empty slot.
 static void stream_open(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h,
                         DWORD i, DWORD j, DWORD k) {
+    if (is_music(d))
+        return;
     stream((Event){.target = 0x4e6420, .args = {a, b, c, d, e, f, g, h, i, j, k}});
 }
 

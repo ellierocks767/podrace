@@ -37,9 +37,10 @@ locally**, open a PC room or join one. On Linux, install Wine first: Podrace kee
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
 
-**Resolution** sets how sharply the game draws, from the first frame (**Game default** uses the
-size saved in the game's video options). The game is made for 4:3, so its picture is always 4:3 with
-black bars, never stretched: at 3440×1440 it draws 1920×1440. Fullscreen keeps the desktop's
+**Resolution** sets how sharply the game draws, from the first frame. It offers the game's own sizes,
+from 640×480 to 1600×1200 (**Game default** uses the one saved in the game's video options). The game
+is made for 4:3, so its picture is always 4:3 with black bars, never stretched: at 1280×1024 it draws
+1280×960. Fullscreen keeps the desktop's
 resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
 list no longer stops the game. On Windows fullscreen is exclusive. On Wine, choosing a resolution
 uses a borderless window. **Windowed** makes the game draw in a normal window. The launcher saves
@@ -65,7 +66,8 @@ Windows folder. It's never loaded and can be deleted.
 The game's special graphics effects are open on any GPU whose Direct3D 9 shaders support them. Stock
 JP 1.0 asks DxDiag for the display card at every boot and shows these options only on NVIDIA
 cards from its own list. Podrace skips that slow query, so the game also starts faster. Set the
-effects in the game's video options. In co-op both games use the host's options.
+effects in the game's video options. In co-op both games use the host's options, and level music and
+ambience are off. Cutscenes and sound effects still play.
 
 In **PC controls**, choose Keyboard or an XInput controller slot for each player.
 Expand a player's bindings to change individual actions. Keyboard and controller bindings

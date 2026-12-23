@@ -4,7 +4,7 @@
 
 1. Use the same Podrace beta on both machines. On Windows select the Japanese 1.0 folder
    on the **GGPO** tab. Set **Refresh rate** to Automatic, **VSync** on and **Resolution** to
-   640 × 480, which has looked smoothest in motion so far. Your monitor's own resolution is sharper. Note the monitor, GPU,
+   640 × 480, which has looked smoothest in motion so far. 1600 × 1200 is sharper. Note the monitor, GPU,
    Windows refresh setting and whether variable refresh is enabled.
 2. **Play locally** with **Windowed** off, then on. From the first logo on, circles must be
    round with black bars at the sides, never stretched. Check the picture and controls.
