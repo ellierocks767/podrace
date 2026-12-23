@@ -11,6 +11,7 @@
 #include "effects.h"
 #include "lockstep.h"
 #include "pacing.h"
+#include "repair.h"
 #include "replay.h"
 #include "smooth.h"
 #include "stats.h"
@@ -349,6 +350,9 @@ static int receive(DWORD now) {
         }
         stun_mapped = TRUE;
     }
+    if (has_peer_token && endpoint.sin_port && addr.sin_port == endpoint.sin_port &&
+        addr.sin_addr.s_addr == endpoint.sin_addr.s_addr && repair_receive(data.bytes, n, token))
+        return 0;
     Packet *p = &data.packet;
     if (n != sizeof(*p) || !has_peer_token || !accept_packet(p, &local, &peer, token))
         return 0;
@@ -469,7 +473,7 @@ static DWORD WINAPI network(void *unused) {
     last_reprobe = seen;
     LeaveCriticalSection(&lock);
     for (;;) {
-        DWORD event = WaitForMultipleObjects(2, events, FALSE, 40);
+        DWORD event = WaitForMultipleObjects(2, events, FALSE, repair_busy() ? 2 : 40);
         DWORD now = clock_ms();
         EnterCriticalSection(&lock);
         if (event == WAIT_OBJECT_0 + 1) {
@@ -505,6 +509,10 @@ static DWORD WINAPI network(void *unused) {
                 for (unsigned i = 0; i < count; ++i)
                     send_packet(&candidates[i]);
         }
+        // After the pads, and at a rate that leaves room for them.
+        uint32_t extra[256];
+        for (unsigned size; endpoint.sin_port && (size = repair_poll(extra, pacing_now_ms(), link_ping_ms()));)
+            sendto(sock, (char *)extra, size, 0, (SOCKADDR *)&endpoint, sizeof(endpoint));
         LeaveCriticalSection(&lock);
     }
 }
@@ -513,6 +521,8 @@ static BOOL identifier(const char *name, char value[17]) {
     return GetEnvironmentVariableA(name, value, 17) == 16 &&
            strspn(value, "0123456789abcdef") == 16;
 }
+
+static void start_repair(void);
 
 BOOL link_start(void) {
     char s[2], d[2], t[16];
@@ -541,6 +551,7 @@ BOOL link_start(void) {
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_DRIFT", t, sizeof(t)))
         test_drift = strtoul(t, NULL, 10);
     InitializeCriticalSection(&lock);
+    start_repair();
     changed = CreateEventW(NULL, FALSE, FALSE, NULL);
     transmit = CreateEventW(NULL, FALSE, FALSE, NULL);
     return changed && transmit && start_thread(network);
@@ -785,17 +796,22 @@ static unsigned publish(void) {
     while (local.checked < local.confirmed && local.checked < peer.confirmed) {
         unsigned f = ++local.checked;
         uint32_t ours = local.hash[f % HISTORY], theirs = peer.hash[f % HISTORY];
-        if (!desync && ours != theirs) {
+        int repair = !desync && ours != theirs ? repair_mismatch(f) : REPAIR_KNOWN;
+        if (repair != REPAIR_KNOWN) {
             fprintf(stderr, "PC desync frame %u local=%08x peer=%08x\n", f, ours, theirs);
             // Both seats log the same frame, so the two logs show which value differs.
             report_state(f, ours, TRUE);
             fflush(stderr);
+            stats_record_desync(f);
+        }
+        if (repair == REPAIR_IMPOSSIBLE) {
             status_line("desync", "The games no longer match");
             desync = TRUE;
-            stats_record_desync(f);
             mismatch = f;
         }
         unsigned mine = local.audit[f % HISTORY], its = peer.audit[f % HISTORY];
+        if (mine != its)
+            repair_drift(f);
         if (mine != its && stats_record_drift(f))
             fprintf(stderr, "PC audit frame %u %s local=%04x peer=%04x level=%d\n", f, audit_name(f),
                     mine, its, (int)states[f % HISTORY].level);
@@ -869,6 +885,7 @@ static void resolve(WORD pads[2], BOOL allow) {
     if (ready(&remote, partner_index(live)))
         confirmed = live;
     unsigned mismatch = publish();
+    repair_test_dump(confirmed);
     if (mismatch) {
         // Rebuild from the last agreed start-of-step using only real pads.
         // Never restart a room or import process memory from the peer. If
@@ -877,6 +894,14 @@ static void resolve(WORD pads[2], BOOL allow) {
         if (first && step_flag && mismatch > first && snapshot_has(mismatch - 1))
             rewind_to(mismatch - 1);
         allow = FALSE;
+    }
+    if (repair_step()) {
+        advance(pads, TRUE);
+        return;
+    }
+    if (repair_gave_up()) {
+        status_line("desync", "The games no longer match");
+        desync = TRUE;
     }
     if (!allow)
         end_history();
@@ -887,6 +912,7 @@ void link_frame(WORD pads[2]) {
     if (link_replaying()) {
         ++replayed;
         ++cursor;
+        repair_diverge(cursor);
         uint32_t hash = state_hash(cursor);
         uint16_t parts = audit(cursor);
         choose_pads(cursor);
@@ -954,6 +980,7 @@ void link_frame(WORD pads[2]) {
         smooth_step(depth != 0);
         sampled_at[live % HISTORY] = pacing_now_ms();
         WORD mask = scripted(live, pads[seat]);
+        repair_diverge(live);
         hashes[live % HISTORY] = state_hash(live);
         audits[live % HISTORY] = audit(live);
         EnterCriticalSection(&lock);
@@ -983,6 +1010,31 @@ void link_frame(WORD pads[2]) {
         }
     }
     resolve(pads, link_predicting() && remote.rollback && predictable());
+}
+
+// repair.c's view of the game thread's state. It holds the lock around both of these.
+static void repair_wait(void) {
+    while (!can_advance(&local, &peer, live - 1, FALSE))
+        wait_packet();
+    remote = peer;
+}
+
+static void repair_replaying(unsigned frame) {
+    smooth_before();
+    replay_origin = frame;
+    replay_start = timestamp();
+}
+
+static const uint32_t *state_words(unsigned frame) { return (uint32_t *)&states[frame % HISTORY]; }
+
+static void start_repair(void) {
+    repair_init(&(RepairLink){
+        .lock = &lock, .local = &local, .peer = &peer, .seat = seat,
+        .live = &live, .cursor = &cursor, .confirmed = &confirmed, .first = &first,
+        .indices = indices, .hashes = hashes, .audits = audits, .step_flag = &step_flag,
+        .state_hash = state_hash, .state = state_words, .audit = audit,
+        .wait_inputs = repair_wait, .replaying = repair_replaying,
+    });
 }
 
 BOOL link_retry(void) {

@@ -265,7 +265,7 @@ def stop_game(game):
 
 
 class Progress:
-    def __init__(self, expect_desync=False, expect_drift=False):
+    def __init__(self, expect_desync=False, expect_drift=False, diverge=(), refused=False):
         self.initial = {}
         self.moved = set()
         self.tested = set()
@@ -273,6 +273,10 @@ class Progress:
         self.expect_desync = expect_desync
         self.expect_drift = expect_drift
         self.drifted = set()
+        self.diverge = diverge  # Frames where P2's game is changed, for a repair.
+        self.repairs = []
+        self.gave_up = False
+        self.refused = refused
         self.corrected = 0
         self.checked = 0
 
@@ -283,10 +287,18 @@ class Progress:
         print(seat, text, flush=True)
         if not self.expect_desync and (text.startswith("PC desync") or "desync=1" in text):
             raise RuntimeError("Game state diverged")
-        if text.startswith("PC audit"):
+        if text.startswith("PC desync") and self.diverge:
+            self.near_test(int(text.split()[3]))
+        if text.startswith("PC audit") and self.diverge:
+            self.near_test(int(text.split()[3]))
+        elif text.startswith("PC audit"):
             if not self.expect_drift:
                 raise RuntimeError("Part of the level drifted")
             self.drifted.add(text.split()[4])
+        if text.startswith("Podrace PC: repaired desync"):
+            self.repairs.append(text)
+        if text.startswith("Podrace PC: desync at frame"):
+            self.gave_up = True
         if text.startswith("PC checked"):
             self.checked = int(text.split()[2])
         if text.startswith("PC rollback switching"):
@@ -307,6 +319,11 @@ class Progress:
                 first = self.initial.setdefault(level, pos)
                 if all(math.dist(a, b) > 1 for a, b in zip(first, pos)):
                     self.moved.add(level)
+
+    def near_test(self, frame):
+        # Everything has been checked again long before this many frames have passed.
+        if not self.refused and not any(test <= frame <= test + 64 for test in self.diverge):
+            raise RuntimeError(f"The games differed again at frame {frame}")
 
     def verify(self, args, folder):
         levels = {123, 2, 8} if args.tour else {2}
@@ -478,7 +495,12 @@ def pair_local(args, root):
     games = []
     events = queue.Queue()
     checked = [0, 0]
-    progress = [Progress(args.desync_test, args.desync_test or args.drift_test) for _ in range(2)]
+    diverge = args.repair_test or []
+    progress = [
+        Progress(args.desync_test or diverge, args.desync_test or args.drift_test, diverge,
+                 args.repair_refused) for _ in range(2)
+    ]
+    repaired = [0, 0]
     ended = [0, 0]
     ended_details = [[], []]
     desynced = [0, 0]
@@ -493,13 +515,19 @@ def pair_local(args, root):
             seat_env = dict(extra_env or {})
             if args.record and seat == 0:
                 seat_env["PODRACE_PC_RECORD"] = str(args.record.resolve())
+            if args.record_guest and seat == 1:
+                seat_env["PODRACE_PC_RECORD"] = str(args.record_guest.resolve())
             if seat == 1 and args.unlike:
                 seat_env.update(PODRACE_PC_RESOLUTION="1280x720", PODRACE_PC_TEST_PLAIN_D3DX="1")
             if args.lose_device:
                 # Not on the same frame, as only one player leaves the game at a time.
                 seat_env["PODRACE_PC_TEST_LOSE"] = str(args.lose_device + 7 * seat)
+            if args.desync_test:
+                seat_env["PODRACE_PC_REPAIR"] = "0"
             if seat == 1 and args.desync_test:
                 seat_env["PODRACE_PC_TEST_DESYNC"] = "300"
+            if seat == 1 and diverge:
+                seat_env["PODRACE_PC_TEST_DIVERGE"] = ",".join(map(str, diverge))
             if seat == 1 and args.drift_test:
                 seat_env["PODRACE_PC_TEST_DRIFT"] = "1000"
             game = launch_seat(
@@ -577,6 +605,8 @@ def pair_local(args, root):
                     reconnected_seen[seat] = True
                 if status == "desync":
                     desynced[seat] += 1
+                if status == "repaired":
+                    repaired[seat] += 1
                 if status == "ended":
                     ended[seat] += 1
                     ended_details[seat].append(detail)
@@ -602,7 +632,11 @@ def pair_local(args, root):
                     raise RuntimeError(
                         f"Expected both seats to re-offer signals during blackout: {reoffered_during_blackout}"
                     )
-            if desynced != [int(args.desync_test)] * 2:
+            if repaired != [0 if args.repair_refused else len(diverge)] * 2:
+                raise RuntimeError(f"Unexpected repairs: {repaired}")
+            if [result.gave_up for result in progress] != [args.repair_refused] * 2 and not args.desync_test:
+                raise RuntimeError("Both games must say when a desync isn't repaired")
+            if desynced != [int(args.desync_test or args.repair_refused)] * 2:
                 raise RuntimeError(f"Unexpected desync reports: {desynced}")
             if args.drift_test and not all(len(p.drifted) == 8 for p in progress):
                 raise RuntimeError(f"Expected both games to report drift: {[p.drifted for p in progress]}")
@@ -657,7 +691,11 @@ def pair_local(args, root):
             raise RuntimeError(
                 f"Seat {seat} failed to stop cleanly (rc={game.returncode}, ended={ended[seat]} {ended_details[seat]})"
             )
-    outcome = "the test desync reported by both" if args.desync_test else "0 differences"
+    outcome = "0 differences"
+    if args.desync_test or args.repair_refused:
+        outcome = "the test desync reported by both"
+    elif diverge:
+        outcome = f"{repaired[0]} test desyncs repaired on both"
     summary = f"Pair completed the walk with {min(checked)} checked frames and {outcome}"
     if args.blackout_secs > 0:
         summary += f" (recovered from {args.blackout_secs:.1f}s blackout"
@@ -839,6 +877,17 @@ def build_parser():
         "--desync-test", action="store_true", help="send one wrong hash and expect both games to report it"
     )
     parser.add_argument(
+        "--repair-test",
+        type=lambda text: [int(frame) for frame in text.split(",")],
+        metavar="FRAMES",
+        help="change P2's game on these frames of play, such as 2000,3600, and expect each to be repaired",
+    )
+    parser.add_argument(
+        "--repair-refused",
+        action="store_true",
+        help="expect the --repair-test frame to be too close to a load, and both games to report a desync",
+    )
+    parser.add_argument(
         "--drift-test", action="store_true", help="change P2's level behind the state hash and expect only the audit to see it"
     )
     parser.add_argument(
@@ -852,6 +901,7 @@ def build_parser():
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
+    parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
     return parser
 
 

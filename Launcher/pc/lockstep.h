@@ -15,7 +15,7 @@ enum {
     PACKET_MAGIC = 0x35435050,
     PKT_FLAG_RECONNECT = 1,
 };
-typedef struct {
+typedef struct Packet {
     uint32_t magic;
     char run[16];
     uint32_t token[2];

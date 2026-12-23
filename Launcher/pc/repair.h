@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Repairs a desync during play: the guest takes the host's memory for one confirmed frame, then
+// replays its way back to the present on both players' real pads.
+#pragma once
+#include <stdint.h>
+#include <windows.h>
+
+struct Packet;
+
+// link.c's side of it. Set once, before the network thread starts.
+typedef struct {
+    CRITICAL_SECTION *lock;
+    struct Packet *local, *peer;
+    unsigned seat;
+    unsigned *live, *cursor, *confirmed, *first;
+    uint32_t (*indices)[2], *hashes;
+    uint16_t *audits;
+    int **step_flag;
+    uint32_t (*state_hash)(unsigned frame);
+    const uint32_t *(*state)(unsigned frame); // The words that hash covers.
+    uint16_t (*audit)(unsigned frame);
+    void (*wait_inputs)(void);            // Until the partner's pad for the frame before live is in.
+    void (*replaying)(unsigned frame);    // Just before the game's memory goes back to frame.
+} RepairLink;
+void repair_init(const RepairLink *link);
+
+// Network thread, holding the lock. TRUE for a repair's packet, whether it was any use or not.
+BOOL repair_receive(const void *packet, unsigned size, const uint32_t token[2]);
+// Writes the next packet that may leave now and returns its size, or 0.
+unsigned repair_poll(void *packet, double now, int ping);
+BOOL repair_busy(void);
+
+// Game thread, holding the lock. The confirmed hashes differ at this frame.
+enum { REPAIR_KNOWN, REPAIR_STARTED, REPAIR_IMPOSSIBLE };
+int repair_mismatch(unsigned frame);
+void repair_drift(unsigned frame);
+
+// Game thread. At the start of a live step: TRUE when the game went back to a repaired frame.
+BOOL repair_step(void);
+// TRUE once when a repair that had started was given up. The games stay apart.
+BOOL repair_gave_up(void);
+// Testing only.
+void repair_diverge(unsigned frame);
+void repair_test_dump(unsigned confirmed);
+
+// From snapshot.c: a history starts, a page is about to change, and Direct3D replaced an object.
+void repair_history(unsigned frame);
+void repair_touch(unsigned page, const BYTE *before);
+void repair_device_word(unsigned page, unsigned word, DWORD before, DWORD now);
+
+unsigned repair_count(void);
+// What the player sees in place of the ping, or NULL. Fits in 16 bytes.
+const char *repair_notice(int ping);

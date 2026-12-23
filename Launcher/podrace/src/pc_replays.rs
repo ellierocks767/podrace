@@ -11,6 +11,9 @@
 //!   - `0x03` FRAMES: `u32` first_frame (1-based) + `u16` frame_count + `u16` hash_count +
 //!                    `frame_count * (u16 pad0, u16 pad1)` + `hash_count * (u32 frame, u32 hash)`
 //!                    (appended asynchronously by `podrace-pc.dll`)
+//!   - `0x05` DESYNC: `u32` kind (1 found, 2 repaired, 3 not repaired) + five `u32` for the DLL's
+//!                    playback. A file with one is format version 3, so older launchers refuse it
+//!                    instead of showing a clean run.
 //!   - `0x04` FOOTER: `u32` total_frames + `u32` total_hashes + `"ENDP"` (optional on crash)
 
 use std::fmt;
@@ -30,10 +33,9 @@ const GAMECUBE_MAGIC: &[u8; 4] = b"PODR";
 /// What this Podrace records. Version 2 pads can hold a stick position (Launcher/pc/pad-word.h);
 /// version 1 is the same without them, and still plays.
 pub const FORMAT_VERSION: u16 = 2;
-
-fn readable(format_version: u16) -> bool {
-    (1..=FORMAT_VERSION).contains(&format_version)
-}
+/// Version 2, for a run whose games desynced. `podrace-pc.dll` writes it over `FORMAT_VERSION` the
+/// moment they do.
+pub const FORMAT_DESYNCED: u16 = 3;
 const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDP";
@@ -43,6 +45,12 @@ pub const TAG_META: u8 = 0x01;
 pub const TAG_SAVES: u8 = 0x02;
 pub const TAG_FRAMES: u8 = 0x03;
 pub const TAG_FOOTER: u8 = 0x04;
+pub const TAG_DESYNC: u8 = 0x05;
+const DESYNC_REPAIRED: u32 = 2;
+
+fn readable(format_version: u16) -> bool {
+    (1..=FORMAT_DESYNCED).contains(&format_version)
+}
 
 fn yes() -> bool {
     true
@@ -154,9 +162,23 @@ pub struct PcReplay {
     /// True when the file has no clean footer (e.g. the game crashed or was killed), yet still
     /// contains readable frames.
     pub truncated: bool,
+    /// Desyncs that Podrace repaired during play. See `desync_label`.
+    pub repairs: u32,
 }
 
 impl PcReplay {
+    /// What to call a run whose games stopped matching. None for a clean one.
+    pub fn desync_label(&self) -> Option<String> {
+        if self.format_version != FORMAT_DESYNCED {
+            return None;
+        }
+        Some(match self.repairs {
+            0 => "Desynced".into(),
+            1 => "Desynced, repaired once".into(),
+            n => format!("Desynced, repaired {n} times"),
+        })
+    }
+
     pub fn folder(&self) -> &Path {
         self.path.parent().unwrap_or(&self.path)
     }
@@ -394,6 +416,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     let mut meta: Option<PcMeta> = None;
     let mut scanned_frames: u32 = 0;
     let mut scanned_hashes: u32 = 0;
+    let mut repairs: u32 = 0;
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
@@ -411,8 +434,17 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
                     meta = serde_json::from_slice(&buf).ok();
                 }
                 pos += len;
-                if footer.is_some() {
+                if footer.is_some() && format_version != FORMAT_DESYNCED {
                     // Clean footer already gives frame and hash totals; no need to scan further.
+                    break;
+                }
+            }
+            TAG_DESYNC if format_version == FORMAT_DESYNCED && len >= 4 => {
+                let mut kind = [0u8; 4];
+                file.read_exact(&mut kind)?;
+                repairs += (u32::from_le_bytes(kind) == DESYNC_REPAIRED) as u32;
+                pos += len;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
                     break;
                 }
             }
@@ -464,6 +496,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         size: file_len,
         format_version,
         truncated: readable(format_version) && footer.is_none(),
+        repairs,
     })
 }
 
@@ -789,19 +822,52 @@ mod tests {
             let mut file = File::create(&future).unwrap();
             let mut hdr = [0u8; 8];
             hdr[0..4].copy_from_slice(MAGIC);
-            hdr[4..6].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+            hdr[4..6].copy_from_slice(&(FORMAT_DESYNCED + 1).to_le_bytes());
             file.write_all(&hdr).unwrap();
             let meta_bytes = serde_json::to_vec(&sample_meta()).unwrap();
             write_chunk(&mut file, TAG_META, &meta_bytes).unwrap();
         }
         assert!(matches!(
             open_for_playback(&future),
-            Err(OpenError::UnsupportedFormat(3))
+            Err(OpenError::UnsupportedFormat(4))
         ));
         let summary = load(&future).unwrap();
-        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(3));
+        assert_eq!(summary.compatibility(), Compatibility::UnsupportedFormat(4));
         assert!(!summary.can_play());
-        assert!(summary.compatibility().message().unwrap().contains("v3"));
+        assert!(summary.compatibility().message().unwrap().contains("v4"));
+    }
+
+    #[test]
+    fn a_desynced_run_never_looks_clean() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(0, 0); 60], &[(1, 1)]);
+        assert_eq!(load(&path).unwrap().desync_label(), None);
+
+        // As replay.c does it: the version first, then what happened.
+        let event = |kind: u32| {
+            let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.seek(SeekFrom::Start(4)).unwrap();
+            file.write_all(&FORMAT_DESYNCED.to_le_bytes()).unwrap();
+            file.seek(SeekFrom::End(0)).unwrap();
+            let words = [kind, 0, 40, 45, 60, 1];
+            let payload: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            write_chunk(&mut file, TAG_DESYNC, &payload).unwrap();
+        };
+        event(1);
+        let crashed = load(&path).unwrap();
+        assert_eq!(crashed.desync_label().as_deref(), Some("Desynced"));
+        event(2);
+        append_frames_chunk(&path, 61, &vec![(0, 0); 60], &[]);
+        append_footer(&path, 120, 1);
+        let replay = load(&path).unwrap();
+        assert_eq!(replay.desync_label().as_deref(), Some("Desynced, repaired once"));
+        assert_eq!((replay.frames, replay.truncated), (120, false));
+        assert!(replay.can_play() && replay.compatibility().is_compatible());
+        assert_eq!(open_for_playback(&path).unwrap().frames, 120);
+        // A copy to share says the same.
+        let copy = import(&path, root.path()).unwrap();
+        assert_eq!(load(&copy).unwrap().repairs, 1);
     }
 
     #[test]

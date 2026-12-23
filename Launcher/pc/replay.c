@@ -8,6 +8,10 @@
 //   0x02 SAVES:  starting save files blob (written by launcher)
 //   0x03 FRAMES: u32 first_frame (1-based) + u16 frame_count (N) + u16 hash_count (H)
 //                + N * (u16 pad0, u16 pad1) + H * (u32 frame, u32 hash)
+//   0x05 DESYNC: u32 kind (1 found, 2 repaired, 3 not repaired) + u32 recording seat + u32 first
+//                frame that differed + u32 frame repaired at, or given up at + u32 last frame whose
+//                hash the repair replaced + u32 cause (repair.c). Only in version 3, which is
+//                version 2 with at least one of these.
 //   0x04 FOOTER: u32 total_frames + u32 total_hashes + "ENDP" (optional on crash)
 #include "pad-word.h"
 #include "replay.h"
@@ -25,6 +29,10 @@ enum {
     PODP_TAG_SAVES = 0x02,
     PODP_TAG_FRAMES = 0x03,
     PODP_TAG_FOOTER = 0x04,
+    PODP_TAG_DESYNC = 0x05,
+    PODP_VERSION_DESYNC = 3,
+    DESYNC_WORDS = 6,
+    MAX_DESYNCS = 64,
     REC_RING_SIZE = 4096, // Must be a power of two (~68 seconds buffer).
     REC_BATCH_FRAMES = 30,
     REC_MAX_CHUNK = 600,
@@ -201,11 +209,43 @@ static BOOL flush_batch(uint32_t tail, uint32_t count) {
     return TRUE;
 }
 
+static uint32_t rec_events[MAX_DESYNCS][DESYNC_WORDS];
+static _Atomic uint32_t rec_event_count;
+
+// Game thread. The first event is kept whatever happens, and it's what marks the file.
+void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, unsigned through,
+                  uint32_t cause) {
+    uint32_t n = atomic_load_explicit(&rec_event_count, memory_order_relaxed);
+    if (!rec_active || n == MAX_DESYNCS)
+        return;
+    const uint32_t event[DESYNC_WORDS] = {kind, seat, mismatch, at, through, cause};
+    memcpy(rec_events[n], event, sizeof(event));
+    atomic_store_explicit(&rec_event_count, n + 1, memory_order_release);
+    SetEvent(rec_wake);
+}
+
+static BOOL write_event(const uint32_t *event) {
+    BYTE version[2], chunk[PODP_CHUNK_HDR + DESYNC_WORDS * 4];
+    LARGE_INTEGER at = {.QuadPart = 4}, end = {0};
+    put_u16(version, PODP_VERSION_DESYNC);
+    chunk[0] = PODP_TAG_DESYNC;
+    put_u32(chunk + 1, DESYNC_WORDS * 4);
+    for (unsigned i = 0; i < DESYNC_WORDS; ++i)
+        put_u32(chunk + PODP_CHUNK_HDR + i * 4, event[i]);
+    return SetFilePointerEx(rec_file, at, NULL, FILE_BEGIN) &&
+           write_all(rec_file, version, sizeof(version)) &&
+           SetFilePointerEx(rec_file, end, NULL, FILE_END) && write_all(rec_file, chunk, sizeof(chunk)) &&
+           FlushFileBuffers(rec_file);
+}
+
 static DWORD WINAPI writer_thread(void *unused) {
     (void)unused;
     BOOL io_ok = TRUE;
+    uint32_t events = 0;
     for (;;) {
         WaitForSingleObject(rec_wake, 500);
+        for (; io_ok && events < atomic_load_explicit(&rec_event_count, memory_order_acquire); ++events)
+            io_ok = write_event(rec_events[events]);
         for (;;) {
             uint32_t tail = atomic_load_explicit(&rec_tail, memory_order_relaxed);
             uint32_t head = atomic_load_explicit(&rec_head, memory_order_acquire);
@@ -221,7 +261,8 @@ static DWORD WINAPI writer_thread(void *unused) {
         if (atomic_load_explicit(&rec_stopping, memory_order_acquire)) {
             uint32_t tail = atomic_load_explicit(&rec_tail, memory_order_relaxed);
             uint32_t head = atomic_load_explicit(&rec_head, memory_order_acquire);
-            if (tail == head)
+            if (tail == head &&
+                (!io_ok || events == atomic_load_explicit(&rec_event_count, memory_order_acquire)))
                 break;
         }
     }
@@ -503,6 +544,37 @@ static DWORD WINAPI playback_commands(void *unused) {
     return 0;
 }
 
+static uint32_t play_desyncs[MAX_DESYNCS][DESYNC_WORDS];
+static unsigned play_desync_count, play_skipped;
+static char play_note[96]; // Ends every line about the result of a run with a desync.
+
+static void describe_desyncs(unsigned version) {
+    unsigned found = 0, repaired = 0;
+    for (unsigned i = 0; i < play_desync_count; ++i) {
+        const uint32_t *d = play_desyncs[i];
+        found += d[0] == REPLAY_DESYNC;
+        repaired += d[0] == REPLAY_REPAIRED;
+        fprintf(stderr, "Podrace PC: replay %s frame=%u at=%u through=%u cause=%08x\n",
+                d[0] == REPLAY_DESYNC     ? "desync found"
+                : d[0] == REPLAY_REPAIRED ? "desync repaired"
+                                          : "desync not repaired",
+                d[2], d[3], d[4], d[5]);
+    }
+    if (version == PODP_VERSION_DESYNC)
+        snprintf(play_note, sizeof(play_note), "; NOT A CLEAN RUN: the games desynced %u time%s, %u repaired",
+                 found, found == 1 ? "" : "s", repaired);
+}
+
+// The guest's file still holds the pads and hashes of the steps that its repair replaced.
+static BOOL replaced(uint32_t frame) {
+    for (unsigned i = 0; i < play_desync_count; ++i) {
+        const uint32_t *d = play_desyncs[i];
+        if (d[0] == REPLAY_REPAIRED && d[1] == 1 && frame >= d[2] && frame <= d[4])
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static BOOL init_playback(const WCHAR *path) {
     HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
@@ -533,7 +605,7 @@ static BOOL init_playback(const WCHAR *path) {
         return FALSE;
     }
     uint16_t version = get_u16(hdr + 4);
-    if (memcmp(hdr, PODP_MAGIC, 4) != 0 || !version || version > PODP_VERSION) {
+    if (memcmp(hdr, PODP_MAGIC, 4) != 0 || !version || version > PODP_VERSION_DESYNC) {
         CloseHandle(file);
         fprintf(stderr, "Podrace PC: unsupported replay format (version %u)\n", version);
         fflush(stderr);
@@ -607,6 +679,14 @@ static BOOL init_playback(const WCHAR *path) {
             pos += len;
         } else if (tag == PODP_TAG_FOOTER) {
             break;
+        } else if (tag == PODP_TAG_DESYNC && len == DESYNC_WORDS * 4) {
+            BYTE payload[DESYNC_WORDS * 4];
+            if (!read_all(file, payload, sizeof(payload)))
+                break;
+            for (unsigned i = 0; play_desync_count < MAX_DESYNCS && i < DESYNC_WORDS; ++i)
+                play_desyncs[play_desync_count][i] = get_u32(payload + i * 4);
+            play_desync_count += play_desync_count < MAX_DESYNCS;
+            pos += len;
         } else {
             pos += len;
             LARGE_INTEGER next;
@@ -624,6 +704,7 @@ static BOOL init_playback(const WCHAR *path) {
         return FALSE;
     }
 
+    describe_desyncs(version);
     play_fast_mode = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_FAST", NULL, 0) != 0;
     play_strict_mode = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_STRICT", NULL, 0) != 0;
     if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE) {
@@ -648,9 +729,9 @@ void replay_play_frame(WORD pads[2]) {
             char msg[192];
             fprintf(stderr,
                     "Podrace PC: replay finished with mismatch frame=%u expected=%08x actual=%08x "
-                    "frames=%u hashes=%u\n",
+                    "frames=%u hashes=%u%s\n",
                     play_mismatch_frame, play_mismatch_expected, play_mismatch_actual, play_count,
-                    play_hashes_checked);
+                    play_hashes_checked, play_note);
             fflush(stderr);
             snprintf(msg, sizeof(msg),
                      "lk {\"status\":\"ended\",\"detail\":\"hash mismatch at frame %u "
@@ -659,16 +740,24 @@ void replay_play_frame(WORD pads[2]) {
             emit_lk(msg);
             TerminateProcess(GetCurrentProcess(), 5);
         }
-        fprintf(stderr, "Podrace PC: replay complete frames=%u hashes=%u mismatches=0\n",
-                play_count, play_hashes_checked);
+        fprintf(stderr, "Podrace PC: replay complete frames=%u hashes=%u mismatches=0 skipped=%u%s\n",
+                play_count, play_hashes_checked, play_skipped, play_note);
         fflush(stderr);
-        emit_lk("lk {\"status\":\"ended\",\"detail\":\"end of the replay\"}\n");
+        char msg[192];
+        snprintf(msg, sizeof(msg), "lk {\"status\":\"ended\",\"detail\":\"end of the replay%s\"}\n",
+                 play_note);
+        emit_lk(msg);
         TerminateProcess(GetCurrentProcess(), 0);
     }
 
     uint32_t actual = compute_state_hash();
     while (play_hash_idx < play_hash_count && play_hashes[play_hash_idx].frame < play_frame)
         ++play_hash_idx;
+    if (play_hash_idx < play_hash_count && play_hashes[play_hash_idx].frame == play_frame &&
+        replaced(play_frame)) {
+        ++play_skipped;
+        ++play_hash_idx;
+    }
     if (play_hash_idx < play_hash_count && play_hashes[play_hash_idx].frame == play_frame) {
         uint32_t expected = play_hashes[play_hash_idx].hash;
         ++play_hashes_checked;

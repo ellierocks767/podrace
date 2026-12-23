@@ -2,6 +2,7 @@
 #include "snapshot.h"
 #include "audit.h"
 #include "link.h"
+#include "repair.h"
 #include <emmintrin.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -200,8 +201,11 @@ static void swap_page(struct Undo *undo, unsigned page) {
 // the last agreed frame available while the confirmed hashes make the return trip.
 BOOL snapshot_save(unsigned frame, int flag) {
     LONGLONG start = clock_ticks();
-    if (!latest && !layout())
-        return FALSE;
+    if (!latest) {
+        if (!layout())
+            return FALSE;
+        repair_history(frame);
+    }
     ULONG_PTR count;
     BOOL reset = !latest || ++watch_steps >= WINDOW;
     if (reset)
@@ -221,6 +225,8 @@ BOOL snapshot_save(unsigned frame, int flag) {
     for (unsigned i = 0; i < count; ++i) {
         BYTE *live = dirty[i];
         unsigned page = (live - arena) / PAGE;
+        if (latest)
+            repair_touch(page, shadow[page]);
         if (latest)
             swap_page(&s->pages[s->count++], page);
         memcpy(shadow[page], live, PAGE);
@@ -298,7 +304,7 @@ void snapshot_load(unsigned frame, int *flag) {
 
 // Resetting the Direct3D device releases the bloom surfaces and render textures and makes new
 // ones, and the globals hold their pointers. Put the new pointers in every kept frame too, or a
-// rollback would bring back freed ones. The arena holds none.
+// rollback would bring back freed ones. The arena holds none that a reset replaces.
 void snapshot_device_reset(BOOL done) {
     if (!latest)
         return;
@@ -314,6 +320,7 @@ void snapshot_device_reset(BOOL done) {
         for (unsigned word = 0; word < blocks[b].size / 4; ++word) {
             if (live[word] == before[word])
                 continue;
+            repair_device_word(length / PAGE + b, word, before[word], live[word]);
             DWORD *kept = (DWORD *)(block_shadow + b * PAGE) + word;
             if (*kept == before[word])
                 *kept = live[word];
@@ -327,6 +334,51 @@ void snapshot_device_reset(BOOL done) {
             }
         }
     }
+}
+
+unsigned snapshot_arena_pages(void) { return length / PAGE; }
+
+unsigned snapshot_pages(void) { return length / PAGE + block_count; }
+
+BYTE *snapshot_place(unsigned page, unsigned *size) {
+    unsigned arena_pages = length / PAGE;
+    *size = page < arena_pages ? PAGE : blocks[page - arena_pages].size;
+    return page < arena_pages ? arena + page * PAGE : blocks[page - arena_pages].base;
+}
+
+int snapshot_view(unsigned frame, const BYTE **pages) {
+    unsigned arena_pages = length / PAGE;
+    for (unsigned i = 0; i < arena_pages; ++i)
+        pages[i] = shadow[i];
+    for (unsigned i = 0; i < block_count; ++i)
+        pages[arena_pages + i] = block_shadow + i * PAGE;
+    // Newest first, so that the oldest undo of a page wins, as in snapshot_load().
+    for (unsigned f = latest; f-- > frame;) {
+        const Snapshot *undo = &ring[f % SLOTS];
+        for (unsigned i = 0; i < undo->count; ++i)
+            pages[undo->pages[i].page] = undo->pages[i].data;
+    }
+    return ring[frame % SLOTS].flag;
+}
+
+BOOL snapshot_rebase(const BYTE *(*base)(unsigned page)) {
+    ULONG_PTR count;
+    if (!latest || !written(&count, FALSE))
+        return FALSE;
+    for (unsigned i = 0; i < count; ++i) {
+        BYTE *live = dirty[i];
+        unsigned page = (live - arena) / PAGE;
+        if (!base(page))
+            memcpy(live, shadow[page], PAGE);
+    }
+    for (unsigned page = 0; page < snapshot_pages(); ++page) {
+        unsigned size;
+        BYTE *live = snapshot_place(page, &size);
+        if (base(page))
+            memcpy(live, base(page), size);
+    }
+    latest = 0;
+    return TRUE;
 }
 
 void snapshot_report(unsigned replayed, LONGLONG elapsed) {

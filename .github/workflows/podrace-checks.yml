@@ -120,6 +120,8 @@ jobs:
           test -s "$RUNNER_TEMP/pc/podrace-dxvk.dll"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/link-test.c -o "$RUNNER_TEMP/link-test"
           "$RUNNER_TEMP/link-test"
+          cc -O2 -Wall -Wextra -Werror Launcher/pc/repair-test.c -o "$RUNNER_TEMP/repair-test"
+          "$RUNNER_TEMP/repair-test"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/pacing-test.c -lm -o "$RUNNER_TEMP/pacing-test"
           "$RUNNER_TEMP/pacing-test"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/stats-test.c -lm -o "$RUNNER_TEMP/stats-test"
