@@ -3816,22 +3816,10 @@ fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
                     small(ui, "Press a button on a controller and it lights up here.", WEAK);
                 }
                 match seen.adapter {
-                    Adapter::NoDriver if pc::WINE => small(
-                        ui,
-                        "Found a GameCube adapter. On Linux, use gc2sdl so the PC game can read \
-                         it as an Xbox controller.",
-                        BAD,
-                    ),
                     Adapter::NoDriver => small(
                         ui,
                         "Found a GameCube adapter without its WinUSB driver. The Controls page can \
                          set that up.",
-                        BAD,
-                    ),
-                    Adapter::Busy if pc::WINE => small(
-                        ui,
-                        "Found a GameCube adapter. On Linux, use gc2sdl so the PC game can read \
-                         it as an Xbox controller.",
                         BAD,
                     ),
                     Adapter::Busy => small(

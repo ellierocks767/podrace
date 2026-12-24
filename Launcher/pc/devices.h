@@ -29,7 +29,7 @@ BOOL device_read(BYTE device, Pad *pad);
 // What the controller is, where XInput can say.
 void device_identify(BYTE device, WORD *vendor, WORD *product);
 BOOL is_playstation(DWORD vendor, DWORD product);
-BOOL is_playstation_report_length(WORD product, DWORD length);
+BOOL is_playstation_report_length(DWORD length);
 BOOL is_playstation_hid(HANDLE file);
 
 typedef enum { ADAPTER_NONE, ADAPTER_READY, ADAPTER_NO_DRIVER, ADAPTER_BUSY } AdapterState;

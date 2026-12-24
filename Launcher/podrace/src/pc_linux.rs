@@ -730,11 +730,13 @@ pub fn check_system(data_dir: &Path, scan_installs: bool) -> SetupReport {
         return report;
     }
 
-    if !dxvk_disabled {
-        let bits = match arch {
-            WineArch::Wow64 => ElfClass::Bit64,
-            WineArch::Classic32 | WineArch::Unknown | WineArch::Missing32 => ElfClass::Bit32,
-        };
+    // An unknown layout may need either kind of driver, so it gets no advice.
+    let bits = match arch {
+        WineArch::Wow64 => Some(ElfClass::Bit64),
+        WineArch::Classic32 => Some(ElfClass::Bit32),
+        WineArch::Unknown | WineArch::Missing32 => None,
+    };
+    if let Some(bits) = bits.filter(|_| !dxvk_disabled) {
         let status = check_vulkan_in(bits, &library_dirs(bits), &icd_json_paths());
         if status != VulkanStatus::Ready {
             report

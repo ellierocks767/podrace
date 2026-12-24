@@ -70,10 +70,10 @@ BOOL is_playstation(DWORD vendor, DWORD product) {
                                 product == 0x0ba0);
 }
 
-BOOL is_playstation_report_length(WORD product, DWORD length) {
-    // Raw Sony HID descriptors: 64 bytes on USB/dongle, 78 on Bluetooth, and 547 on DS4 Bluetooth.
-    // Rejects Wine's shorter synthetic evdev/SDL HID reports so they aren't parsed as raw Sony bytes.
-    return length == 64 || length == 78 || (!dualsense(product) && length == 547);
+BOOL is_playstation_report_length(DWORD length) {
+    // Sony's own reports are 64 bytes over USB and longer over Bluetooth. Wine's made-up ones, from
+    // evdev or SDL, are shorter and laid out differently.
+    return length >= 64;
 }
 
 BOOL is_playstation_hid(HANDLE file) {
@@ -85,13 +85,13 @@ BOOL is_playstation_hid(HANDLE file) {
     HIDP_CAPS caps;
     BOOL ok = HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage == 1 &&
               (caps.Usage == 4 || caps.Usage == 5) &&
-              is_playstation_report_length(what.ProductID, caps.InputReportByteLength);
+              is_playstation_report_length(caps.InputReportByteLength);
     HidD_FreePreparsedData(data);
     return ok;
 }
 
 BOOL decode_playstation(WORD product, DWORD length, const BYTE *report, DWORD size, Pad *pad) {
-    if (!is_playstation_report_length(product, length))
+    if (!is_playstation_report_length(length))
         return FALSE;
     const BYTE *stick, *held, *trigger;
     if (dualsense(product) && ((report[0] == 0x01 && length == 64) || report[0] == 0x31)) {
@@ -372,7 +372,7 @@ static BOOL add_sony(const WCHAR *path, void *arg) {
         HIDP_CAPS caps;
         if (HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage == 1 &&
             (caps.Usage == 4 || caps.Usage == 5) && caps.InputReportByteLength <= 1024 &&
-            is_playstation_report_length(what.ProductID, caps.InputReportByteLength)) {
+            is_playstation_report_length(caps.InputReportByteLength)) {
             Sony *sony = &found->list[found->count++];
             wcscpy(sony->path, path);
             sony->product = what.ProductID;
