@@ -29,8 +29,7 @@ static void add_other(RAWINPUTDEVICELIST device, char *line, size_t size) {
     UINT length = sizeof(info);
     if (device.dwType != RIM_TYPEHID ||
         GetRawInputDeviceInfoW(device.hDevice, RIDI_DEVICEINFO, &info, &length) == (UINT)-1 ||
-        info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5) ||
-        is_playstation(info.hid.dwVendorId, info.hid.dwProductId))
+        info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5))
         return;
     WCHAR path[512], name[127] = L"";
     length = ARRAYSIZE(path);
@@ -40,6 +39,11 @@ static void add_other(RAWINPUTDEVICELIST device, char *line, size_t size) {
         return;
     HANDLE file = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (file != INVALID_HANDLE_VALUE) {
+        // Skip only PlayStation devices with raw Sony HID reports that devices.c reads directly.
+        if (is_playstation_hid(file)) {
+            CloseHandle(file);
+            return;
+        }
         if (!HidD_GetProductString(file, name, sizeof(name)))
             name[0] = 0;
         CloseHandle(file);

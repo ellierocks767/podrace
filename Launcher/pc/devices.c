@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "devices.h"
+#include "stock.h"
 
 #include <hidsdi.h>
 #include <setupapi.h>
@@ -69,7 +70,29 @@ BOOL is_playstation(DWORD vendor, DWORD product) {
                                 product == 0x0ba0);
 }
 
+BOOL is_playstation_report_length(WORD product, DWORD length) {
+    // Raw Sony HID descriptors: 64 bytes on USB/dongle, 78 on Bluetooth, and 547 on DS4 Bluetooth.
+    // Rejects Wine's shorter synthetic evdev/SDL HID reports so they aren't parsed as raw Sony bytes.
+    return length == 64 || length == 78 || (!dualsense(product) && length == 547);
+}
+
+BOOL is_playstation_hid(HANDLE file) {
+    HIDD_ATTRIBUTES what = {.Size = sizeof(what)};
+    PHIDP_PREPARSED_DATA data;
+    if (!HidD_GetAttributes(file, &what) || !is_playstation(what.VendorID, what.ProductID) ||
+        !HidD_GetPreparsedData(file, &data))
+        return FALSE;
+    HIDP_CAPS caps;
+    BOOL ok = HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage == 1 &&
+              (caps.Usage == 4 || caps.Usage == 5) &&
+              is_playstation_report_length(what.ProductID, caps.InputReportByteLength);
+    HidD_FreePreparsedData(data);
+    return ok;
+}
+
 BOOL decode_playstation(WORD product, DWORD length, const BYTE *report, DWORD size, Pad *pad) {
+    if (!is_playstation_report_length(product, length))
+        return FALSE;
     const BYTE *stick, *held, *trigger;
     if (dualsense(product) && ((report[0] == 0x01 && length == 64) || report[0] == 0x31)) {
         // USB, or Bluetooth after something has asked for its full reports.
@@ -274,6 +297,10 @@ static void read_adapter(HANDLE file) {
 
 static DWORD WINAPI adapter_thread(void *unused) {
     (void)unused;
+    // Direct WinUSB access is Windows-only; under Wine wineusb.sys is disabled and Linux players
+    // use gc2sdl, which presents XInput controllers.
+    if (on_wine())
+        return 0;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     if (!load_winusb())
         return 0;
@@ -344,7 +371,8 @@ static BOOL add_sony(const WCHAR *path, void *arg) {
         HidD_GetPreparsedData(file, &data)) {
         HIDP_CAPS caps;
         if (HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage == 1 &&
-            (caps.Usage == 4 || caps.Usage == 5) && caps.InputReportByteLength <= 1024) {
+            (caps.Usage == 4 || caps.Usage == 5) && caps.InputReportByteLength <= 1024 &&
+            is_playstation_report_length(what.ProductID, caps.InputReportByteLength)) {
             Sony *sony = &found->list[found->count++];
             wcscpy(sony->path, path);
             sony->product = what.ProductID;
