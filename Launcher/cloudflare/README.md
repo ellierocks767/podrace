@@ -20,8 +20,9 @@ it to the game's cache, so shaders compile before the first frame instead of mid
 
 A shader is only served once runners on at least two networks sent it (told apart by a hash of their
 address with a random salt the Worker keeps to itself; addresses aren't stored). Uploads are limited
-per network per day and the lists are capped. To start the lists over, for instance if a bad entry
-got in, change `SHADERS_EPOCH` in `wrangler.jsonc` and deploy again.
+per network per day and the lists are capped. Pipeline records the game couldn't have written are
+neither kept nor served, since a bad one crashes the emulator at boot. To start the lists over, for
+instance if a bad entry got in, change `SHADERS_EPOCH` in `wrangler.jsonc` and deploy again.
 
 ## Deploy
 

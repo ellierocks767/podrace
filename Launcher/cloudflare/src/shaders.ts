@@ -7,10 +7,11 @@
 //   <GameID>.efbcopy.uidcache  "ECPY", u32 version, u32 record size, then records
 // A record is stored as its own bytes, so equal shaders from different runners are one row.
 //
-// The emulator doesn't check these records before compiling them, so one sender's records are never
-// served on their own: a record needs MIN_CONTRIBUTORS senders, told apart by a hash of their IP
-// address with a random salt the object makes for itself and never hands out (the address itself is
-// never stored). Bumping SHADERS_EPOCH in wrangler.jsonc and redeploying drops
+// The emulator doesn't check these records before compiling them, and a bad one crashes it at boot.
+// So pipeline records that no game could have written are neither kept nor served, and one sender's
+// records are never served on their own: a record needs MIN_CONTRIBUTORS senders, told apart by a
+// hash of their IP address with a random salt the object makes for itself and never hands out (the
+// address itself is never stored). Bumping SHADERS_EPOCH in wrangler.jsonc and redeploying drops
 // everything gathered so far.
 
 import { DurableObject } from "cloudflare:workers";
@@ -21,6 +22,8 @@ const ECPY = 0x59504345;
 /** sizeof(SerializedGXPipelineUid) by GX_PIPELINE_UID_VERSION. */
 const PIPELINE_RECORD: Record<number, number> = { 9: 566 };
 const MAX_EFB_RECORD = 256;
+/** Part of the ETag: raise it when validRecord changes, so launchers fetch their list again. */
+const CHECK = 2;
 const MIN_CONTRIBUTORS = 2;
 /** Records per upload; launchers send more in several. */
 const MAX_UPLOAD_RECORDS = 500;
@@ -78,7 +81,25 @@ function headerFor(file: string, format: string): { header: Uint8Array; size: nu
   return { header, size };
 }
 
-/** An uploaded cache file, or why it isn't one. */
+/**
+ * Whether a record is one the game could have written; valid_pipeline in Launcher/podrace/src/shaders.rs
+ * has the layout. Launchers up to 0.7.45 on Windows send that build's 636-byte records cut every 566.
+ */
+export function validRecord(file: string, r: Uint8Array): boolean {
+  if (file.endsWith(".efbcopy.uidcache")) return true;
+  const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
+  for (let at = 4; at < 244; at += 16) {
+    if (r[at + 12] > 1 || r[at + 13] > 1) return false;
+    const components = view.getUint32(at + 4, true);
+    if (r[at + 12] && (view.getUint32(at, true) > 7 || components < 1 || components > 4)) return false;
+  }
+  const texgens = r[278] >> 4;
+  if (texgens > 8 || (r[246] & 0xf) !== texgens || (r[272] & 0xf) !== texgens) return false;
+  const numValues = view.getUint32(273, true);
+  return numValues === 17 + 16 * ((r[279] & 0xf) + 1) || numValues === 281;
+}
+
+/** An uploaded cache file, without the records that can't be real, or why it isn't one. */
 export function parseUpload(file: string, body: Uint8Array): Parsed | string {
   if (body.length < 8) return "too short";
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
@@ -103,7 +124,8 @@ export function parseUpload(file: string, body: Uint8Array): Parsed | string {
   const records: Uint8Array[] = [];
   for (let i = 0; i < count; i++) {
     const at = known.header.length + i * known.size;
-    records.push(body.slice(at, at + known.size));
+    const record = body.slice(at, at + known.size);
+    if (validRecord(file, record)) records.push(record);
   }
   return { file, header: known.header, format, size: known.size, records };
 }
@@ -177,7 +199,7 @@ export class Shaders extends DurableObject<ShadersEnv> {
     const known = headerFor(file, format);
     if (!known) return text(400, "Ask for a known ?format=.");
     const gen = this.generation(file, format);
-    const etag = `"${this.epoch}-${gen}"`;
+    const etag = `"${this.epoch}-${gen}-${CHECK}"`;
     if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: { etag } });
     const key = `${this.epoch}/${file}/${format}`;
     let built = this.built.get(key);
@@ -187,10 +209,12 @@ export class Shaders extends DurableObject<ShadersEnv> {
           "SELECT body FROM record WHERE epoch = ? AND file = ? AND format = ? AND senders >= ? ORDER BY id",
           this.epoch, file, format, MIN_CONTRIBUTORS,
         )
-        .toArray();
+        .toArray()
+        .map((r) => new Uint8Array(r.body))
+        .filter((r) => validRecord(file, r));
       const bytes = new Uint8Array(known.header.length + rows.length * known.size);
       bytes.set(known.header, 0);
-      rows.forEach((r, i) => bytes.set(new Uint8Array(r.body), known.header.length + i * known.size));
+      rows.forEach((r, i) => bytes.set(r, known.header.length + i * known.size));
       built = { gen, bytes };
       this.built.set(key, built);
     }

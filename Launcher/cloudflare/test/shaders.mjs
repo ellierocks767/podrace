@@ -12,7 +12,11 @@ function pipelines(seeds, version = 9, size = 566) {
   const out = Buffer.alloc(8 + seeds.length * size);
   out.writeUInt32LE(PUID, 0);
   out.writeUInt32LE(version, 4);
-  seeds.forEach((s, i) => out.fill(s, 8 + i * size, 8 + (i + 1) * size));
+  // One TEV stage and nothing else, told apart by the stride.
+  seeds.forEach((s, i) => {
+    out[8 + i * size] = s;
+    out.writeUInt32LE(33, 8 + i * size + 273);
+  });
   return out;
 }
 
@@ -63,6 +67,15 @@ const served = records(body, 8, 566);
 assert(served.has(salt) && !served.has(salt + 1));
 r = await list("GL5E4F.uidcache", "9", r.headers.get("etag"));
 assert.equal(r.status, 304);
+
+// Records no game could have written aren't kept, but the good ones beside them are.
+const mixed = pipelines([salt + 2, salt + 3]);
+mixed.writeUInt32LE(0x28000000, 8 + 273);
+await send("GL5E4F.uidcache", mixed, ipA);
+r = await send("GL5E4F.uidcache", mixed, ipB);
+assert.deepEqual(await r.json(), { received: 1, added: 0, served: 1 });
+body = Buffer.from(await (await list("GL5E4F.uidcache", "9")).arrayBuffer());
+assert(!records(body, 8, 566).has(salt + 2) && records(body, 8, 566).has(salt + 3));
 
 // EFB copies keep their own record size in the header.
 await send("GL5E4F.efbcopy.uidcache", copies([salt]), ipA);
