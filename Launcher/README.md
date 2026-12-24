@@ -42,18 +42,21 @@ from 640×480 to 1600×1200 (**Game default** uses the one saved in the game's v
 is made for 4:3, so its picture is always 4:3 with black bars, never stretched: at 1280×1024 it draws
 1280×960. Fullscreen keeps the desktop's
 resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
-list no longer stops the game. On Windows fullscreen is exclusive. On Wine, choosing a resolution
-uses a borderless window. **Windowed** makes the game draw in a normal window. The launcher saves
+list no longer stops the game. Fullscreen is exclusive, on Wine too, where it falls back to a
+borderless window if the display refuses. **Windowed** makes the game draw in a normal window. The launcher saves
 these settings separately from Dolphin's graphics settings. The frame limit is 60 fps in either mode
 (the game can still run slower during movies and menus).
+
+**VSync** in fullscreen stops the picture tearing. Off, a frame goes to the screen as soon as it's
+drawn, which feels a little quicker but may tear. It's on by default on Windows and off on Linux. Leave it off
+there for the lowest delay with variable refresh. Whether the picture can tear is also up to the
+desktop: Hyprland needs `general:allow_tearing` and an `immediate` rule for the game.
 
 On Windows, fullscreen also has:
 
 - **Refresh rate:** leave it on **Automatic**. The game runs at 60 fps, which only divides evenly
   into rates such as 60, 120 or 240 Hz. Automatic picks one that does, or uses G-Sync or FreeSync
   when it's on. Without those, 144 and 165 Hz stutter.
-- **VSync:** on by default, so the picture never tears. Off, it can feel a little quicker but may
-  tear.
 
 On Linux the game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which
 runs its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D. If the file
@@ -82,10 +85,13 @@ The list comes from the game's own runner, so it shows what the game can read:
   also presents one as an Xbox controller, it's listed twice: pick either.
 - **A GameCube adapter in Wii U mode**, on Windows, with the WinUSB driver Dolphin uses (the
   **Controls** page sets it up). Only one program can use the adapter, so close Dolphin and pause
-  gc2sdl.
+  gc2sdl. Each port's stick center is captured when the controller connects (if near neutral), so an
+  off-center stick keeps symmetric reach and heading.
 
 On Linux the list is what Wine gives the game, and the first look sets up Wine. A GameCube adapter
-works there through gc2sdl, which presents Xbox controllers.
+works there through gc2sdl, which presents Xbox controllers. All three controller types are read on
+high-priority background threads that latch brief button taps between frames, so a tap shorter than
+a frame is caught without stretching held inputs or stalling the game when a pad is unplugged.
 
 The stick is analog, as in the original game, but its shape is corrected. The original takes the
 larger of the stick's two axes for how far it's pushed and runs from 80%. A round stick reaches only

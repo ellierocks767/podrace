@@ -22,9 +22,11 @@ static BOOL linked;
 
 // JP 1.0 samples QueryPerformanceCounter at these four simulation call sites.
 // The first argument is the game's nominal step (1/60), the second a stall cap.
-// Keep real time for presentation, sound and the network.
+// Keep real time for presentation and the network. The call also set the last step's length, which
+// only the fade of a looping sound still reads: left at 0, no loop ever ended.
 static float fixed_step(float nominal, float cap) {
     (void)cap;
+    *(float *)0x3017528 = nominal;
     return nominal;
 }
 
@@ -520,10 +522,9 @@ static BOOL install(void) {
     if (length && (length >= sizeof(size) || sscanf(size, "%4ux%4u", &width, &height) != 2 ||
                    width < 640 || width > 3840 || height < 480 || height > 2160))
         return FALSE;
-    BOOL borderless = width && !use_window && on_wine();
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     pacing_init(trace);
-    if (!present_hook_display(use_window, borderless, width, height, trace))
+    if (!present_hook_display(use_window, width, height, trace))
         return FALSE;
     char input[41];
     DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));
@@ -544,6 +545,8 @@ static BOOL install(void) {
     if (GetEnvironmentVariableW(L"PODRACE_PC_BABY_MENU", NULL, 0) && !baby_menu())
         return FALSE;
     if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
+        return FALSE;
+    if (!effects_fix_loops(redirect))
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';

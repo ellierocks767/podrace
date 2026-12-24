@@ -126,7 +126,7 @@ pub struct Display {
     pub resolution: Option<(u16, u16)>,
     /// The refresh rate in fullscreen on Windows. None lets the game pick one that suits 60 fps.
     pub refresh: Option<u16>,
-    /// Never tear in fullscreen on Windows.
+    /// Never tear in fullscreen. Off, a frame goes to the screen as soon as it's drawn.
     pub vsync: bool,
 }
 
@@ -759,6 +759,8 @@ fn configure_env(
         if !display.vsync {
             command.env("PODRACE_PC_VSYNC", "0");
         }
+    } else {
+        command.env("PODRACE_PC_VSYNC", if display.vsync { "1" } else { "0" });
     }
     if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
@@ -1644,6 +1646,20 @@ mod tests {
         let chosen = Display { vsync: false, refresh: Some(120), ..automatic };
         assert_eq!(env(chosen, "PODRACE_PC_VSYNC").as_deref(), Some("0"));
         assert_eq!(env(chosen, "PODRACE_PC_REFRESH").as_deref(), Some("120"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wine_is_told_whether_to_sync() {
+        let env = |display: Display| {
+            let mut command = Command::new("podrace-pc.exe");
+            configure_env(&mut command, true, display, None, false, None, None);
+            let value = command.get_envs().find(|(k, _)| *k == "PODRACE_PC_VSYNC");
+            value.and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let automatic = crate::settings::Settings::default().pc_display();
+        assert_eq!(env(automatic).as_deref(), Some("0"));
+        assert_eq!(env(Display { vsync: true, ..automatic }).as_deref(), Some("1"));
     }
 
     #[cfg(unix)]
