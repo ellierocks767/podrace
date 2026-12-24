@@ -334,3 +334,45 @@ planned device loss. The reset probably landed inside the replay, as it can on m
   would leave the two players' textures out of step.
 - **Not saving steps whose input is already known:** pads arrive one at a time, so in play only the
   first replayed step qualifies, and that save is gone already.
+
+## Controller reading
+
+**Before.** XInput was polled synchronously on the game thread only once per frame (60 Hz in
+gameplay, 30 Hz in menus), with a 1 s throttle on disconnected slots because `xinput9_1_0` can
+stall for milliseconds when a pad is absent on Windows. The GameCube WinUSB (`adapter_thread`) and
+PlayStation HID (`sony_reader`) threads already read continuously at `THREAD_PRIORITY_HIGHEST`, but
+overwrote the latest report without latching button presses, so a tap that began and ended between
+two frame samples was lost on every controller type. PlayStation HID also kept Windows' default
+32-report input ring buffer, and WinUSB GameCube decoding subtracted a fixed center of 128.
+
+**What changed.**
+
+- **Rising-edge button latching (`PadLatch`):** every background report ORs newly pressed button
+  and trigger bits (`cur & ~prev`) into a per-slot latch that is consumed once on the next frame
+  sample and cleared on focus loss or disconnect. Stick axes are never latched, so GameCube stick
+  snapback cannot be caught.
+- **Background XInput polling (`xinput_thread`):** prefers `xinput1_4.dll` with fallback to
+  `xinput9_1_0`, polls connected requested slots on a 1 ms high-resolution waitable timer at
+  `THREAD_PRIORITY_HIGHEST`, and probes disconnected slots every 500 ms off the game thread. When a
+  slot is already connected, `device_read` still takes a non-blocking fresh read via
+  `TryAcquireSRWLockExclusive` right at sample time so the background thread adds zero delay.
+- **PlayStation HID queue hygiene:** caps the ring buffer to 4 reports (`HidD_SetNumInputBuffers`)
+  and flushes startup backlog (`HidD_FlushQueue`) before reading.
+- **GameCube WinUSB origin calibration:** captures each port's stick center on connect when within
+  128 ± 20 (falling back to 128 if held over at connect) and rounds scaled axes symmetrically.
+
+**Measurements on Star (Wine 11.23).** Microbenchmarks built with LLVM-MinGW against `devices.c`
+in an isolated Wine prefix.
+
+| Measure | Before | After |
+|---|---|---|
+| Disconnected XInput `device_read` on game thread (Wine) | 1.3 µs avg / 7.8 µs max (`XInputGetState`) | 0.20 µs p50 / 0.30 µs p99 / 2.80 µs max (cached) |
+| Connected XInput `XInputGetState` (Wine, `xinput1_4` / `xinput9_1_0`) | 0.2 µs avg / 0.3–1.0 µs max | 0.2 µs avg (non-blocking refresh at sample) |
+| `xinput_thread` 1 ms waitable timer cadence (N = 500, Wine) | none (60 / 30 Hz on game thread) | 1.078 / 1.108 / 1.121 ms (929.7 Hz) |
+| 8 ms / 12 ms tap caught in 60 Hz gameplay (1,000 random phases, 1 ms poll) | 48.0% / 72.0% | 100.0% / 100.0% (0% stretched, 0 ms added delay) |
+| 12 ms / 16 ms / 24 ms tap caught in 30 Hz menu (1,000 random phases, 1 ms poll) | 36.0% / 48.0% / 72.0% | 100.0% / 100.0% / 100.0% (0% stretched) |
+| GameCube stick resting at (138, 118): neutral / cardinal Up error / L–R deadzone | (3682, −3682) / 7.60° / 32 vs 12 raw | (0, 0) / 0.00° / 22 vs 22 raw |
+
+**Not verified here.** Native Windows `xinput1_4` / `xinput9_1_0` disconnect stall times, real
+WinUSB GameCube adapter hardware (overclocked or stock), and real DualSense/DualShock 4 HID
+hardware on Windows or Linux `hidraw`.

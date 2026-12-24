@@ -82,10 +82,13 @@ The list comes from the game's own runner, so it shows what the game can read:
   also presents one as an Xbox controller, it's listed twice: pick either.
 - **A GameCube adapter in Wii U mode**, on Windows, with the WinUSB driver Dolphin uses (the
   **Controls** page sets it up). Only one program can use the adapter, so close Dolphin and pause
-  gc2sdl.
+  gc2sdl. Each port's stick center is captured when the controller connects (if near neutral), so an
+  off-center stick keeps symmetric reach and heading.
 
 On Linux the list is what Wine gives the game, and the first look sets up Wine. A GameCube adapter
-works there through gc2sdl, which presents Xbox controllers.
+works there through gc2sdl, which presents Xbox controllers. All three controller types are read on
+high-priority background threads that latch brief button taps between frames, so a tap shorter than
+a frame is caught without stretching held inputs or stalling the game when a pad is unplugged.
 
 The stick is analog, as in the original game, but its shape is corrected. The original takes the
 larger of the stick's two axes for how far it's pushed and runs from 80%. A round stick reaches only
