@@ -114,6 +114,73 @@ before it reuses `pc-link`.
 Press **Ctrl+Shift+R** in the game window to restart quickly. On its own the game closes and
 reopens. In a room both games close and reopen, linked again, from the host's saves.
 
+### Playing the PC version on Linux
+
+Podrace runs the 32-bit Windows PC binaries (`podrace-pc.exe`, `podrace-pc.dll` and
+`LegoStarwars.exe`) through Wine and draws Direct3D 9 through the bundled 32-bit DXVK 3.2.1
+(`podrace-dxvk.dll`).
+
+#### Requirements by distribution
+
+DXVK 3.2.1 requires **Wine 10.1 or newer** and a matching Vulkan loader and hardware Vulkan driver.
+With an older Wine or without Vulkan, the game still runs by falling back to Wine's slower built-in
+Direct3D.
+
+- **Arch Linux:** `sudo pacman -S wine vulkan-icd-loader` plus your GPU driver (`vulkan-radeon`
+  for AMD, `vulkan-intel` for Intel, or `nvidia-utils` for NVIDIA). Arch's `wine` package uses
+  WoW64 and runs 32-bit Windows games through the 64-bit Vulkan stack. If you use a classic
+  multi-arch Wine build instead, enable `multilib` in `/etc/pacman.conf` and install
+  `lib32-vulkan-icd-loader` plus `lib32-vulkan-radeon`, `lib32-vulkan-intel` or `lib32-nvidia-utils`.
+- **Debian:** enable 32-bit packages (`sudo dpkg --add-architecture i386 && sudo apt update`), then
+  install `wine`, `wine32`, `libvulkan1:i386` and `mesa-vulkan-drivers:i386` (AMD/Intel) or
+  `nvidia-vulkan-icd:i386` (NVIDIA, `non-free`). Debian 12 ships Wine 8.0 and Debian 13 ships
+  Wine 10.0; install `winehq-stable` from WineHQ (or point `PODRACE_WINE` at Wine 10.1+) to use
+  DXVK.
+- **Ubuntu:** enable 32-bit packages (`sudo dpkg --add-architecture i386 && sudo apt update`), then
+  install `wine`, `wine32`, `libvulkan1:i386` and `mesa-vulkan-drivers:i386` (AMD/Intel) or
+  `libnvidia-gl-<version>:i386` matching your NVIDIA driver branch. Ubuntu 22.04 ships Wine 6.0.3
+  and Ubuntu 24.04 ships Wine 9.0; install `winehq-stable` from WineHQ (or set `PODRACE_WINE`) for
+  Wine 10.1+ and DXVK.
+- **Fedora:** `sudo dnf install wine vulkan-loader.i686 mesa-vulkan-drivers.i686` (or
+  `xorg-x11-drv-nvidia-libs.i686` from RPM Fusion for NVIDIA). Fedora's `wine` meta-package pulls
+  both 64-bit and 32-bit Wine.
+- **SteamOS:** SteamOS preinstalls 32-bit and 64-bit Vulkan drivers on its read-only root
+  filesystem, but has no system `wine`. Set `PODRACE_WINE` to Proton's Wine binary, for example:
+  `PODRACE_WINE="$HOME/.local/share/Steam/steamapps/common/Proton 10.0/files/bin/wine"`.
+
+#### First start and Podrace's Wine prefix
+
+When you open **Play → GGPO** on Linux, Podrace checks for Wine, its version, 32-bit support and
+Vulkan drivers in the background. Missing Wine stops a launch; older Wine, missing 32-bit Wine or
+missing Vulkan drivers show a warning banner with the packages for your distribution without
+blocking setups that still work.
+
+If no game folder is chosen yet, Podrace checks common Wine (`$WINEPREFIX`, `~/.wine`), Lutris
+(`~/Games` and `~/.config/lutris/games/*.yml`), Bottles and Steam/Proton prefixes for Japanese 1.0
+and offers **Use found install** when it finds one. You can also choose any folder with **Browse…**.
+
+Podrace keeps its own Wine prefix in `~/.local/share/podrace/pc-wine` (override with
+`PODRACE_WINEPREFIX`, and override the Wine binary with `PODRACE_WINE`). It never modifies the
+prefix where the game is installed, and refuses to start if `PODRACE_WINEPREFIX` contains the game
+folder. On the first launch (or the first click of **Look for controllers**), Podrace runs
+`wineboot --init` to create `pc-wine` and marks it ready with `.podrace-ready`. Unless you already
+set them in your environment, Podrace passes `WINEDEBUG=-all,err+all` and
+`WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"` so Wine skips desktop
+shortcuts, Mono/Gecko prompts and slow USB passthrough probes.
+
+#### Controllers and Linux troubleshooting
+
+On Linux, **PC controls** shows whatever Wine exposes to the game: Xbox-style pads through XInput,
+and DualSense or DualShock 4 either through Wine's `hidraw` (when `/dev/hidraw*` is readable by
+your user, such as with `steam-devices` udev rules) or through Wine's SDL XInput mapping. If Steam
+Input is also running, a PlayStation controller can appear twice (as an Xbox controller and a
+PlayStation controller); pick either. Because `wineusb.sys` is disabled, use `gc2sdl` for a
+GameCube adapter in Wii U mode. When binding keyboard keys on Linux, right-click an action to pick
+Numpad keys (`Num 0`–`Num 9`) or Caps Lock explicitly.
+
+For missing Wine, DXVK fallback, prefix resets or controller issues, see
+[Troubleshooting: PC version on Linux](../docs/TROUBLESHOOTING.md#pc-version-on-linux).
+
 Podrace records every co-op run, and solo runs when **Record solo runs** is on, as `.podrace-pc` files
 in the Replays folder. Each holds the run's inputs, starting saves and settings, and the game's state
 in every room and every 30 seconds. **Watch** plays one back and compares it with the recording:
