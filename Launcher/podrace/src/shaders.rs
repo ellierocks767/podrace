@@ -27,7 +27,8 @@ struct Kind {
     valid_record: fn(&[u8]) -> bool,
 }
 
-/// "PUID", GX_PIPELINE_UID_VERSION 9; records are sizeof(SerializedGXPipelineUid).
+/// "PUID", GX_PIPELINE_UID_VERSION 9; records are sizeof(SerializedGXPipelineUid) as GCC and Clang
+/// lay it out. See `KINDS` for Windows.
 const PIPELINES: Kind = Kind {
     suffix: "uidcache",
     header: &[0x50, 0x55, 0x49, 0x44, 9, 0, 0, 0],
@@ -43,7 +44,13 @@ const EFB_COPIES: Kind = Kind {
     format: "1:5",
     valid_record: |_| true,
 };
-const KINDS: [&Kind; 2] = [&PIPELINES, &EFB_COPIES];
+/// The caches shared on this platform. MSVC pads the bitfields in a pipeline record (636 bytes, not
+/// 566) under the same header, so a Windows cache read as `PIPELINES` is cut into garbage. Until the
+/// emulator writes one layout everywhere, Windows leaves its pipeline cache to the game.
+#[cfg(not(windows))]
+const KINDS: &[&Kind] = &[&PIPELINES, &EFB_COPIES];
+#[cfg(windows)]
+const KINDS: &[&Kind] = &[&EFB_COPIES];
 
 /// Records per upload, as the server takes them.
 const UPLOAD_BATCH: usize = 500;
@@ -64,10 +71,18 @@ impl Kind {
     }
 }
 
-// SerializedGXPipelineUid starts with PortableVertexDeclaration in format 9:
-// a four-byte stride followed by 15 AttributeFormats of 16 bytes each.
+/// Whether a record is a pipeline the game could have written. The emulator compiles whatever its
+/// cache lists and crashes on nonsense. Launcher/cloudflare/src/shaders.ts makes the same check.
+///
+/// SerializedGXPipelineUid in format 9:
+///     0  PortableVertexDeclaration: a four-byte stride, then 15 AttributeFormats of 16 bytes
+///   244  vertex_shader_uid_data (28 bytes)
+///   272  geometry_shader_uid_data (1 byte)
+///   273  pixel_shader_uid_data (281 bytes): num_values, 13 bytes of state, 16 TEV stages of 16
+///        bytes, 8 bytes of lighting
+///   554  rasterization, depth and blending state
 fn valid_pipeline(record: &[u8]) -> bool {
-    record[4..244].chunks_exact(16).all(|attribute| {
+    let attributes = record[4..244].chunks_exact(16).all(|attribute| {
         let enabled = attribute[12];
         let integer = attribute[13];
         let component_type = u32::from_le_bytes(attribute[..4].try_into().unwrap());
@@ -75,7 +90,14 @@ fn valid_pipeline(record: &[u8]) -> bool {
         enabled <= 1
             && integer <= 1
             && (enabled == 0 || (component_type <= 7 && (1..=4).contains(&components)))
-    })
+    });
+    // All three shaders take the same texture coordinates, at most 8.
+    let texgens = record[278] >> 4;
+    let same_texgens = texgens <= 8 && record[246] & 0xf == texgens && record[272] & 0xf == texgens;
+    // num_values is where the used TEV stages end, or the whole struct with per-pixel lighting.
+    let num_values = u32::from_le_bytes(record[273..277].try_into().unwrap());
+    let stages = u32::from(record[279] & 0xf) + 1;
+    attributes && same_texgens && (num_values == 17 + 16 * stages || num_values == 281)
 }
 
 fn base_url() -> String {
@@ -282,12 +304,20 @@ pub fn sys_dir(emulator: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// A valid record told apart by its last byte: a pipeline has one TEV stage and nothing else.
+    fn record(kind: &Kind, seed: u8) -> Vec<u8> {
+        let mut record = vec![0; kind.record];
+        if kind.suffix == PIPELINES.suffix {
+            record[273] = 33;
+        }
+        record[kind.record - 1] = seed;
+        record
+    }
+
     fn cache(kind: &Kind, seeds: &[u8]) -> Vec<u8> {
         let mut out = kind.header.to_vec();
         for &s in seeds {
-            let mut record = vec![0; kind.record];
-            record[kind.record - 1] = s;
-            out.extend(record);
+            out.extend(record(kind, s));
         }
         out
     }
@@ -295,7 +325,7 @@ mod tests {
     #[test]
     fn formats_match_the_shipped_seed() {
         let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Data/Sys/Orca/ShaderUIDs");
-        for kind in KINDS {
+        for kind in [&PIPELINES, &EFB_COPIES] {
             let bytes = std::fs::read(seeds.join(kind.file())).unwrap();
             let records = kind.records(&bytes).expect("the seed's header matches");
             assert!(!records.is_empty());
@@ -354,6 +384,31 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), cache(&PIPELINES, &[1, 3]));
     }
 
+    /// 0.7.45 crashed at boot on these: a Windows game's 636-byte records cut every 566 bytes.
+    #[test]
+    fn a_windows_cache_has_no_valid_records() {
+        let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Data/Sys/Orca/ShaderUIDs");
+        let seed = std::fs::read(seeds.join(PIPELINES.file())).unwrap();
+        let mut windows = PIPELINES.header.to_vec();
+        for r in PIPELINES.records(&seed).unwrap() {
+            // The same UID as MSVC lays it out: wider bitfield units, so padding after the geometry
+            // UID, the pixel UID's state and in every TEV stage.
+            windows.extend_from_slice(&r[..273]);
+            windows.extend([0; 3]);
+            let stages = u32::from(r[279] & 0xf) + 1;
+            windows.extend((20 + 20 * stages).to_le_bytes());
+            windows.extend_from_slice(&r[277..290]);
+            windows.extend([0; 3]);
+            for stage in r[290..546].chunks_exact(16) {
+                windows.extend_from_slice(stage);
+                windows.extend([0; 4]);
+            }
+            windows.extend_from_slice(&r[546..]);
+        }
+        assert_eq!((windows.len() - 8) % 636, 0);
+        assert!(PIPELINES.records(&windows).unwrap().is_empty());
+    }
+
     #[test]
     fn records_refuse_other_kinds() {
         let efb = cache(&EFB_COPIES, &[1, 2]);
@@ -375,8 +430,8 @@ mod tests {
             .unwrap()
             .as_nanos() as u64;
         // Records no other run sent: a pipeline record and an EFB copy record from the stamp.
-        let mut pipeline = vec![0u8; PIPELINES.record];
-        pipeline[..8].copy_from_slice(&stamp.to_le_bytes());
+        let mut pipeline = record(&PIPELINES, 0);
+        pipeline[558..].copy_from_slice(&stamp.to_le_bytes());
         let mut copy = vec![0u8; EFB_COPIES.record];
         copy[..5].copy_from_slice(&stamp.to_le_bytes()[..5]);
         std::fs::create_dir_all(user.path().join("Cache")).unwrap();
