@@ -188,6 +188,20 @@ static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT 
     return got;
 }
 
+// For launcher-owned solo and playback sessions the pipe only carries
+// Stop. EOF means Podrace itself went away. Linked games have their own
+// command thread in link.c which already finishes on either event.
+static DWORD WINAPI local_commands(void *input) {
+    char command;
+    DWORD size;
+    ReadFile(input, &command, 1, &size, NULL);
+    HWND game = *(HWND *)0x3014d4c;
+    if (game && PostMessageW(game, WM_CLOSE, 0, 0))
+        Sleep(2500); // Give the game's usual save and exit path first chance.
+    finish_closed_game("stop");
+    return 0;
+}
+
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
@@ -592,8 +606,21 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if (event != DLL_PROCESS_ATTACH)
         return TRUE;
     DisableThreadLibraryCalls(dll);
+    HANDLE input = NULL;
+    if (on_wine() && GetEnvironmentVariableW(L"PODRACE_PC_LOCAL_PIPE", NULL, 0)) {
+        input = GetStdHandle(STD_INPUT_HANDLE);
+        // Only one reader. Otherwise replay.c also waits for a Stop command.
+        if (GetFileType(input) != FILE_TYPE_PIPE || !SetStdHandle(STD_INPUT_HANDLE, NULL))
+            return FALSE;
+    }
     if (!install())
         return FALSE;
+    if (input) {
+        HANDLE thread = CreateThread(NULL, 0, local_commands, input, 0, NULL);
+        if (!thread)
+            return FALSE;
+        CloseHandle(thread);
+    }
     // Last, because Windows unloads this DLL again if anything above fails.
     crash_install();
     return TRUE;

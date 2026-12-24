@@ -57,6 +57,7 @@ pub enum Event {
     AdapterApplied(adapter::Change, Result<adapter::Applied, String>),
     /// The PC game started solo, or why it couldn't.
     PcStarted(Result<pc::SoloGame, String>),
+    PcSoloExited,
     /// A linked PC game finished starting off the UI thread, or why it couldn't.
     PcLinkStarted(u64, Result<pc::LinkedGame, String>),
     /// A PC replay finished starting off the UI thread, or why it couldn't.
@@ -641,11 +642,41 @@ impl App {
     /// On closing: installs an update that's ready, for the next start.
     fn update_on_exit(&mut self) {
         self.pc_pads = None;
+        if pc::WINE {
+            self.finish_wine_games();
+        }
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
             return;
         };
         let _ = update::apply(&self.install, &ready, exe, false);
+    }
+
+    // on_exit already requested Stop for linked games and replays. Keep
+    // their pipes and the host's room lock alive until the game is done.
+    fn finish_wine_games(&mut self) {
+        if let Some(mut game) = self.pc_game.take() {
+            game.shutdown();
+            if let Some(path) = game.replay {
+                self.finish_pc_replay(path);
+            }
+        }
+        if let Some(RunningGame::Pc(game)) = self.run.as_ref().and_then(|r| r.game.as_ref()) {
+            if !game.wait_for_exit() {
+                return; // Leave the host recovery marker for the next room.
+            }
+            if self.lobby.as_ref().is_some_and(|l| l.seat == 0) {
+                self.keep_host_saves();
+            }
+            if let Some(path) = self.run.as_mut().and_then(|r| r.replay.take()) {
+                self.finish_pc_replay(path);
+            }
+        }
+        if let Some(game) = self.pc_playback.as_ref().and_then(|p| p.game.as_ref()) {
+            if game.wait_for_exit() {
+                pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
+            }
+        }
     }
 
     /// Whether Podrace Dolphin's window is still open. It shares the runs' emulator data, so the
@@ -676,14 +707,24 @@ impl App {
 
     /// Whether the PC game is still running.
     fn pc_running(&mut self, ctx: &egui::Context) -> bool {
+        if pc::WINE || self.pc_game.is_none() {
+            return self.pc_game.is_some();
+        }
+        let running = self.poll_pc_game();
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else if self.pc_starting || self.error.is_some() {
+            ctx.request_repaint();
+        }
+        running
+    }
+
+    fn poll_pc_game(&mut self) -> bool {
         let Some(game) = self.pc_game.as_mut() else {
             return false;
         };
         match game.try_wait() {
-            Ok(None) => {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                return true;
-            }
+            Ok(None) => return true,
             Ok(Some(status)) => {
                 let log = game.log.clone();
                 let code = status.code();
@@ -695,10 +736,8 @@ impl App {
                 // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again.
                 if code == Some(pc::RESET_CODE) {
                     self.start_pc();
-                    ctx.request_repaint();
                 } else if pc::WINE && !status.success() {
                     self.error = Some(pc_failure(code, &log));
-                    ctx.request_repaint();
                 } else if !status.success() {
                     let why = match code {
                         Some(code) => format!("the game stopped (code {code})"),
@@ -708,10 +747,12 @@ impl App {
                         "The PC game stopped: {why}. Log: {}",
                         log.display()
                     ));
-                    ctx.request_repaint();
                 }
             }
             Err(_) => {
+                if pc::WINE {
+                    self.error = Some(pc_failure(None, &game.log));
+                }
                 let replay = game.replay.take();
                 self.pc_game = None;
                 if let Some(path) = replay {
@@ -1237,9 +1278,17 @@ impl App {
             Event::PcStarted(started) => {
                 self.pc_starting = false;
                 match started {
-                    Ok(child) => self.pc_game = Some(child),
+                    Ok(child) => {
+                        if pc::WINE {
+                            child.notify_on_exit(self.events_tx.clone(), self.wake.clone());
+                        }
+                        self.pc_game = Some(child);
+                    }
                     Err(why) => self.error = Some(why),
                 }
+            }
+            Event::PcSoloExited => {
+                self.poll_pc_game();
             }
             Event::PcLinkStarted(generation, started) => match started {
                 Ok(game) => match &mut self.run {

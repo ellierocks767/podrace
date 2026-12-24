@@ -473,7 +473,7 @@ fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<Bou
 
 /// A solo PC game process whose stdout/stderr and exit status go to a bounded per-run log.
 pub struct SoloGame {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     pub log: PathBuf,
     /// The replay file it's writing, for the launcher to finish once it closes.
     pub replay: Option<PathBuf>,
@@ -483,15 +483,28 @@ pub struct SoloGame {
 }
 
 impl SoloGame {
+    /// Finish the replay even when the user has left the PC page.
+    pub fn notify_on_exit(&self, events: Sender<Event>, wake: Arc<dyn Fn() + Send + Sync>) {
+        let child = self.child.clone();
+        std::thread::spawn(move || {
+            wait_for_runner(&child);
+            let _ = events.send(Event::PcSoloExited);
+            wake();
+        });
+    }
+
+    /// Signal EOF and keep the log readers alive until the game finishes.
+    pub fn shutdown(&mut self) {
+        self.child.lock().unwrap().stdin.take();
+        wait_for_stop(&self.child);
+        let _ = self.try_wait();
+    }
+
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
+        let status = self.child.lock().unwrap().try_wait()?;
         if let Some(status) = status {
             if !self.logged_exit {
-                let deadline = Instant::now() + DRAIN_GRACE;
-                for done in &self.pipes_done {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    let _ = done.recv_timeout(left);
-                }
+                drain_until_exit(&self.pipes_done);
                 finish_log(&self.log_file, Some(&status));
                 self.logged_exit = true;
             }
@@ -523,39 +536,15 @@ pub struct ReplayPlan {
     pub baby_menu: bool,
 }
 
-/// A PC replay process: streams `lk` playback status/mismatch lines on stdout and stops cleanly
-/// on stdin `lk {"stop":...}` (falling back to kill).
-pub struct ReplayGame {
-    child: Arc<Mutex<Child>>,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
-    pub log: PathBuf,
-}
-
-impl ReplayGame {
-    pub fn stop(&self, reason: &str) {
-        let line = format!("lk {}\n", serde_json::json!({ "stop": reason }));
-        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
-            let _ = stdin.write_all(line.as_bytes());
-            let _ = stdin.flush();
-        }
-        let child = self.child.clone();
-        std::thread::spawn(move || {
-            for _ in 0..50 {
-                std::thread::sleep(Duration::from_millis(100));
-                if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
-                    return;
-                }
-            }
-            let _ = child.lock().unwrap().kill();
-        });
-    }
-}
+/// Both use the same command pipe, bounded log and exit handling.
+pub type ReplayGame = LinkedGame;
 
 /// A linked PC game process: relays `lk` signalling and status lines on stdin/stdout as
 /// `game::Game` does for the emulator.
 pub struct LinkedGame {
     child: Arc<Mutex<Child>>,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    exited: Receiver<()>,
     pub log: PathBuf,
 }
 
@@ -569,25 +558,48 @@ impl LinkedGame {
         }
     }
 
-    /// Asks the PC runner to end the run and close, killing it if it hasn't exited within a few
-    /// seconds.
+    /// Leave the child available to the exit reporter throughout Stop.
     pub fn stop(&self, reason: &str) {
         let line = format!("lk {}\n", serde_json::json!({ "stop": reason }));
-        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+        let mut input = self.stdin.lock().unwrap();
+        if let Some(stdin) = input.as_mut() {
             let _ = stdin.write_all(line.as_bytes());
             let _ = stdin.flush();
         }
+        if WINE {
+            input.take(); // EOF backs up Stop even if the command wasn't delivered.
+        }
         let child = self.child.clone();
-        std::thread::spawn(move || {
-            for _ in 0..50 {
-                std::thread::sleep(Duration::from_millis(100));
-                if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
-                    return;
-                }
-            }
-            let _ = child.lock().unwrap().kill();
-        });
+        std::thread::spawn(move || wait_for_stop(&child));
     }
+
+    /// At launcher shutdown the background threads are about to go away.
+    pub fn wait_for_exit(&self) -> bool {
+        self.exited.recv_timeout(Duration::from_secs(6)).is_ok()
+    }
+}
+
+fn wait_for_runner(child: &Mutex<Child>) -> Option<ExitStatus> {
+    loop {
+        match child.lock().unwrap().try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => return Some(status),
+            Err(_) => return None,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_for_stop(child: &Mutex<Child>) {
+    for _ in 0..50 {
+        if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut child = child.lock().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 const LINK_VARS: [&str; 9] = [
@@ -834,6 +846,11 @@ fn prepare_command(
         link,
         replay,
     );
+    if wine && link.is_none() {
+        command.env("PODRACE_PC_LOCAL_PIPE", "1");
+    } else {
+        command.env_remove("PODRACE_PC_LOCAL_PIPE");
+    }
     if !wine {
         // The runner writes the end of the run here itself if Podrace has closed by then, and a
         // small minidump beside it when the game crashes or freezes.
@@ -897,7 +914,7 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
-        .stdin(Stdio::null())
+        .stdin(if WINE { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = spawn_runner(&mut command, log)?;
@@ -909,7 +926,7 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         pipes_done.push(drain_pipe(stderr, log_file.clone()));
     }
     Ok(SoloGame {
-        child,
+        child: Arc::new(Mutex::new(child)),
         log: log.to_path_buf(),
         replay: None,
         log_file,
@@ -986,83 +1003,29 @@ pub fn launch_replay(
 }
 
 fn spawn_replay(
-    mut command: Command,
+    command: Command,
     log: &Path,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReplayGame, String> {
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    // Before the runner, which opens it too.
-    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
-    let mut child = spawn_runner(&mut command, log)?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let stdin = Arc::new(Mutex::new(child.stdin.take()));
-    let child = Arc::new(Mutex::new(child));
-
-    let stderr_done = drain_pipe(stderr, log_file.clone());
-    {
-        let child = child.clone();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf) {
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
-                    file.write_line(&line);
-                }
-                let Some(json) = line.strip_prefix("lk ") else {
-                    continue;
-                };
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-                    continue;
-                };
-                if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
-                    let detail = value
-                        .get("detail")
-                        .and_then(|d| d.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let _ = events.send(Event::PcReplayStatus(status.to_string(), detail));
-                    wake();
-                }
-            }
-            let status = loop {
-                let waited = child.lock().unwrap().try_wait();
-                match waited {
-                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                    Ok(Some(status)) => break Some(status),
-                    Err(_) => break None,
-                }
-            };
-            let _ = stderr_done.recv_timeout(DRAIN_GRACE);
-            finish_log(&log_file, status.as_ref());
-            let code = status.and_then(|s| s.code());
-            let _ = events.send(Event::PcReplayExited(code));
-            wake();
-        });
-    }
-    Ok(ReplayGame {
-        child,
-        stdin,
-        log: log.to_path_buf(),
-    })
+    spawn_protocol(command, log, None, events, wake)
 }
 
-/// Spawns the runner. Its events carry `generation` (`game::Kind::Link`) so a late exit from
-/// an earlier run can't end a newer one.
 fn spawn_link(
-    mut command: Command,
+    command: Command,
     log: &Path,
     generation: u64,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<LinkedGame, String> {
+    spawn_protocol(command, log, Some(generation), events, wake)
+}
+
+/// Only room signals carry a generation. Replay and room statuses use separate events.
+fn spawn_protocol(
+    mut command: Command,
+    log: &Path,
+    generation: Option<u64>,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<LinkedGame, String> {
@@ -1076,75 +1039,94 @@ fn spawn_link(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    // Before the runner, which opens it too.
-    let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
+    let file = match BoundedLog::create(log) {
+        Ok(file) => Some(file),
+        Err(e) if WINE => return Err(format!("Couldn't write {}: {e}", log.display())),
+        Err(_) => None,
+    };
+    let log_file = Arc::new(Mutex::new(file));
     let mut child = spawn_runner(&mut command, log)?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let stdin = Mutex::new(child.stdin.take());
     let child = Arc::new(Mutex::new(child));
-
     let stderr_done = drain_pipe(stderr, log_file.clone());
+    let (done, stdout_done) = mpsc::channel();
+    let (finished, exited) = mpsc::channel();
     {
-        let child = child.clone();
+        let events = events.clone();
+        let wake = wake.clone();
+        let log_file = log_file.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
             while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf) {
-                let message = if let Some(json) = line.strip_prefix("lk ") {
-                    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-                        continue;
-                    };
-                    if let Some(signal) = value.get("signal") {
-                        // Signalling can carry addresses and session keys; keep it out of logs.
-                        let _ = events.send(Event::GameSignal(generation, signal.clone()));
-                        wake();
-                        continue;
-                    }
-                    Some(value)
-                } else {
-                    None
+                let message = line.strip_prefix("lk ").map(serde_json::from_str::<serde_json::Value>);
+                let mut log = log_file.lock().unwrap();
+                // Never forward a late status from a retired replay to a newer one.
+                if WINE && log.is_none() {
+                    break;
+                }
+                let value = match message {
+                    Some(Ok(value)) => value,
+                    Some(Err(_)) if generation.is_some() => continue,
+                    _ => serde_json::Value::Null,
                 };
-                if let Some(file) = log_file.lock().unwrap().as_mut() {
+                if let (Some(id), Some(signal)) = (generation, value.get("signal")) {
+                    // Signalling can carry addresses and session keys; keep it out of logs.
+                    let _ = events.send(Event::GameSignal(id, signal.clone()));
+                    drop(log);
+                    wake();
+                    continue;
+                }
+                if let Some(file) = log.as_mut() {
                     file.write_line(&line);
                 }
-                let Some(value) = message else {
-                    continue;
-                };
                 if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
                     let detail = value
                         .get("detail")
                         .and_then(|d| d.as_str())
                         .unwrap_or_default()
                         .to_string();
-                    let _ = events.send(Event::GameStatus(
-                        game::Kind::Link(generation),
-                        status.to_string(),
-                        detail,
-                    ));
+                    let event = match generation {
+                        Some(id) => Event::GameStatus(game::Kind::Link(id), status.to_string(), detail),
+                        None => Event::PcReplayStatus(status.to_string(), detail),
+                    };
+                    let _ = events.send(event);
+                    drop(log);
                     wake();
                 }
             }
-            // EOF can arrive before the process exits. Leave the child available to Stop while
-            // waiting for it to finish.
-            let status = loop {
-                let waited = child.lock().unwrap().try_wait();
-                match waited {
-                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                    Ok(Some(status)) => break Some(status),
-                    Err(_) => break None,
-                }
-            };
-            let _ = stderr_done.recv_timeout(DRAIN_GRACE);
+            let _ = done.send(());
+        });
+    }
+    {
+        let child = child.clone();
+        std::thread::spawn(move || {
+            // EOF can precede exit, or Wine services can hold both pipes open
+            // long after exit. Wait on the child independently of either pipe.
+            let status = wait_for_runner(&child);
+            if WINE {
+                drain_until_exit(&[stdout_done, stderr_done]);
+            } else {
+                let _ = stdout_done.recv();
+                let _ = stderr_done.recv_timeout(DRAIN_GRACE);
+            }
             finish_log(&log_file, status.as_ref());
+            let _ = finished.send(());
             let code = status.and_then(|s| s.code());
-            let _ = events.send(Event::GameExited(game::Kind::Link(generation), code));
+            let event = match generation {
+                Some(id) => Event::GameExited(game::Kind::Link(id), code),
+                None => Event::PcReplayExited(code),
+            };
+            let _ = events.send(event);
             wake();
         });
     }
     Ok(LinkedGame {
         child,
         stdin,
+        exited,
         log: log.to_path_buf(),
     })
 }
@@ -1239,7 +1221,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn link_runner_receives_env_relays_lk_lines_without_logging_signals_and_stops() {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::mpsc;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1268,7 +1249,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let players = std::array::from_fn(crate::pc_input::defaults);
         let plan = LinkPlan {
@@ -1281,7 +1261,8 @@ mod tests {
             show_ping: true,
             record: None,
         };
-        let mut command = Command::new(&fake_runner);
+        let mut command = Command::new("/bin/sh");
+        command.arg(&fake_runner);
         configure_env(
             &mut command,
             false,
@@ -1363,7 +1344,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_kills_pc_runner_that_closes_stdout_before_exiting() {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::mpsc;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1374,10 +1354,11 @@ mod tests {
             "#!/bin/sh\nexec 1>&-\nprintf 'stdout closed\\n' >&2\nexec sleep 9\n",
         )
         .unwrap();
-        std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (tx, rx) = mpsc::channel();
-        let game = spawn_link(Command::new(&fake_runner), &log, 3, tx, Arc::new(|| {})).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg(&fake_runner);
+        let game = spawn_link(command, &log, 3, tx, Arc::new(|| {})).unwrap();
         let start = std::time::Instant::now();
         while !std::fs::read_to_string(&game.log)
             .unwrap_or_default()
@@ -1428,7 +1409,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn replay_runner_relays_progress_mismatch_and_end_events() {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::mpsc;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1443,7 +1423,6 @@ mod tests {
              exit 5\n",
         )
         .unwrap();
-        std::fs::set_permissions(&fake_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (tx, rx) = mpsc::channel();
         let mut command = Command::new("/bin/sh");
@@ -1513,6 +1492,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn wine_solo_shutdown_closes_stdin_and_finishes_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pc-game.log");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "cat >/dev/null; echo finished >&2"]);
+        let mut game = spawn_solo(command, &path).unwrap();
+        assert!(game.child.lock().unwrap().stdin.is_some());
+        let (tx, rx) = mpsc::channel();
+        game.notify_on_exit(tx, Arc::new(|| {}));
+        game.shutdown();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::PcSoloExited)));
+        assert!(game.try_wait().unwrap().unwrap().success());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("finished\n[Podrace] process exited with code 0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn wine_spawn_error_has_a_log() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pc-game.log");
@@ -1521,6 +1518,39 @@ mod tests {
             .unwrap();
         assert!(error.contains(path.to_str().unwrap()), "{error}");
         assert!(std::fs::read_to_string(path).unwrap().contains("missing-wine"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wine_replay_stop_also_closes_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-replay.log");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "read -r line && ! read -r more && echo finished >&2"]);
+        let (tx, rx) = mpsc::channel();
+        let game = spawn_replay(command, &log, tx, Arc::new(|| {})).unwrap();
+        game.stop("closed");
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(Event::PcReplayExited(Some(0)))
+        ));
+        assert!(std::fs::read_to_string(log).unwrap().contains("finished"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wine_service_holding_stdout_does_not_delay_exiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-run.log");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 3 & exit 7"]);
+        let (tx, rx) = mpsc::channel();
+        let game = spawn_link(command, &log, 9, tx, Arc::new(|| {})).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(Event::GameExited(game::Kind::Link(9), Some(7)))
+        ));
+        assert!(game.wait_for_exit());
     }
 
     #[test]
