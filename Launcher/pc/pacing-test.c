@@ -291,6 +291,10 @@ int main(void) {
 
 #ifdef _WIN32
     pacing_init(FALSE);
+    // Wine immediate mode never starts a watcher, even on a monitor that supports one.
+    SetEnvironmentVariableA("PODRACE_PC_TEST_VBLANK_HZ", "60");
+    assert(!pacing_vblank_enabled(NULL, 60));
+    SetEnvironmentVariableA("PODRACE_PC_TEST_VBLANK_HZ", NULL);
     pacing_wait(NULL);
     double start = pacing_now_ms();
     // Early starts must not accumulate or shorten the 120-step schedule.

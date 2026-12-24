@@ -520,10 +520,9 @@ static BOOL install(void) {
     if (length && (length >= sizeof(size) || sscanf(size, "%4ux%4u", &width, &height) != 2 ||
                    width < 640 || width > 3840 || height < 480 || height > 2160))
         return FALSE;
-    BOOL borderless = width && !use_window && on_wine();
     trace = GetEnvironmentVariableW(L"PODRACE_PC_TRACE", NULL, 0) != 0;
     pacing_init(trace);
-    if (!present_hook_display(use_window, borderless, width, height, trace))
+    if (!present_hook_display(use_window, width, height, trace))
         return FALSE;
     char input[41];
     DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));

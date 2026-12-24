@@ -600,7 +600,7 @@ void vsync_watch(HWND window, HMONITOR monitor, BOOL windowed, BOOL vsync, BOOL 
 }
 
 BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
-    if (latent_sync_enabled == 0)
+    if (latent_sync_enabled != 1)
         return FALSE;
     if (test_vblank_hz() > 0.0)
         return TRUE;
