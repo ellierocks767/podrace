@@ -44,7 +44,6 @@ static HRESULT(WINAPI *create_device)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWOR
 static HRESULT(WINAPI *present_device)(IDirect3DDevice9 *, const RECT *, const RECT *, HWND,
                                        const RGNDATA *);
 
-static HWND display_window;
 static IDirect3DDevice9 *display_device;
 static DWORD main_thread_id;
 static BOOL dpi_aware;
@@ -56,7 +55,6 @@ static void measure_scene(IDirect3DDevice9 *device) {
 }
 
 static BOOL cfg_use_window;
-static BOOL cfg_borderless;
 static BOOL cfg_trace;
 static BOOL cfg_cap_latency = TRUE;
 static BOOL cfg_gpu_timing;
@@ -467,15 +465,16 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     display->FullScreen_RefreshRateInHz = 0;
     display->BackBufferFormat = D3DFMT_UNKNOWN;
     display->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    // The game's window class paints itself white, which shows until the first frame does.
+    SetClassLongPtrW(display_window, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
     // Wine may leave an exclusive mode at the top left of a larger desktop.
     // Keep the requested render size and let D3D scale it to the monitor.
     if (cfg_borderless) {
-        MONITORINFO info = {.cbSize = sizeof(info)};
-        GetMonitorInfoW(MonitorFromWindow(display_window, MONITOR_DEFAULTTOPRIMARY), &info);
-        RECT r = info.rcMonitor;
+        RECT r = monitor_rect();
         SetWindowLongW(display_window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(display_window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        RedrawWindow(display_window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
         return;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -610,7 +609,8 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
                                      HWND target, const RGNDATA *dirty) {
     double present_start = pacing_now_ms();
     RECT client;
-    if (cfg_borderless && !dest && !source && !target && GetClientRect(display_window, &client) &&
+    // Without a surface of its own, the picture can only be placed by the Present.
+    if (cfg_borderless && !picture && !dest && !source && !target && GetClientRect(display_window, &client) &&
         client.right > 0 && client.bottom > 0) {
         client = picture_on(client.right, client.bottom);
         dest = &client;
@@ -856,10 +856,13 @@ static BOOL refused_refresh(HRESULT result, D3DPRESENT_PARAMETERS *display, UINT
 
 // What the game reads back. With its own picture that's what it asked for.
 static void tell_game(D3DPRESENT_PARAMETERS *game, const D3DPRESENT_PARAMETERS *real, BOOL output) {
-    if (output)
-        game->FullScreen_RefreshRateInHz = real->FullScreen_RefreshRateInHz;
-    else
+    if (!output) {
         *game = *real;
+        return;
+    }
+    game->FullScreen_RefreshRateInHz = real->FullScreen_RefreshRateInHz;
+    // A window asks for the desktop's format as "unknown". The game makes its own textures with it.
+    game->BackBufferFormat = real->BackBufferFormat;
 }
 
 static HRESULT reset_to(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *real) {
@@ -1004,7 +1007,7 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     if (FAILED(result) && cfg_width && !cfg_use_window) {
         fprintf(stderr, "Podrace PC: fullscreen %ux%u failed, trying game default\n", cfg_width, cfg_height);
         cfg_width = cfg_height = 0;
-        cfg_borderless = FALSE;
+        cfg_borderless = cfg_fit_window = FALSE;
         *display = original;
         configure(display);
         real = *display;
@@ -1170,6 +1173,7 @@ static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
 BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT height, BOOL trace) {
     cfg_use_window = use_window;
     cfg_borderless = borderless;
+    cfg_fit_window = borderless || (use_window && on_wine());
     cfg_width = width;
     cfg_height = height;
     cfg_trace = trace;
