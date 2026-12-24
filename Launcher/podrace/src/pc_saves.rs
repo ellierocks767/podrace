@@ -82,7 +82,7 @@ fn read(dir: &Path) -> std::io::Result<Saves> {
         let path = entry.path();
         if name.eq_ignore_ascii_case(OPTIONS) {
             add(&mut saves, OPTIONS.into(), &path)?;
-        } else if entry.file_type()?.is_dir() {
+        } else if path.is_dir() {
             let slot = name.to_ascii_lowercase();
             if size_of(&format!("{slot}/{}", SLOT_FILES[0].0)).is_none() {
                 continue;
@@ -926,5 +926,68 @@ mod tests {
             let wide: Vec<u16> = bad.encode_utf16().collect();
             assert!(mount_point_reparse_data(&wide).is_err(), "{bad}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_and_prepare_work_with_spaces_and_symlinks_on_linux() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_root = tmp.path().join("Games/LEGO Star Wars (JP 1.0)");
+        let real_data = tmp.path().join("shared data/LEGO_DATA");
+        let real_slot = tmp.path().join("synced saves/LSW_0");
+        std::fs::create_dir_all(&real_root).unwrap();
+        std::fs::create_dir_all(&real_data).unwrap();
+        std::fs::create_dir_all(&real_slot).unwrap();
+
+        std::fs::write(real_root.join(crate::pc::EXE_NAME), b"exe").unwrap();
+        std::fs::write(real_root.join("binkw32.dll"), b"bink").unwrap();
+        std::fs::write(real_root.join("SWLEGO.BIN"), [1; OPTIONS_SIZE]).unwrap();
+        std::fs::write(real_data.join("a.dat"), b"game-data").unwrap();
+        std::fs::write(real_slot.join("LSW.BIN"), [2; 532]).unwrap();
+        std::fs::write(real_slot.join("CODE.BIN"), [3; 4]).unwrap();
+
+        // Symlinked lego_data and symlinked save slot inside the install folder.
+        std::os::unix::fs::symlink(&real_data, real_root.join("lego_data")).unwrap();
+        std::os::unix::fs::symlink(&real_slot, real_root.join("lsw_0")).unwrap();
+
+        // Symlinked install root and symlinked Podrace data dir, both with spaces.
+        let install_link = tmp.path().join("My Links/LSW Install");
+        std::fs::create_dir_all(install_link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real_root, &install_link).unwrap();
+
+        let real_podrace_data = tmp.path().join("podrace data dir");
+        std::fs::create_dir_all(&real_podrace_data).unwrap();
+        let data_link = tmp.path().join("podrace data link");
+        std::os::unix::fs::symlink(&real_podrace_data, &data_link).unwrap();
+
+        let solo_saves = solo(&install_link).unwrap();
+        assert_eq!(
+            solo_saves.keys().collect::<Vec<_>>(),
+            [OPTIONS, "lsw_0/CODE.BIN", "lsw_0/LSW.BIN"]
+        );
+
+        let host_saves = host(&data_link, &install_link).unwrap();
+        assert_eq!(host_saves, solo_saves);
+
+        let install = Install {
+            root: install_link.clone(),
+            exe: install_link.join(crate::pc::EXE_NAME),
+        };
+        let dir = run_dir(&data_link);
+        prepare(&dir, &install, &host_saves).unwrap();
+        assert_eq!(std::fs::read(dir.join("lego_data/a.dat")).unwrap(), b"game-data");
+        assert_eq!(read(&dir).unwrap(), host_saves);
+
+        // Update saves in run_dir and write them back via keep().
+        let mut played = host_saves;
+        played.insert("lsw_0/LSW.BIN".into(), vec![9; 532]);
+        played.insert(OPTIONS.into(), vec![8; OPTIONS_SIZE]);
+        write(&dir, &played).unwrap();
+        mark_host(&dir).unwrap();
+        keep(&dir, &data_link, &install_link).unwrap();
+
+        assert_eq!(read(&install_link).unwrap()[OPTIONS], vec![8; OPTIONS_SIZE]);
+        assert_eq!(host(&data_link, &install_link).unwrap()["lsw_0/LSW.BIN"], vec![9; 532]);
+        assert!(real_data.join("a.dat").exists());
     }
 }
