@@ -266,6 +266,11 @@ def prepare_env(args):
     if not (args.prefix / "system.reg").exists():
         subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)
     silence(env)
+    if args.no_sound:
+        driver = [wine, "reg", "{}", r"HKCU\Software\Wine\Drivers", "/v", "Audio", "/f"]
+        driver_set = [a.format("add") for a in driver] + ["/d", ""]
+        subprocess.run(driver_set, env=env, check=True, capture_output=True)
+        atexit.register(subprocess.run, [a.format("delete") for a in driver], env=env, capture_output=True)
     return env
 
 
@@ -1092,6 +1097,7 @@ def build_parser():
     parser.add_argument("--stick", action="store_true", help="with --soak, mostly analog directions")
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
+    parser.add_argument("--no-sound", action="store_true", help="run in Wine without a sound device")
     parser.add_argument("--record", type=Path, help="record seat 0's confirmed inputs to a .podrace-pc replay")
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
     parser.add_argument("--solo", action="store_true", help="play P1's script alone, recording it to --record")

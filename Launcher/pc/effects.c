@@ -273,8 +273,17 @@ static BYTE __fastcall find_loop(BYTE *sounds, DWORD unused, float *source, DWOR
     return FALSE;
 }
 
-BOOL effects_fix_loops(Redirect redirect) {
-    return redirect((BYTE *)0x4e72ba, 0x4e6db0, find_loop);
+// Without a sound device the game never reads its list of long sounds, then looks each one up in it
+// and crashes. Everything else that needs the device already checks for it.
+static void __fastcall load_long_sound(BYTE *sounds, DWORD unused, const char *name, DWORD sample) {
+    (void)unused;
+    if (*(IDirectSound8 **)(sounds + 0xcca60))
+        ((void(__thiscall *)(BYTE *, const char *, DWORD))0x4e5f40)(sounds, name, sample);
+}
+
+BOOL effects_fix_sounds(Redirect redirect) {
+    return redirect((BYTE *)0x4e72ba, 0x4e6db0, find_loop) &&
+           redirect((BYTE *)0x4e70ca, 0x4e5f40, load_long_sound);
 }
 
 BOOL effects_install(Redirect redirect) {
