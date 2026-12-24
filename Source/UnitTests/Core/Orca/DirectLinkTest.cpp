@@ -862,7 +862,12 @@ TEST(OrcaDirectLink, FourFriendsExerciseAllSixTurnPairs)
     for (int to = 0; to < 4; ++to)
       if (from != to)
       {
-        EXPECT_EQ(mesh.Stats(from, to).kind, LinkKind::Turn);
+        // Only relay candidates are signalled, so each pair starts through TURN. A check sent from
+        // the other's socket to a relay address then shows its host address, and on loopback that
+        // peer-reflexive path is a direct one that may win.
+        const DirectStats stats = mesh.Stats(from, to);
+        EXPECT_TRUE(stats.kind == LinkKind::Turn || stats.pair.ends_with("/prflx"))
+            << from << " to " << to << ": " << stats.pair;
         mesh.At(from).link->Send("turn " + std::to_string(from), to);
       }
   EXPECT_TRUE(mesh.WaitFor([&] {
