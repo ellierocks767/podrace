@@ -129,6 +129,8 @@ void crash_frame(BOOL shown) {
         SetThreadStackGuarantee(&reserve);
         InterlockedExchange(&watch->main_thread, (LONG)GetCurrentThreadId());
     }
+    if (wine && (watch->flags & WATCH_PARTNER))
+        crash_state(WATCH_PARTNER, FALSE);
     InterlockedIncrement(shown ? &watch->shown : &watch->skipped);
 }
 

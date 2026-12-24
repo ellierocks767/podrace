@@ -168,7 +168,7 @@ static void reset_hotkey(void) {
 // destroyed window. Let the normal quit path run first. If the game comes
 // back for more messages, finish just as we do on a linked Stop. Never
 // infer closure from focus, visibility or a graphics error.
-static void finish_local(const char *reason) {
+static void finish_closed_game(const char *reason) {
     replay_close();
     stats_finish(reason);
     TerminateProcess(GetCurrentProcess(), 0);
@@ -179,7 +179,7 @@ static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT 
     HWND game = *(HWND *)0x3014d4c;
     if (closing) {
         if (game == closing && !IsWindow(closing))
-            finish_local("window closed");
+            finish_closed_game("window closed");
         closing = NULL;
     }
     BOOL got = PeekMessageA(msg, window, first, last, remove);
@@ -191,6 +191,20 @@ static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT 
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
+    if (on_wine()) {
+        // Initial connection waits precede stats_wait_begin. The next frame
+        // clears this hint. A close must work even with no partner to wake us.
+        crash_state(WATCH_PARTNER, TRUE);
+        HWND game = *(HWND *)0x3014d4c;
+        if (game && PeekMessageW(&msg, game, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {
+            if (msg.message == WM_QUIT)
+                PostQuitMessage((int)msg.wParam);
+            else
+                DispatchMessageW(&msg);
+        }
+        if (game && !IsWindow(game))
+            finish_closed_game("window closed");
+    }
     // Let the same WH_GETMESSAGE hook see taps between 100 ms network
     // polls. Leave system keys (including Alt+F4) to the game's normal pump.
     while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
