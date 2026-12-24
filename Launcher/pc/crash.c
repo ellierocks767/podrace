@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The game's side of crash and freeze reports. See crash.h.
 #include "crash.h"
+#include "stock.h"
 
 // How long a crashing game waits for the runner to write its report.
 #define REPORT_WAIT_MS 15000
 
 static Watch *watch;
+static BOOL wine;
 static HANDLE crashed, reported;
 static LPTOP_LEVEL_EXCEPTION_FILTER volatile game_filter;
 
@@ -84,6 +86,10 @@ static LONG WINAPI unhandled(EXCEPTION_POINTERS *info) {
             InterlockedIncrement(&watch->resumed);
         InterlockedExchange(&reporting, 0);
     }
+    // Wine otherwise starts its debugger and holds the game (and its
+    // saves) open behind a dialog. A filter that recovered still wins.
+    if (wine && result == EXCEPTION_CONTINUE_SEARCH)
+        return EXCEPTION_EXECUTE_HANDLER;
     return result;
 }
 
@@ -107,6 +113,7 @@ void crash_install(void) {
     reported = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, name);
     if (!view || !crashed || !reported)
         return;
+    wine = on_wine();
     watch = view;
     AddVectoredExceptionHandler(0, first_chance);
     game_filter = SetUnhandledExceptionFilter(unhandled);

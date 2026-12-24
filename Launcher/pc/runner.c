@@ -250,5 +250,9 @@ int wmain(int argc, WCHAR **argv) {
             fflush(stdout);
         }
     }
+    // Unix keeps only the low byte. Never turn an exception into success
+    // or the solo fast-reset request (4). watch_run logged the full code.
+    if (on_wine() && (result >> 30) == 3)
+        return 125;
     return (int)result;
 }
