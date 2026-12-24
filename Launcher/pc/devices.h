@@ -22,9 +22,24 @@ typedef struct {
 // Every code held, sticks included.
 DWORD pad_bits(const Pad *pad);
 
-// Reads a device's latest state, or returns FALSE while it isn't connected. The first read of a
-// GameCube or PlayStation controller starts a thread that watches for them.
+// Reads a device's latest state (plus any button taps latched since the last read), or returns
+// FALSE while it isn't connected. The first read of each controller family starts its background
+// watcher thread so disconnected controllers never stall the game thread.
 BOOL device_read(BYTE device, Pad *pad);
+
+// Discards any latched button presses for a device (used while the game window is unfocused).
+void device_clear_latch(BYTE device);
+
+// Per-slot hardware state and rising-edge button latch, exposed for unit tests.
+typedef struct {
+    BOOL connected;
+    Pad pad;
+    DWORD latched;
+} PadLatch;
+
+void pad_latch_update(PadLatch *slot, BOOL connected, const Pad *pad);
+BOOL pad_latch_consume(PadLatch *slot, Pad *pad);
+void pad_latch_clear(PadLatch *slot);
 
 // What the controller is, where XInput can say.
 void device_identify(BYTE device, WORD *vendor, WORD *product);

@@ -180,9 +180,127 @@ static void test_playstation(void) {
     assert(!decode_playstation(0x09cc, sizeof(synth), synth, sizeof(synth), &pad));
 }
 
+static void test_latch(void) {
+    PadLatch slot = {0};
+    Pad out = {0}, neutral = {0};
+    const Pad a = {.buttons = XINPUT_GAMEPAD_A};
+    const Pad ab = {.buttons = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B};
+    const Pad trig = {.buttons = 1u << CODE_RIGHT_TRIGGER};
+
+    // Disconnected slot yields FALSE.
+    assert(!pad_latch_consume(&slot, &out));
+
+    // Short tap that begins and ends between two samples is caught on the next sample,
+    // and is NOT stretched into a second sample.
+    pad_latch_update(&slot, TRUE, &neutral);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+    pad_latch_update(&slot, TRUE, &a);
+    pad_latch_update(&slot, TRUE, &neutral);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == XINPUT_GAMEPAD_A);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // Trigger tap between two samples is also caught without stretching.
+    pad_latch_update(&slot, TRUE, &trig);
+    pad_latch_update(&slot, TRUE, &neutral);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == (1u << CODE_RIGHT_TRIGGER));
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // A press started before sample N, held at sample N, and released before sample N+1
+    // must NOT stretch into sample N+1.
+    pad_latch_update(&slot, TRUE, &a);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == XINPUT_GAMEPAD_A);
+    pad_latch_update(&slot, TRUE, &a);       // still held briefly after sample N
+    pad_latch_update(&slot, TRUE, &neutral); // released before sample N+1
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // Held input stays uninterrupted while another button is tapped and released between frames.
+    pad_latch_update(&slot, TRUE, &a);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == XINPUT_GAMEPAD_A);
+    pad_latch_update(&slot, TRUE, &ab);
+    pad_latch_update(&slot, TRUE, &a);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B));
+    assert(pad_latch_consume(&slot, &out) && out.buttons == XINPUT_GAMEPAD_A);
+    pad_latch_update(&slot, TRUE, &neutral);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // Release + re-tap + release all between two samples catches the re-tap and doesn't stretch.
+    pad_latch_update(&slot, TRUE, &a);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == XINPUT_GAMEPAD_A);
+    pad_latch_update(&slot, TRUE, &neutral);
+    pad_latch_update(&slot, TRUE, &a);
+    pad_latch_update(&slot, TRUE, &neutral);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == XINPUT_GAMEPAD_A);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // Focus loss clears latched taps so unfocused presses never fire on refocus.
+    pad_latch_update(&slot, TRUE, &a);
+    pad_latch_update(&slot, TRUE, &neutral);
+    pad_latch_clear(&slot);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // Disconnect clears latched taps and state so nothing leaks across unplug/replug.
+    pad_latch_update(&slot, TRUE, &a);
+    pad_latch_update(&slot, TRUE, &neutral);
+    pad_latch_update(&slot, FALSE, NULL);
+    assert(!pad_latch_consume(&slot, &out));
+    pad_latch_update(&slot, TRUE, &neutral);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+
+    // Stale reports & stick snapback: when a burst of reports arrives between two samples,
+    // stick axes reflect only the newest report (never a transient snapback or stale position),
+    // while button taps in the burst are still latched.
+    const Pad stale_push = {.buttons = XINPUT_GAMEPAD_X, .axis = {-32767, 15000, 0, 0}};
+    const Pad snapback = {.buttons = 0, .axis = {18000, -12000, 0, 0}};
+    const Pad settled = {.buttons = 0, .axis = {200, -100, 0, 0}};
+    pad_latch_update(&slot, TRUE, &stale_push);
+    pad_latch_update(&slot, TRUE, &snapback);
+    pad_latch_update(&slot, TRUE, &settled);
+    assert(pad_latch_consume(&slot, &out));
+    assert(out.buttons == XINPUT_GAMEPAD_X);
+    assert(out.axis[0] == 200 && out.axis[1] == -100);
+    assert(pad_latch_consume(&slot, &out) && out.buttons == 0);
+}
+
+static void test_key_event(void) {
+    MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, key_event, NULL, GetCurrentThreadId());
+    assert(hook);
+
+    // WM_SYSKEYDOWN (e.g. F10) is caught by the hook without auto-repeat stretching.
+    memset(pressed, 0, sizeof(pressed));
+    memset(unseen, 0, sizeof(unseen));
+    assert(PostThreadMessageW(GetCurrentThreadId(), WM_SYSKEYDOWN, VK_F10, 1));
+    assert(PeekMessageW(&msg, NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, PM_REMOVE));
+    assert(pressed[VK_F10] == 0x80);
+
+    // Auto-repeat (bit 30 set) must not latch.
+    pressed[VK_F10] = 0;
+    assert(PostThreadMessageW(GetCurrentThreadId(), WM_SYSKEYDOWN, VK_F10, 1 | (1 << 30)));
+    assert(PeekMessageW(&msg, NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, PM_REMOVE));
+    assert(pressed[VK_F10] == 0);
+
+    // A key already reported by GetAsyncKeyState (unseen=1) consumes its queued key-down
+    // without latching a second frame.
+    unseen['J'] = 1;
+    assert(PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, 'J', 1));
+    assert(PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE));
+    assert(unseen['J'] == 0 && pressed['J'] == 0);
+
+    // A second press after unseen was consumed latches normally.
+    assert(PostThreadMessageW(GetCurrentThreadId(), WM_KEYDOWN, 'J', 1));
+    assert(PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE));
+    assert(pressed['J'] == 0x80);
+
+    memset(pressed, 0, sizeof(pressed));
+    assert(UnhookWindowsHookEx(hook));
+}
+
 int main(void) {
     test_stock_timing();
     test_math();
+    test_latch();
+    test_key_event();
     // A held chord from the previous game must not retrigger on focus.
     assert(!take_reset(TRUE, FALSE));
     assert(!take_reset(TRUE, TRUE));

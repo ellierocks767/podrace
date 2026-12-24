@@ -142,21 +142,174 @@ BOOL decode_playstation(WORD product, DWORD length, const BYTE *report, DWORD si
 
 // --- Threads -------------------------------------------------------------------------------------
 
-// The GameCube ports, then the PlayStation controllers.
-static struct {
-    BOOL connected;
-    Pad pad;
-} latest[2 * SLOTS];
+void pad_latch_update(PadLatch *slot, BOOL connected, const Pad *pad) {
+    if (connected) {
+        DWORD prev = slot->connected ? slot->pad.buttons : 0;
+        slot->latched |= pad->buttons & ~prev;
+        slot->pad = *pad;
+    } else {
+        slot->latched = 0;
+        memset(&slot->pad, 0, sizeof(slot->pad));
+    }
+    slot->connected = connected;
+}
+
+BOOL pad_latch_consume(PadLatch *slot, Pad *pad) {
+    if (!slot->connected)
+        return FALSE;
+    *pad = slot->pad;
+    pad->buttons |= slot->latched;
+    slot->latched = 0;
+    return TRUE;
+}
+
+void pad_latch_clear(PadLatch *slot) {
+    slot->latched = 0;
+}
+
+// XInput slots (0..3), GameCube ports (4..7), then PlayStation controllers (8..11).
+static PadLatch latest[3 * SLOTS];
 static SRWLOCK latest_lock = SRWLOCK_INIT;
-// A read found nothing in this family, so its thread should look again.
+// A read found nothing in the GameCube (0) or PlayStation (1) family, so its thread looks again.
 static volatile LONG wanted[2];
 
 static void publish(int slot, BOOL connected, const Pad *pad) {
     AcquireSRWLockExclusive(&latest_lock);
-    latest[slot].connected = connected;
-    if (connected)
-        latest[slot].pad = *pad;
+    pad_latch_update(&latest[slot], connected, pad);
     ReleaseSRWLockExclusive(&latest_lock);
+}
+
+static BOOL consume(int slot, Pad *pad) {
+    AcquireSRWLockExclusive(&latest_lock);
+    BOOL connected = pad_latch_consume(&latest[slot], pad);
+    ReleaseSRWLockExclusive(&latest_lock);
+    return connected;
+}
+
+static BOOL slot_connected(int slot) {
+    AcquireSRWLockShared(&latest_lock);
+    BOOL connected = latest[slot].connected;
+    ReleaseSRWLockShared(&latest_lock);
+    return connected;
+}
+
+// --- XInput controllers
+
+typedef struct {
+    XINPUT_CAPABILITIES base;
+    WORD vendor, product, version, reserved;
+    DWORD more[2];
+} CapabilitiesEx;
+
+static INIT_ONCE xinput_api_once = INIT_ONCE_STATIC_INIT;
+static DWORD(WINAPI *xinput_get_state)(DWORD, XINPUT_STATE *);
+static DWORD(WINAPI *xinput_get_caps_ex)(DWORD, DWORD, DWORD, CapabilitiesEx *);
+
+static BOOL CALLBACK load_xinput_api(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once;
+    (void)param;
+    (void)context;
+    // Prefer the inbox Windows 8+ library over the legacy xinput9_1_0 wrapper when available.
+    HMODULE library = LoadLibraryExW(L"xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (library) {
+        xinput_get_state = (void *)GetProcAddress(library, "XInputGetState");
+        xinput_get_caps_ex = (void *)GetProcAddress(library, MAKEINTRESOURCEA(108));
+    }
+    if (!xinput_get_state)
+        xinput_get_state = XInputGetState;
+    return TRUE;
+}
+
+static SRWLOCK xinput_lock[SLOTS] = {SRWLOCK_INIT, SRWLOCK_INIT, SRWLOCK_INIT, SRWLOCK_INIT};
+static volatile LONG xinput_wanted;
+static HANDLE xinput_wake;
+static INIT_ONCE xinput_thread_once = INIT_ONCE_STATIC_INIT;
+
+static void decode_xinput(const XINPUT_STATE *state, Pad *pad) {
+    const XINPUT_GAMEPAD *g = &state->Gamepad;
+    pad->buttons = g->wButtons | (g->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? LEFT_TRIGGER : 0) |
+                   (g->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? RIGHT_TRIGGER : 0);
+    const SHORT axes[4] = {g->sThumbLX, g->sThumbLY, g->sThumbRX, g->sThumbRY};
+    memcpy(pad->axis, axes, sizeof(axes));
+}
+
+static BOOL poll_xinput_slot(int slot, BOOL try_only) {
+    if (try_only) {
+        if (!TryAcquireSRWLockExclusive(&xinput_lock[slot]))
+            return FALSE;
+    } else {
+        AcquireSRWLockExclusive(&xinput_lock[slot]);
+    }
+    XINPUT_STATE state;
+    BOOL connected = xinput_get_state((DWORD)slot, &state) == ERROR_SUCCESS;
+    if (connected) {
+        Pad pad = {0};
+        decode_xinput(&state, &pad);
+        publish(slot, TRUE, &pad);
+    } else {
+        publish(slot, FALSE, NULL);
+    }
+    ReleaseSRWLockExclusive(&xinput_lock[slot]);
+    return connected;
+}
+
+static DWORD WINAPI xinput_thread(void *unused) {
+    (void)unused;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    typedef HANDLE(WINAPI * CreateWaitableTimerExWFn)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+    enum { MANUAL_RESET = 0x1u, HIGH_RES = 0x2u };
+    CreateWaitableTimerExWFn create_ex =
+        (CreateWaitableTimerExWFn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateWaitableTimerExW");
+    HANDLE timer = create_ex ? create_ex(NULL, NULL, MANUAL_RESET | HIGH_RES, TIMER_ALL_ACCESS) : NULL;
+    DWORD probed[SLOTS] = {0};
+    BOOL seen[SLOTS] = {0};
+    for (;;) {
+        LONG mask = InterlockedCompareExchange(&xinput_wanted, 0, 0);
+        BOOL any_connected = FALSE;
+        DWORD now = GetTickCount();
+        for (int slot = 0; slot < SLOTS; ++slot) {
+            if (!(mask & (1L << slot)))
+                continue;
+            if (!slot_connected(slot) && seen[slot] && now - probed[slot] < 500)
+                continue;
+            seen[slot] = TRUE;
+            probed[slot] = now;
+            if (poll_xinput_slot(slot, FALSE))
+                any_connected = TRUE;
+        }
+        if (any_connected) {
+            if (timer) {
+                LARGE_INTEGER due = {.QuadPart = -10000}; // 1 ms
+                SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+                if (xinput_wake) {
+                    HANDLE handles[2] = {xinput_wake, timer};
+                    WaitForMultipleObjects(2, handles, FALSE, 20);
+                } else {
+                    WaitForSingleObject(timer, 20);
+                }
+            } else if (xinput_wake) {
+                WaitForSingleObject(xinput_wake, 1);
+            } else {
+                Sleep(1);
+            }
+        } else if (xinput_wake) {
+            WaitForSingleObject(xinput_wake, 500);
+        } else {
+            Sleep(500);
+        }
+    }
+}
+
+static BOOL CALLBACK start_xinput_thread(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once;
+    (void)param;
+    (void)context;
+    InitOnceExecuteOnce(&xinput_api_once, load_xinput_api, NULL, NULL);
+    xinput_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE thread = CreateThread(NULL, 0, xinput_thread, NULL, 0, NULL);
+    if (thread)
+        CloseHandle(thread);
+    return TRUE;
 }
 
 // Lists the present devices of an interface class. `use` returns FALSE to stop.
@@ -285,14 +438,14 @@ static void read_adapter(HANDLE file) {
             for (int port = 0; port < SLOTS; ++port) {
                 Pad pad;
                 BOOL here = decode_adapter(report, size, port, &pad);
-                publish(port, here, &pad);
+                publish(SLOTS + port, here, &pad);
             }
         }
     }
     usb.free(device);
     adapter = ADAPTER_NONE;
     for (int port = 0; port < SLOTS; ++port)
-        publish(port, FALSE, NULL);
+        publish(SLOTS + port, FALSE, NULL);
 }
 
 static DWORD WINAPI adapter_thread(void *unused) {
@@ -333,21 +486,28 @@ static DWORD WINAPI sony_reader(void *arg) {
     int slot = (int)(INT_PTR)arg;
     Sony *sony = &reading[slot].sony;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // Cap the HID input queue (Windows defaults to 32 reports) and drop startup backlog.
+    HidD_SetNumInputBuffers(reading[slot].file, 4);
+    HidD_FlushQueue(reading[slot].file);
     BYTE report[1024];
-    OVERLAPPED wait = {.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)};
-    DWORD size;
-    while (wait.hEvent &&
-           (ReadFile(reading[slot].file, report, sony->length, NULL, &wait) || GetLastError() == ERROR_IO_PENDING) &&
-           GetOverlappedResult(reading[slot].file, &wait, &size, TRUE)) {
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    while (event) {
+        OVERLAPPED wait = {.hEvent = event};
+        DWORD size = 0;
+        if (!ReadFile(reading[slot].file, report, sony->length, NULL, &wait) &&
+            GetLastError() != ERROR_IO_PENDING)
+            break;
+        if (!GetOverlappedResult(reading[slot].file, &wait, &size, TRUE))
+            break;
         Pad pad;
         if (size && decode_playstation(sony->product, sony->length, report, size, &pad))
-            publish(SLOTS + slot, TRUE, &pad);
+            publish(2 * SLOTS + slot, TRUE, &pad);
     }
-    publish(SLOTS + slot, FALSE, NULL);
-    if (wait.hEvent)
-        CloseHandle(wait.hEvent);
+    publish(2 * SLOTS + slot, FALSE, NULL);
+    if (event)
+        CloseHandle(event);
     CloseHandle(reading[slot].file);
-    reading[slot].open = FALSE;
+    InterlockedExchange(&reading[slot].open, FALSE);
     return 0;
 }
 
@@ -434,30 +594,37 @@ static DWORD WINAPI sony_thread(void *unused) {
 
 // --- Reading -------------------------------------------------------------------------------------
 
+void device_clear_latch(BYTE device) {
+    if (device < DEV_XINPUT || device > DEV_LAST)
+        return;
+    int slot = device - DEV_XINPUT;
+    AcquireSRWLockExclusive(&latest_lock);
+    pad_latch_clear(&latest[slot]);
+    ReleaseSRWLockExclusive(&latest_lock);
+}
+
 BOOL device_read(BYTE device, Pad *pad) {
     memset(pad, 0, sizeof(*pad));
     if (device < DEV_XINPUT || device > DEV_LAST)
         return FALSE;
+    int slot = device - DEV_XINPUT;
     if (device < DEV_GAMECUBE) {
-        XINPUT_STATE state;
-        if (XInputGetState(device - DEV_XINPUT, &state) != ERROR_SUCCESS)
-            return FALSE;
-        const XINPUT_GAMEPAD *g = &state.Gamepad;
-        pad->buttons = g->wButtons | (g->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? LEFT_TRIGGER : 0) |
-                       (g->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? RIGHT_TRIGGER : 0);
-        const SHORT axes[4] = {g->sThumbLX, g->sThumbLY, g->sThumbRX, g->sThumbRY};
-        memcpy(pad->axis, axes, sizeof(axes));
-        return TRUE;
+        InitOnceExecuteOnce(&xinput_thread_once, start_xinput_thread, NULL, NULL);
+        LONG bit = 1L << slot;
+        if (!(InterlockedOr(&xinput_wanted, bit) & bit) && xinput_wake)
+            SetEvent(xinput_wake);
+        // When already connected, take a non-blocking fresh read right at sample time so the
+        // background tap-catching thread never adds polling delay. Disconnected slots are polled
+        // only on xinput_thread so empty or unplugged XInput slots never stall the game thread.
+        if (slot_connected(slot))
+            poll_xinput_slot(slot, TRUE);
+        return consume(slot, pad);
     }
-    int slot = device - DEV_GAMECUBE, family = slot / SLOTS;
-    AcquireSRWLockShared(&latest_lock);
-    BOOL connected = latest[slot].connected;
-    if (connected)
-        *pad = latest[slot].pad;
-    ReleaseSRWLockShared(&latest_lock);
+    BOOL connected = consume(slot, pad);
     if (!connected) {
+        int family = (slot - SLOTS) / SLOTS;
         static LONG started[2];
-        wanted[family] = TRUE;
+        InterlockedExchange(&wanted[family], TRUE);
         if (!InterlockedExchange(&started[family], TRUE)) {
             HANDLE thread = CreateThread(NULL, 0, family ? sony_thread : adapter_thread, NULL, 0, NULL);
             if (thread)
@@ -471,28 +638,15 @@ AdapterState adapter_state(void) {
     return (AdapterState)adapter;
 }
 
-typedef struct {
-    XINPUT_CAPABILITIES base;
-    WORD vendor, product, version, reserved;
-    DWORD more[2];
-} CapabilitiesEx;
-
 void device_identify(BYTE device, WORD *vendor, WORD *product) {
     *vendor = *product = 0;
     if (device < DEV_XINPUT || device >= DEV_GAMECUBE)
         return;
     // XInput's public API doesn't say what a controller is. The newer library has it by number only.
-    static DWORD(WINAPI * get)(DWORD, DWORD, DWORD, CapabilitiesEx *);
-    static BOOL looked;
-    if (!looked) {
-        looked = TRUE;
-        HMODULE library = LoadLibraryExW(L"xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (library)
-            get = (void *)GetProcAddress(library, MAKEINTRESOURCEA(108));
-    }
+    InitOnceExecuteOnce(&xinput_api_once, load_xinput_api, NULL, NULL);
     CapabilitiesEx found;
     memset(&found, 0, sizeof(found));
-    if (get && get(1, device - DEV_XINPUT, 0, &found) == ERROR_SUCCESS) {
+    if (xinput_get_caps_ex && xinput_get_caps_ex(1, device - DEV_XINPUT, 0, &found) == ERROR_SUCCESS) {
         *vendor = found.vendor;
         *product = found.product;
     }
