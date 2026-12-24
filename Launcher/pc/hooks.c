@@ -164,6 +164,30 @@ static void reset_hotkey(void) {
     TerminateProcess(GetCurrentProcess(), 4);
 }
 
+// JP 1.0's movie pump can consume WM_QUIT and carry on drawing to the
+// destroyed window. Let the normal quit path run first. If the game comes
+// back for more messages, finish just as we do on a linked Stop. Never
+// infer closure from focus, visibility or a graphics error.
+static void finish_local(const char *reason) {
+    replay_close();
+    stats_finish(reason);
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
+static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT remove) {
+    static HWND closing;
+    HWND game = *(HWND *)0x3014d4c;
+    if (closing) {
+        if (game == closing && !IsWindow(closing))
+            finish_local("window closed");
+        closing = NULL;
+    }
+    BOOL got = PeekMessageA(msg, window, first, last, remove);
+    if (got && msg->message == WM_QUIT && (remove & PM_REMOVE))
+        closing = game;
+    return got;
+}
+
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
@@ -450,6 +474,8 @@ static BOOL install(void) {
     BYTE *site = (BYTE *)0x4b55bc;
     const BYTE expected[] = {0xe8, 0x9f, 0x9b, 0x06, 0x00};
     if (memcmp(site, expected, sizeof(expected)))
+        return FALSE;
+    if (on_wine() && !replace_import("user32.dll", "PeekMessageA", (void *)wine_peek))
         return FALSE;
     if (stock_timing()) {
         stats_init(FALSE, FALSE);
