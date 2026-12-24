@@ -654,13 +654,8 @@ impl App {
 
     // on_exit already requested Stop for linked games and replays. Keep
     // their pipes and the host's room lock alive until the game is done.
+    // A solo game plays on without Podrace, as on Windows.
     fn finish_wine_games(&mut self) {
-        if let Some(mut game) = self.pc_game.take() {
-            game.shutdown();
-            if let Some(path) = game.replay {
-                self.finish_pc_replay(path);
-            }
-        }
         if let Some(RunningGame::Pc(game)) = self.run.as_ref().and_then(|r| r.game.as_ref()) {
             if !game.wait_for_exit() {
                 return; // Leave the host recovery marker for the next room.

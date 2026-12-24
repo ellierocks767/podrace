@@ -216,10 +216,21 @@ pub fn open_room(data: &Path) -> std::io::Result<std::fs::File> {
         .create(true)
         .truncate(false)
         .open(data.join("pc-link.lock"))?;
-    lock.try_lock().map_err(|e| match e {
-        std::fs::TryLockError::WouldBlock => std::io::Error::other("another PC room is open"),
-        std::fs::TryLockError::Error(e) => e,
-    })?;
+    // On Linux a process that's just starting holds a copy of a lock the last room has let go.
+    let mut tries = 10;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::other("another PC room is open"))
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
     recover(data)?;
     Ok(lock)
 }

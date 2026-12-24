@@ -493,13 +493,6 @@ impl SoloGame {
         });
     }
 
-    /// Signal EOF and keep the log readers alive until the game finishes.
-    pub fn shutdown(&mut self) {
-        self.child.lock().unwrap().stdin.take();
-        wait_for_stop(&self.child);
-        let _ = self.try_wait();
-    }
-
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         let status = self.child.lock().unwrap().try_wait()?;
         if let Some(status) = status {
@@ -846,16 +839,14 @@ fn prepare_command(
         link,
         replay,
     );
-    if wine && link.is_none() {
+    if wine && replay.is_some() {
         command.env("PODRACE_PC_LOCAL_PIPE", "1");
     } else {
         command.env_remove("PODRACE_PC_LOCAL_PIPE");
     }
-    if !wine {
-        // The runner writes the end of the run here itself if Podrace has closed by then, and a
-        // small minidump beside it when the game crashes or freezes.
-        command.env("PODRACE_PC_LOG", log);
-    }
+    // The runner writes the end of the run here itself if Podrace has closed by then. On Windows it
+    // also puts a small minidump beside it when the game crashes or freezes.
+    command.env("PODRACE_PC_LOG", env_path(log, wine));
     command.current_dir(dir);
     Ok(command)
 }
@@ -914,7 +905,7 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
-        .stdin(if WINE { Stdio::piped() } else { Stdio::null() })
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = spawn_runner(&mut command, log)?;
@@ -1492,16 +1483,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn wine_solo_shutdown_closes_stdin_and_finishes_the_log() {
+    fn solo_exit_is_reported_and_finishes_the_log() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pc-game.log");
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "cat >/dev/null; echo finished >&2"]);
+        command.args(["-c", "echo finished >&2"]);
         let mut game = spawn_solo(command, &path).unwrap();
-        assert!(game.child.lock().unwrap().stdin.is_some());
         let (tx, rx) = mpsc::channel();
         game.notify_on_exit(tx, Arc::new(|| {}));
-        game.shutdown();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::PcSoloExited)));
         assert!(game.try_wait().unwrap().unwrap().success());
         let text = std::fs::read_to_string(&path).unwrap();

@@ -188,8 +188,8 @@ static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT 
     return got;
 }
 
-// For launcher-owned solo and playback sessions the pipe only carries
-// Stop. EOF means Podrace itself went away. Linked games have their own
+// For playback sessions the pipe only carries Stop. EOF means Podrace
+// itself went away. Solo games play on without it. Linked games have their own
 // command thread in link.c which already finishes on either event.
 static DWORD WINAPI local_commands(void *input) {
     char command;
