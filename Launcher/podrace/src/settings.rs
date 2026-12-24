@@ -91,7 +91,9 @@ pub struct Settings {
     pub pc_resolution: Option<(u16, u16)>,
     /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
     pub pc_refresh: Option<u16>,
-    /// Fullscreen on Windows never tears (pc::Display::vsync).
+    /// Fullscreen never tears (pc::Display::vsync). On by default on Windows only. Linux had no
+    /// such choice while it saved this as true, so there it has its own name.
+    #[cfg_attr(not(windows), serde(rename = "pc_vsync_linux"))]
     pub pc_vsync: bool,
 }
 
@@ -145,7 +147,7 @@ impl Default for Settings {
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
             pc_refresh: None,
-            pc_vsync: true,
+            pc_vsync: !crate::pc::WINE,
         }
     }
 }
@@ -280,15 +282,21 @@ mod tests {
     }
 
     #[test]
-    fn pc_vsync_defaults_on_and_a_dropped_dxvk_choice_still_loads() {
+    fn pc_vsync_defaults_by_system_and_a_dropped_dxvk_choice_still_loads() {
         let old: Settings =
             serde_json::from_str(r#"{"name":"ellie","pc_dxvk":true,"pc_refresh":165}"#).unwrap();
         assert_eq!(old.name, "ellie");
         assert_eq!(old.pc_refresh, Some(165));
-        assert!(old.pc_vsync);
+        assert_eq!(old.pc_vsync, !crate::pc::WINE);
         assert!(!serde_json::to_string(&old).unwrap().contains("dxvk"));
-        let off: Settings = serde_json::from_str(r#"{"pc_vsync":false}"#).unwrap();
-        assert!(!off.pc_vsync);
+        // Linux saved a choice it never offered. Only Windows keeps it.
+        let saved: Settings = serde_json::from_str(r#"{"pc_vsync":true}"#).unwrap();
+        assert_eq!(saved.pc_vsync, !crate::pc::WINE);
+        for choice in [true, false] {
+            let chosen = Settings { pc_vsync: choice, ..Settings::default() };
+            let text = serde_json::to_string(&chosen).unwrap();
+            assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().pc_vsync, choice);
+        }
     }
 
     #[test]

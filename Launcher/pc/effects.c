@@ -2,6 +2,7 @@
 #include "effects.h"
 #include "link.h"
 #include "window.h"
+#include <dsound.h>
 
 // JP's NewRumble and NewBuzz already end at the empty 51e5b0 stub.
 // Capture audio requests after the game's choice of sample and pitch
@@ -222,6 +223,58 @@ static int write_file(int file, const void *data, int length) {
     if (link_retry())
         return length;
     return ((int (*)(int, const void *, int))0x4fb0c0)(file, data, length);
+}
+
+// The game keeps a loop playing by asking for it every frame. One it stops asking for fades out
+// over two seconds. It found the voice by the thing making the sound alone, so while a character
+// asked for any loop, whichever one started first kept playing and the others stayed silent. It
+// also never took a fading voice back: a loop that missed one frame played over its own fade.
+typedef struct {
+    IDirectSoundBuffer *buffer;
+    BYTE *sample;
+    BOOL looping;
+    DWORD id;
+    float *source;
+    BYTE asked, fading;
+    float inner, outer;
+    DWORD volume;
+} Voice;
+_Static_assert(sizeof(Voice) == 0x24, "a voice in the game's table");
+
+// As loud as the game would start it from here. Closer than inner, the game never sets it again.
+static void end_fade(Voice *voice) {
+    const float *from = (const float *)0x338f810, *to = voice->source;
+    const float outer = *(const float *)0x77ab60, inner = *(const float *)0x77ab64;
+    float x = to[0] - from[0], y = to[1] - from[1], z = to[2] - from[2];
+    float distance = __builtin_sqrtf(x * x + y * y + z * z);
+    int volume = voice->volume;
+    if (distance > inner && distance < outer)
+        volume -= (int)(volume * (distance - inner) / (outer - inner));
+    IDirectSoundBuffer_SetVolume(voice->buffer, (LONG)((const float *)0x2c1c048)[volume]);
+    voice->fading = FALSE;
+}
+
+static BYTE __fastcall find_loop(BYTE *sounds, DWORD unused, float *source, DWORD sample,
+                                 int *found) {
+    (void)unused;
+    Voice *voices = (Voice *)(sounds + 0xc);
+    const BYTE *wanted = sounds + 0x1c2c + sample * 0x40c;
+    *found = -1;
+    if (!*(DWORD *)0x775aa0) // no sound
+        return FALSE;
+    for (int i = 0; i < 200; ++i)
+        if (voices[i].buffer && voices[i].source == source && voices[i].sample == wanted) {
+            if (voices[i].fading)
+                end_fade(&voices[i]);
+            *found = i;
+            return TRUE;
+        }
+    *found = ((int(__thiscall *)(BYTE *, DWORD))0x4e6c40)(sounds, sample);
+    return FALSE;
+}
+
+BOOL effects_fix_loops(Redirect redirect) {
+    return redirect((BYTE *)0x4e72ba, 0x4e6db0, find_loop);
 }
 
 BOOL effects_install(Redirect redirect) {

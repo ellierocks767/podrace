@@ -2240,7 +2240,7 @@ impl App {
                                 });
                             }
                             ui.horizontal_wrapped(|ui| {
-                                if !pc::WINE && !self.settings.pc_windowed {
+                                if !self.settings.pc_windowed {
                                     ui.checkbox(&mut self.settings.pc_vsync, "VSync").on_hover_text(
                                         "Never tears. Off, it can feel a little quicker but may tear.",
                                     );

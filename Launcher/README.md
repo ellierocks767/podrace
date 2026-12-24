@@ -47,13 +47,14 @@ uses a borderless window. **Windowed** makes the game draw in a normal window. T
 these settings separately from Dolphin's graphics settings. The frame limit is 60 fps in either mode
 (the game can still run slower during movies and menus).
 
+**VSync** in fullscreen stops the picture tearing. Off, a frame goes to the screen as soon as it's
+drawn, which feels a little quicker but may tear. It's on by default on Windows and off on Linux.
+
 On Windows, fullscreen also has:
 
 - **Refresh rate:** leave it on **Automatic**. The game runs at 60 fps, which only divides evenly
   into rates such as 60, 120 or 240 Hz. Automatic picks one that does, or uses G-Sync or FreeSync
   when it's on. Without those, 144 and 165 Hz stutter.
-- **VSync:** on by default, so the picture never tears. Off, it can feel a little quicker but may
-  tear.
 
 On Linux the game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which
 runs its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D. If the file
