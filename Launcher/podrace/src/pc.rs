@@ -289,6 +289,8 @@ struct BoundedLog {
     truncated: bool,
     /// Written after that.
     reported: usize,
+    previous: Option<String>,
+    repeats: u64,
 }
 
 /// The runner's lines on how a run ended or hung (Launcher/pc/watch.c).
@@ -314,27 +316,52 @@ impl BoundedLog {
             limit,
             truncated: false,
             reported: 0,
+            previous: None,
+            repeats: 0,
         }
     }
 
     fn write_line(&mut self, line: &str) {
-        if self.truncated {
-            // How the run went wrong still goes in, up to another tenth.
-            if REPORTS.iter().any(|start| line.starts_with(start)) && self.reported < self.limit / 10 {
-                self.reported += line.len() + 1;
-                let _ = writeln!(self.file, "{line}");
+        if WINE {
+            if self.previous.as_deref() == Some(line) {
+                self.repeats += 1;
+                return;
             }
-            return;
+            self.flush_repeats();
+            self.previous = Some(line.to_owned());
         }
+        self.write_body(line);
+    }
+
+    fn flush_repeats(&mut self) {
+        let count = std::mem::take(&mut self.repeats);
+        if count != 0 {
+            let plural = if count == 1 { "" } else { "s" };
+            self.write_body(&format!("[Podrace] repeated {count} more time{plural}"));
+        }
+    }
+
+    fn write_body(&mut self, line: &str) {
         let needed = line.len().saturating_add(1);
-        if self.written.saturating_add(needed) > self.limit {
+        if !self.truncated && self.written.saturating_add(needed) > self.limit {
             self.truncated = true;
             let _ = writeln!(
                 self.file,
                 "[Podrace] log limit reached ({} bytes); further output suppressed",
                 self.limit
             );
-            let _ = self.file.flush();
+            if !WINE {
+                return;
+            }
+        }
+        if self.truncated {
+            // How the run went wrong still goes in, up to another tenth.
+            let report = REPORTS.iter().any(|start| line.starts_with(start))
+                || (WINE && line.starts_with("Podrace PC: summary "));
+            if report && self.reported < self.limit / 10 {
+                self.reported += line.len() + 1;
+                let _ = writeln!(self.file, "{line}");
+            }
             return;
         }
         if writeln!(self.file, "{line}").is_ok() {
@@ -344,6 +371,7 @@ impl BoundedLog {
 
     /// Always writes a short closing line (such as the exit code) even if the log hit its cap.
     fn write_footer(&mut self, line: &str) {
+        self.flush_repeats();
         let _ = writeln!(self.file, "{line}");
         let _ = self.file.flush();
     }
@@ -1399,6 +1427,25 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn wine_log_counts_repeats_before_the_next_line_and_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pc-game.log");
+        let mut log = BoundedLog::with_limit(File::create(&path).unwrap(), 240);
+        for _ in 0..5000 {
+            log.write_line("err:   Presenter: VK_ERROR_SURFACE_LOST_KHR");
+        }
+        log.write_line("useful detail");
+        log.write_line("useful detail");
+        log.write_footer("exit");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "err:   Presenter: VK_ERROR_SURFACE_LOST_KHR\n[Podrace] repeated 4999 more times\n\
+             useful detail\n[Podrace] repeated 1 more time\nexit\n"
+        );
+    }
+
     #[test]
     fn bounded_log_caps_body_and_keeps_exit_footer() {
         let dir = tempfile::tempdir().unwrap();
@@ -1428,10 +1475,12 @@ mod tests {
         for _ in 0..100 {
             log.write_line("Podrace PC: crash: access violation");
         }
+        log.write_line("Podrace PC: summary (window closed)");
         drop(log);
         let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.contains("summary"), WINE);
         assert!(!text.contains("stats"));
-        assert_eq!(text.matches("crash: access violation").count(), 3);
+        assert_eq!(text.matches("crash: access violation").count(), if WINE { 1 } else { 3 });
     }
 
     #[test]
