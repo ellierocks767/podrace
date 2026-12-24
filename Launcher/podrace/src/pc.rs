@@ -615,24 +615,7 @@ pub fn blocker(prefix: &Path, install: &Install) -> Option<String> {
             return None;
         }
     }
-    if install.root.starts_with(prefix) {
-        return Some(format!(
-            "Podrace's Wine prefix {} holds the game. Set PODRACE_WINEPREFIX to a prefix of \
-             Podrace's own.",
-            prefix.display()
-        ));
-    }
-    let wine = Command::new(wine_program())
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    (!wine.is_ok_and(|s| s.success())).then(|| {
-        "Wine isn't installed. On Linux Podrace starts the PC game through Wine: install it, \
-         or set PODRACE_WINE to its path."
-            .to_string()
-    })
+    crate::pc_linux::blocker(prefix, install)
 }
 
 /// Makes the prefix on first use. It takes a while, so this runs off the UI thread.

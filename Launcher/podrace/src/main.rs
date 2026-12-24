@@ -13,6 +13,7 @@ mod game;
 mod net;
 mod pc;
 mod pc_input;
+mod pc_linux;
 mod pc_pads;
 mod pc_replays;
 mod pc_saves;
@@ -509,6 +510,8 @@ struct App {
     pc_binding: Option<ui::PcBinding>,
     /// The PC controls were drawn this frame.
     pc_controls_shown: bool,
+    /// Linux setup checks and common-prefix game folder discovery for the PC tab.
+    pc_linux: Option<pc_linux::Monitor>,
 }
 
 impl App {
@@ -588,6 +591,7 @@ impl App {
             pc_pads: None,
             pc_binding: None,
             pc_controls_shown: false,
+            pc_linux: None,
         }
     }
 
