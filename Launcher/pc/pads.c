@@ -88,10 +88,6 @@ int watch_pads(void) {
     AdapterState adapter = ADAPTER_NONE;
     for (DWORD tick = 0;; ++tick) {
         for (BYTE device = DEV_XINPUT; device <= DEV_LAST; ++device) {
-            // Asking XInput for a controller that isn't there is slow: one empty slot at a time.
-            if (tick && device < DEV_GAMECUBE && !connected[device] &&
-                tick % 128 != (DWORD)(device - DEV_XINPUT) * 32)
-                continue;
             Pad pad;
             BOOL here = device_read(device, &pad);
             DWORD bits = pad_bits(&pad);

@@ -117,9 +117,10 @@ static BYTE held[256], unseen[256];
 static LRESULT CALLBACK key_event(int code, WPARAM removed, LPARAM data) {
     if (code == HC_ACTION && removed == PM_REMOVE) {
         const MSG *msg = (const MSG *)data;
-        if (msg->message == WM_KEYDOWN && msg->wParam < 256 && !(msg->lParam & (1 << 30))) {
+        if ((msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) && msg->wParam < 256 &&
+            !(msg->lParam & (1 << 30))) {
             // GetKeyState follows the message queue, even if the keys are up by now.
-            if (msg->wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000) &&
+            if (msg->message == WM_KEYDOWN && msg->wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000) &&
                 (GetKeyState(VK_SHIFT) & 0x8000))
                 reset_queued = TRUE;
             // The last sample already reported this press; a second frame would stretch a tap.
@@ -143,6 +144,13 @@ static void sample(void) {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     BOOL focused = pid == GetCurrentProcessId();
+    if (!focused) {
+        memset(held, 0, sizeof(held));
+        memset(unseen, 0, sizeof(unseen));
+    }
+    BYTE sampled_device = 0;
+    BOOL sampled_ready = FALSE;
+    Pad sampled_pad = {0};
     for (int p = 0; p < 2; ++p) {
         // The partner's machine reads the other seat.
         if (linked && p != link_seat()) {
@@ -155,7 +163,6 @@ static void sample(void) {
         Pad pad = {0};
         static BOOL connected[2];
         static int stick[2][2];
-        static DWORD tried[2];
         // GetKeyboardState only knows the messages pumped so far. Ask for the
         // keys as they are now; the hook still catches taps between frames.
         if (focused && !b->device)
@@ -165,16 +172,26 @@ static void sample(void) {
                 unseen[key] = down && !held[key] && !pressed[key];
                 held[key] = down;
             }
-        // Windows can take milliseconds to look for a pad that isn't there.
-        DWORD now = GetTickCount();
-        if (focused && b->device && (b->device >= DEV_GAMECUBE || connected[p] || !tried[p] || now - tried[p] >= 1000)) {
-            tried[p] = now;
-            BOOL ready = device_read(b->device, &pad);
-            if (trace && ready != connected[p])
-                fprintf(stderr, "Podrace PC: P%d controller %d %s\n", p + 1, b->device,
-                        ready ? "connected" : "disconnected");
-            connected[p] = ready;
-            bits = pad_bits(&pad);
+        if (b->device) {
+            if (!focused) {
+                device_clear_latch(b->device);
+            } else {
+                BOOL ready;
+                if (sampled_device == b->device) {
+                    ready = sampled_ready;
+                    pad = sampled_pad;
+                } else {
+                    ready = device_read(b->device, &pad);
+                    sampled_device = b->device;
+                    sampled_ready = ready;
+                    sampled_pad = pad;
+                }
+                if (trace && ready != connected[p])
+                    fprintf(stderr, "Podrace PC: P%d controller %d %s\n", p + 1, b->device,
+                            ready ? "connected" : "disconnected");
+                connected[p] = ready;
+                bits = pad_bits(&pad);
+            }
         }
         WORD mask = actions(b, bits, keys);
         if (b->device)
