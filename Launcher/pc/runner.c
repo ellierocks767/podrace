@@ -9,6 +9,9 @@
 
 int watch_pads(void);
 
+// Kept distinct from ordinary game exits and fast reset in pc.rs.
+enum { WINE_CRASH = 125, WINE_START_FAILED = 126 };
+
 // The path of a file beside this helper.
 static BOOL beside(WCHAR *path, DWORD size, const WCHAR *file) {
     DWORD n = GetModuleFileNameW(NULL, path, size);
@@ -152,7 +155,7 @@ int wmain(int argc, WCHAR **argv) {
             (has_err && !SetHandleInformation(std_err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))) {
             fprintf(stderr, "Podrace PC: link stdio handles unavailable (%lu)\n", GetLastError());
             fflush(stderr);
-            return 1;
+            return on_wine() ? WINE_START_FAILED : 1;
         }
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = std_in;
@@ -196,7 +199,7 @@ int wmain(int argc, WCHAR **argv) {
             puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
             fflush(stdout);
         }
-        return 1;
+        return on_wine() ? WINE_START_FAILED : 1;
     }
 
     DWORD result = 2;
@@ -252,7 +255,11 @@ int wmain(int argc, WCHAR **argv) {
     }
     // Unix keeps only the low byte. Never turn an exception into success
     // or the solo fast-reset request (4). watch_run logged the full code.
-    if (on_wine() && (result >> 30) == 3)
-        return 125;
+    if (on_wine()) {
+        if (failure)
+            return WINE_START_FAILED;
+        if ((result >> 30) == 3)
+            return WINE_CRASH;
+    }
     return (int)result;
 }

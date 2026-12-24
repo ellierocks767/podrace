@@ -312,6 +312,15 @@ enum PlaybackResult {
     Closed,
 }
 
+fn pc_failure(code: Option<i32>, log: &std::path::Path) -> String {
+    let why = match code {
+        Some(pc::CRASH_CODE) => "The PC game crashed.",
+        Some(pc::START_FAILED) => "The PC game couldn't start. Check the game folder and Wine installation.",
+        _ => "The PC game stopped unexpectedly.",
+    };
+    format!("{why} Log: {}", log.display())
+}
+
 fn playback_result(playback: &PcPlayback, code: Option<i32>) -> PlaybackResult {
     use PlaybackResult::*;
     if playback.status != "ended" {
@@ -687,6 +696,9 @@ impl App {
                 if code == Some(pc::RESET_CODE) {
                     self.start_pc();
                     ctx.request_repaint();
+                } else if pc::WINE && !status.success() {
+                    self.error = Some(pc_failure(code, &log));
+                    ctx.request_repaint();
                 } else if !status.success() {
                     let why = match code {
                         Some(code) => format!("the game stopped (code {code})"),
@@ -729,7 +741,7 @@ impl App {
             return;
         };
         let prefix = pc::prefix(&self.dirs.data);
-        if let Some(why) = pc::blocker(&prefix, &install) {
+        if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-game.log")) {
             self.error = Some(why);
             return;
         }
@@ -895,9 +907,11 @@ impl App {
                     Some(Err(why)) => return Err(why.to_string()),
                     None => return Err("Choose your PC game folder first.".into()),
                 };
-                pc::find_runner()?;
+                if !pc::WINE {
+                    pc::find_runner()?;
+                }
                 let prefix = pc::prefix(&self.dirs.data);
-                if let Some(why) = pc::blocker(&prefix, &install) {
+                if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-run.log")) {
                     return Err(why);
                 }
                 Ok(())
@@ -1297,6 +1311,16 @@ impl App {
                     if playback.stopping {
                         return;
                     }
+                    if pc::WINE
+                        && playback.status != "ended"
+                        && code != Some(0)
+                        && playback.mismatch.is_none()
+                    {
+                        let log = playback.game.as_ref().map(|game| game.log.clone())
+                            .unwrap_or_else(|| self.dirs.data.join("pc-replay.log"));
+                        self.error = Some(pc_failure(code, &log));
+                        return;
+                    }
                     let log_path = playback
                         .game
                         .as_ref()
@@ -1521,6 +1545,17 @@ impl App {
                         match run.mode {
                             RoomMode::GameCube => self.finish_replay(path),
                             RoomMode::Pc => self.finish_pc_replay(path),
+                        }
+                    }
+                    if pc::WINE && pc_run && !run.stopping && code != Some(0) {
+                        let log = run.game.as_ref().map(|game| game.log().to_path_buf())
+                            .unwrap_or_else(|| self.dirs.data.join("pc-run.log"));
+                        if run.status != "ended" || code == Some(pc::CRASH_CODE)
+                            || run.detail.starts_with("PC game failed")
+                        {
+                            self.error = Some(pc_failure(code, &log));
+                        } else if code == Some(pc::START_FAILED) {
+                            self.error = Some(format!("{}. Log: {}", run.detail, log.display()));
                         }
                     }
                     if run.status != "ended" {
@@ -2037,7 +2072,7 @@ impl App {
             }
         };
         let prefix = pc::prefix(&self.dirs.data);
-        if let Some(why) = pc::blocker(&prefix, &install) {
+        if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-run.log")) {
             if let Some(lobby) = &self.lobby {
                 lobby.room.send(ClientMsg::Ended {
                     reason: "couldn't start the PC game".into(),
@@ -2335,7 +2370,7 @@ impl App {
             }
         };
         let prefix = pc::prefix(&self.dirs.data);
-        if let Some(why) = pc::blocker(&prefix, &install) {
+        if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-replay.log")) {
             self.error = Some(why);
             return;
         }
@@ -2668,6 +2703,21 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn wine_failures_distinguish_kills_from_startup_and_crashes() {
+        use super::{pc, pc_failure};
+        let log = std::path::Path::new("/data/pc-game.log");
+        for (code, reason) in [
+            (Some(pc::START_FAILED), "couldn't start"),
+            (Some(pc::CRASH_CODE), "crashed"),
+            (Some(1), "stopped unexpectedly"),
+            (None, "stopped unexpectedly"),
+        ] {
+            let message = pc_failure(code, log);
+            assert!(message.contains(reason) && message.ends_with("/data/pc-game.log"));
+        }
+    }
 
     #[test]
     fn only_an_exact_whole_clean_playback_reads_as_verified() {

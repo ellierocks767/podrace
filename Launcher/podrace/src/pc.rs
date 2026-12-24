@@ -47,6 +47,9 @@ pub fn log_files(data: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            if WINE && name == "pc-wineboot.log" {
+                return path.is_file();
+            }
             LOG_FILES.iter().any(|log| {
                 let stem = log.trim_end_matches(".log");
                 name == *log || name == format!("{stem}.dmp") || log_number(name, stem).is_some()
@@ -135,6 +138,10 @@ pub const JP_SHA256: &str = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e370
 
 /// The exit code of the game's fast reset (Ctrl+Shift+R in hooks.c) when solo.
 pub const RESET_CODE: i32 = 4;
+
+/// Wine's runner maps Windows exceptions to this code (see runner.c).
+pub const CRASH_CODE: i32 = 125;
+pub const START_FAILED: i32 = 126;
 
 /// True where the game runs through Wine.
 pub const WINE: bool = !cfg!(windows);
@@ -646,40 +653,74 @@ pub fn blocker(prefix: &Path, install: &Install) -> Option<String> {
     crate::pc_linux::blocker(prefix, install)
 }
 
+/// Even a failed exec should leave a useful log for this attempt.
+fn launch_error(log: &Path, why: String) -> String {
+    if !WINE {
+        return why;
+    }
+    match BoundedLog::create(log) {
+        Ok(mut file) => {
+            file.write_footer(&format!("[Podrace] {why}"));
+            format!("{why} Log: {}", log.display())
+        }
+        Err(e) => format!("{why} Couldn't write the log at {}: {e}", log.display()),
+    }
+}
+
+pub fn launch_blocker(prefix: &Path, install: &Install, log: &Path) -> Option<String> {
+    blocker(prefix, install)
+        .or_else(|| WINE.then(find_runner).and_then(Result::err))
+        .map(|why| launch_error(&rotate_log(log), why))
+}
+
 /// Makes the prefix on first use. It takes a while, so this runs off the UI thread.
 fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
     // The controls page and the game can both be the first to need it.
     static SETUP: Mutex<()> = Mutex::new(());
     let _setup = SETUP.lock().unwrap_or_else(|e| e.into_inner());
-    let marker = prefix.join(".podrace-ready");
-    if marker.is_file() {
+    if prefix_ready(prefix) {
         return Ok(());
     }
-    std::fs::create_dir_all(prefix)
-        .map_err(|e| format!("Couldn't create {}: {e}", prefix.display()))?;
-    let output = wine_command(Path::new("wineboot"), prefix)
-        .arg("--init")
+    std::fs::create_dir_all(prefix).map_err(|e| {
+        launch_error(log, format!("Couldn't create the Wine folder {}: {e}", prefix.display()))
+    })?;
+    let mut command = wine_command(Path::new("wineboot"), prefix);
+    command.arg("--init");
+    init_wine(command, log)?;
+    std::fs::write(prefix.join(".podrace-ready"), b"").map_err(|e| {
+        launch_error(log, format!("Couldn't finish setting up Wine in {}: {e}", prefix.display()))
+    })
+}
+
+fn init_wine(mut command: Command, log: &Path) -> Result<(), String> {
+    let mut file = BoundedLog::create(log)
+        .map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
+    file.write_line("[Podrace] wineboot --init");
+    let file = Arc::new(Mutex::new(Some(file)));
+    let mut boot = command
         .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Couldn't start Wine: {e}"))?;
-    if !output.status.success() {
-        if let Ok(mut file) = BoundedLog::create(log) {
-            file.write_line("[Podrace] wineboot --init failed");
-            for chunk in [&output.stdout, &output.stderr] {
-                for line in String::from_utf8_lossy(chunk).lines() {
-                    file.write_line(line);
-                }
-            }
-            file.write_footer(&format_exit(&output.status));
-        }
-        return Err(format!(
-            "Wine couldn't set up {} ({}). Log: {}",
-            prefix.display(),
-            output.status,
-            log.display()
-        ));
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| launch_error(log, format!("Couldn't start Wine: {e}")))?;
+    // output() would wait for inherited pipe handles in Wine services
+    // and buffer an unlimited amount of diagnostics in the meantime.
+    let stdout = drain_pipe(boot.stdout.take().unwrap(), file.clone());
+    let stderr = drain_pipe(boot.stderr.take().unwrap(), file.clone());
+    let status = boot.wait().map_err(|e| launch_error(log, format!("Couldn't wait for Wine: {e}")))?;
+    drain_until_exit(&[stdout, stderr]);
+    finish_log(&file, Some(&status));
+    if !status.success() {
+        return Err(format!("Wine couldn't set up the PC game. Log: {}", log.display()));
     }
-    std::fs::write(&marker, b"").map_err(|e| format!("Couldn't write {}: {e}", marker.display()))
+    Ok(())
+}
+
+fn drain_until_exit(pipes: &[Receiver<()>]) {
+    let deadline = Instant::now() + DRAIN_GRACE;
+    for done in pipes {
+        let _ = done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
 }
 
 fn configure_env(
@@ -753,7 +794,8 @@ pub fn prefix_ready(prefix: &Path) -> bool {
 pub fn pads_command(prefix: &Path, log: &Path) -> Result<Command, String> {
     let runner = find_runner()?;
     let mut command = if needs_wine(&runner) {
-        ensure_prefix(prefix, log)?;
+        // Looking for pads must not overwrite a previous game log.
+        ensure_prefix(prefix, &log.with_file_name("pc-wineboot.log"))?;
         wine_command(&runner, prefix)
     } else {
         Command::new(&runner)
@@ -774,8 +816,8 @@ fn prepare_command(
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) -> Result<Command, String> {
-    let runner = find_runner()?;
-    check(&install.root).map_err(|e| e.to_string())?;
+    let runner = find_runner().map_err(|why| launch_error(log, why))?;
+    check(&install.root).map_err(|e| launch_error(log, e.to_string()))?;
     let wine = needs_wine(&runner);
     let mut command = if wine {
         ensure_prefix(prefix, log)?;
@@ -826,12 +868,22 @@ pub fn launch(
         None,
     )?;
     if let Some(record) = &record {
-        let wine = needs_wine(&find_runner()?);
+        let wine = needs_wine(&find_runner().map_err(|why| launch_error(log, why))?);
         command.env("PODRACE_PC_RECORD", env_path(record, wine));
     }
     let mut game = spawn_solo(command, log)?;
     game.replay = record;
     Ok(game)
+}
+
+fn spawn_runner(command: &mut Command, log: &Path) -> Result<Child, String> {
+    command.spawn().map_err(|e| {
+        if !WINE {
+            return format!("Couldn't start {EXE_NAME}: {e}");
+        }
+        let program = command.get_program().to_string_lossy();
+        launch_error(log, format!("Couldn't start the PC runner with {program}: {e}"))
+    })
 }
 
 fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
@@ -844,12 +896,11 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_runner(&mut command, log)?;
     let mut pipes_done = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         pipes_done.push(drain_pipe(stdout, log_file.clone()));
@@ -952,9 +1003,7 @@ fn spawn_replay(
     }
     // Before the runner, which opens it too.
     let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
+    let mut child = spawn_runner(&mut command, log)?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
@@ -1029,9 +1078,7 @@ fn spawn_link(
     }
     // Before the runner, which opens it too.
     let log_file = Arc::new(Mutex::new(BoundedLog::create(log).ok()));
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Couldn't start {EXE_NAME}: {e}"))?;
+    let mut child = spawn_runner(&mut command, log)?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
@@ -1444,6 +1491,36 @@ mod tests {
             "err:   Presenter: VK_ERROR_SURFACE_LOST_KHR\n[Podrace] repeated 4999 more times\n\
              useful detail\n[Podrace] repeated 1 more time\nexit\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wineboot_failure_and_unwritable_prefix_leave_a_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pc-game.log");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo missing-component >&2; exit 1"]);
+        let why = init_wine(command, &log).unwrap_err();
+        assert!(why.contains(log.to_str().unwrap()));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("missing-component") && text.contains("exited with code 1"));
+        let prefix = dir.path().join("not-a-folder");
+        std::fs::write(&prefix, "").unwrap();
+        let why = ensure_prefix(&prefix, &log).unwrap_err();
+        assert!(why.contains(log.to_str().unwrap()));
+        assert!(std::fs::read_to_string(&log).unwrap().contains("Couldn't create the Wine folder"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wine_spawn_error_has_a_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pc-game.log");
+        let error = spawn_solo(Command::new(dir.path().join("missing-wine")), &path)
+            .err()
+            .unwrap();
+        assert!(error.contains(path.to_str().unwrap()), "{error}");
+        assert!(std::fs::read_to_string(path).unwrap().contains("missing-wine"));
     }
 
     #[test]
