@@ -2,6 +2,7 @@
 // The runner's side of crash and freeze reports. See crash.h.
 #include "watch.h"
 #include "crash.h"
+#include "stock.h"
 #include <dbghelp.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -234,8 +235,10 @@ static BOOL scrub_dump(HANDLE file, DWORD size) {
     return ok;
 }
 
-// Beside the log, so Export logs takes it along.
+// Beside the log, so Export logs takes it along. Wine's are unreliable.
 static void write_dump(const char *kind, BOOL crash) {
+    if (on_wine())
+        return;
     WCHAR path[ARRAYSIZE(log_path)];
     size_t length = wcslen(log_path);
     if (length < 4 || _wcsicmp(log_path + length - 4, L".log"))

@@ -174,3 +174,50 @@ Use the same disc image as the recording.
 **Leave the room to watch a replay.**
 
 Replays can't play while you're in a room. Leave the room first.
+
+## PC version on Linux
+
+For distribution package lists and first-time setup, see
+[Playing the PC version on Linux](../Launcher/README.md#playing-the-pc-version-on-linux).
+
+**Wine isn't installed** or **`PODRACE_WINE` couldn't be run**
+
+Podrace runs the 32-bit PC game through Wine on Linux. Install Wine for your distribution (with
+32-bit support where packaged separately, such as `wine32` on Debian and Ubuntu), or set
+`PODRACE_WINE` to a Wine binary (such as Proton's `files/bin/wine` on SteamOS). Click **Check
+again** on the **GGPO** tab once installed.
+
+**Podrace's Wine prefix holds the game**
+
+Podrace manages `~/.local/share/podrace/pc-wine` itself and refuses to use a prefix that contains
+the game install. Unset `PODRACE_WINEPREFIX`, or point it at an empty directory outside your game
+folder.
+
+**Wine couldn't set up `pc-wine` (`wineboot --init failed`)**
+
+Check `pc-game.log` or `pc-run.log` in `~/.local/share/podrace` for Wine's error output (often a
+missing 32-bit Wine package or a damaged prefix). Deleting `~/.local/share/podrace/pc-wine` lets
+Podrace recreate the prefix on the next start without touching your saves, settings or replays.
+
+**Game runs slowly or falls back to Wine's built-in Direct3D**
+
+Open `pc-game.log` or `pc-run.log` and look for `Podrace PC: DXVK check failed, using system
+Direct3D` or `Podrace PC: renderer system Direct3D`. DXVK 3.2.1 needs Wine 10.1+ and a matching
+Vulkan loader and hardware GPU driver (32-bit Vulkan packages for classic multi-arch Wine; 64-bit
+Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver causes crashes, set
+`PODRACE_PC_DXVK=0` to force Wine's built-in Direct3D.
+
+**Controller doesn't show up, or shows up twice**
+
+- Click **Look for controllers** on **Play → GGPO** if Podrace hasn't set up its Wine prefix yet.
+- For **DualSense / DualShock 4**, Wine uses raw `/dev/hidraw*` access when your user has
+  permission (install `steam-devices` or matching udev rules), and otherwise relies on SDL2 XInput
+  mapping. If Steam Input is also active, one pad can appear once as an Xbox controller and once as
+  a PlayStation controller: pick either.
+- For a **GameCube adapter** in Wii U mode, Wine's `wineusb.sys` is disabled by default. Run
+  `gc2sdl` so it appears as an Xbox controller.
+
+**Exporting PC logs on Linux**
+
+Open *Settings → Emulator → After a bad run → Export logs…*. The zip includes `pc-game.log`,
+`pc-run.log`, `pc-replay.log` and up to ten earlier runs of each from `~/.local/share/podrace`.

@@ -164,9 +164,61 @@ static void reset_hotkey(void) {
     TerminateProcess(GetCurrentProcess(), 4);
 }
 
+// JP 1.0's movie pump can consume WM_QUIT and carry on drawing to the
+// destroyed window. Let the normal quit path run first. If the game comes
+// back for more messages, finish just as we do on a linked Stop. Never
+// infer closure from focus, visibility or a graphics error.
+static void finish_closed_game(const char *reason) {
+    replay_close();
+    stats_finish(reason);
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
+static BOOL WINAPI wine_peek(MSG *msg, HWND window, UINT first, UINT last, UINT remove) {
+    static HWND closing;
+    HWND game = *(HWND *)0x3014d4c;
+    if (closing) {
+        if (game == closing && !IsWindow(closing))
+            finish_closed_game("window closed");
+        closing = NULL;
+    }
+    BOOL got = PeekMessageA(msg, window, first, last, remove);
+    if (got && msg->message == WM_QUIT && (remove & PM_REMOVE))
+        closing = game;
+    return got;
+}
+
+// For playback sessions the pipe only carries Stop. EOF means Podrace
+// itself went away. Solo games play on without it. Linked games have their own
+// command thread in link.c which already finishes on either event.
+static DWORD WINAPI local_commands(void *input) {
+    char command;
+    DWORD size;
+    ReadFile(input, &command, 1, &size, NULL);
+    HWND game = *(HWND *)0x3014d4c;
+    if (game && PostMessageW(game, WM_CLOSE, 0, 0))
+        Sleep(2500); // Give the game's usual save and exit path first chance.
+    finish_closed_game("stop");
+    return 0;
+}
+
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
+    if (on_wine()) {
+        // Initial connection waits precede stats_wait_begin. The next frame
+        // clears this hint. A close must work even with no partner to wake us.
+        crash_state(WATCH_PARTNER, TRUE);
+        HWND game = *(HWND *)0x3014d4c;
+        if (game && PeekMessageW(&msg, game, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {
+            if (msg.message == WM_QUIT)
+                PostQuitMessage((int)msg.wParam);
+            else
+                DispatchMessageW(&msg);
+        }
+        if (game && !IsWindow(game))
+            finish_closed_game("window closed");
+    }
     // Let the same WH_GETMESSAGE hook see taps between 100 ms network
     // polls. Leave system keys (including Alt+F4) to the game's normal pump.
     while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
@@ -451,6 +503,8 @@ static BOOL install(void) {
     const BYTE expected[] = {0xe8, 0x9f, 0x9b, 0x06, 0x00};
     if (memcmp(site, expected, sizeof(expected)))
         return FALSE;
+    if (on_wine() && !replace_import("user32.dll", "PeekMessageA", (void *)wine_peek))
+        return FALSE;
     if (stock_timing()) {
         stats_init(FALSE, FALSE);
         stats_hook_exit();
@@ -552,8 +606,21 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
     if (event != DLL_PROCESS_ATTACH)
         return TRUE;
     DisableThreadLibraryCalls(dll);
+    HANDLE input = NULL;
+    if (on_wine() && GetEnvironmentVariableW(L"PODRACE_PC_LOCAL_PIPE", NULL, 0)) {
+        input = GetStdHandle(STD_INPUT_HANDLE);
+        // Only one reader. Otherwise replay.c also waits for a Stop command.
+        if (GetFileType(input) != FILE_TYPE_PIPE || !SetStdHandle(STD_INPUT_HANDLE, NULL))
+            return FALSE;
+    }
     if (!install())
         return FALSE;
+    if (input) {
+        HANDLE thread = CreateThread(NULL, 0, local_commands, input, 0, NULL);
+        if (!thread)
+            return FALSE;
+        CloseHandle(thread);
+    }
     // Last, because Windows unloads this DLL again if anything above fails.
     crash_install();
     return TRUE;

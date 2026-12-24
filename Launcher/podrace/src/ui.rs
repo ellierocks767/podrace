@@ -10,8 +10,8 @@ use crate::art;
 use crate::codes::{self, Code};
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
-    adapter, controls, describe_path, disc, game, open_path, open_url, pc, pc_replays, replays,
-    update, App, Page, RoomMode, VERSION,
+    adapter, controls, describe_path, disc, game, open_path, open_url, pc, pc_linux, pc_replays,
+    replays, update, App, Page, RoomMode, VERSION,
 };
 
 /// The gold of the game's studs and menus.
@@ -2057,6 +2057,14 @@ impl App {
         let running = self.pc_running(ui.ctx());
         let starting = self.pc_starting;
         let checked = self.pc_install().cloned();
+        if pc::WINE && self.pc_linux.is_none() {
+            self.pc_linux = Some(pc_linux::Monitor::start(
+                self.dirs.data.clone(),
+                self.settings.pc_game.is_none(),
+                self.wake.clone(),
+            ));
+        }
+        let linux_report = self.pc_linux.as_ref().map(|m| m.report());
         let in_gc_room = self
             .lobby
             .as_ref()
@@ -2064,6 +2072,7 @@ impl App {
         let mut go_play = false;
         let mut go_settings = false;
         let mut start = false;
+        let mut recheck_linux = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -2075,6 +2084,11 @@ impl App {
                         .color(WEAK),
                     );
                     self.banners(ui);
+                    if let Some(report) = linux_report.as_ref().filter(|r| pc::WINE && r.ready) {
+                        if linux_setup_banners(ui, report) {
+                            recheck_linux = true;
+                        }
+                    }
                     if in_gc_room {
                         banner_frame(ACCENT).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -2133,14 +2147,46 @@ impl App {
                                         None => {}
                                     }
                                     if ui.button("Browse…").clicked() {
-                                        if let Some(dir) = rfd::FileDialog::new()
-                                            .set_title(format!("The folder with {}", pc::EXE_NAME))
-                                            .pick_folder()
-                                        {
+                                        let mut dialog = rfd::FileDialog::new()
+                                            .set_title(format!("The folder with {}", pc::EXE_NAME));
+                                        if pc::WINE {
+                                            let found = linux_report
+                                                .as_ref()
+                                                .map(|r| r.installs.as_slice())
+                                                .unwrap_or(&[]);
+                                            if let Some(dir) = pc_linux::browse_start_dir(
+                                                self.settings.pc_game.as_deref(),
+                                                found,
+                                            ) {
+                                                dialog = dialog.set_directory(dir);
+                                            }
+                                        }
+                                        if let Some(dir) = dialog.pick_folder() {
                                             self.settings.pc_game = Some(dir);
                                         }
                                     }
                                 });
+                                if self.settings.pc_game.is_none() {
+                                    if let Some(report) = linux_report.as_ref().filter(|r| pc::WINE && !r.installs.is_empty()) {
+                                        for path in &report.installs {
+                                            ui.horizontal_wrapped(|ui| {
+                                                let label = if report.installs.len() == 1 {
+                                                    "Use found install"
+                                                } else {
+                                                    "Use"
+                                                };
+                                                if ui.button(label).clicked() {
+                                                    self.settings.pc_game = Some(path.clone());
+                                                }
+                                                ui.label(
+                                                    RichText::new(pc_linux::shorten_home(path))
+                                                        .small()
+                                                        .color(WEAK),
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
                                 if let Some(Err(why)) = &checked {
                                     ui.add(
                                         egui::Label::new(
@@ -2242,23 +2288,36 @@ impl App {
                             .wrap(),
                         );
                         if pc::WINE {
+                            let note = match linux_report.as_ref().and_then(|r| r.wine_version.as_deref()) {
+                                Some(ver) if pc::prefix_ready(&pc::prefix(&self.dirs.data)) => format!(
+                                    "On Linux the game runs through Wine ({ver}), in a prefix of Podrace's own."
+                                ),
+                                _ => "On Linux the game runs through Wine, in a prefix of \
+                                     Podrace's own. The first start sets it up."
+                                    .to_string(),
+                            };
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "On Linux the game runs through Wine, in a prefix of \
-                                         Podrace's own. The first start sets it up.",
-                                    )
-                                    .small()
-                                    .color(WEAK),
-                                )
-                                .wrap(),
+                                egui::Label::new(RichText::new(note).small().color(WEAK)).wrap(),
                             );
                         }
                     });
                     let busy = starting || running;
-                    ui.add_enabled_ui(!busy, |ui| self.pc_controls(ui, busy));
+                    let linux_blocker =
+                        pc::WINE && linux_report.as_ref().is_some_and(|r| r.blocker.is_some());
+                    let linux_gc_adapter =
+                        pc::WINE && linux_report.as_ref().is_some_and(|r| r.gamecube_adapter);
+                    ui.add_enabled_ui(!busy, |ui| {
+                        self.pc_controls(ui, busy, linux_blocker, linux_gc_adapter)
+                    });
                 });
             });
+        if recheck_linux {
+            self.pc_linux = Some(pc_linux::Monitor::start(
+                self.dirs.data.clone(),
+                self.settings.pc_game.is_none(),
+                self.wake.clone(),
+            ));
+        }
         if start {
             self.start_pc();
         }
@@ -2271,7 +2330,13 @@ impl App {
     }
 
     /// The PC game's controls. `busy` while the game is open: it reads the controllers then.
-    fn pc_controls(&mut self, ui: &mut egui::Ui, busy: bool) {
+    fn pc_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        linux_blocker: bool,
+        linux_gc_adapter: bool,
+    ) {
         use crate::pc_input::{defaults, keys_held, ACTIONS};
         const ESC: u8 = 27;
         const START: usize = ACTIONS.len() - 1;
@@ -2279,7 +2344,10 @@ impl App {
         if busy {
             self.pc_pads = None;
             self.pc_binding = None;
-        } else if self.pc_pads.is_none() && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
+        } else if !linux_blocker
+            && self.pc_pads.is_none()
+            && pc::prefix_ready(&pc::prefix(&self.dirs.data))
+        {
             self.look_for_pads();
         }
         let seen = self.pc_pads.as_ref().map(|w| w.seen());
@@ -2289,6 +2357,8 @@ impl App {
             seen: seen.as_ref(),
             keys: keys_held(ui.ctx()),
             waiting: self.pc_binding.map(|b| (b.player, b.action)),
+            linux_blocker,
+            linux_gc_adapter,
         };
         if let Some(mut waiting) = self.pc_binding {
             // Keep Tab, Enter and Space from working the page.
@@ -3680,6 +3750,10 @@ struct PcControls<'a> {
     keys: crate::pc_input::Held,
     /// The player and action waiting.
     waiting: Option<(usize, usize)>,
+    /// True on Linux when Wine is missing, so looking for controllers would fail.
+    linux_blocker: bool,
+    /// True on Linux when a GameCube USB adapter is plugged in.
+    linux_gc_adapter: bool,
 }
 
 impl PcControls<'_> {
@@ -3712,7 +3786,19 @@ fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
         );
         match view.seen {
             None => {
-                if ui.button("Look for controllers").clicked() {
+                if view.linux_blocker {
+                    small(ui, "Install Wine above before looking for controllers.", WEAK);
+                } else if pc::WINE {
+                    small(
+                        ui,
+                        "Looking for controllers starts Wine and sets up Podrace's prefix on the first run.",
+                        WEAK,
+                    );
+                }
+                if ui
+                    .add_enabled(!view.linux_blocker, egui::Button::new("Look for controllers"))
+                    .clicked()
+                {
                     action = Some(PcControl::Look);
                 }
             }
@@ -3743,6 +3829,18 @@ fn pc_controls_card(ui: &mut egui::Ui, view: &PcControls) -> Option<PcControl> {
                         BAD,
                     ),
                     Adapter::None | Adapter::Ready => {}
+                }
+                if pc::WINE
+                    && view.linux_gc_adapter
+                    && seen.ready
+                    && seen.pads.iter().all(Option::is_none)
+                {
+                    small(
+                        ui,
+                        "GameCube adapter detected. On Linux, start gc2sdl so the PC game can \
+                         read it as an Xbox controller.",
+                        WEAK,
+                    );
                 }
                 if !seen.others.is_empty() {
                     small(
@@ -4278,6 +4376,38 @@ fn banner_fixed(ui: &mut egui::Ui, text: &str, color: Color32) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(text).color(if color == WEAK { WEAK } else { TEXT }));
     });
+}
+
+/// Blocker and non-blocking warning banners for Linux PC setup checks. Returns true if the player
+/// clicked "Check again".
+fn linux_setup_banners(ui: &mut egui::Ui, report: &pc_linux::SetupReport) -> bool {
+    let mut recheck = false;
+    if let Some(blocker) = &report.blocker {
+        banner_frame(BAD).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(blocker).color(TEXT)).wrap());
+            ui.add_space(4.0);
+            if ui.button("Check again").clicked() {
+                recheck = true;
+            }
+        });
+    }
+    if !report.warnings.is_empty() {
+        banner_frame(ACCENT).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, warning) in report.warnings.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(4.0);
+                }
+                ui.add(egui::Label::new(RichText::new(warning).color(TEXT)).wrap());
+            }
+            ui.add_space(4.0);
+            if ui.button("Check again").clicked() {
+                recheck = true;
+            }
+        });
+    }
+    recheck
 }
 
 /// A banner: a tinted panel with a bar of `color` down its left side.
@@ -5216,6 +5346,8 @@ mod tests {
                         seen: Some(&seen),
                         keys: Default::default(),
                         waiting,
+                        linux_blocker: false,
+                        linux_gc_adapter: false,
                     };
                     pc_controls_card(ui, &view);
                 });
@@ -5632,6 +5764,73 @@ mod tests {
             assert!(
                 rect.right() <= 760.0 - 40.0 + 1.0,
                 "PC replay card text overflowed: {text:?} {rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linux_setup_banners_wrap_and_fit_width() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let report = pc_linux::SetupReport {
+            ready: true,
+            wine_version: Some("wine-9.0".into()),
+            blocker: Some(
+                "Wine isn't installed. Enable 32-bit packages and install wine and wine32.".into(),
+            ),
+            warnings: vec![
+                "No 32-bit Vulkan graphics driver was found. DXVK won't run without it, so the \
+                 game will fall back to Wine's slower built-in Direct3D. Enable multilib and \
+                 install lib32-vulkan-icd-loader with lib32-vulkan-radeon (AMD), \
+                 lib32-vulkan-intel (Intel) or lib32-nvidia-utils (NVIDIA)."
+                    .into(),
+            ],
+            installs: Vec::new(),
+            gamecube_adapter: false,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 400.0))),
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    page_body(ui, |ui| {
+                        let _ = linux_setup_banners(ui, &report);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    texts.push((
+                        t.galley.text().to_string(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                    ));
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|(t, _)| t.contains("Wine isn't installed")));
+        assert!(texts.iter().any(|(t, _)| t.contains("32-bit Vulkan graphics driver")));
+        assert!(texts.iter().any(|(t, _)| t == "Check again"));
+        for (text, rect) in &texts {
+            assert!(
+                rect.right() <= 760.0 - 40.0 + 1.0,
+                "Linux setup banner text overflowed: {text:?} {rect:?}"
             );
         }
     }

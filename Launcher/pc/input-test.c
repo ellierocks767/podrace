@@ -171,6 +171,13 @@ static void test_playstation(void) {
     assert(!decode_playstation(0x0ce6, 78, simple, 6, &pad));
     simple[0] = 0x05;
     assert(!decode_playstation(0x0ce6, 78, simple, sizeof(simple), &pad));
+    // Synthetic non-raw HID report lengths (e.g. Wine evdev fallback) must be rejected.
+    BYTE synth[20] = {0x01, 255, 0, 128, 128, 0x22, 0x21, 0, 200, 0};
+    assert(!is_playstation_report_length(sizeof(synth)));
+    assert(is_playstation_report_length(64));
+    assert(is_playstation_report_length(547));
+    assert(!decode_playstation(0x0ce6, sizeof(synth), synth, sizeof(synth), &pad));
+    assert(!decode_playstation(0x09cc, sizeof(synth), synth, sizeof(synth), &pad));
 }
 
 int main(void) {
