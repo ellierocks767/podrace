@@ -401,11 +401,13 @@ static void watch_vblanks(IDirect3DDevice9 *device, HWND fallback_window, const 
         monitor = MonitorFromWindow(target_window, MONITOR_DEFAULTTOPRIMARY);
     BOOL windowed = shown->Windowed != FALSE;
     BOOL vsync = shown->PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
-    // DXVK's frames go through the desktop's compositor on Windows, which needs them earlier.
+    // With Wine VSync off the step timer alone sets the cadence. A VRR display
+    // follows our frames, so steering the timer by its vblanks would chase itself.
     qpc_release = !wine_runtime;
     UINT hz = shown->FullScreen_RefreshRateInHz;
     slow_mode = !windowed && hz && hz < 100;
-    vsync_watch(target_window, monitor, windowed, vsync, !using_dxvk);
+    if (!wine_runtime || vsync || GetEnvironmentVariableW(L"PODRACE_PC_TEST_VBLANK_HZ", NULL, 0))
+        vsync_watch(target_window, monitor, windowed, vsync, !using_dxvk);
     pacing_timer_release(qpc_release, hz, vrr == 0);
 }
 
@@ -455,16 +457,14 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     }
     if (display->BackBufferWidth && display->BackBufferHeight)
         picture_size(&display->BackBufferWidth, &display->BackBufferHeight);
-    if (!cfg_use_window && !cfg_borderless) {
-        // Exclusive VSync uses the next available refresh, including after a late frame.
-        display->PresentationInterval = cfg_fullscreen_vsync && !display->Windowed ? D3DPRESENT_INTERVAL_ONE
-                                                                                   : D3DPRESENT_INTERVAL_IMMEDIATE;
+    // Keep the same interval if Wine has to fall back to a borderless window.
+    BOOL sync = cfg_fullscreen_vsync && !cfg_use_window && (cfg_borderless || !display->Windowed);
+    display->PresentationInterval = sync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+    if (!cfg_use_window && !cfg_borderless)
         return;
-    }
     display->Windowed = TRUE;
     display->FullScreen_RefreshRateInHz = 0;
     display->BackBufferFormat = D3DFMT_UNKNOWN;
-    display->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
     // The game's window class paints itself white, which shows until the first frame does.
     SetClassLongPtrW(display_window, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
     // Wine may leave an exclusive mode at the top left of a larger desktop.
@@ -483,6 +483,17 @@ static void configure(D3DPRESENT_PARAMETERS *display) {
     SetWindowLongW(display_window, GWL_STYLE, style | WS_VISIBLE);
     SetWindowPos(display_window, HWND_NOTOPMOST, 80, 80, bounds.right - bounds.left,
                  bounds.bottom - bounds.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+}
+
+static BOOL wine_exclusive(void) {
+    return wine_runtime && !cfg_use_window && !cfg_borderless;
+}
+
+static void use_borderless(D3DPRESENT_PARAMETERS *display, HRESULT result) {
+    fprintf(stderr, "Podrace PC: display: exclusive fullscreen refused (%#lx), trying borderless\n",
+            (unsigned long)result);
+    cfg_borderless = cfg_fit_window = TRUE;
+    configure(display);
 }
 
 // Out of fullscreen the game stops until it's back. That time is no gameplay frame.
@@ -579,10 +590,13 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
                 dpi_aware ? "system-aware" : "request refused");
         last_report = pacing_now_ms();
         InterlockedExchange(&report_active, 1);
+        const char *pacing = shown->PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE
+                                 ? "immediate" : "vblank steering";
+        if (qpc_release)
+            pacing = vrr == 0 ? "QPC fixed refresh" : "QPC release";
         fprintf(stderr, "Podrace PC: mode=%uHz measured=%.3fHz (0 unavailable) VRR=%s (%s) pacing=%s interval=%#x\n",
                 refresh_hz, pacing_measured_hz(), vrr < 0 ? "unknown" : vrr ? "yes" : "no",
-                vrr_source, qpc_release ? (vrr == 0 ? "QPC fixed refresh" : "QPC release") : "vblank steering",
-                shown->PresentationInterval);
+                vrr_source, pacing, shown->PresentationInterval);
     }
     fflush(stderr);
     stats_log_startup(gpu, width, height, refresh_hz, mode_name,
@@ -899,6 +913,10 @@ static HRESULT reset_game(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *displ
         real = wanted;
         result = reset_to(device, &real);
     }
+    if (FAILED(result) && wine_exclusive() && !lost(result)) {
+        use_borderless(display, result);
+        return reset_game(device, display);
+    }
     if (FAILED(result) && output && !lost(result)) {
         fprintf(stderr, "Podrace PC: display: no picture on the desktop's mode (%#lx)\n", (unsigned long)result);
         cfg_output = output = FALSE;
@@ -954,7 +972,15 @@ static HRESULT create_any(IDirect3D9 *api, UINT adapter, D3DDEVTYPE type, HWND f
     if (native)
         return create_with(native->lpVtbl->CreateDevice, native, adapter, type, focus, flags, display, out);
     D3DPRESENT_PARAMETERS wanted = *display;
+    // DXVK minimizes on focus loss. On XWayland that can leave the restored picture
+    // in a tiny corner even after a successful fullscreen Reset. Let the desktop
+    // switch windows while keeping the game's fullscreen surface intact.
+    if (using_dxvk && wine_exclusive())
+        flags |= D3DCREATE_NOWINDOWCHANGES;
     HRESULT result = create_with(create_device, api, adapter, type, focus, flags, display, out);
+    // Try the same renderer in a window before switching to Wine's Direct3D.
+    if (wine_exclusive())
+        return result;
     IDirect3D9 *fallback = FAILED(result) && using_dxvk ? factory(D3D_SDK_VERSION) : NULL;
     if (fallback) {
         fprintf(stderr, "Podrace PC: DXVK failed to start (0x%08lx), using system Direct3D\n", result);
@@ -998,6 +1024,11 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
     configure(display);
     BOOL output = output_mode(display, &real);
     HRESULT result = create_shown(api, adapter, type, focus, flags, &real, out);
+    if (FAILED(result) && wine_exclusive()) {
+        use_borderless(display, result);
+        output = output_mode(display, &real);
+        result = create_shown(api, adapter, type, focus, flags, &real, out);
+    }
     if (FAILED(result) && output) {
         fprintf(stderr, "Podrace PC: display: the desktop's mode failed (%#lx)\n", (unsigned long)result);
         cfg_output = output = FALSE;
@@ -1071,9 +1102,22 @@ static IDirect3D9 *open_dxvk(UINT version) {
         SetEnvironmentVariableA("DXVK_LOG_PATH", "none");
     if (!GetEnvironmentVariableA("DXVK_LOG_LEVEL", NULL, 0))
         SetEnvironmentVariableA("DXVK_LOG_LEVEL", "warn");
-    // Not dxvk.tearFree: its mailbox presents block about four refreshes on NVIDIA.
-    if (cfg_cap_latency && !GetEnvironmentVariableA("DXVK_CONFIG", NULL, 0))
-        SetEnvironmentVariableA("DXVK_CONFIG", "d3d9.maxFrameLatency=1");
+    // DXVK reads the environment after dxvk.conf, last setting wins. Keep unrelated
+    // options. tearFree=True rules out immediate presentation even with interval 0.
+    const WCHAR *sync = cfg_fullscreen_vsync && !cfg_use_window
+                            ? L"d3d9.presentInterval=1;dxvk.tearFree=Auto"
+                            : L"d3d9.presentInterval=0;dxvk.tearFree=False";
+    const WCHAR *cap = cfg_cap_latency ? L"d3d9.maxFrameLatency=1;" : L"";
+    DWORD size = GetEnvironmentVariableW(L"DXVK_CONFIG", NULL, 0);
+    WCHAR *config = calloc(size + wcslen(sync) + wcslen(cap) + 1, sizeof(WCHAR));
+    if (config) {
+        if (size && GetEnvironmentVariableW(L"DXVK_CONFIG", config, size))
+            wcscat(config, L";");
+        wcscat(config, cap);
+        wcscat(config, sync);
+        SetEnvironmentVariableW(L"DXVK_CONFIG", config);
+        free(config);
+    }
     HMODULE dxvk = LoadLibraryW(path);
     IDirect3D9 *(WINAPI *create)(UINT) = dxvk ? (void *)GetProcAddress(dxvk, "Direct3DCreate9") : NULL;
     IDirect3D9 *api = create ? create(version) : NULL;
@@ -1146,7 +1190,7 @@ void *__attribute__((thiscall)) present_find_mode(void *device, UINT width, UINT
 
 BOOL present_hook_stock(void) {
     stock_mode = TRUE;
-    return present_hook_display(FALSE, FALSE, 0, 0, FALSE);
+    return present_hook_display(FALSE, 0, 0, FALSE);
 }
 
 static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
@@ -1170,14 +1214,13 @@ static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
     return api;
 }
 
-BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT height, BOOL trace) {
+BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) {
+    wine_runtime = on_wine();
     cfg_use_window = use_window;
-    cfg_borderless = borderless;
-    cfg_fit_window = borderless || (use_window && on_wine());
+    cfg_fit_window = use_window && wine_runtime;
     cfg_width = width;
     cfg_height = height;
     cfg_trace = trace;
-    wine_runtime = on_wine();
     // Otherwise Windows scales the window with the desktop, and blurs it.
     if (!stock_mode)
         dpi_aware = SetProcessDPIAware();
@@ -1196,14 +1239,14 @@ BOOL present_hook_display(BOOL use_window, BOOL borderless, UINT width, UINT hei
     cfg_output = !(GetEnvironmentVariableA("PODRACE_PC_DESKTOP_MODE", env, sizeof(env)) && env[0] == '0' &&
                    env[1] == '\0');
     // A rate in Hz for exclusive fullscreen, or 0 to keep the desktop's.
-    cfg_pick_refresh = !on_wine();
+    cfg_pick_refresh = !wine_runtime;
     if (GetEnvironmentVariableA("PODRACE_PC_REFRESH", env, sizeof(env))) {
         cfg_refresh = strtoul(env, NULL, 10);
         cfg_pick_refresh = cfg_pick_refresh && cfg_refresh;
     }
     if (GetEnvironmentVariableA("PODRACE_PC_TEST_LOSE", env, sizeof(env)))
         test_lose = strtoul(env, NULL, 10);
-    cfg_fullscreen_vsync = !on_wine();
+    cfg_fullscreen_vsync = !wine_runtime;
     if (GetEnvironmentVariableA("PODRACE_PC_VSYNC", env, sizeof(env)))
         cfg_fullscreen_vsync = env[0] != '0';
 

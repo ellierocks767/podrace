@@ -376,3 +376,67 @@ in an isolated Wine prefix.
 **Not verified here.** Native Windows `xinput1_4` / `xinput9_1_0` disconnect stall times, real
 WinUSB GameCube adapter hardware (overclocked or stock), and real DualSense/DualShock 4 HID
 hardware on Windows or Linux `hidraw`.
+
+## Wine fullscreen and solo pacing
+
+Star, JP 1.0, Wine 11.23, DXVK 3.2.1, RTX 3070 Ti, XWayland on a hidden Hyprland
+desktop reporting 844×682 at 60 Hz. Each run used a 640×480 picture, automatic refresh,
+trace and solo recording for 2,700 steps. The input script pressed jump for three steps every
+30 steps from 30 through 720, then from 1,200 cycled left, up, right and down for 15 steps
+each with 15 neutral steps after each direction. The table covers continuous play in the diner.
+Pairs are histogram p50 / p99 in ms from the exit summary. Both clocks end at Direct3D
+Present return. The old borderless path ignored `PODRACE_PC_VSYNC=1` and presented immediately.
+
+| Build and requested VSync | Gameplay intervals | Mean ms | Frame ms | Sample to Present ms | Within 1 ms |
+|---|---:|---:|---|---|---:|
+| a877beacf5, on | 2,036 | 16.667 | 16.66 / 17.00 | 1.06 / 1.54 | 2,018 |
+| Exclusive, off | 2,036 | 16.667 | 16.66 / 19.66 | 1.14 / 3.73 | 1,727 |
+| Exclusive, on | 513 | 66.023 | 66.37 / 67.81 | 60.91 / 63.59 | 0 |
+| a877beacf5, on, repeat | 2,035 | 16.666 | 16.66 / 17.11 | 0.99 / 1.68 | 2,018 |
+| Exclusive, off, repeat | 2,036 | 16.667 | 16.66 / 17.04 | 0.93 / 1.34 | 2,024 |
+
+The first exclusive run with VSync off had 495 step wakes over 0.1 ms late against one on
+the original build. The back-to-back repeats had zero and one respectively.
+These runs show no reliable speedup from exclusive mode alone.
+With VSync on, FIFO blocked inside Present for about 60 ms here. The existing catch-up
+path still ran all steps in 48.9 s including startup, showing fewer pictures. All 45 logged
+solo hashes matched across runs. Strict playback of the original recording verified all
+93 replay hashes with zero corrections. Forcing `dxvk.tearFree=True` with interval zero also selected
+FIFO here and averaged 66.019 ms between pictures.
+
+**Where the time went.** A separate instrumented baseline at 844×1376 collected QPC
+timestamps for 1,437 gameplay samples. The wait for the next step already ends just before
+sampling (0.007 / 0.043 ms). Sampling and recording through entry to the game update took
+0.20 / 0.37 ms. Update and drawing together took 0.69 / 0.96 ms. The final picture copy
+and Present call each took under 0.013 ms at p99. Overlapping GPU timestamps from scene
+start through the copy gave 0.69 / 1.20 ms across 1,436 samples. The previous frame's
+event query usually cost about 0.002 ms. There was little to gain from another wait or
+moving the sample past the first pad reader.
+
+**Queue and display.** DXVK logged `d3d9.maxFrameLatency = 1` on both builds. Its
+D3D9 swap chain waits for the previous frame at that limit. A conflicting `DXVK_CONFIG`
+now keeps unrelated options while the game sets the cap and interval. Off or unset gives
+D3D9 interval `0x80000000`, `d3d9.presentInterval=0`, `dxvk.tearFree=False` and
+`VK_PRESENT_MODE_IMMEDIATE_KHR`. On gives interval one and `VK_PRESENT_MODE_FIFO_KHR`.
+In a separate immediate run, 1,157 XWayland Present completion events shared 293 timestamps,
+278 in groups of four, with a median gap of 66.03 ms between groups. The hidden compositor
+batches completions even at 60 submissions per second. Actual scan-out, tearing, VRR,
+controller-to-photon delay and native Windows performance remain unmeasured.
+
+**Pacing experiments.** Wine's D3DKMT adapter open failed, so there was no physical
+refresh clock to target. An offline check fed the baseline's wake-to-Present times to
+`lead_value` and added measured wake lateness when testing each deadline. After 16 warmup
+samples, an adaptive 2.93 ms median lead missed 5 of 1,421 CPU deadlines against 6 at a
+fixed 2 ms and 3 at 4 ms. This assumes perfect phase and excludes GPU and compositor delay.
+Keep the 60 Hz step timer independent of vblank for Wine immediate mode. Shortening the
+waitable timer's backup timeout gave 17.10 and 17.12 ms frame p99 and still had 35–37 ms
+stalls, so the timeout stayed unchanged.
+
+**Recovery.** A diagnostic build forced exclusive creation to fail and retried in borderless
+mode. Both modes recovered from repeated simulated device loss during reset. Letting the
+desktop manage focus kept the 4:3 picture and black bars after switching away and back.
+The launcher's Stop pipe closed the recording and exited cleanly. The Wine pacing test ran
+120 intervals including a 65 ms hitch in 2.000001 s, with two catch-up steps. After a 150 ms
+stall the next interval took 16.667 ms. Two fullscreen games with VSync unset completed
+`pair.py --fullscreen --frames 1800 --synctest 4 --lose-device 940` with 1,800 checked
+frames, zero differences and no audit drift.

@@ -42,13 +42,15 @@ from 640×480 to 1600×1200 (**Game default** uses the one saved in the game's v
 is made for 4:3, so its picture is always 4:3 with black bars, never stretched: at 1280×1024 it draws
 1280×960. Fullscreen keeps the desktop's
 resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
-list no longer stops the game. On Windows fullscreen is exclusive. On Wine, choosing a resolution
-uses a borderless window. **Windowed** makes the game draw in a normal window. The launcher saves
+list no longer stops the game. Fullscreen is exclusive, on Wine too, where it falls back to a
+borderless window if the display refuses. **Windowed** makes the game draw in a normal window. The launcher saves
 these settings separately from Dolphin's graphics settings. The frame limit is 60 fps in either mode
 (the game can still run slower during movies and menus).
 
 **VSync** in fullscreen stops the picture tearing. Off, a frame goes to the screen as soon as it's
-drawn, which feels a little quicker but may tear. It's on by default on Windows and off on Linux.
+drawn, which feels a little quicker but may tear. It's on by default on Windows and off on Linux. Leave it off
+there for the lowest delay with variable refresh. Whether the picture can tear is also up to the
+desktop: Hyprland needs `general:allow_tearing` and an `immediate` rule for the game.
 
 On Windows, fullscreen also has:
 
