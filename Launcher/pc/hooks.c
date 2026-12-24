@@ -546,7 +546,7 @@ static BOOL install(void) {
         return FALSE;
     if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
         return FALSE;
-    if (!effects_fix_loops(redirect))
+    if (!effects_fix_sounds(redirect))
         return FALSE;
     char mode[2];
     linked = GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1';
