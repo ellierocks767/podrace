@@ -30,17 +30,39 @@ DWORD pad_bits(const Pad *pad) {
            stick_bits(pad->axis + 2, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE) << CODE_RIGHT_STICK;
 }
 
-static SHORT axis(BYTE value, int range, BOOL up_is_low) {
-    int offset = (up_is_low ? 128 - value : value - 128) * 32767 / range;
+static SHORT axis_from(BYTE value, int center, int range, BOOL up_is_low) {
+    int delta = up_is_low ? center - value : value - center;
+    int scaled = delta * 32767;
+    int offset = (scaled >= 0 ? scaled + range / 2 : scaled - range / 2) / range;
     return (SHORT)(offset < -32767 ? -32767 : offset > 32767 ? 32767 : offset);
 }
 
-BOOL decode_adapter(const BYTE *report, DWORD size, int port, Pad *pad) {
+static SHORT axis(BYTE value, int range, BOOL up_is_low) {
+    return axis_from(value, 128, range, up_is_low);
+}
+
+BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrigin *origin, Pad *pad) {
     if (size != ADAPTER_REPORT || report[0] != 0x21)
         return FALSE;
     const BYTE *p = report + 1 + 9 * port;
-    if (!(p[0] & 0x30))
+    if (!(p[0] & 0x30)) {
+        if (origin)
+            origin->ready = FALSE;
         return FALSE;
+    }
+    BYTE center[4] = {128, 128, 128, 128};
+    if (origin) {
+        if (!origin->ready) {
+            // Capture each stick's resting center if near nominal neutral (128 +- 20),
+            // so off-center GameCube pots stay symmetric without miscalibrating a held stick.
+            for (int i = 0; i < 4; ++i) {
+                int raw = p[3 + i];
+                origin->center[i] = abs(raw - 128) <= 20 ? (BYTE)raw : 128;
+            }
+            origin->ready = TRUE;
+        }
+        memcpy(center, origin->center, sizeof(center));
+    }
     static const DWORD face[8] = {A, B, X, Y, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
                                   XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_UP};
     memset(pad, 0, sizeof(*pad));
@@ -53,11 +75,15 @@ BOOL decode_adapter(const BYTE *report, DWORD size, int port, Pad *pad) {
                     (p[2] & 4 || p[8] > 120 ? RIGHT_TRIGGER : 0) |
                     (p[2] & 8 || p[7] > 120 ? LEFT_TRIGGER : 0);
     // The stick's gate stops it well short of the full byte, the C-stick's a little shorter.
-    pad->axis[0] = axis(p[3], 89, FALSE);
-    pad->axis[1] = axis(p[4], 89, FALSE);
-    pad->axis[2] = axis(p[5], 80, FALSE);
-    pad->axis[3] = axis(p[6], 80, FALSE);
+    pad->axis[0] = axis_from(p[3], center[0], 89, FALSE);
+    pad->axis[1] = axis_from(p[4], center[1], 89, FALSE);
+    pad->axis[2] = axis_from(p[5], center[2], 80, FALSE);
+    pad->axis[3] = axis_from(p[6], center[3], 80, FALSE);
     return TRUE;
+}
+
+BOOL decode_adapter(const BYTE *report, DWORD size, int port, Pad *pad) {
+    return decode_adapter_origin(report, size, port, NULL, pad);
 }
 
 static BOOL dualsense(DWORD product) {
@@ -432,12 +458,13 @@ static void read_adapter(HANDLE file) {
     if (in && out && usb.policy(device, in, PIPE_TRANSFER_TIMEOUT, sizeof(timeout), &timeout) &&
         usb.policy(device, out, PIPE_TRANSFER_TIMEOUT, sizeof(timeout), &timeout) &&
         usb.write(device, out, &start, 1, &size, NULL)) {
+        AdapterOrigin origin[SLOTS] = {0};
         // Exactly one report at a time: a bigger read can take two and overflow.
         while (usb.read(device, in, report, sizeof(report), &size, NULL)) {
             adapter = ADAPTER_READY;
             for (int port = 0; port < SLOTS; ++port) {
                 Pad pad;
-                BOOL here = decode_adapter(report, size, port, &pad);
+                BOOL here = decode_adapter_origin(report, size, port, &origin[port], &pad);
                 publish(SLOTS + port, here, &pad);
             }
         }

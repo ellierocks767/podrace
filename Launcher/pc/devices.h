@@ -52,6 +52,11 @@ AdapterState adapter_state(void);
 
 // Report decoding, separate for its tests. `length` is the size the device declares for reports.
 enum { ADAPTER_REPORT = 37 };
+typedef struct {
+    BOOL ready;
+    BYTE center[4]; // Main X, Y, C X, Y resting bytes captured on port connect.
+} AdapterOrigin;
 BOOL decode_adapter(const BYTE *report, DWORD size, int port, Pad *pad);
+BOOL decode_adapter_origin(const BYTE *report, DWORD size, int port, AdapterOrigin *origin, Pad *pad);
 BOOL decode_playstation(WORD product, DWORD length, const BYTE *report, DWORD size, Pad *pad);
 #endif

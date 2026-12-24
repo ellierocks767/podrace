@@ -146,6 +146,38 @@ static void test_adapter(void) {
     assert(!decode_adapter(report, sizeof(report) - 1, 1, &pad));
     report[0] = 0;
     assert(!decode_adapter(report, sizeof(report), 1, &pad));
+
+    // Off-center resting GameCube stick (e.g. 138, 118) calibrates to neutral and reaches
+    // symmetric full range in every direction without skewing cardinal headings.
+    AdapterOrigin origin = {0};
+    BYTE skewed[ADAPTER_REPORT] = {0x21};
+    BYTE rest[9] = {0x14, 0, 0, 138, 118, 134, 122, 20, 20};
+    memcpy(skewed + 1, rest, sizeof(rest));
+    assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
+    assert(origin.ready && !pad.axis[0] && !pad.axis[1] && !pad.axis[2] && !pad.axis[3]);
+
+    // Full left (-85 from resting 138) and full diagonal (-62, -62) reach full STICK_STEPS.
+    float steps[2];
+    skewed[1 + 3] = 138 - 85;
+    assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
+    assert(pad.axis[1] == 0);
+    shape_stick(pad.axis, steps);
+    assert(lroundf(steps[0]) == -STICK_STEPS && lroundf(steps[1]) == 0);
+
+    skewed[1 + 3] = 138 - 62;
+    skewed[1 + 4] = 118 - 62;
+    assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
+    shape_stick(pad.axis, steps);
+    assert(lroundf(steps[0]) == -STICK_STEPS && lroundf(steps[1]) == -STICK_STEPS);
+
+    // Disconnect resets origin, and a stick held far off-center on connect falls back to 128.
+    skewed[1] = 0;
+    assert(!decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
+    assert(!origin.ready);
+    BYTE held_boot[9] = {0x14, 0, 0, 215, 128, 128, 128, 0, 0};
+    memcpy(skewed + 1, held_boot, sizeof(held_boot));
+    assert(decode_adapter_origin(skewed, sizeof(skewed), 0, &origin, &pad));
+    assert(origin.ready && origin.center[0] == 128 && pad.axis[0] > 30000);
 }
 
 static void test_playstation(void) {
