@@ -1,249 +1,193 @@
 //! The Settings page.
 
+use super::pc_display::pc_display_options;
 use super::*;
+use settings::Settings;
+
+pub(super) fn advanced_id(pc: bool) -> egui::Id {
+    egui::Id::unique(("advanced_settings", pc))
+}
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
-        let dolphin_open = self.dolphin_open(ui.ctx());
-        // Not while a GameCube run uses the emulator data, or once you're ready for one.
-        let busy = self
-            .run
-            .as_ref()
-            .is_some_and(|r| r.mode == RoomMode::GameCube)
-            || self.solo.is_some()
-            || self.playback.is_some()
-            || self
-                .lobby
-                .as_ref()
-                .is_some_and(|l| l.mode == RoomMode::GameCube && l.ready);
-        let mut open_dolphin = false;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        let pc = self.settings.play_pc;
+        egui::ScrollArea::vertical().id_salt(("settings", pc)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
                 page_header(ui, "Settings", "Changes apply from the next run.");
                 self.banners(ui);
-                let s = &mut self.settings;
-                settings_card(ui, "Video", "video", |ui| {
-                    row(ui, "Graphics backend", |ui| {
-                        combo(ui, "backend", &mut s.backend, settings::backends().iter().map(|(id, name)| (id.to_string(), name.to_string())).collect());
-                    });
-                    row(ui, "Internal resolution", |ui| {
-                        combo(ui, "resolution", &mut s.resolution, (1..=6u8).map(|n| (n, format!("{n}x  ({}p)", 480 * u32::from(n)))).collect());
-                    });
-                    row(ui, "Aspect ratio", |ui| {
-                        combo(ui, "aspect", &mut s.aspect, vec![
-                            (0, "Auto".to_string()),
-                            (1, "Force 16:9".to_string()),
-                            (2, "Force 4:3".to_string()),
-                            (3, "Stretch to window".to_string()),
-                        ]);
-                    });
-                    row(ui, "Anti-aliasing", |ui| {
-                        combo(ui, "msaa", &mut s.msaa, vec![
-                            (1, "Off".to_string()),
-                            (2, "2x MSAA".to_string()),
-                            (4, "4x MSAA".to_string()),
-                            (8, "8x MSAA".to_string()),
-                        ]);
-                    });
-                    row(ui, "Texture filtering", |ui| {
-                        combo(ui, "aniso", &mut s.anisotropy, vec![
-                            (-1, "The game's own".to_string()),
-                            (1, "2x anisotropic".to_string()),
-                            (2, "4x anisotropic".to_string()),
-                            (3, "8x anisotropic".to_string()),
-                            (4, "16x anisotropic".to_string()),
-                        ]);
-                    });
-                    row(ui, "Shaders", |ui| {
-                        combo(ui, "shader_mode", &mut s.shader_mode, vec![
-                            ("async_uber".to_string(), "Hybrid ubershaders (recommended)".to_string()),
-                            ("async_skip".to_string(), "Skip drawing (lighter on slow GPUs)".to_string()),
-                        ]);
-                    });
-                    row(ui, "GPU texture decoding", |ui| {
-                        toggle(ui, &mut s.gpu_texture_decoding)
-                            .on_hover_text("Decodes GameCube textures on the graphics card instead of the CPU.");
-                    });
-                    row(ui, "CPU culling", |ui| {
-                        toggle(ui, &mut s.cpu_cull)
-                            .on_hover_text("Skips off-screen draws on the CPU before sending them to the graphics card.");
-                    });
-                    row(ui, "Backend multithreading", |ui| {
-                        toggle(ui, &mut s.backend_multithreading)
-                            .on_hover_text("Records graphics commands on a worker thread (Vulkan and Direct3D 12).");
-                    });
-                    row(ui, "Fullscreen", |ui| {
-                        toggle(ui, &mut s.fullscreen).on_hover_text(if cfg!(windows) {
-                            "Starts the game full screen. Alt+Enter or F11 switches while it runs."
-                        } else {
-                            "Starts the game full screen. Alt+Enter switches while it runs."
-                        });
-                    });
-                    row(ui, "Background input", |ui| {
-                        toggle(ui, &mut s.background_input).on_hover_text(
-                            "The game keeps reading your controller while another window is in front, such as your stream or chat.",
-                        );
-                    });
-                    row(ui, "Connection stats", |ui| {
-                        combo(ui, "link_stats", &mut s.link_stats, vec![
-                            ("off".to_string(), "Off".to_string()),
-                            ("ping".to_string(), "Ping".to_string()),
-                            ("full".to_string(), "Ping, delay and rollbacks".to_string()),
-                        ])
-                        .on_hover_text(
-                            "Shown in the top left during co-op runs: round-trip ping to your partner, or ping with direct/TURN path, input delay and rollbacks per second.",
-                        );
-                    });
-                    row(ui, "Frame meter", |ui| {
-                        combo(ui, "perf", &mut s.perf, vec![
-                            ("off".to_string(), "Off".to_string()),
-                            ("fps".to_string(), "FPS and frame time".to_string()),
-                            ("detailed".to_string(), "FPS, frame time and graph".to_string()),
-                        ])
-                        .on_hover_text(
-                            "Shown in the top left: frame rate and longest frame time in ms per frame (not ping), optionally with a 2-second frame-time graph.",
-                        );
-                    });
-                    row(ui, "On-screen messages", |ui| {
-                        toggle(ui, &mut s.osd).on_hover_text("The emulator's notes over the game, like the link's status.");
-                    });
-                    row(ui, "Player names", |ui| {
-                        toggle(ui, &mut s.nametags)
-                            .on_hover_text(
-                                "Each player's name over their character in LEGO Star Wars, in their seat's colour. In a room, the host's choice applies to both players.",
-                            );
-                    });
-                });
-                settings_card(ui, "Audio", "audio", |ui| {
-                    row(ui, "Volume", |ui| {
-                        ui.spacing_mut().slider_width = 240.0;
-                        ui.add(egui::Slider::new(&mut s.volume, 0..=100).suffix("%"));
-                    });
-                });
-                network_settings_card(ui, s);
-                let mut open_user = false;
-                let mut open_logs = false;
-                let mut export_logs = false;
-                settings_card(ui, "Emulator", "emulator", |ui| {
-                    row(ui, "Emulator", |ui| {
-                        let found = game::find_emulator(s);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    found
-                                        .as_ref()
-                                        .map(|p| p.display().to_string())
-                                        .unwrap_or_else(|| "Not found".into()),
-                                )
-                                .color(if found.is_some() { TEXT } else { BAD }),
-                            )
-                            .wrap(),
-                        );
-                    });
-                    row(ui, "", |ui| {
-                        if ui.button("Choose…").clicked() {
-                            if let Some(path) = rfd::FileDialog::new().pick_file() {
-                                s.emulator = Some(path);
-                            }
-                        }
-                        if s.emulator.is_some() && ui.button("Find it automatically").clicked() {
-                            s.emulator = None;
-                        }
-                    });
-                    row(ui, "Folders", |ui| {
-                        open_user = ui.button("Emulator data (saves)").clicked();
-                        open_logs = ui.button("Logs").clicked();
-                    });
-                    row(ui, "After a bad run", |ui| {
-                        export_logs = ui
-                            .button("Export logs…")
-                            .on_hover_text(
-                                "Saves one zip to send with a bug report: the last runs' logs (with \
-                                 the link's packets each way), your settings without the TURN \
-                                 login, and the versions.",
-                            )
-                            .clicked();
-                    });
-                    row(ui, "Debug logs", |ui| {
-                        toggle(ui, &mut s.debug_logs).on_hover_text(
-                            "Writes much more to the logs from the next game on: the JIT, the CPU, \
-                             the link's connection and the JIT warm-up. For tracking down a bug; \
-                             leave it off for runs.",
-                        );
-                    });
-                    row(ui, "All options", |ui| {
-                        ui.vertical(|ui| {
-                            let label = if dolphin_open { "Podrace Dolphin is open" } else { "Open Podrace Dolphin" };
-                            open_dolphin = ui
-                                .add_enabled(!dolphin_open && !busy, egui::Button::new(label))
-                                .clicked();
-                            ui.add_space(4.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "Opens Dolphin with your launcher settings and Podrace’s emulator data. \
-                                         Use the launcher to change options it controls.",
-                                    )
-                                    .small()
-                                    .color(WEAK),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    });
-                });
-                let mut open_replays = false;
-                settings_card(ui, "Replays", "replays", |ui| {
-                    row(ui, "Save replays", |ui| {
-                        toggle(ui, &mut s.save_replays)
-                            .on_hover_text("Each run is saved to watch again on the Replays page.");
-                    });
-                    row(ui, "Folder", |ui| {
-                        open_replays = ui.button("Replays").clicked();
-                    });
-                });
-                settings_card(ui, "Shaders", "shaders", |ui| {
-                    row(ui, "Share shaders", |ui| {
-                        let mut on = s.share_shaders == Some(true);
-                        if toggle(ui, &mut on)
-                            .on_hover_text(
-                                "After each run, Podrace sends the list of shaders your game \
-                                 compiled (no names, saves or inputs). Shaders runners share are \
-                                 added to everyone's game before it starts, either way.",
-                            )
-                            .changed()
-                        {
-                            s.share_shaders = Some(on);
-                        }
-                    });
-                });
-                updates_card(ui, s, &self.install);
-                if open_replays {
-                    open_path(&replays::root(&self.dirs.data));
+                if pc {
+                    self.pc_display_card(ui);
+                } else {
+                    gamecube_settings(ui, &mut self.settings);
                 }
-                if open_user {
-                    open_path(&self.dirs.user);
-                }
-                if open_logs {
-                    open_path(&self.dirs.user.join("Logs"));
-                }
-                if export_logs {
+                network_settings_card(ui, &mut self.settings);
+                updates_card(ui, &mut self.settings, &self.install);
+                self.help_card(ui);
+                self.advanced_card(ui);
+            });
+        });
+    }
+
+    fn help_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            heading(ui, "Help and logs");
+            ui.columns(2, |cols| {
+                if cols[0].horizontal(|ui| ui.button("Export logs…")).inner.on_hover_text(
+                    "Save a zip for a bug report with recent logs, packet counts, versions and settings. Your TURN login is left out.",
+                ).clicked() {
                     self.export_logs();
                 }
-                if open_dolphin {
-                    self.open_dolphin();
+                if !self.settings.play_pc {
+                    let s = &mut self.settings;
+                    let mut on = s.share_shaders == Some(true);
+                    if setting_switch(&mut cols[1], "Share shaders", &mut on,
+                        "After a run, send the list of shaders your game compiled, without names, saves or inputs. You get the shared shaders before each run either way.",
+                    ).changed() {
+                        s.share_shaders = Some(on);
+                    }
                 }
             });
         });
     }
 
+    fn advanced_card(&mut self, ui: &mut egui::Ui) {
+        let pc = self.settings.play_pc;
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let changed = advanced_changes(&self.settings);
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                advanced_id(pc),
+                false,
+            );
+            ui.horizontal(|ui| {
+                state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+                let header = ui.horizontal(|ui| {
+                    heading(ui, "Advanced");
+                    if changed > 0 {
+                        pill(ui, &format!("{changed} changed"), ACCENT);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let note = if pc { "Port and relays" } else { "Graphics, network and emulator" };
+                        ui.label(RichText::new(note).small().color(WEAK));
+                    });
+                });
+                if header
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    state.toggle(ui);
+                }
+            });
+            state.show_body_unindented(ui, |ui| {
+                if !pc {
+                    advanced_graphics(ui, &mut self.settings);
+                }
+                advanced_network(ui, &mut self.settings);
+                if !pc {
+                    self.emulator_settings(ui);
+                }
+            });
+        });
+    }
+
+    fn pc_display_card(&mut self, ui: &mut egui::Ui) {
+        let running = self.pc_running(ui.ctx())
+            || self.pc_starting
+            || self.pc_playback.is_some()
+            || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
+        let guest = self.lobby.as_ref().is_some_and(|l| l.seat != 0);
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            heading(ui, "Display");
+            ui.add_enabled_ui(!running, |ui| {
+                pc_display_options(
+                    ui,
+                    &mut self.settings,
+                    if guest { "Same as the host's game" } else { "Game default" },
+                );
+            });
+            if pc::WINE {
+                let note = match self.linux_report().and_then(|r| r.wine_version) {
+                    Some(ver) if pc::prefix_ready(&pc::prefix(&self.dirs.data)) => {
+                        format!("Podrace runs the game in its own Wine prefix ({ver}).")
+                    }
+                    _ => "Podrace sets up its own Wine prefix on the first launch.".into(),
+                };
+                ui.label(RichText::new(note).small().color(WEAK));
+            }
+        });
+    }
+
+    fn emulator_settings(&mut self, ui: &mut egui::Ui) {
+        let open = self.dolphin_open(ui.ctx());
+        // Dolphin shares the emulator data with a GameCube run.
+        let busy = self.run.as_ref().is_some_and(|r| r.mode == RoomMode::GameCube)
+            || self.solo.is_some()
+            || self.playback.is_some()
+            || self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::GameCube && l.ready);
+        heading(ui, "Emulator");
+        let mut launch = false;
+        let s = &mut self.settings;
+        let width = ui.available_width() - FORM_LABEL - FORM_GAP;
+        form(ui, "emulator", |ui| {
+            row_top(ui, "Emulator path", |ui| {
+                ui.set_width(width);
+                let found = game::find_emulator(s);
+                let path =
+                    found.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Not found".into());
+                ui.add(
+                    egui::Label::new(RichText::new(path).color(if found.is_some() { TEXT } else { BAD }))
+                        .wrap(),
+                )
+                .on_hover_text("Podrace looks beside the launcher unless you choose a different emulator.");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Choose…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_file() {
+                            s.emulator = Some(path);
+                        }
+                    }
+                    if s.emulator.is_some() && ui.button("Find automatically").clicked() {
+                        s.emulator = None;
+                    }
+                });
+            });
+            row(ui, "Debug logs", |ui| {
+                toggle(ui, &mut s.debug_logs).on_hover_text(
+                    "Log the JIT, warm-up, CPU and connection in detail from the next game. Leave off for runs.",
+                );
+            });
+            row(ui, "Folders", |ui| {
+                if ui
+                    .button("Emulator data")
+                    .on_hover_text("Open the folder with saves and emulator settings.")
+                    .clicked()
+                {
+                    open_path(&self.dirs.user);
+                }
+                if ui.button("Logs").on_hover_text("Open the emulator logs folder.").clicked() {
+                    open_path(&self.dirs.user.join("Logs"));
+                }
+            });
+            row(ui, "All options", |ui| {
+                let text = if open { "Podrace Dolphin is open" } else { "Open Podrace Dolphin" };
+                launch = ui.add_enabled(!open && !busy, egui::Button::new(text))
+                    .on_hover_text("Open Dolphin with Podrace’s settings and data. Use the launcher to change options it controls.")
+                    .on_disabled_hover_text("Close Dolphin or finish your run and make sure you aren't ready in a room.")
+                    .clicked();
+            });
+        });
+        if launch {
+            self.open_dolphin();
+        }
+    }
+
     pub(super) fn export_logs(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("podrace-logs.zip")
-            .add_filter("Zip", &["zip"])
-            .save_file()
+        let Some(path) =
+            rfd::FileDialog::new().set_file_name("podrace-logs.zip").add_filter("Zip", &["zip"]).save_file()
         else {
             return;
         };
@@ -257,126 +201,293 @@ impl App {
     }
 }
 
-/// Settings → Updates.
-pub(super) fn updates_card(ui: &mut egui::Ui, s: &mut settings::Settings, install: &update::Install) {
-    settings_card(ui, "Updates", "updates", |ui| {
-        row(ui, "Check for updates", |ui| {
-            toggle(ui, &mut s.check_updates).on_hover_text(
-                "When Podrace opens, it looks for a newer release on GitHub, downloads \
-                 it, and installs it when you restart or close Podrace.",
+pub(super) fn setting_switch(ui: &mut egui::Ui, label: &str, on: &mut bool, help: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        let mut response = toggle(ui, on).on_hover_text(help);
+        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text(help).clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        response
+    })
+    .inner
+}
+
+fn choice<T: PartialEq>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut T,
+    options: impl IntoIterator<Item = (T, String)>,
+    help: &str,
+) {
+    let options: Vec<_> = options.into_iter().collect();
+    let name = options.iter().find(|(v, _)| v == value).map_or("Custom", |(_, name)| name);
+    ui.label(RichText::new(label).color(WEAK)).on_hover_text(help);
+    ui.add_space(-6.0);
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(name)
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (v, text) in options {
+                ui.selectable_value(value, v, text);
+            }
+        })
+        .response
+        .on_hover_text(help);
+}
+
+fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "Display");
+        ui.columns(2, |cols| {
+            choice(
+                &mut cols[0],
+                "Graphics backend",
+                &mut s.backend,
+                settings::backends().iter().map(|(id, name)| (id.to_string(), name.to_string())),
+                "Which graphics API the emulator uses. Try another if the picture glitches.",
+            );
+            choice(
+                &mut cols[1],
+                "Internal resolution",
+                &mut s.resolution,
+                (1..=6u8).map(|n| (n, format!("{n}×  ({}p)", 480 * u32::from(n)))),
+                "1× is the original 640 × 480. Higher resolutions look sharper and use more GPU power.",
+            );
+            choice(
+                &mut cols[0],
+                "Aspect ratio",
+                &mut s.aspect,
+                [
+                    (0, "Auto".into()),
+                    (1, "Force 16:9".into()),
+                    (2, "Force 4:3".into()),
+                    (3, "Stretch to window".into()),
+                ],
+                "Keep the game's aspect ratio, force a shape or fill the window.",
+            );
+            choice(
+                &mut cols[1],
+                "Anti-aliasing",
+                &mut s.msaa,
+                [(1, "Off".into()), (2, "2× MSAA".into()), (4, "4× MSAA".into()), (8, "8× MSAA".into())],
+                "Smooth jagged edges. More samples take more GPU power.",
+            );
+            choice(
+                &mut cols[0],
+                "Texture filtering",
+                &mut s.anisotropy,
+                [
+                    (-1, "Game default".into()),
+                    (1, "2× anisotropic".into()),
+                    (2, "4× anisotropic".into()),
+                    (3, "8× anisotropic".into()),
+                    (4, "16× anisotropic".into()),
+                ],
+                "Anisotropic filtering keeps surfaces sharp when seen at an angle.",
+            );
+            cols[1].add_space(22.0);
+            setting_switch(
+                &mut cols[1],
+                "Fullscreen",
+                &mut s.fullscreen,
+                if cfg!(windows) {
+                    "Start in fullscreen. Alt+Enter or F11 switches while playing."
+                } else {
+                    "Start in fullscreen. Alt+Enter switches while playing."
+                },
             );
         });
-        row(ui, "Beta releases", |ui| {
-            ui.add_enabled(s.check_updates, |ui: &mut egui::Ui| {
-                toggle(ui, &mut s.beta_updates)
-            })
-            .on_hover_text(
-                "Get every change as soon as it's built, before it becomes the stable \
-                 release. Both players need the same co-op version to play together. \
-                 Turning this off keeps a beta until a newer stable release is out.",
+    });
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "On screen");
+        ui.columns(2, |cols| {
+            choice(&mut cols[0], "Connection stats", &mut s.link_stats,
+                [("off".into(), "Off".into()), ("ping".into(), "Ping".into()), ("full".into(), "Ping, delay and rollbacks".into())],
+                "Top left in co-op. Show round-trip ping alone or add the direct or TURN route, input delay and rollbacks per second.");
+            choice(&mut cols[1], "Frame meter", &mut s.perf,
+                [("off".into(), "Off".into()), ("fps".into(), "FPS and frame time".into()), ("detailed".into(), "FPS, frame time and graph".into())],
+                "Top left. Show FPS and the longest frame time in milliseconds, optionally with a two-second graph.");
+            setting_switch(&mut cols[0], "Player names", &mut s.nametags,
+                "Show each name over the character in that player's colour. The host chooses for both players in a room.");
+            setting_switch(&mut cols[1], "On-screen messages", &mut s.osd,
+                "Show emulator messages over the game, including connection status.");
+        });
+    });
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "Sound and input");
+        ui.columns(2, |cols| {
+            let ui = &mut cols[0];
+            ui.label(RichText::new("Volume").color(WEAK)).on_hover_text("How loud the game sounds.");
+            ui.add_space(-6.0);
+            ui.spacing_mut().slider_width = ui.available_width() - 88.0;
+            ui.add(egui::Slider::new(&mut s.volume, 0..=100).suffix("%"))
+                .on_hover_text("Set the game volume. Slide to zero to mute.");
+            setting_switch(
+                &mut cols[1],
+                "Background input",
+                &mut s.background_input,
+                "Keep reading the controller while another window, like your stream or chat, is in front.",
             );
+            cols[1].add_space(-6.0);
+            cols[1].label(RichText::new("Keep playing when you switch windows.").small().color(WEAK));
+        });
+    });
+}
+
+pub(super) fn network_settings_card(ui: &mut egui::Ui, s: &mut Settings) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "Network");
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Room server").color(WEAK)).on_hover_text("The server that connects players in a room.");
+            ui.add(egui::TextEdit::singleline(&mut s.server)
+                .hint_text(DEFAULT_SERVER).desired_width(ui.available_width()))
+                .on_hover_text("Leave blank for Podrace's free server or enter an address like podrace.example.org or 203.0.113.5.");
+        });
+    });
+}
+
+pub(super) fn updates_card(ui: &mut egui::Ui, s: &mut Settings, install: &update::Install) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "Updates");
+        ui.columns(2, |cols| {
+            setting_switch(&mut cols[0], "Check for updates", &mut s.check_updates,
+                "Check GitHub and download updates when Podrace opens. Install them when you restart or close Podrace.");
+            cols[1].add_enabled_ui(s.check_updates, |ui| {
+                setting_switch(ui, "Beta releases", &mut s.beta_updates,
+                    "Get new builds before the stable release. Both players need the same co-op version. Turning this off keeps your beta until a newer stable release is out.");
+            });
         });
         if let update::Install::Manual(why) = install {
-            row(ui, "", |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("This copy only links new releases: {why}."))
-                            .small()
-                            .color(WEAK),
-                    )
-                    .wrap(),
-                );
+            ui.label(RichText::new(format!("This copy only links new releases: {why}.")).small().color(WEAK));
+        }
+    });
+}
+
+fn advanced_changes(s: &Settings) -> usize {
+    let d = Settings::default();
+    let shared = [
+        s.host_port != d.host_port,
+        s.stun != d.stun,
+        s.turn != d.turn,
+        s.turn_user != d.turn_user,
+        s.turn_pass != d.turn_pass,
+    ];
+    let gc = [
+        s.shader_mode != d.shader_mode,
+        s.gpu_texture_decoding != d.gpu_texture_decoding,
+        s.cpu_cull != d.cpu_cull,
+        s.backend_multithreading != d.backend_multithreading,
+        s.emulator != d.emulator,
+        s.debug_logs != d.debug_logs,
+    ];
+    shared.into_iter().chain(gc.into_iter().filter(|_| !s.play_pc)).filter(|&changed| changed).count()
+}
+
+const FORM_LABEL: f32 = 180.0;
+const FORM_GAP: f32 = 16.0;
+
+fn form(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).min_col_width(FORM_LABEL).spacing([FORM_GAP, 10.0]).show(ui, add);
+}
+
+fn advanced_graphics(ui: &mut egui::Ui, s: &mut Settings) {
+    heading(ui, "Graphics");
+    form(ui, "graphics", |ui| {
+        row(ui, "Shader mode", |ui| {
+            combo(ui, "shader_mode", &mut s.shader_mode, vec![
+                ("async_uber".into(), "Hybrid ubershaders".into()),
+                ("async_skip".into(), "Skip drawing".into()),
+            ]).on_hover_text("Hybrid ubershaders are recommended. Skip drawing is lighter on slow GPUs but can hide objects while shaders compile.");
+        });
+        row(ui, "GPU texture decoding", |ui| {
+            toggle(ui, &mut s.gpu_texture_decoding)
+                .on_hover_text("Decode GameCube textures on the graphics card instead of the CPU.");
+        });
+        row(ui, "CPU culling", |ui| {
+            toggle(ui, &mut s.cpu_cull)
+                .on_hover_text("Skip off-screen draws before sending them to the graphics card.");
+        });
+        row(ui, "Backend multithreading", |ui| {
+            toggle(ui, &mut s.backend_multithreading)
+                .on_hover_text("Record graphics commands on a worker thread with Vulkan or Direct3D 12.");
+        });
+    });
+}
+
+fn advanced_network(ui: &mut egui::Ui, s: &mut Settings) {
+    heading(ui, "Connection");
+    let width = ui.available_width() - FORM_LABEL - FORM_GAP;
+    form(ui, "connection", |ui| {
+        row(ui, "Hosting port", |ui| {
+            ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535))
+                .on_hover_text("The port for rooms hosted on this computer.");
+        });
+        for (label, value, help, password) in [
+            ("STUN server", &mut s.stun, "The server that helps your partner reach you directly.", false),
+            (
+                "TURN relay",
+                &mut s.turn,
+                "Optional relay for connections that can't go direct. Enter host:port.",
+                false,
+            ),
+            ("TURN user", &mut s.turn_user, "Username for your TURN relay.", false),
+            ("TURN password", &mut s.turn_pass, "Password for your TURN relay.", true),
+        ] {
+            row(ui, label, |ui| {
+                ui.add(egui::TextEdit::singleline(value).password(password).desired_width(width - 12.0))
+                    .on_hover_text(help);
             });
         }
     });
 }
 
-pub(super) fn settings_card(ui: &mut egui::Ui, title: &str, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        heading(ui, title);
-        ui.add_space(2.0);
-        egui::Grid::new(id)
-            .num_columns(2)
-            .min_col_width(180.0)
-            .spacing([16.0, 12.0])
-            .show(ui, add);
-    });
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::rendered_text;
 
-pub(super) fn network_settings_card(ui: &mut egui::Ui, s: &mut settings::Settings) {
-    settings_card(ui, "Network", "network", |ui| {
-        row(ui, "Room server", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut s.server)
-                    .hint_text(format!("{DEFAULT_SERVER} (Podrace's own)"))
-                    .desired_width(ui.available_width().min(360.0)),
-            )
-            .on_hover_text("Blank uses Podrace's own free server. Or an address, e.g. podrace.example.org or 203.0.113.5.");
-        });
-        row(ui, "Hosting port", |ui| {
-            ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535));
-        });
-        row(ui, "STUN server", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut s.stun)
-                    .desired_width(ui.available_width().min(360.0)),
-            );
-        });
-        row(ui, "TURN relay", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut s.turn)
-                    .hint_text("host:port (optional)")
-                    .desired_width(ui.available_width().min(360.0)),
-            );
-        });
-        row(ui, "TURN user", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut s.turn_user)
-                    .desired_width(ui.available_width().min(360.0)),
-            );
-        });
-        row(ui, "TURN password", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut s.turn_pass)
-                    .password(true)
-                    .desired_width(ui.available_width().min(360.0)),
-            );
-        });
-        row_top(ui, "Pause rollback on drop-out", |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            toggle(ui, &mut s.pause_rollback_on_dropout);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Host-controlled in rooms (applied to both players). After 3 s dropped \
-                         out in LEGO Star Wars, pauses rollback while the dropped-out player \
-                         watches live. Caveats: adds ~1 round-trip ping of latency when \
-                         pressing Start to drop back in, and can hitch briefly on strats where \
-                         the game auto-drops a player out for >3 s and back in.",
-                    )
-                    .small()
-                    .color(WEAK),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-        });
-        row_top(ui, "Dual core", |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            toggle(ui, &mut s.dual_core);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Experimental. Host-controlled in rooms (applied to both players). \
-                         Runs the GPU thread separately during rollback to cut deep-rollback \
-                         latency. Windows frame pacing is still being tested.",
-                    )
-                    .small()
-                    .color(WEAK),
-                )
-                .wrap(),
-            );
-        });
-    });
+    #[test]
+    fn advanced_counts_only_changes_for_this_game() {
+        let mut s = Settings::default();
+        assert_eq!(advanced_changes(&s), 0);
+        s.server = "example.org".into();
+        s.debug_logs = true;
+        s.cpu_cull = !s.cpu_cull;
+        s.turn_pass = "example".into();
+        assert_eq!(advanced_changes(&s), 3);
+        s.play_pc = true;
+        assert_eq!(advanced_changes(&s), 1);
+    }
+
+    #[test]
+    fn settings_follow_the_game_and_keep_run_options_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.host_port += 1;
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            let texts = rendered_text(680.0, 1600.0, |ui| app.settings_page(ui));
+            let has = |label| texts.iter().any(|(t, _)| t == label);
+            for label in
+                ["Display", "Room server", "Check for updates", "Export logs…", "Advanced", "1 changed"]
+            {
+                assert!(has(label), "missing {label} on PC={pc}");
+            }
+            assert_eq!(has("Windowed"), pc);
+            for label in ["Player names", "Background input", "Share shaders"] {
+                assert_eq!(has(label), !pc);
+            }
+            for label in
+                ["Hosting port", "Debug logs", "Save replays", "Dual core", "Pause rollback on drop-out"]
+            {
+                assert!(!has(label));
+            }
+        }
+    }
 }

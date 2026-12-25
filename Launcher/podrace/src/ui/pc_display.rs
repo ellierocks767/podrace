@@ -3,7 +3,6 @@
 use super::*;
 
 /// How this player's PC game is shown. `saved` names the size from the game's own options.
-#[allow(dead_code)]
 pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, saved: &str) {
     row(ui, "Resolution", |ui| {
         let mut modes = vec![(None, saved.to_owned())];

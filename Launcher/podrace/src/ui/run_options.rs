@@ -161,7 +161,7 @@ fn option(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{previews, tests::rendered_text};
+    use crate::ui::{previews, tests::shape_texts};
 
     fn render(app: &mut App, width: f32, advanced: bool) -> Vec<(String, Rect)> {
         let ctx = egui::Context::default();
@@ -175,7 +175,7 @@ mod tests {
         for _ in 0..2 {
             let mut out = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
             out.textures_delta.clear();
-            texts = rendered_text(&out.shapes);
+            texts = shape_texts(&out.shapes);
         }
         for (text, rect) in &texts {
             assert!(rect.right() <= width + 1.0, "overflow: {text} {rect:?}");
@@ -211,7 +211,7 @@ mod tests {
                     },
                 );
                 out.textures_delta.clear();
-                rendered_text(&out.shapes)
+                shape_texts(&out.shapes)
             };
             let pos = rect(&frame(vec![]), "Room timer").center();
             for pressed in [true, false] {
