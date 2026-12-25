@@ -17,6 +17,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/BroadcastSink.h"
+#include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/Rollback.h"
 #include "Core/System.h"
 
@@ -222,7 +223,7 @@ void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 {
   // Orca rollback: frames re-run after a load already played their sound the first time. A fast
   // load's sound would come in faster than it plays (Rollback::IsFastLoad).
-  if (Rollback::IsResimulating() || Rollback::IsFastLoad())
+  if (Rollback::IsResimulating() || Rollback::IsFastLoad() || Rollback::LinkReplay::MuteAudio())
     return;
   if (IsOutputSampleRateValid())
   {
@@ -247,7 +248,7 @@ void Mixer::PushSamples(const s16* samples, std::size_t num_samples)
 
 void Mixer::PushStreamingSamples(const s16* samples, std::size_t num_samples)
 {
-  if (Rollback::IsResimulating() || Rollback::IsFastLoad())
+  if (Rollback::IsResimulating() || Rollback::IsFastLoad() || Rollback::LinkReplay::MuteAudio())
     return;
   if (IsOutputSampleRateValid())
   {
@@ -274,7 +275,7 @@ void Mixer::PushWiimoteSpeakerSamples(std::size_t wiimote_index, const s16* samp
                                       std::size_t num_samples, u32 sample_rate_divisor)
 {
   if (!IsOutputSampleRateValid() || wiimote_index >= m_wiimote_speaker_mixers.size() ||
-      Rollback::IsResimulating())
+      Rollback::IsResimulating() || Rollback::LinkReplay::MuteAudio())
   {
     return;
   }
@@ -596,7 +597,8 @@ bool Mixer::MixerFifo::Dequeue(Granule* granule)
       // granules at full volume for that long is heard as the music stuttering; fade them out at
       // once instead, and let the next real granule fade back in.
       bool looping = m_queue_looping.load(std::memory_order_relaxed);
-      m_queue_fading.store(looping || Rollback::IsResimulating() || Rollback::IsFastLoad(),
+      m_queue_fading.store(looping || Rollback::IsResimulating() || Rollback::IsFastLoad() ||
+                               Rollback::LinkReplay::MuteAudio(),
                            std::memory_order_relaxed);
       m_queue_looping.store(true, std::memory_order_relaxed);
     }

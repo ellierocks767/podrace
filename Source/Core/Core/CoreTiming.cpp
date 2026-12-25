@@ -168,7 +168,9 @@ void CoreTimingManager::RefreshConfig()
     OSD::AddMessage("Minimum speed is 100% in Hardcore Mode");
   }
 
-  UpdateSpeedLimit(GetTicks(), Config::Get(Config::MAIN_EMULATION_SPEED));
+  const double speed =
+      m_replay_speed > 0.0 ? m_replay_speed : Config::Get(Config::MAIN_EMULATION_SPEED);
+  UpdateSpeedLimit(GetTicks(), speed);
 
   m_use_precision_timer = Config::Get(Config::MAIN_PRECISION_FRAME_TIMING);
 }
@@ -436,6 +438,14 @@ void CoreTimingManager::SetThrottleReference(const std::pair<s64, TimePoint>& re
 void CoreTimingManager::ResetThrottleToNow()
 {
   ResetThrottle(static_cast<s64>(GetTicks()));
+}
+
+void CoreTimingManager::SetReplaySpeed(double speed)
+{
+  m_replay_speed = speed > 0.0 ? speed : 0.0;
+  const double effective =
+      m_replay_speed > 0.0 ? m_replay_speed : Config::Get(Config::MAIN_EMULATION_SPEED);
+  UpdateSpeedLimit(GetTicks(), effective);
 }
 
 TimePoint CoreTimingManager::GetTargetHostTime(s64 target_cycle)

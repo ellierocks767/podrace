@@ -114,6 +114,8 @@ public:
   std::pair<s64, TimePoint> GetThrottleReference() const;
   void SetThrottleReference(const std::pair<s64, TimePoint>& reference);
   void ResetThrottleToNow();
+  // Replay speed override (0 clears override back to config). CPU thread only.
+  void SetReplaySpeed(double speed);
 
   void RefreshConfig();
 
@@ -231,6 +233,7 @@ private:
   DT m_max_variance = {};
   bool m_correct_time_drift = false;
   double m_emulation_speed = 1.0;
+  double m_replay_speed = 0.0;
 
   bool IsSpeedUnlimited() const;
   void UpdateSpeedLimit(s64 cycle, double new_speed);

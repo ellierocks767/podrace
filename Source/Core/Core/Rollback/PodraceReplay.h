@@ -45,6 +45,9 @@ class System;
 //                  with those ranges zeroed). Playing it reads the ranges back from the disc.
 //     0x07 PROGRESS: u8 flags (1: the file starts at a New Game) + s32 furthest LSW1 level index
 //                  reached (-1: none yet). Appended whenever it changes; the last one counts.
+//     0x08 MARKERS:  one or more 12-byte timeline markers (u32 frame + u8 kind + u8 flags +
+//                  u16 reserved + s32 value) for level changes, loads, pauses and desyncs.
+//                  Optional; older readers skip it.
 //
 // Compression and file I/O run on a single worker thread so recording and run splits never stall
 // emulation. Each FRAMES chunk is self-contained and flushed once per second so even an abrupt
@@ -62,6 +65,20 @@ constexpr u8 kTagFooter = 0x04;
 constexpr u8 kTagState = 0x05;
 constexpr u8 kTagDiscState = 0x06;
 constexpr u8 kTagProgress = 0x07;
+constexpr u8 kTagMarkers = 0x08;
+
+constexpr u8 kMarkerLevel = 1;
+constexpr u8 kMarkerLoad = 2;
+constexpr u8 kMarkerPause = 3;
+constexpr u8 kMarkerDesync = 4;
+
+struct Marker
+{
+  u32 frame = 0;
+  u8 kind = 0;
+  u8 flags = 0;
+  s32 value = 0;
+};
 
 // Flush a self-contained compressed block once per second (60 frames).
 constexpr int kBlockFrames = 60;
@@ -76,18 +93,23 @@ struct Loaded
 {
   std::vector<Loopback::RecordedFrame> frames;
   std::optional<Rollback::MachineImage> initial_state;
+  std::vector<Marker> markers;
   // Why a starting state couldn't be loaded (e.g. it needs the disc), for the player.
   std::string error;
 };
 
-// LSW1's current level-table index and pending (loading) level. The launcher names the chapter a
-// replay reached from them (chapters.rs).
+// LSW1's current level-table index, pending (loading) level, and pause flag. The launcher names
+// the chapter a replay reached from them (chapters.rs) and the replay player marks them on the
+// timeline.
 struct Lsw1Progress
 {
   s32 level = -1;
   s32 pending = -1;
+  bool paused = false;
 };
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
+// Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
+const char* Lsw1LevelName(s32 level);
 
 // Reads LSW1's New Game flag (0x80409118, matching ellierocks767/autosplitters) when playing
 // GL5E4F; returns std::nullopt for other games or before MEM1 is available.
@@ -162,12 +184,14 @@ private:
       Frames,
       Split,
       Progress,
+      Markers,
       Close,
     };
     Kind kind = Kind::Frames;
     FrameBlock frames;
     SplitOp split;
     std::vector<u8> progress;
+    std::vector<Marker> markers;
   };
 
   void EnqueueBlock();
@@ -178,6 +202,7 @@ private:
                            const DiscRefs::Index& index);
   void StartDiscIndex();
   void EnqueueProgress();
+  void EnqueueMarkers();
   bool FinishFile(File::IOFile& file, const std::string& path, int total_frames);
   std::string NextSplitPath(u64 started_unix) const;
 
@@ -200,6 +225,12 @@ private:
   bool m_progress_moved = false;
   s32 m_furthest_level = -1;
   bool m_starts_at_new_game = false;
+
+  // Timeline markers accumulated for the current file.
+  s32 m_marker_last_level = -1;
+  bool m_marker_loading = false;
+  bool m_marker_paused = false;
+  std::vector<Marker> m_pending_markers;
 
   // The disc index for DISC_STATE chunks, built off-thread once the booted disc is known.
   std::shared_future<std::shared_ptr<const DiscRefs::Index>> m_disc_index;

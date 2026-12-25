@@ -290,19 +290,31 @@ void PlatformWayland::UpdateSeat(uint32_t capabilities)
         auto& self = *static_cast<PlatformWayland*>(data);
         self.m_pointer_x = wl_fixed_to_double(x);
         self.m_pointer_y = wl_fixed_to_double(y);
+        if (self.m_width > 0 && self.m_height > 0)
+          Rollback::LinkReplay::PointerMove(static_cast<float>(self.m_pointer_x / self.m_width),
+                                            static_cast<float>(self.m_pointer_y / self.m_height));
       };
-      callbacks.leave = [](void*, wl_pointer*, uint32_t, wl_surface*) {};
+      callbacks.leave = [](void*, wl_pointer*, uint32_t, wl_surface*) {
+        Rollback::LinkReplay::PointerMove(-1.0f, -1.0f);
+      };
       callbacks.motion = [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
         auto& self = *static_cast<PlatformWayland*>(data);
         self.m_pointer_x = wl_fixed_to_double(x);
         self.m_pointer_y = wl_fixed_to_double(y);
+        if (self.m_width > 0 && self.m_height > 0)
+          Rollback::LinkReplay::PointerMove(static_cast<float>(self.m_pointer_x / self.m_width),
+                                            static_cast<float>(self.m_pointer_y / self.m_height));
       };
       callbacks.button = [](void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
                             uint32_t state) {
         auto& self = *static_cast<PlatformWayland*>(data);
-        if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED)
-          Rollback::LinkReplay::ClickControls(self.m_pointer_x / self.m_width,
-                                              self.m_pointer_y / self.m_height);
+        if (button == BTN_LEFT && self.m_width > 0 && self.m_height > 0)
+        {
+          Rollback::LinkReplay::PointerButton(
+              static_cast<float>(self.m_pointer_x / self.m_width),
+              static_cast<float>(self.m_pointer_y / self.m_height),
+              state == WL_POINTER_BUTTON_STATE_PRESSED);
+        }
       };
       callbacks.axis = [](void*, wl_pointer*, uint32_t, uint32_t, wl_fixed_t) {};
       callbacks.frame = [](void*, wl_pointer*) {};
@@ -352,6 +364,40 @@ void PlatformWayland::UpdateKey(uint32_t key, bool pressed)
 
   auto& system = Core::System::GetInstance();
   const bool shift = m_left_shift || m_right_shift;
+  if (Rollback::LinkReplay::Enabled())
+  {
+    if (key == KEY_F)
+    {
+      RequestFullscreenToggle();
+      return;
+    }
+    using RK = Rollback::LinkReplay::ReplayKey;
+    std::optional<RK> rk;
+    switch (key)
+    {
+    case KEY_SPACE: rk = RK::Space; break;
+    case KEY_K: rk = RK::K; break;
+    case KEY_J: rk = RK::J; break;
+    case KEY_L: rk = RK::L; break;
+    case KEY_LEFT: rk = RK::Left; break;
+    case KEY_RIGHT: rk = RK::Right; break;
+    case KEY_COMMA: rk = RK::Comma; break;
+    case KEY_DOT: rk = RK::Period; break;
+    case KEY_MINUS: case KEY_LEFTBRACE: rk = RK::Minus; break;
+    case KEY_EQUAL: case KEY_RIGHTBRACE: rk = RK::Plus; break;
+    case KEY_0: rk = RK::Zero; break;
+    case KEY_N: rk = RK::N; break;
+    case KEY_P: rk = RK::P; break;
+    case KEY_PAGEUP: rk = RK::PageUp; break;
+    case KEY_PAGEDOWN: rk = RK::PageDown; break;
+    case KEY_HOME: rk = RK::Home; break;
+    case KEY_Q: rk = RK::Q; break;
+    case KEY_ESC: rk = RK::Escape; break;
+    default: break;
+    }
+    if (rk && Rollback::LinkReplay::KeyEvent(*rk, false))
+      return;
+  }
   if (key == KEY_ESC)
     RequestShutdown();
   else if (key == KEY_ENTER && (m_left_alt || m_right_alt))

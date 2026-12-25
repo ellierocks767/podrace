@@ -100,6 +100,7 @@ impl App {
         ) {
             self.confirm_delete = None;
             self.confirm_states = None;
+            self.start_from = None;
         }
     }
 

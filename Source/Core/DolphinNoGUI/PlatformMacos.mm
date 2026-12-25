@@ -411,6 +411,8 @@ bool PlatformMacOS::Init()
   [m_window makeMainWindow];
   [NSApp activateIgnoringOtherApps:YES];
   [m_window setTitle:@"Podrace"];
+  if (Rollback::LinkReplay::Enabled())
+    [m_window setAcceptsMouseMovedEvents:YES];
   ObserveOcclusion();
 
   SetupMenu();
@@ -898,6 +900,21 @@ void PlatformMacOS::ProcessEvents()
             shortcuts.KeyEvent(key, mods, down, type == NSEventTypeKeyDown && [event isARepeat]);
       }
       if (!handled &&
+          ([event type] == NSEventTypeMouseMoved || [event type] == NSEventTypeLeftMouseDragged) &&
+          Rollback::LinkReplay::Enabled())
+      {
+        NSView* view = [m_window contentView];
+        const NSPoint point = [view convertPoint:[event locationInWindow] fromView:nil];
+        const NSPoint pixel = [view convertPointToBacking:point];
+        const NSRect bounds = [view convertRectToBacking:[view bounds]];
+        if (bounds.size.width > 0 && bounds.size.height > 0)
+        {
+          handled = Rollback::LinkReplay::PointerMove(
+              static_cast<float>(pixel.x / bounds.size.width),
+              static_cast<float>(1.0 - pixel.y / bounds.size.height));
+        }
+      }
+      if (!handled &&
           ([event type] == NSEventTypeLeftMouseDown || [event type] == NSEventTypeLeftMouseUp))
       {
         NSView* view = [m_window contentView];
@@ -907,15 +924,55 @@ void PlatformMacOS::ProcessEvents()
         const bool down = [event type] == NSEventTypeLeftMouseDown;
         m_left_down = down;
         Orb::UpdateControlsPointer(pixel.x, bounds.size.height - pixel.y, down);
-        if (down && bounds.size.width > 0 && bounds.size.height > 0)
-          handled = Rollback::LinkReplay::ClickControls(pixel.x / bounds.size.width,
-                                                        1.0 - pixel.y / bounds.size.height);
+        if (bounds.size.width > 0 && bounds.size.height > 0)
+          handled = Rollback::LinkReplay::PointerButton(
+              static_cast<float>(pixel.x / bounds.size.width),
+              static_cast<float>(1.0 - pixel.y / bounds.size.height), down);
         if (!handled)
           handled = down ? Orb::ClickControls(pixel.x, bounds.size.height - pixel.y,
                                               IsEmbedded() ? OutKey : nullptr) :
                            Orb::HitControls(pixel.x, bounds.size.height - pixel.y);
       }
       // The embedded app owns keyboard focus and relays feedback / host-menu on stdin.
+      else if (!handled && !IsEmbedded() && [event type] == NSEventTypeKeyDown &&
+               Rollback::LinkReplay::Enabled())
+      {
+        const bool repeat = [event isARepeat];
+        if ([event keyCode] == kVK_ANSI_F && !repeat)
+        {
+          [m_window toggleFullScreen:m_window];
+          handled = true;
+        }
+        else
+        {
+          using RK = Rollback::LinkReplay::ReplayKey;
+          std::optional<RK> rk;
+          switch ([event keyCode])
+          {
+          case kVK_Space: rk = RK::Space; break;
+          case kVK_ANSI_K: rk = RK::K; break;
+          case kVK_ANSI_J: rk = RK::J; break;
+          case kVK_ANSI_L: rk = RK::L; break;
+          case kVK_LeftArrow: rk = RK::Left; break;
+          case kVK_RightArrow: rk = RK::Right; break;
+          case kVK_ANSI_Comma: rk = RK::Comma; break;
+          case kVK_ANSI_Period: rk = RK::Period; break;
+          case kVK_ANSI_Minus: case kVK_ANSI_LeftBracket: rk = RK::Minus; break;
+          case kVK_ANSI_Equal: case kVK_ANSI_RightBracket: rk = RK::Plus; break;
+          case kVK_ANSI_0: rk = RK::Zero; break;
+          case kVK_ANSI_N: rk = RK::N; break;
+          case kVK_ANSI_P: rk = RK::P; break;
+          case kVK_PageUp: rk = RK::PageUp; break;
+          case kVK_PageDown: rk = RK::PageDown; break;
+          case kVK_Home: rk = RK::Home; break;
+          case kVK_ANSI_Q: rk = RK::Q; break;
+          case kVK_Escape: rk = RK::Escape; break;
+          default: break;
+          }
+          if (rk)
+            handled = Rollback::LinkReplay::KeyEvent(*rk, repeat);
+        }
+      }
       else if (!handled && !IsEmbedded() && [event type] == NSEventTypeKeyDown &&
                ![event isARepeat])
       {

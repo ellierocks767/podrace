@@ -15,6 +15,7 @@
 #include "Core/Rollback/DiscRefs.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
+#include "Core/Rollback/ReplayCache.h"
 
 namespace
 {
@@ -451,4 +452,122 @@ TEST(PodraceReplayTest, SplitStoresDiscCopiesAsReferences)
   const auto missing = Rollback::PodraceReplay::Load(second);
   EXPECT_FALSE(missing.initial_state.has_value());
   EXPECT_NE(missing.error.find("needs the disc"), std::string::npos);
+}
+
+TEST(PodraceReplayTest, WritesAndLoadsTimelineMarkers)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "markers.podrace";
+  WriteLauncherHeader(path, R"({"started":1796688000,"solo":true})", "");
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  for (int f = 0; f < 130; ++f)
+  {
+    Rollback::PodraceReplay::Lsw1Progress prog;
+    prog.level = f < 40 ? 123 : 2;
+    prog.pending = (f >= 35 && f < 40) ? 2 : -1;
+    prog.paused = (f >= 70 && f < 90);
+    writer.NoteProgress(prog);
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  }
+  ASSERT_TRUE(writer.Close());
+
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  EXPECT_EQ(loaded.frames.size(), 130u);
+  ASSERT_EQ(loaded.markers.size(), 4u);
+  EXPECT_EQ(loaded.markers[0].frame, 0u);
+  EXPECT_EQ(loaded.markers[0].kind, Rollback::PodraceReplay::kMarkerLevel);
+  EXPECT_EQ(loaded.markers[0].value, 123);
+  EXPECT_EQ(loaded.markers[1].frame, 35u);
+  EXPECT_EQ(loaded.markers[1].kind, Rollback::PodraceReplay::kMarkerLoad);
+  EXPECT_EQ(loaded.markers[2].frame, 40u);
+  EXPECT_EQ(loaded.markers[2].kind, Rollback::PodraceReplay::kMarkerLevel);
+  EXPECT_EQ(loaded.markers[2].value, 2);
+  EXPECT_EQ(loaded.markers[3].frame, 70u);
+  EXPECT_EQ(loaded.markers[3].kind, Rollback::PodraceReplay::kMarkerPause);
+}
+
+TEST(PodraceReplayTest, ReplayCacheKeyframesDeltasDiskReloadAndStepRing)
+{
+  TempDir tmp;
+  const fs::path replay = tmp.path / "run.podrace";
+  {
+    File::IOFile f(replay.string(), "wb");
+    std::string body(2048, 'R');
+    ASSERT_TRUE(f.WriteBytes(body.data(), body.size()));
+  }
+  const std::string cache_dir = (tmp.path / "cache").string();
+
+  auto make_image = [](u8 seed, size_t state_extra = 0) {
+    Rollback::MachineImage img;
+    img.state.assign(4096 + state_extra, seed);
+    img.mem1.assign(65536, 0x42);
+    for (size_t i = 0; i < 256; ++i)
+      img.mem1[i * 17] = static_cast<u8>(seed + i);
+    img.l1_cache.assign(1024, static_cast<u8>(seed ^ 0x5A));
+    return img;
+  };
+
+  const auto img0 = make_image(1, 0);
+  const auto img600 = make_image(2, 64);
+  const auto img1200 = make_image(3, 128);
+  const auto img3600 = make_image(4, 0);
+
+  {
+    // Tiny RAM budget forces eviction to disk while keeping all entries indexed.
+    Rollback::LinkReplay::ReplayCache cache;
+    cache.Init(replay.string(), cache_dir, 0x1111222233334444ULL, 4096, 16ull << 20);
+    cache.StoreAsync(0, img0, true);
+    cache.StoreAsync(600, img600, false);
+    cache.StoreAsync(1200, img1200, false);
+    cache.StoreAsync(3600, img3600, true);
+    cache.StoreMarker({600, Rollback::PodraceReplay::kMarkerLevel, 0, 2});
+
+    // Load waits for queued compression and restores exact bytes even after RAM eviction.
+    Rollback::MachineImage out;
+    ASSERT_TRUE(cache.Load(1200, &out));
+    EXPECT_EQ(out.state, img1200.state);
+    EXPECT_EQ(out.mem1, img1200.mem1);
+    EXPECT_EQ(out.l1_cache, img1200.l1_cache);
+
+    // Bidirectional nearest-checkpoint lookup.
+    EXPECT_EQ(cache.NearestCheckpoint(599), std::optional<int>(0));
+    EXPECT_EQ(cache.NearestCheckpoint(600), std::optional<int>(600));
+    EXPECT_EQ(cache.NearestCheckpoint(2500), std::optional<int>(1200));
+    EXPECT_EQ(cache.NearestCheckpoint(4000), std::optional<int>(3600));
+
+    // Step-back ring stores and restores exact single frames.
+    const auto img1201 = make_image(9, 128);
+    cache.StoreStepFrame(1200, img1200);
+    cache.StoreStepFrame(1201, img1201);
+    ASSERT_TRUE(cache.LoadStepFrame(1200, &out));
+    EXPECT_EQ(out.state, img1200.state);
+    EXPECT_EQ(out.mem1, img1200.mem1);
+    cache.Close();
+  }
+
+  // Reopening with the same compat stamp reloads disk checkpoints and markers immediately.
+  {
+    Rollback::LinkReplay::ReplayCache reopened;
+    reopened.Init(replay.string(), cache_dir, 0x1111222233334444ULL);
+    EXPECT_EQ(reopened.CheckpointCount(), 4u);
+    EXPECT_EQ(reopened.Markers().size(), 1u);
+    EXPECT_EQ(reopened.MaxCachedFrame(), 3600);
+    Rollback::MachineImage out;
+    ASSERT_TRUE(reopened.Load(600, &out));
+    EXPECT_EQ(out.state, img600.state);
+    EXPECT_EQ(out.mem1, img600.mem1);
+    EXPECT_EQ(out.l1_cache, img600.l1_cache);
+    reopened.Close();
+  }
+
+  // Changing compat stamp invalidates the local disk cache cleanly.
+  {
+    Rollback::LinkReplay::ReplayCache invalidated;
+    invalidated.Init(replay.string(), cache_dir, 0x9999888877776666ULL);
+    EXPECT_EQ(invalidated.CheckpointCount(), 0u);
+    EXPECT_TRUE(invalidated.Markers().empty());
+    invalidated.Close();
+  }
 }

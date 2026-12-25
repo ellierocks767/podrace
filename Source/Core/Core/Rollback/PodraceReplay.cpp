@@ -39,9 +39,10 @@ constexpr size_t kMaxStateRawBytes = 256ull << 20;
 // Set to 1 only by choosing New Game on the title menu, cleared once the intro finishes
 // (ellierocks767/autosplitters, lsw1).
 constexpr u32 kLsw1NewGameAddress = 0x80409118;
-// The level-table index being played and the one loading (-1 when none).
+// The level-table index being played, the one loading (-1 when none), and pause flag.
 constexpr u32 kLsw1LevelAddress = 0x804093AC;
 constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
+constexpr u32 kLsw1PausedAddress = 0x8040912C;
 // Level indices from here up are the Diner and the title screen, not story progress.
 constexpr s32 kLsw1FirstHubLevel = 123;
 
@@ -265,9 +266,63 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
   };
   const auto level = read(kLsw1LevelAddress);
   const auto pending = read(kLsw1PendingLevelAddress);
+  const auto paused = read(kLsw1PausedAddress);
   if (!level || !pending)
     return std::nullopt;
-  return Lsw1Progress{*level, *pending};
+  return Lsw1Progress{*level, *pending, paused.value_or(0) != 0};
+}
+
+const char* Lsw1LevelName(s32 level)
+{
+  if (level >= 0 && level <= 6)
+    return "Negotiations";
+  if (level >= 7 && level <= 13)
+    return "Invasion of Naboo";
+  if (level >= 14 && level <= 22)
+    return "Escape from Naboo";
+  if (level >= 23 && level <= 32)
+    return "Mos Espa Podrace";
+  if (level >= 33 && level <= 43)
+    return "Retake Theed Palace";
+  if (level >= 44 && level <= 50)
+    return "Darth Maul";
+  if (level == 51)
+    return "Episode I Ending";
+  if (level >= 52 && level <= 61)
+    return "Discovery on Kamino";
+  if (level >= 62 && level <= 71)
+    return "Droid Factory";
+  if (level >= 72 && level <= 75)
+    return "Jedi Battle";
+  if (level >= 76 && level <= 78)
+    return "Gunship Cavalry";
+  if (level >= 79 && level <= 83)
+    return "Count Dooku";
+  if (level == 84 || level == 85)
+    return "Episode II Ending";
+  if (level >= 86 && level <= 87)
+    return "Battle over Coruscant";
+  if (level >= 88 && level <= 97)
+    return "Chancellor in Peril";
+  if (level >= 98 && level <= 99)
+    return "General Grievous";
+  if (level >= 100 && level <= 104)
+    return "Defense of Kashyyyk";
+  if (level >= 105 && level <= 110)
+    return "Ruin of the Jedi";
+  if (level >= 111 && level <= 115)
+    return "Darth Vader";
+  if (level >= 116 && level <= 118)
+    return "Episode III Ending";
+  if (level >= 119 && level <= 122)
+    return "Bonus";
+  if (level == 123)
+    return "Dexter's Diner";
+  if (level == 124)
+    return "Title";
+  if (level == 125)
+    return "Credits";
+  return nullptr;
 }
 
 bool CaptureState(Core::System& system, Rollback::MachineImage* image)
@@ -336,6 +391,10 @@ bool Writer::Open(const std::string& path)
   m_progress_start_level = -1;
   m_furthest_level = -1;
   m_starts_at_new_game = false;
+  m_marker_last_level = -1;
+  m_marker_loading = false;
+  m_marker_paused = false;
+  m_pending_markers.clear();
   m_worker_ok = true;
   m_open = true;
   // The worker starts on this path. Split() moves m_current_path on, possibly before the worker
@@ -375,6 +434,41 @@ void Writer::NoteProgress(const Lsw1Progress& progress)
     m_furthest_level = progress.level;
     EnqueueProgress();
   }
+
+  const u32 frame = static_cast<u32>(m_recorded);
+  if (progress.level >= 0 && progress.level != m_marker_last_level)
+  {
+    m_marker_last_level = progress.level;
+    m_pending_markers.push_back(Marker{frame, kMarkerLevel, 0, progress.level});
+  }
+  const bool loading = progress.pending >= 0;
+  if (loading != m_marker_loading)
+  {
+    m_marker_loading = loading;
+    if (loading)
+      m_pending_markers.push_back(Marker{frame, kMarkerLoad, 1, progress.pending});
+  }
+  if (progress.paused != m_marker_paused)
+  {
+    m_marker_paused = progress.paused;
+    if (progress.paused)
+      m_pending_markers.push_back(Marker{frame, kMarkerPause, 1, 0});
+  }
+}
+
+void Writer::EnqueueMarkers()
+{
+  if (m_pending_markers.empty() || m_text_mode)
+    return;
+  Op op;
+  op.kind = Op::Kind::Markers;
+  op.markers = std::move(m_pending_markers);
+  m_pending_markers.clear();
+  {
+    std::lock_guard lock(m_mutex);
+    m_queue.push_back(std::move(op));
+  }
+  m_cv.notify_one();
 }
 
 void Writer::NoteNewGame()
@@ -420,7 +514,10 @@ bool Writer::WriteFrame(int frame, const Orca::Net::Pads& pads, u64 checksum)
     m_block_checksums.emplace_back(offset, checksum);
   ++m_recorded;
   if (static_cast<int>(m_block.size()) >= kBlockFrames)
+  {
     EnqueueBlock();
+    EnqueueMarkers();
+  }
   return true;
 }
 
@@ -467,6 +564,7 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   if (!m_open || m_text_mode)
     return {};
   EnqueueBlock();
+  EnqueueMarkers();
   std::string next_path = NextSplitPath(started_unix);
   Op op;
   op.kind = Op::Kind::Split;
@@ -495,6 +593,10 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   m_progress_start_level = -1;
   m_furthest_level = -1;
   m_starts_at_new_game = true;
+  m_marker_last_level = -1;
+  m_marker_loading = false;
+  m_marker_paused = false;
+  m_pending_markers.clear();
   EnqueueProgress();
   return next_path;
 }
@@ -507,6 +609,7 @@ bool Writer::Close()
     return true;
   }
   EnqueueBlock();
+  EnqueueMarkers();
   {
     std::lock_guard lock(m_mutex);
     Op op;
@@ -785,6 +888,29 @@ void Writer::WorkerLoop(std::string path)
         m_worker_ok = false;
       }
     }
+    else if (op.kind == Op::Kind::Markers)
+    {
+      if (!m_text_mode && file.IsOpen() && !op.markers.empty())
+      {
+        std::vector<u8> payload;
+        payload.reserve(op.markers.size() * 12);
+        for (const Marker& m : op.markers)
+        {
+          AppendU32(payload, m.frame);
+          payload.push_back(m.kind);
+          payload.push_back(m.flags);
+          AppendU16(payload, 0);
+          AppendU32(payload, static_cast<u32>(m.value));
+        }
+        if (!(WriteRawChunk(file, kTagMarkers, payload.data(), payload.size()) && file.Flush()))
+        {
+          ok = false;
+          file.Close();
+          std::lock_guard lock(m_mutex);
+          m_worker_ok = false;
+        }
+      }
+    }
     else if (op.kind == Op::Kind::Frames)
     {
       if (!WriteFramesChunk(file, op.frames))
@@ -982,6 +1108,24 @@ Loaded Load(const std::string& path)
       cursor += mem2_size;
       image.l1_cache.assign(cursor, cursor + l1_size);
       loaded.initial_state = std::move(image);
+      continue;
+    }
+
+    if (tag == kTagMarkers)
+    {
+      payload.resize(len);
+      if (len > 0 && !file.ReadBytes(payload.data(), len))
+        break;
+      pos += len;
+      for (size_t off = 0; off + 12 <= payload.size(); off += 12)
+      {
+        Marker m;
+        m.frame = ReadU32(payload.data() + off);
+        m.kind = payload[off + 4];
+        m.flags = payload[off + 5];
+        m.value = static_cast<s32>(ReadU32(payload.data() + off + 8));
+        loaded.markers.push_back(m);
+      }
       continue;
     }
 

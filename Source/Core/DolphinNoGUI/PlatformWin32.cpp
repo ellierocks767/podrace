@@ -589,6 +589,43 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
       else if (wParam == VK_F11)
         Embed::Out("key fullscreen");
     }
+    else if (Rollback::LinkReplay::Enabled())
+    {
+      const bool repeat = (lParam & (1 << 30)) != 0;
+      if (wParam == 'F' && !repeat)
+      {
+        platform->RequestFullscreenToggle();
+        return 0;
+      }
+      using RK = Rollback::LinkReplay::ReplayKey;
+      std::optional<RK> rk;
+      switch (wParam)
+      {
+      case VK_SPACE: rk = RK::Space; break;
+      case 'K': rk = RK::K; break;
+      case 'J': rk = RK::J; break;
+      case 'L': rk = RK::L; break;
+      case VK_LEFT: rk = RK::Left; break;
+      case VK_RIGHT: rk = RK::Right; break;
+      case VK_OEM_COMMA: rk = RK::Comma; break;
+      case VK_OEM_PERIOD: rk = RK::Period; break;
+      case VK_OEM_MINUS: case VK_OEM_4: rk = RK::Minus; break;
+      case VK_OEM_PLUS: case VK_OEM_6: rk = RK::Plus; break;
+      case '0': rk = RK::Zero; break;
+      case 'N': rk = RK::N; break;
+      case 'P': rk = RK::P; break;
+      case VK_PRIOR: rk = RK::PageUp; break;
+      case VK_NEXT: rk = RK::PageDown; break;
+      case VK_HOME: rk = RK::Home; break;
+      case 'Q': rk = RK::Q; break;
+      case VK_ESCAPE: rk = RK::Escape; break;
+      default: break;
+      }
+      if (rk && Rollback::LinkReplay::KeyEvent(*rk, repeat))
+        return 0;
+      if (wParam == VK_F11 && !repeat)
+        platform->RequestFullscreenToggle();
+    }
     else if (wParam == VK_ESCAPE)
     {
       platform->RequestShutdown();
@@ -678,7 +715,27 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
   // decides whether to give the game focus. A left click on the YouGame button Orca draws
   // (UX/YgOrb.h) is reported as "orca orb". No CS_DBLCLKS, so a double click arrives as two
   // presses.
+  case WM_MOUSEMOVE:
+    if (Rollback::LinkReplay::Enabled())
+    {
+      RECT area{};
+      if (GetClientRect(hwnd, &area) && area.right > 0 && area.bottom > 0)
+        Rollback::LinkReplay::PointerMove(static_cast<float>(GET_X_LPARAM(lParam)) / area.right,
+                                          static_cast<float>(GET_Y_LPARAM(lParam)) / area.bottom);
+    }
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+
   case WM_LBUTTONUP:
+    if (Rollback::LinkReplay::Enabled())
+    {
+      if (GetCapture() == hwnd)
+        ReleaseCapture();
+      RECT area{};
+      if (GetClientRect(hwnd, &area) && area.right > 0 && area.bottom > 0)
+        Rollback::LinkReplay::PointerButton(static_cast<float>(GET_X_LPARAM(lParam)) / area.right,
+                                            static_cast<float>(GET_Y_LPARAM(lParam)) / area.bottom,
+                                            false);
+    }
     Orca::UX::YgOrb::UpdateControlsPointer(static_cast<float>(GET_X_LPARAM(lParam)),
                                            static_cast<float>(GET_Y_LPARAM(lParam)), false);
     return DefWindowProc(hwnd, msg, wParam, lParam);
@@ -690,9 +747,13 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
     {
       RECT area{};
       if (GetClientRect(hwnd, &area) && area.right > 0 && area.bottom > 0 &&
-          Rollback::LinkReplay::ClickControls(static_cast<float>(GET_X_LPARAM(lParam)) / area.right,
-                                             static_cast<float>(GET_Y_LPARAM(lParam)) / area.bottom))
+          Rollback::LinkReplay::PointerButton(
+              static_cast<float>(GET_X_LPARAM(lParam)) / area.right,
+              static_cast<float>(GET_Y_LPARAM(lParam)) / area.bottom, true))
+      {
+        SetCapture(hwnd);
         return 0;
+      }
     }
     if (msg == WM_LBUTTONDOWN)
       Orca::UX::YgOrb::UpdateControlsPointer(static_cast<float>(GET_X_LPARAM(lParam)),

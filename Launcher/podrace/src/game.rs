@@ -44,6 +44,8 @@ pub struct ReplayPlan {
     pub fast_loads: bool,
     /// Whether the run was recorded with the names over the players.
     pub nametags: bool,
+    /// Optional starting frame (ORCA_LINK_REPLAY_FROM).
+    pub from_frame: u32,
 }
 
 /// Maps the launcher's `link_stats` setting to Orca's `ORCA_UX_STATS` value (Overlay.cpp).
@@ -411,6 +413,9 @@ impl Game {
                 command
                     .args(["-C", "Dolphin.Interface.CursorVisibility=1"])
                     .env("ORCA_LINK_REPLAY", &files.pads);
+                if plan.from_frame > 0 {
+                    command.env("ORCA_LINK_REPLAY_FROM", plan.from_frame.to_string());
+                }
                 if let Some(codes) = &files.codes {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
@@ -843,6 +848,7 @@ mod tests {
             dual_core: false,
             fast_loads: false,
             nametags: true,
+            from_frame: 0,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
         assert!(out.contains("TAGS=on\n"), "got:\n{out}");
