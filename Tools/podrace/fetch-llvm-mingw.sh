@@ -10,6 +10,7 @@ SHA256=4966284839f53d1f11dfbb73f0c30f8a390e6114355b727d858043c1232b649c
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 if [ ! -d "$OUT/$NAME" ]; then
+  echo "Getting llvm-mingw, once" >&2
   TMP="$(mktemp -d "$OUT/.fetch.XXXXXX")"
   trap 'rm -rf "$TMP"' EXIT
   curl -fsSL --retry 3 -o "$TMP/llvm.tar.xz" \

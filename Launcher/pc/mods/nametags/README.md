@@ -17,7 +17,7 @@ match there, so the code was read in the PC version.
 
 | Function or data | PC | Confidence | What it does |
 | --- | --- | --- | --- |
-| Players | `0x78b294` | read | Player 1's object, then Player 2's, or null. Used here: position `+0x68`, character `+0x64`, joined bit 0x80 of `+0x204`, the place of the floating portrait `+0x8c` / `+0x194` (0.1 higher) / `+0x94`, more state `+0xed8` with the portrait's seconds left at `+0x6f4`. |
+| Players | `0x78b294` | read | Player 1's object, then Player 2's, whether they have joined or not, or null. Used here: position `+0x68`, character `+0x64`, joined bit 0x80 of `+0x204`, the place of the floating portrait `+0x8c` / `+0x194` (0.1 higher) / `+0x94`, more state `+0xed8` with the portrait's seconds left at `+0x6f4`. |
 | Height of a character | `0x401811` | read | How the camera aims at a character (`fn_800ACAF8`): the extents at the object's `+0x1000` and `+0x1004`, times the scale at the character's `+0x54`. |
 | Clip matrix | `0x79cbd8` | read | Sixteen floats that take a place in the world to the picture, for row vectors. The game projects its floating messages with it. |
 | Floating messages | `0x3291400` | read | 64 of `0x9c` bytes: projected place `+0x48`, scale `+0x60`, kind `+0x7c` (0x87 for portraits), id `+0x86` (0xc9 for Player 1, 0xc8 for Player 2), in use `+0x8b`, behind the camera `+0x8e`. |

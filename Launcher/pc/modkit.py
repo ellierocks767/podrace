@@ -6,6 +6,7 @@
     modkit.py text WORDS               where the game's text is, to look for what uses it
     modkit.py code ADDRESS             a function's code, and the line that wraps it
     modkit.py uses ADDRESS             what calls a function or reads a value
+    modkit.py data ADDRESS             the numbers and addresses in a table or a constant
     modkit.py textures DIRECTORY       the game's textures as PNG, under the names mods replace them by
     modkit.py new ID                   a new mod in mods/ID, from the template
     modkit.py build                    Podrace's runner and hooks with every mod in them
@@ -83,12 +84,16 @@ class Game:
         self.starts = self.functions()
 
     def functions(self):
-        """Where functions start: the known ones, and what is called and follows the end of another."""
+        """Where functions start: the known ones, and what follows the end of another and is called or lined up."""
         found = {a for a in self.known if self.text <= a < self.text + len(self.code)}
         for match in re.finditer(rb"\xe8", self.code):
             to = self.target(match.start())
             if to is not None and (self.code[to - 1] in b"\x90\xcc\xc3" or self.code[to - 3:to - 2] == b"\xc2"):
                 found.add(self.text + to)
+        # What fills the gap up to a multiple of 16. Nothing need call what comes next: it can be in a table.
+        for match in re.finditer(rb"(?:\xc3|\xc2..|\xe9....|\xeb.|\xcc)\xcc+(?=[^\xcc])", self.code, re.S):
+            if (self.text + match.end()) % 16 == 0:
+                found.add(self.text + match.end())
         return sorted(found)
 
     def target(self, at):
@@ -103,6 +108,19 @@ class Game:
         i = bisect.bisect_right(self.starts, address)
         end = self.starts[i] if i < len(self.starts) else self.text + len(self.code)
         return (self.starts[i - 1] if i else self.text), end
+
+    def tables(self, start, end):
+        """Where the tables of a function's switches start: they come after its code."""
+        code = self.code[start - self.text:end - self.text]
+        found = [struct.unpack("<I", m[1])[0] for m in re.finditer(rb"\xff\x24[\x85\x8d\x95\x9d\xb5\xbd](.{4})", code, re.S)]
+        return min((a for a in found if start < a < end), default=end)
+
+    def bytes_at(self, address, size):
+        """What the program's file has there, or nothing if the game only fills it in as it runs."""
+        for base, data in self.sections:
+            if base <= address < base + len(data):
+                return data[address - base:address - base + size]
+        return b""
 
     def name(self, address):
         if address in self.known:
@@ -174,15 +192,21 @@ def code(args):
     while end > start and game.code[end - 1 - game.text] == 0xCC:  # What fills the gap to the next one.
         end -= 1
     print(f"{start:#x} {game.name(start)}, {end - start:#x} bytes")
-    first, relative = b"", False
-    for at, data, text in game.instructions(start, end):
+    first, relative, last = b"", False, game.tables(start, end)
+    lines = list(game.instructions(start, last))
+    here = max((i for i, line in enumerate(lines) if line[0] <= address), default=0)
+    for i, (at, data, text) in enumerate(lines):
         if len(first) < 5:
             first += data
             relative |= bool(re.match(r"(j|call|ret|loop)", text))
+        if args.near is not None and abs(i - here) > args.near:
+            continue
         notes = {game.name(n) for n in (int(n, 16) for n in re.findall(r"0x[0-9a-f]{6,7}", text)) if n in game.known}
-        print(f"{'>' if at == address else ' '} {at:06x}  {data.hex(' '):<30} {text}" +
+        print(f"{'>' if i == here and start != address else ' '} {at:06x}  {data.hex(' '):<30} {text}" +
               (f"  ; {', '.join(sorted(notes))}" if notes else ""))
-    print(f"\n{arguments(game, start, end)}")
+    if last < end:
+        print(f"  {last:06x}  the tables of its switches, up to {end:#x}: modkit.py data {last:#x} {end - last}")
+    print(f"\n{arguments(game, start, last)}")
     if relative or len(first) < 5:
         print("It starts with a jump or a call, or is too short, so MOD_WRAP can't take it. Use MOD_CALL at the "
               f"places that call it: modkit.py uses {start:#x}")
@@ -227,6 +251,35 @@ def uses(args):
             where = f"in {start:#x} {game.name(start)}"
         print(f"{at:#x}  {kind:<14} {where}".rstrip())
     print(f"{len(found)} found. A few bytes can look like a use by chance: check with modkit.py code.")
+
+
+def data(args):
+    """Four bytes to a line, as each thing they could be."""
+    game = Game(args.game)
+    address = address_of(args.what, game.known)
+    found = game.bytes_at(address, args.size)
+    if not found:
+        sys.exit(f"The program's file has nothing at {address:#x}: the game fills it in as it runs. Log it from a mod, "
+                 "as the example probe does.")
+    print(f"{address:#x} {game.name(address)}")
+    for i in range(0, len(found), 4):
+        part = found[i:i + 4]
+        line = f"  {address + i:06x} +{i:<4x} {part.hex(' '):<12} {''.join(chr(b) if 32 <= b < 127 else '.' for b in part):<4}"
+        if len(part) == 4:
+            number, decimal = struct.unpack("<i", part)[0], struct.unpack("<f", part)[0]
+            line += f"  {number:>11}  {f'{decimal:.6g}' if 1e-6 < abs(decimal) < 1e9 else '':<12}"
+            to = number & 0xFFFFFFFF
+            words = re.match(rb"[\x20-\x7e]{3,60}(?=\0)", game.bytes_at(to, 61))
+            if to in game.known:
+                line += f"  ; {game.name(to)}"
+            elif game.text <= to < game.text + len(game.code):
+                start, _ = game.function(to)
+                line += f"  ; {'in ' if start != to else ''}{start:#x} {game.name(start)}"
+            elif words:
+                line += f"  ; {words[0].decode()!r}"
+        print(line.rstrip())
+    if len(found) < args.size:
+        print("The program's file has no more here.")
 
 
 # --- Textures ---------------------------------------------------------------------------------------
@@ -349,7 +402,7 @@ def number(directory, names):
     (NUMBERS / "README.md").write_text(text, encoding="utf-8")
     (directory / "numbers.tsv").write_text(text, encoding="utf-8")
     print(f"The mod numbers has {len(listed)} of them numbered as in {directory / 'numbers.tsv'}. To see them: "
-          "modkit.py test numbers")
+          f"modkit.py test numbers\nEvery build has it until you delete {NUMBERS}")
 
 
 # --- Making, building and testing a mod -------------------------------------------------------------
@@ -364,7 +417,8 @@ def new(args):
     if folder.exists():
         sys.exit(f"{folder} is already there")
     shutil.copytree(source, folder)
-    print(f"Made {folder}. Fill in its mod.json and README.md, and write the change in mod.c.")
+    rest = "write the change in mod.c" if (folder / "mod.c").is_file() else "put your own pictures in textures/"
+    print(f"Made {folder}. Fill in its mod.json and README.md, and {rest}.")
 
 
 def compiler():
@@ -373,7 +427,6 @@ def compiler():
         return
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         sys.exit("Put llvm-mingw's bin folder on PATH: https://github.com/mstorsjo/llvm-mingw/releases")
-    print("Getting llvm-mingw, once", file=sys.stderr, flush=True)
     folder = subprocess.run([ROOT / "Tools/podrace/fetch-llvm-mingw.sh", OUT.parent / "llvm-mingw"], check=True,
                             stdout=subprocess.PIPE, text=True).stdout.strip()
     os.environ["PATH"] = folder + os.pathsep + os.environ["PATH"]
@@ -411,8 +464,10 @@ def test(args):
     replay = OUT / "tests" / f"{args.ids[0]}.podrace-pc"
     pictures = OUT / "tests" / f"{args.ids[0]}-pictures"
     replay.parent.mkdir(parents=True, exist_ok=True)
-    shutil.rmtree(pictures, ignore_errors=True)
-    pictures.mkdir()
+    plain = OUT / "tests" / "stock-pictures"
+    for folder in (pictures, plain) if args.stock else (pictures,):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
     # Every step is taken back and run again from eight steps before, and has to come out the same.
     runs = {
         "tour": [["--tour", "--synctest", "8", *chosen, "--shots", args.shots, "--shots-to", pictures]],
@@ -420,6 +475,9 @@ def test(args):
                   "--record-guest" if looks else "--record", replay],
                  ["--tour", "--mods", ids, "--play", replay]],
     }
+    if args.stock:
+        # Taken back like the tour, so that each picture is of the same step.
+        runs["stock"] = [["--tour", "--synctest", "8", "--shots", args.shots, "--shots-to", plain]]
     # The tour never uses the Force or changes character. Random buttons do.
     rooms = args.rooms or ("2,8" if shared else None)
     if rooms:
@@ -427,6 +485,7 @@ def test(args):
     what = {
         "tour": "a scripted game with every step taken back and run again",
         "room": "a room with a slow connection, recorded and played back",
+        "stock": "the scripted game without mods",
         "rooms": f"random buttons in rooms {rooms} with every step taken back and run again",
     }
 
@@ -460,6 +519,12 @@ def test(args):
                 print(f"No run showed {file.stem}. Name a room that has it with --rooms.")
                 good = False
     print(f"Pictures of both players' games are in {pictures}: look at them")
+    if looks:
+        print(f"Only player2's have {', '.join(looks)}. Compare them with player1's.")
+    if args.stock:
+        print(f"The same without mods are in {plain}")
+    elif shared:
+        print(f"Both players' have {', '.join(shared)}. To compare them with the stock game, add --stock.")
     if not good:
         sys.exit("The mod isn't ready")
 
@@ -472,11 +537,13 @@ def pack(args):
     if (folder / "mod.c").is_file():
         compiler()
     try:
-        out = args.output or Path(f"{args.id}-{mods.read(folder)['version']}.zip")
-        mods.pack(folder, out)
+        out = args.output or OUT / f"{args.id}-{mods.read(folder)['version']}.zip"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        manifest = mods.pack(folder, out)
     except mods.Wrong as error:
         sys.exit(f"The mod {args.id}: {error}")
-    print(f"Packed {out.resolve()}. Add it on the Mods page of the launcher. Everyone in a room needs this same file.")
+    print(f"Packed {out.resolve()}. Add it on the Mods page of the launcher." +
+          (" Everyone in a room needs this same file." if manifest["changes_game"] else ""))
 
 
 def main():
@@ -492,8 +559,14 @@ def main():
 
     command(find, "find a function or data by part of its name, or by address", False).add_argument("what")
     command(text, "find text in the program").add_argument("words")
-    command(code, "show a function's code").add_argument("what", metavar="ADDRESS")
+    made = command(code, "show a function's code")
+    made.add_argument("what", metavar="ADDRESS")
+    made.add_argument("--near", type=int, metavar="LINES", help="only this many lines on each side of the address")
     command(uses, "show what uses a function or data").add_argument("what", metavar="ADDRESS")
+    made = command(data, "show the numbers and addresses in a table or a constant")
+    made.add_argument("what", metavar="ADDRESS")
+    made.add_argument("size", type=lambda text: int(text, 0), nargs="?", default=64, metavar="BYTES",
+                      help="how much of it (default: %(default)s)")
     made = command(textures, "save the game's textures as PNG")
     made.add_argument("directory", type=Path)
     made.add_argument("--only", metavar="PATTERN", help="only from the game's files whose path has this in it")
@@ -507,11 +580,16 @@ def main():
     made.add_argument("--rooms", metavar="LIST", help="test these rooms of the game too, as in 2-4,8")
     made.add_argument("--shots", metavar="FRAMES", default="1400,1480,3300,3650,4000",
                       help="take pictures at these frames (default: %(default)s)")
+    made.add_argument("--stock", action="store_true", help="take the same pictures without mods too, to compare")
     made = command(pack, "pack a mod into one file for the launcher", False)
     made.add_argument("id", metavar="ID")
-    made.add_argument("-o", "--output", type=Path, metavar="FILE", help="where to put it (default: ID-VERSION.zip here)")
+    made.add_argument("-o", "--output", type=Path, metavar="FILE", help="where to put it (default: ID-VERSION.zip in Launcher/target/pc-mods)")
     args = parser.parse_args()
-    args.run(args)
+    try:
+        args.run(args)
+        sys.stdout.flush()
+    except BrokenPipeError:  # What it was piped to, such as head, has seen enough.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 if __name__ == "__main__":
