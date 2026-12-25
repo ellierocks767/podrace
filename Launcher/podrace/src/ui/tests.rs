@@ -634,7 +634,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         meta: pc_replays::PcMeta {
             game: podrace_proto::PC_JP_1_0.into(),
             version: "0.7.10".into(),
-            link_compat: Some(podrace_proto::LINK_COMPAT - 1),
+            link_compat: Some(pc_replays::FIRST_PLAYABLE_COMPAT - 1),
             started: 1_796_606_400,
             room: "ABCD".into(),
             seat: 0,
