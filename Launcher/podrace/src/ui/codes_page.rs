@@ -12,16 +12,9 @@ impl App {
                 page_header(
                     ui,
                     "Gecko codes",
-                    "The codes you turn on run in every game Podrace starts.",
+                    "The codes you turn on run in every GameCube game. In a room, both players run the host's.",
                 );
                 self.banners(ui);
-                banner_fixed(
-                    ui,
-                    "In a room, the host's enabled codes apply automatically to both players. Codes \
-                     that set values (studs, characters, unlocks) are the safe kind; a code that \
-                     rewrites the game's own code while you play can desync a run.",
-                    WEAK,
-                );
                 let in_gc_run = self
                     .run
                     .as_ref()
@@ -49,6 +42,16 @@ impl App {
                     banner_fixed(ui, note, ACCENT);
                 }
                 ui.add_enabled_ui(!locked, |ui| self.codes_editor(ui));
+                if !self.codes.list.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "Codes that set values (studs, characters, unlocks) are the safe kind. One that rewrites \
+                             the game's own code while you play can desync a room.",
+                        )
+                        .small()
+                        .color(WEAK),
+                    );
+                }
             });
         });
         if self.codes.list != before {
@@ -58,47 +61,48 @@ impl App {
     }
 
     pub(super) fn codes_editor(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add(big_button("New code", true).min_size(Vec2::new(0.0, 34.0)))
-                .clicked()
-            {
-                self.codes.add(vec![Code {
-                    name: "New code".into(),
-                    ..Code::default()
-                }]);
-                self.code_open = Some(self.codes.list.len() - 1);
+        ui.horizontal(|ui| {
+            ui.set_min_height(34.0);
+            let on = self.codes.active().len();
+            if !self.codes.list.is_empty() {
+                let color = if on > 0 { ACCENT } else { WEAK };
+                ui.label(RichText::new(format!("{on} of {} on", self.codes.list.len())).color(color));
             }
-            if ui.button("Paste codes…").clicked() {
-                self.paste = Some(String::new());
-            }
-            if ui.button("Import a file…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Codes", &["ini", "txt"])
-                    .pick_file()
-                {
-                    match std::fs::read_to_string(&path) {
-                        Ok(text) => self.import_codes(&text, &path.display().to_string()),
-                        Err(e) => {
-                            self.error = Some(format!("Couldn't read {}: {e}", path.display()))
-                        }
-                    }
-                }
-            }
-            for ini in codes::dolphin_game_inis() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .button("Import from Dolphin")
-                    .on_hover_text(ini.display().to_string())
+                    .add(big_button("New code", true).min_size(Vec2::new(0.0, 34.0)))
                     .clicked()
                 {
-                    match std::fs::read_to_string(&ini) {
-                        Ok(text) => self.import_codes(&text, "Dolphin"),
-                        Err(e) => {
-                            self.error = Some(format!("Couldn't read {}: {e}", ini.display()))
+                    self.codes.add(vec![Code {
+                        name: "New code".into(),
+                        ..Code::default()
+                    }]);
+                    self.code_open = Some(self.codes.list.len() - 1);
+                }
+                let add = egui::Button::new("Import").min_size(Vec2::new(0.0, 34.0));
+                egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
+                    if ui.button("Paste codes…").clicked() {
+                        self.paste = Some(String::new());
+                    }
+                    if ui.button("From a file…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Codes", &["ini", "txt"])
+                            .pick_file()
+                        {
+                            self.import_codes_file(&path, &path.display().to_string());
                         }
                     }
-                }
-            }
+                    for ini in codes::dolphin_game_inis() {
+                        if ui
+                            .button("From Dolphin")
+                            .on_hover_text(ini.display().to_string())
+                            .clicked()
+                        {
+                            self.import_codes_file(&ini, "Dolphin");
+                        }
+                    }
+                });
+            });
         });
 
         if let Some(text) = &mut self.paste {
@@ -139,7 +143,6 @@ impl App {
             }
         }
 
-        ui.add_space(4.0);
         if self.codes.list.is_empty() {
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -151,7 +154,7 @@ impl App {
                             .color(TEXT),
                     );
                     ui.label(
-                        RichText::new("Add one, paste a few, or bring yours over from Dolphin.")
+                        RichText::new("Make one, or import yours from a file or Dolphin.")
                             .color(WEAK),
                     );
                     ui.add_space(22.0);
@@ -167,134 +170,36 @@ impl App {
             .map(|c| c.problem(&self.codes.list))
             .collect();
         let mut delete = None;
-        let list_width = (ui.available_width() * 0.42).clamp(220.0, 300.0);
-        ui.horizontal_top(|ui| {
-            // The list.
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                for (i, code) in self.codes.list.iter_mut().enumerate() {
-                    let open = self.code_open == Some(i);
-                    egui::Frame::new()
-                        .fill(if open { RAISED } else { SURFACE })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if open {
-                                ACCENT.gamma_multiply(0.6)
-                            } else {
-                                EDGE
-                            },
-                        ))
-                        .corner_radius(8)
-                        .inner_margin(Margin::symmetric(12, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                toggle(ui, &mut code.enabled);
-                                let text = ui.vertical(|ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(code.name.trim()).color(TEXT),
-                                        )
-                                        .truncate(),
-                                    );
-                                    let lines =
-                                        code.lines.lines().filter(|l| !l.trim().is_empty()).count();
-                                    let mut sub = format!(
-                                        "{lines} line{}",
-                                        if lines == 1 { "" } else { "s" }
-                                    );
-                                    if !code.creator.trim().is_empty() {
-                                        sub.push_str(&format!(" · {}", code.creator.trim()));
-                                    }
-                                    match &problems[i] {
-                                        Some(_) => ui.label(
-                                            RichText::new("Needs fixing").small().color(BAD),
-                                        ),
-                                        None => ui.label(RichText::new(sub).small().color(WEAK)),
-                                    };
-                                });
-                                let hit = ui.interact(
-                                    text.response.rect,
-                                    ui.scope_id().with(("code", i)),
-                                    Sense::click(),
-                                );
-                                if hit.clicked() {
-                                    self.code_open = Some(i);
-                                }
-                                hit.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            });
-                        });
+        let mut open = self.code_open;
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (i, code) in self.codes.list.iter_mut().enumerate() {
+                if i > 0 {
+                    ui.add(egui::Separator::default().spacing(10.0));
                 }
-            });
-
-            // The editor.
-            ui.vertical(|ui| {
-                let Some(i) = self.code_open.filter(|&i| i < self.codes.list.len()) else {
-                    card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Pick a code to edit it.").color(WEAK));
-                        });
-                        ui.add_space(30.0);
+                let editing = open == Some(i);
+                ui.push_id(i, |ui| {
+                    code_row(ui, code, problems[i].is_some(), editing).then(|| {
+                        open = if editing { None } else { Some(i) };
                     });
-                    return;
-                };
-                let code = &mut self.codes.list[i];
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    field(ui, "Name");
-                    ui.add(egui::TextEdit::singleline(&mut code.name).desired_width(f32::INFINITY));
-                    field(ui, "Creator");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut code.creator)
-                            .hint_text("Optional")
-                            .desired_width(f32::INFINITY),
-                    );
-                    field(ui, "Code");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut code.lines)
-                            .code_editor()
-                            .desired_rows(7)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("04123456 00000063"),
-                    );
-                    field(ui, "Notes");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut code.notes)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Optional"),
-                    );
-                    if let Some(problem) = &problems[i] {
-                        ui.label(RichText::new(problem).color(BAD));
+                    if editing && code_fields(ui, code, problems[i].as_deref()) {
+                        delete = Some(i);
                     }
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        toggle(ui, &mut code.enabled);
-                        ui.label(if code.enabled {
-                            "On for your runs"
-                        } else {
-                            "Off"
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new(RichText::new("Delete").color(BAD)))
-                                .clicked()
-                            {
-                                delete = Some(i);
-                            }
-                        });
-                    });
                 });
-            });
+            }
         });
+        self.code_open = open;
         if let Some(i) = delete {
             self.codes.list.remove(i);
             self.code_open = None;
+        }
+    }
+
+    fn import_codes_file(&mut self, path: &std::path::Path, from: &str) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => self.import_codes(&text, from),
+            Err(e) => self.error = Some(format!("Couldn't read {}: {e}", path.display())),
         }
     }
 
@@ -311,4 +216,88 @@ impl App {
             if n == 1 { "" } else { "s" }
         ));
     }
+}
+
+/// A code in the list: its switch, name, who made it and its first line of notes. True when Edit
+/// (or Done) was clicked.
+fn code_row(ui: &mut egui::Ui, code: &mut Code, broken: bool, editing: bool) -> bool {
+    ui.horizontal(|ui| {
+        toggle(ui, &mut code.enabled);
+        ui.add_space(4.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let clicked = ui.button(if editing { "Done" } else { "Edit" }).clicked();
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let name = match code.name.trim() {
+                    "" => "Unnamed code",
+                    name => name,
+                };
+                let color = if code.enabled { TEXT } else { WEAK };
+                ui.add(egui::Label::new(RichText::new(name).size(16.0).color(color)).truncate());
+                let mut about = Vec::new();
+                if !code.creator.trim().is_empty() {
+                    about.push(format!("by {}", code.creator.trim()));
+                }
+                if let Some(note) = code.notes.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    about.push(note.to_string());
+                }
+                if about.is_empty() {
+                    let lines = code.lines.lines().filter(|l| !l.trim().is_empty()).count();
+                    about.push(format!("{lines} line{}", if lines == 1 { "" } else { "s" }));
+                }
+                let (text, color) = if broken {
+                    ("Needs fixing: it won't run until you edit it.".to_string(), BAD)
+                } else {
+                    (about.join(" · "), WEAK)
+                };
+                let line = ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate());
+                if !code.notes.trim().is_empty() {
+                    line.on_hover_text(code.notes.trim());
+                }
+            });
+            clicked
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The open code's fields; true when Delete was clicked.
+fn code_fields(ui: &mut egui::Ui, code: &mut Code, problem: Option<&str>) -> bool {
+    ui.add_space(4.0);
+    let half = (ui.available_width() - 16.0) / 2.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        for (label, text, hint) in [
+            ("Name", &mut code.name, ""),
+            ("Creator", &mut code.creator, "Optional"),
+        ] {
+            ui.vertical(|ui| {
+                ui.set_width(half);
+                ui.spacing_mut().item_spacing.y = 10.0;
+                field(ui, label);
+                ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
+            });
+        }
+    });
+    ui.spacing_mut().item_spacing.y = 10.0;
+    field(ui, "Code");
+    ui.add(
+        egui::TextEdit::multiline(&mut code.lines)
+            .code_editor()
+            .desired_rows(6)
+            .desired_width(f32::INFINITY)
+            .hint_text("04123456 00000063"),
+    );
+    if let Some(problem) = problem {
+        ui.label(RichText::new(problem).color(BAD));
+    }
+    field(ui, "Notes");
+    ui.add(
+        egui::TextEdit::multiline(&mut code.notes)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY)
+            .hint_text("Optional"),
+    );
+    ui.button(RichText::new("Delete this code").color(BAD)).clicked()
 }

@@ -635,6 +635,7 @@ fn render_ui_previews() {
         let img = rasterize_egui(900, 640, |ui| {
             page_body(ui, |ui| {
                 let view = PcControls {
+                    port: 0,
                     players: &players,
                     seen: Some(&seen),
                     keys: Default::default(),

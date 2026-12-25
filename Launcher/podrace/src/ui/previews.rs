@@ -137,10 +137,27 @@ fn render_page_previews() {
     let shots: &[(&str, fn(&mut App, RoomMode))] = &[
         ("play", |_, _| {}),
         ("first-run", |_, _| {}),
-        ("codes", |a, _| a.page = Page::Codes),
+        ("codes", |a, _| {
+            a.page = Page::Codes;
+            a.codes = codes::Codes::bundled();
+            a.codes.list[0].enabled = true;
+            a.code_open = Some(1);
+        }),
+        ("codes-empty", |a, _| a.page = Page::Codes),
         ("replays", |a, _| a.page = Page::Replays),
         ("settings", |a, _| a.page = Page::Settings),
         ("controls", |a, _| a.page = Page::Controls),
+        ("controls-pads", |a, _| {
+            a.page = Page::Controls;
+            a.adapter = Some(adapter::Status::Windows(adapter::Windows {
+                adapters: vec![adapter::WindowsAdapter {
+                    driver: Some("WinUSB".into()),
+                    started: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+        }),
         ("room-host", |a, mode| enter_room(a, mode, 0, true)),
         ("room-guest", |a, mode| enter_room(a, mode, 1, true)),
         ("room-alone", |a, mode| enter_room(a, mode, 0, false)),
@@ -151,7 +168,7 @@ fn render_page_previews() {
             continue;
         }
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
-            if (name, game) == ("codes", "pc") {
+            if name.starts_with("codes") && game == "pc" {
                 continue;
             }
             // The tall one shows what the window scrolls to.
