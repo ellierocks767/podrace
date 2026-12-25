@@ -59,13 +59,13 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                tab_body(ui, |ui| {
+                page_body(ui, |ui| {
                     let subtitle = if pc {
                         "LEGO Star Wars: The Video Game  ·  PC, Japanese 1.0"
                     } else {
                         "LEGO Star Wars: The Video Game  ·  GameCube, USA"
                     };
-                    play_hero(ui, "Play", subtitle, |_| {});
+                    hero(ui, "Play", subtitle, |_| {});
                     self.banners(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {
@@ -278,7 +278,7 @@ impl App {
                 },
             );
             if pc {
-                restart_tip(ui);
+                restart_tip(ui, false);
             }
         });
     }
@@ -520,19 +520,16 @@ fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
     }
 }
 
-pub(super) fn restart_tip(ui: &mut egui::Ui) {
+pub(super) fn restart_tip(ui: &mut egui::Ui, room: bool) {
+    let tip = if room {
+        "Ctrl+Shift+R restarts the game for both of you, from the host’s saves."
+    } else {
+        "Ctrl+Shift+R restarts the game."
+    };
     ui.add(
         egui::Label::new(
-            RichText::new(
-                "Ctrl+Shift+R restarts the game. In co-op, both restart from the host’s saves.",
-            )
-            .color(WEAK),
+            RichText::new(tip).color(WEAK),
         )
         .wrap(),
     );
-}
-
-fn play_hero(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {
-    page_header(ui, title, subtitle);
-    add(ui);
 }

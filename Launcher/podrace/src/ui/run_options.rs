@@ -89,7 +89,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.scope(|ui| {
                 ui.set_width(COLUMN);
-                ui.add_space(18.0);
+                ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
                 ui.label("Gecko codes");
             });
             let summary = if names.is_empty() {

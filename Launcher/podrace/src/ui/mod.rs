@@ -14,6 +14,7 @@ use crate::{
     replays, update, App, Page, RoomMode, VERSION,
 };
 
+mod backdrop;
 mod codes_page;
 mod controls_page;
 mod pc_display;
@@ -30,6 +31,7 @@ mod previews;
 #[cfg(test)]
 mod tests;
 
+use backdrop::hero;
 #[cfg(test)]
 use controls_page::*;
 #[cfg(test)]
@@ -97,22 +99,28 @@ impl App {
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin {
                 left: 14,
                 right: 14,
-                top: 26,
-                bottom: 18,
+                top: 14,
+                bottom: 12,
             }))
-            .show(ui, |ui| self.sidebar(ui));
+            .show(ui, |ui| {
+                backdrop::paint_sidebar_bg(ui.painter(), ui.max_rect().expand2(Vec2::new(14.0, 14.0)));
+                self.sidebar(ui);
+            });
         let edge = nav.response.rect;
         ui.painter()
             .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
         self.pc_controls_shown = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))
-            .show(ui, |ui| match self.page {
-                Page::Play => self.play_page(ui),
-                Page::Codes => self.codes_page(ui),
-                Page::Replays => self.replays_page(ui),
-                Page::Settings => self.settings_page(ui),
-                Page::Controls => self.controls_page(ui),
+            .show(ui, |ui| {
+                backdrop::paint_canvas_bg(ui.painter(), ui.max_rect());
+                match self.page {
+                    Page::Play => self.play_page(ui),
+                    Page::Codes => self.codes_page(ui),
+                    Page::Replays => self.replays_page(ui),
+                    Page::Settings => self.settings_page(ui),
+                    Page::Controls => self.controls_page(ui),
+                }
             });
         if !self.pc_controls_shown {
             self.pc_pads = None;

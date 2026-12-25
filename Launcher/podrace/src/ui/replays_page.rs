@@ -40,10 +40,10 @@ impl App {
     fn replay_toolbar(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
         ui.spacing_mut().item_spacing.y = 10.0;
+        // Two switches and three buttons don't fit on one row in a small window.
+        let stacked = pc && ui.available_width() < 600.0;
         ui.horizontal(|ui| {
-            let tight = ui.available_width() < 600.0;
-            ui.spacing_mut().button_padding.x = if tight { 4.0 } else { 10.0 };
-            ui.spacing_mut().item_spacing.x = if tight { 5.0 } else { 12.0 };
+            ui.spacing_mut().item_spacing.x = 12.0;
             let label = if pc { "Save co-op runs" } else { "Save replays" };
             setting_switch(
                 ui,
@@ -57,9 +57,42 @@ impl App {
                     record_solo_checkbox(ui, &mut self.settings.pc_record_solo);
                 });
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if pc
-                    && ui.button("Import…").on_hover_text("Add a .podrace-pc file to your replays.").clicked()
+            if !stacked {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.replay_buttons(ui, true));
+            }
+        });
+        if pc {
+            ui.add_space(-6.0);
+            ui.label(
+                RichText::new("Level music and opening movies don’t play while recording solo runs.")
+                    .small()
+                    .color(WEAK),
+            );
+        }
+        if stacked {
+            ui.horizontal(|ui| self.replay_buttons(ui, false));
+        }
+    }
+
+    /// Drawn from the right on a shared row, so the order flips to read the same either way.
+    fn replay_buttons(&mut self, ui: &mut egui::Ui, from_right: bool) {
+        let pc = self.settings.play_pc;
+        let mut order = [0, 1, 2];
+        if from_right {
+            order.reverse();
+        }
+        for button in order {
+            match button {
+                0 if ui.button("Open folder").clicked() => {
+                    let root = if pc { pc_replays::root } else { replays::root };
+                    open_path(&root(&self.dirs.data));
+                }
+                1 if ui.button("Refresh").clicked() => self.refresh_replays(),
+                2 if pc
+                    && ui
+                        .button("Import…")
+                        .on_hover_text("Add a .podrace-pc file to your replays.")
+                        .clicked() =>
                 {
                     if let Some(src) = rfd::FileDialog::new()
                         .set_title("Import a PC replay")
@@ -69,22 +102,8 @@ impl App {
                         self.import_pc_replay(&src);
                     }
                 }
-                if ui.button("Refresh").clicked() {
-                    self.refresh_replays();
-                }
-                if ui.button("Open folder").clicked() {
-                    let root = if pc { pc_replays::root } else { replays::root };
-                    open_path(&root(&self.dirs.data));
-                }
-            });
-        });
-        if pc {
-            ui.add_space(-6.0);
-            ui.label(
-                RichText::new("Level music and opening movies don’t play while recording solo runs.")
-                    .small()
-                    .color(WEAK),
-            );
+                _ => {}
+            }
         }
     }
 

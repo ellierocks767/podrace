@@ -437,7 +437,8 @@ pub(super) fn segments(
         let inner = r.shrink(3.0);
         let p = ui.painter();
         if on {
-            p.rect_filled(inner, 6, if enabled { ACCENT } else { ACCENT.gamma_multiply(0.5) });
+            let (fill, edge) = segment_on(enabled);
+            p.rect(inner, 6, fill, edge, egui::StrokeKind::Inside);
         } else if response.hovered() && enabled {
             p.rect_filled(inner, 6, HOVER);
         }
@@ -445,8 +446,8 @@ pub(super) fn segments(
             p.rect_stroke(inner, 6, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
         }
         let color = match (on, enabled) {
-            (true, _) => INK,
-            (false, true) => TEXT,
+            (true, true) => TEXT,
+            (true, false) | (false, true) => WEAK,
             (false, false) => FAINT,
         };
         p.text(inner.center(), Align2::CENTER_CENTER, label, FontId::proportional(15.0), color);

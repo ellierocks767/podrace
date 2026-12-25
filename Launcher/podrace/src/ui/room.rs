@@ -30,7 +30,7 @@ impl App {
         let swapped = !is_pc && !spectate && self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            tab_body(ui, |ui| {
+            page_body(ui, |ui| {
                 let lobby = self.lobby.as_ref().unwrap();
                 let narrow = ui.available_width() < 680.0;
                 ui.horizontal(|ui| {
@@ -127,7 +127,7 @@ impl App {
                     ),
                 };
                 // Side by side when both cards fit, else one above the other.
-                if ui.available_width() < 520.0 {
+                if ui.available_width() < 480.0 {
                     for (i, seat) in seats.into_iter().enumerate() {
                         draw(ui, i, seat);
                     }
@@ -239,6 +239,7 @@ impl App {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.spacing_mut().interact_size.y = 24.0;
                                     ui.label(RichText::new("Input delay").small().color(WEAK));
                                     ui.add(
                                         egui::Slider::new(&mut self.settings.delay, 0..=6).custom_formatter(
@@ -302,7 +303,7 @@ impl App {
                     });
                 }
                 if is_pc {
-                    play::restart_tip(ui);
+                    play::restart_tip(ui, true);
                 }
                 let lobby = self.lobby.as_mut().unwrap();
                 // Chat and what happened.

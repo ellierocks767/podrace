@@ -31,11 +31,20 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
             );
         });
     }
-    ui.horizontal_wrapped(|ui| {
+    ui.columns(2, |cols| {
+        setting_switch(
+            &mut cols[0],
+            "Windowed",
+            &mut s.pc_windowed,
+            "Plays in a window instead of filling the screen.",
+        );
         if !s.pc_windowed {
-            ui.checkbox(&mut s.pc_vsync, "VSync")
-                .on_hover_text("Never tears. Off, it can feel a little quicker but may tear.");
+            setting_switch(
+                &mut cols[1],
+                "VSync",
+                &mut s.pc_vsync,
+                "Never tears. Off, it can feel a little quicker but may tear.",
+            );
         }
-        ui.checkbox(&mut s.pc_windowed, "Windowed");
     });
 }
