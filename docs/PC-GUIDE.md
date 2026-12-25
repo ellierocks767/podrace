@@ -57,6 +57,9 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
    reach you.
 4. When the game reaches the diner, the guest presses Start to join.
 
+Resolution, VSync, Windowed and **Show ping** are each player's own. They're in the room under **Your game
+only** and don't have to match your partner's.
+
 The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves
 stay separate.
 
