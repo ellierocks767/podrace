@@ -921,20 +921,13 @@ impl App {
                             // The partner's launcher has to carry the host's choice to its game.
                             let synced = lobby.room_settings_sync
                                 && lobby.peer.as_ref().is_none_or(|peer| peer.player.room_settings);
-                            let hover = "The developers' LEGO Options debug menu, listed in Extras, \
-                                 and pausing in cutscenes, for practice. Both games get the host's choice.";
-                            if lobby.seat == 0 {
-                                ui.add_enabled(
-                                    synced,
-                                    egui::Checkbox::new(&mut self.settings.pc_baby_menu, "Baby menu"),
-                                )
-                                .on_hover_text(hover)
-                                .on_disabled_hover_text("Your partner's Podrace is too old to share it.");
-                            } else {
-                                let mut baby_menu = synced && lobby.room_settings.baby_menu;
-                                ui.add_enabled(false, egui::Checkbox::new(&mut baby_menu, "Baby menu"))
-                                    .on_disabled_hover_text(format!("{hover} The host picks it."));
-                            }
+                            pc_room_options(
+                                ui,
+                                &mut self.settings,
+                                lobby.seat == 0,
+                                synced,
+                                lobby.room_settings.baby_menu,
+                            );
                             ui.add_space(8.0);
                         }
                         let fast_loads_changed = !is_pc
@@ -2213,46 +2206,11 @@ impl App {
                         });
                         ui.add(egui::Separator::default().spacing(10.0));
                         ui.add_enabled_ui(!starting && !running, |ui| {
-                            row(ui, "Resolution", |ui| {
-                                let mut modes = vec![(None, "Game default".to_owned())];
-                                modes.extend(pc::RESOLUTIONS.iter().map(|&(w, h)| {
-                                    (Some((w, h)), format!("{w} × {h}"))
-                                }));
-                                combo(ui, "pc_resolution", &mut self.settings.pc_resolution, modes).on_hover_text(
-                                    "How sharply the game draws. 640 × 480 is softer, like GameCube, and can \
-                                     look smoother in motion. The picture is always 4:3, with black \
-                                     bars on a wider screen instead of stretching.",
-                                );
-                            });
-                            if !pc::WINE && !self.settings.pc_windowed {
-                                row(ui, "Refresh rate", |ui| {
-                                    let mut rates = vec![(None, "Automatic (best)".to_owned())];
-                                    rates.extend([60, 120, 144, 165, 240].map(|hz| {
-                                        // 60 fps can't be even on the others without variable refresh.
-                                        let note = if hz % 60 == 0 { "" } else { " (G-Sync/FreeSync only)" };
-                                        (Some(hz), format!("{hz} Hz{note}"))
-                                    }));
-                                    combo(ui, "pc_refresh", &mut self.settings.pc_refresh, rates).on_hover_text(
-                                        "The game runs at 60 fps. Automatic picks a rate that shows it evenly, \
-                                         and uses G-Sync or FreeSync when it's on. Without them, 144 and \
-                                         165 Hz stutter.",
-                                    );
-                                });
-                            }
+                            pc_display_options(ui, &mut self.settings, "Game default");
                             ui.horizontal_wrapped(|ui| {
-                                if !self.settings.pc_windowed {
-                                    ui.checkbox(&mut self.settings.pc_vsync, "VSync").on_hover_text(
-                                        "Never tears. Off, it can feel a little quicker but may tear.",
-                                    );
-                                }
-                                ui.checkbox(&mut self.settings.pc_windowed, "Windowed");
                                 ui.checkbox(&mut self.settings.pc_baby_menu, "Baby menu").on_hover_text(
                                     "The developers' LEGO Options debug menu, listed in Extras, \
                                      and pausing in cutscenes, for practice. In a room the host picks it.",
-                                );
-                                ui.checkbox(&mut self.settings.pc_show_ping, "Show ping").on_hover_text(
-                                    "During a linked run, the game shows the round trip to your partner \
-                                     in the bottom-right corner, where its frame counter would go.",
                                 );
                                 record_solo_checkbox(ui, &mut self.settings.pc_record_solo);
                             });
@@ -3261,6 +3219,81 @@ fn playback_status(playback: &crate::Playback) -> String {
 fn pc_play_progress(detail: &str) -> Option<(u32, u32)> {
     let (at, total) = detail.split_once('/')?;
     Some((at.parse().ok()?, total.parse().ok()?))
+}
+
+/// How this player's PC game is shown. `saved` names the size from the game's own options.
+fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, saved: &str) {
+    row(ui, "Resolution", |ui| {
+        let mut modes = vec![(None, saved.to_owned())];
+        modes.extend(
+            pc::RESOLUTIONS
+                .iter()
+                .map(|&(w, h)| (Some((w, h)), format!("{w} × {h}"))),
+        );
+        combo(ui, "pc_resolution", &mut s.pc_resolution, modes).on_hover_text(
+            "How sharply the game draws. 640 × 480 is softer, like GameCube, and can look smoother \
+             in motion. The picture is always 4:3, with black bars on a wider screen instead of \
+             stretching.",
+        );
+    });
+    if !pc::WINE && !s.pc_windowed {
+        row(ui, "Refresh rate", |ui| {
+            let mut rates = vec![(None, "Automatic (best)".to_owned())];
+            rates.extend([60, 120, 144, 165, 240].map(|hz| {
+                // 60 fps can't be even on the others without variable refresh.
+                let note = if hz % 60 == 0 { "" } else { " (G-Sync/FreeSync only)" };
+                (Some(hz), format!("{hz} Hz{note}"))
+            }));
+            combo(ui, "pc_refresh", &mut s.pc_refresh, rates).on_hover_text(
+                "The game runs at 60 fps. Automatic picks a rate that shows it evenly, and uses \
+                 G-Sync or FreeSync when it's on. Without them, 144 and 165 Hz stutter.",
+            );
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        if !s.pc_windowed {
+            ui.checkbox(&mut s.pc_vsync, "VSync")
+                .on_hover_text("Never tears. Off, it can feel a little quicker but may tear.");
+        }
+        ui.checkbox(&mut s.pc_windowed, "Windowed");
+    });
+}
+
+/// A PC room's settings: the host's for both games, then this player's own. `synced` when both
+/// launchers can share the host's.
+fn pc_room_options(
+    ui: &mut egui::Ui,
+    s: &mut settings::Settings,
+    host: bool,
+    synced: bool,
+    host_baby_menu: bool,
+) {
+    let hover = "The developers' LEGO Options debug menu, listed in Extras, and pausing in \
+                 cutscenes, for practice. Both games get the host's choice.";
+    let section = |ui: &mut egui::Ui, title: &str, note: &str| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(title).strong().color(TEXT));
+            ui.label(RichText::new(note).color(WEAK));
+        });
+    };
+    section(ui, "Both games", if host { "You pick these." } else { "The host picks these." });
+    if host {
+        ui.add_enabled(synced, egui::Checkbox::new(&mut s.pc_baby_menu, "Baby menu"))
+            .on_hover_text(hover)
+            .on_disabled_hover_text("Your partner's Podrace is too old to share it.");
+    } else {
+        let mut baby_menu = synced && host_baby_menu;
+        ui.add_enabled(false, egui::Checkbox::new(&mut baby_menu, "Baby menu"))
+            .on_disabled_hover_text(hover);
+    }
+    ui.add_space(8.0);
+    section(ui, "Your game only", "Your partner picks their own, and they don't have to match.");
+    // The guest's game starts from the host's options file.
+    pc_display_options(ui, s, if host { "Game default" } else { "Same as the host's game" });
+    ui.checkbox(&mut s.pc_show_ping, "Show ping").on_hover_text(
+        "The game shows the round trip to your partner in the bottom-right corner, where its \
+         frame counter would go.",
+    );
 }
 
 fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
@@ -5568,6 +5601,18 @@ mod tests {
                                 );
                             }
                         });
+                    });
+                });
+            });
+            img.save(dir.join(name)).unwrap();
+        }
+        for (name, host) in [("pc_room_host.png", true), ("pc_room_guest.png", false)] {
+            let mut settings = settings::Settings::default();
+            let img = rasterize_egui(760, 390, |ui| {
+                page_body(ui, |ui| {
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        pc_room_options(ui, &mut settings, host, true, true);
                     });
                 });
             });

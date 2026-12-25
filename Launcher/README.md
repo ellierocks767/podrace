@@ -46,7 +46,9 @@ is made for 4:3, so its picture is always 4:3 with black bars, never stretched: 
 resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
 list no longer stops the game. Fullscreen is exclusive, on Wine too, where it falls back to a
 borderless window if the display refuses. **Windowed** makes the game draw in a normal window. The launcher saves
-these settings separately from Dolphin's graphics settings. The frame limit is 60 fps in either mode
+these settings separately from Dolphin's graphics settings. In a room they're under **Your game
+only**, with **Show ping**: each player picks their own, and they don't have to match. Only the guest's
+default size comes from the host's game. The frame limit is 60 fps in either mode
 (the game can still run slower during movies and menus).
 
 **VSync** in fullscreen stops the picture tearing. Off, a frame goes to the screen as soon as it's
