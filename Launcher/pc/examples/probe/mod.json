@@ -1,0 +1,7 @@
+{
+  "name": "Probe",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Writes what a mod being made does to the log.",
+  "changes_game": false
+}

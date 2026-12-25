@@ -3,6 +3,7 @@
 """Everything it takes to write a mod for the PC game. docs/pc-modding.md explains how.
 
     modkit.py find NAME                where the game's functions and data are
+    modkit.py text WORDS               where the game's text is, to look for what uses it
     modkit.py code ADDRESS             a function's code, and the line that wraps it
     modkit.py uses ADDRESS             what calls a function or reads a value
     modkit.py textures DIRECTORY       the game's textures as PNG, under the names mods replace them by
@@ -10,7 +11,7 @@
     modkit.py build                    Podrace's runner and hooks with every mod in them
     modkit.py test ID                  build, then play the mod in a test room and check that nothing drifts
 
-All but find, new and build read your own copy of the Japanese 1.0 PC release. Name its LegoStarwars.exe
+All but find, new and build need your own copy of the Japanese 1.0 PC release. Name its LegoStarwars.exe
 with --game or PODRACE_PC_GAME.
 """
 import argparse
@@ -141,6 +142,18 @@ def find(args):
     for address in sorted(found):
         kind, name, gc, tier = rows[address]
         print(f"{address:#x}  {tier:<11} {kind:<5} {name}  (GameCube {gc:#x})")
+
+
+def text(args):
+    """The strings in the game that have these words in them."""
+    game = Game(args.game)
+    count = 0
+    for base, data in game.sections[1:]:
+        for match in re.finditer(rb"[^\0]*" + re.escape(args.words.encode("utf-8")) + rb"[^\0]*", data, re.I):
+            count += 1
+            print(f"{base + match.start():#x}  {match[0][:200].decode('utf-8', 'replace')!r}")
+    if not count:
+        sys.exit("The program has no such text. Most of what the game shows comes from its own files instead.")
 
 
 def code(args):
@@ -457,6 +470,7 @@ def main():
         return made
 
     command(find, "find a function or data by part of its name, or by address", False).add_argument("what")
+    command(text, "find text in the program").add_argument("words")
     command(code, "show a function's code").add_argument("what", metavar="ADDRESS")
     command(uses, "show what uses a function or data").add_argument("what", metavar="ADDRESS")
     made = command(textures, "save the game's textures as PNG")

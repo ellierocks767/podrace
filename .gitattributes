@@ -8,3 +8,8 @@ Tools/orca/mods/*.json text eol=lf
 Source/Core/Core/Orca/Games/**/Rulesets/*.json text eol=lf
 # Windows checkouts must hash Data/Sys and test fixtures byte-for-byte like macOS: no EOL conversion for .ini
 *.ini -text
+# Podrace: both players' builds of a PC mod must hash the same: LF everywhere
+Launcher/pc/**/mod.json text eol=lf
+Launcher/pc/mods/**/*.[ch] text eol=lf
+Launcher/pc/examples/**/*.[ch] text eol=lf
+Launcher/pc/test-mods/**/*.[ch] text eol=lf

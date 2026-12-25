@@ -115,8 +115,10 @@ jobs:
         run: |
           export PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$RUNNER_TEMP"):$PATH"
           Launcher/pc/build.sh "$RUNNER_TEMP/pc"
-          # The test programs also try mods that only exist for them.
-          PODRACE_PC_MOD_FOLDERS="$PWD/Launcher/pc/test-mods" Launcher/pc/build.sh "$RUNNER_TEMP/pc-test"
+          python3 Launcher/pc/mods-test.py
+          # The examples and the mods for tests aren't in a release, but have to build.
+          PODRACE_PC_MOD_FOLDERS="$PWD/Launcher/pc/test-mods:$PWD/Launcher/pc/examples" \
+            Launcher/pc/build.sh "$RUNNER_TEMP/pc-test"
           # The tests below are for this machine, so they use its own compiler.
           export PATH="${PATH#*:}"
           test -s "$RUNNER_TEMP/pc/podrace-pc.exe"
