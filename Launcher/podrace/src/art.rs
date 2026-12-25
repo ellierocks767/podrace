@@ -18,6 +18,12 @@ pub fn menu_layout(painter: &Painter, text: &str, height: f32, spacing: f32) -> 
 
 pub fn paint_menu(painter: &Painter, pos: Pos2, galley: Arc<Galley>, color: Color32) {
     let radius = galley.job.sections[0].format.font_id.size * 0.034;
+    // Soft drop shadow keeps display lettering legible over bright horizon art.
+    painter.galley_with_override_text_color(
+        pos + Vec2::new(0.0, radius * 1.6),
+        galley.clone(),
+        Color32::from_black_alpha(120),
+    );
     for step in 0..8 {
         let angle = step as f32 * std::f32::consts::FRAC_PI_4;
         let offset = radius * Vec2::angled(angle);
