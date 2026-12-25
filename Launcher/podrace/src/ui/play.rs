@@ -444,6 +444,7 @@ impl App {
                         }
                         if let Some(dir) = dialog.pick_folder() {
                             self.settings.pc_game = Some(dir);
+                            crate::game_art::reload(ui.ctx());
                         }
                     } else if let Some(path) = rfd::FileDialog::new()
                         .add_filter("GameCube disc", &["iso", "gcm", "rvz", "wia", "ciso"])
@@ -451,6 +452,7 @@ impl App {
                     {
                         self.disc_id = disc::read_id(&path);
                         self.settings.disc = Some(path);
+                        crate::game_art::reload(ui.ctx());
                     }
                 }
                 let text = if game.path.is_empty() {

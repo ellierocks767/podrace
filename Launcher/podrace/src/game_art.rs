@@ -89,6 +89,13 @@ pub fn update(ctx: &egui::Context, source: Source) {
     });
 }
 
+/// Has the next `update` read the art again, even from the same place: a disc or folder that
+/// couldn't be read before may be complete now. Art already up stays until then.
+pub fn reload(ctx: &egui::Context) {
+    let shown = get(ctx);
+    ctx.data_mut(|d| d.insert_temp::<Slot>(slot(), (Source::default(), shown)));
+}
+
 /// Loads the art before returning, for the page previews.
 #[cfg(test)]
 pub fn load_now(ctx: &egui::Context, source: Source) {
@@ -278,6 +285,19 @@ fn gx_texture(file: &[u8], index: usize, size: [usize; 2]) -> Option<ColorImage>
 mod tests {
     use super::*;
     use eframe::egui::Color32;
+
+    #[test]
+    fn picking_the_same_copy_again_reads_it_again() {
+        let ctx = egui::Context::default();
+        let source: Source = (None, Some("missing.iso".into()));
+        let seen = || ctx.data(|d| d.get_temp::<Slot>(slot())).unwrap().0;
+        update(&ctx, source.clone());
+        assert!(seen() == source);
+        reload(&ctx);
+        assert!(seen() != source);
+        update(&ctx, source.clone());
+        assert!(seen() == source);
+    }
 
     #[test]
     fn faces_are_in_order() {
