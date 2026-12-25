@@ -269,8 +269,7 @@ impl App {
             ReplayAction::Watch(index, title, trusted, from_frame) if pc => {
                 self.confirm_states = None;
                 self.start_from = None;
-                let _ = from_frame;
-                self.play_pc_replay(index, title, trusted);
+                self.play_pc_replay(index, title, trusted, from_frame);
             }
             ReplayAction::Watch(index, title, _, from_frame) => {
                 self.start_from = None;
@@ -697,8 +696,7 @@ pub(super) fn replay_card(
                 if ui.add(quiet("Folder")).on_hover_text("Open this recording's folder.").clicked() {
                     action = Some(ReplayAction::Folder(run.folder.to_path_buf()));
                 }
-                if !run.pc
-                    && run.playable
+                if run.playable
                     && ui
                         .add_enabled(blocked.is_none(), quiet("Start from…"))
                         .on_hover_text("Start playback from a chosen level or timestamp.")
@@ -825,6 +823,55 @@ mod tests {
             }
             for (label, rect) in &texts {
                 assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn start_from_picker_fits_at_minimum_width_for_both_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            let path = if pc {
+                app.pc_replays.as_ref().unwrap()[0].path.clone()
+            } else {
+                app.replays.as_ref().unwrap()[0].path.clone()
+            };
+            app.start_from = Some(crate::StartFrom {
+                path,
+                markers: vec![
+                    replays::Marker {
+                        frame: 638,
+                        kind: replays::MarkerKind::Level,
+                        level: 123,
+                        label: "Dexter's Diner".into(),
+                    },
+                    replays::Marker {
+                        frame: 2762,
+                        kind: replays::MarkerKind::Level,
+                        level: 2,
+                        label: "Negotiations".into(),
+                    },
+                    replays::Marker {
+                        frame: 3812,
+                        kind: replays::MarkerKind::Level,
+                        level: 8,
+                        label: "Invasion of Naboo".into(),
+                    },
+                ],
+                time_text: "0:46".into(),
+            });
+            let texts = rendered_text(624.0, 1400.0, |ui| {
+                app.replay_toolbar(ui);
+                app.replay_list(ui, true);
+            });
+            let has = |label| texts.iter().any(|(t, _)| t == label);
+            for label in ["Start from…", "Watch from time", "Close", "Negotiations (0:46)"] {
+                assert!(has(label), "pc={pc}: missing {label}");
+            }
+            for (label, rect) in &texts {
+                assert!(rect.right() <= 584.0, "pc={pc}: {label} overflowed: {rect:?}");
             }
         }
     }

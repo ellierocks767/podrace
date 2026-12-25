@@ -2620,7 +2620,7 @@ impl App {
 
     /// Plays a saved PC replay from its recorded saves in an isolated playback folder. `trusted`: the
     /// player lets the file's own game states in, though this PC may not have made it.
-    fn play_pc_replay(&mut self, index: usize, title: String, trusted: bool) {
+    fn play_pc_replay(&mut self, index: usize, title: String, trusted: bool, from_frame: u32) {
         self.error = None;
         self.notice = None;
         if self.run.is_some() || self.lobby.is_some() {
@@ -2683,6 +2683,7 @@ impl App {
             path: opened.path.clone(),
             mods,
             states,
+            from_frame: from_frame.min(opened.frames),
         };
         self.pc_playback = Some(PcPlayback {
             game: None,
@@ -2698,7 +2699,8 @@ impl App {
         });
         let playback_dir = pc_saves::playback_dir(&self.dirs.data);
         let log = self.dirs.data.join("pc-replay.log");
-        let display = self.settings.pc_display();
+        let mut display = self.settings.pc_display();
+        display.windowed = true;
         let saves = opened.saves;
         let events = self.events_tx.clone();
         let wake = self.wake.clone();

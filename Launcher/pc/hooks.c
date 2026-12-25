@@ -318,6 +318,8 @@ static int present(int a, int b) {
     }
     if (live_step && !replay_fast())
         pacing_wait(linked ? link_correction_pending : NULL);
+    if (replay_playing())
+        replay_pause_loop();
     pin_fpu();
     return result;
 }
@@ -519,7 +521,8 @@ static BOOL install(void) {
                redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) &&
                redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad) && mods_install();
     }
-    BOOL use_window = GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) != 0;
+    BOOL use_window = GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) != 0 ||
+                      GetEnvironmentVariableW(L"PODRACE_PC_REPLAY", NULL, 0) != 0;
     UINT width = 0, height = 0;
     char size[16];
     DWORD length = GetEnvironmentVariableA("PODRACE_PC_RESOLUTION", size, sizeof(size));
@@ -559,8 +562,8 @@ static BOOL install(void) {
     // What makes a run the same every time it's played.
     BOOL steady = linked || replay_playing() || replay_recording();
     if (((linked || replay_recording()) && !n) ||
-        (linked && (!effects_install(redirect) || !smooth_install(redirect) ||
-                    !replayed_install(redirect))) ||
+        (linked && (!effects_install(redirect) || !smooth_install(redirect))) ||
+        ((linked || replay_playing()) && !replayed_install(redirect)) ||
         (steady && !redirect((BYTE *)0x480c20, 0x528920, snapshot_arena)))
         return FALSE;
     // Solo too: Alt+Tab out of fullscreen can lose the device again while the game recovers.

@@ -440,3 +440,47 @@ The launcher's Stop pipe closed the recording and exited cleanly. The Wine pacin
 stall the next interval took 16.667 ms. Two fullscreen games with VSync unset completed
 `pair.py --fullscreen --frames 1800 --synctest 4 --lose-device 940` with 1,800 checked
 frames, zero differences and no audit drift.
+
+## Replay player overhaul (0.9.0)
+
+Measured on Star (Ryzen 7 3700X, RTX 3070 Ti, Linux, Wine 11.23 + DXVK for PC, Dolphin nogui
+for GameCube, null audio sink).
+
+### GameCube (`GL5E4F`, two-tier zstd + XOR cache)
+
+| Measure | Value |
+|---|---|
+| Raw rollback savestate size | 33.6 MiB |
+| Savestate save / load time | ~18 ms / ~22 ms |
+| zstd level-1 full keyframe (every 60 s) | ~4.2 MiB (compressed off-thread) |
+| XOR delta against prior keyframe (every 10 s & level change) | ~1.5–2.2 MiB |
+| Unseen fast-forward (rendering skipped via `SkipRenderFrame`) | ~230–300 fps (~4–5× realtime) |
+| Warm seek to cached point (`.seekcache` on disk, excl. ~2.4 s Dolphin boot) | ~50–150 ms |
+| Cold seek `0 -> 1750` (building `.seekcache` on first watch) | 7.47 s (42.6 MiB cache) |
+| Warm seek `-> 1750` / `-> 1200` (from `.seekcache`, incl. Dolphin boot) | 2.67 s / 2.43 s |
+| Single-frame step back (`,`, 24-frame `StepRing`) | ~25 ms |
+
+### PC (`pc-jp-1.0`, `tour-solo.podrace-pc`, 4,200 frames across 4 rooms)
+
+| Measure | Value |
+|---|---|
+| Single-frame step back (`,`, 17-frame `snapshot.c` undo ring) | < 0.2 ms |
+| In-room `PODP_STATE` build / size (every 10 s locally, 30 s in file) | 3.2–9.6 ms / 38–140 KiB |
+| In-room `PODP_STATE` apply (`state_apply`) | ~2–5 ms |
+| Unseen fast-forward inside a room (`replayed.c` + `skip_render`) | ~1,700–3,200 fps (~28–53× realtime) |
+| Worst-case in-room seek (10 s from local state / 30 s from file state) | ~0.20–0.35 s / ~0.6–1.0 s |
+| Full 70 s, 4-room tour (`Title -> Diner -> Negotiations -> Naboo`), unseeked verify | 5.2 s (~13.5× realtime incl. loads & startup), 149/149 hashes, 0 mismatches |
+| Forward seek `1 -> 3812` (Invasion of Naboo), trusted (teleports through intermediate rooms via `STATE_LEAVING`) | 4.9 s game time (5.7 s wall incl. Wine) |
+| Forward seek `1 -> 3812`, untrusted (pure unseen fast-forward) | 5.5 s game time (6.5 s wall incl. Wine) |
+
+**PC direct cross-room loading test.** Direct room loading via `0x772438` + `0x7732d0` with a
+matched double-buffered world slot (`0x03295d60` vs `0x03297b78`) loaded the target room and
+reproduced the exact player arena pointer (`0x214e4429`) and frame-3812 state hash (`e98d6b15`)
+when `0x453680` ran normally. However, the first `0xe0000` bytes of the arena mix cross-room
+simulation linked lists (`0x200725fc` effects, diffed by `PODP_STATE`) with live D3D9/material
+lists (`0x518ce0` / `0x2f549c0` outside `image[]`): overwriting that region crashed at `0x518ce0`,
+while leaving it untouched let `state_apply` create a cycle at `0x4c8140`. Per the release plan's
+main-risk fallback, PC cross-room seeking therefore plays fast and unseen across room loads while
+teleporting across intermediate rooms via their saved `STATE_LEAVING` states (~3 ms per room),
+and backward cross-room seeks seamlessly restart `LegoStarwars.exe` inside `podrace-pc.exe` to
+the target frame while preserving pause state and speed.

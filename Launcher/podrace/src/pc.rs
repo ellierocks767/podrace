@@ -558,6 +558,8 @@ pub struct ReplayPlan {
     /// Let the game load the states saved in the file. They write to its memory, so only for a file
     /// the player trusts.
     pub states: bool,
+    /// Optional starting frame (`PODRACE_PC_REPLAY_FROM`, 0 = start from frame 1).
+    pub from_frame: u32,
 }
 
 /// Both use the same command pipe, bounded log and exit handling.
@@ -820,7 +822,7 @@ fn configure_env(
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) {
-    if display.windowed {
+    if display.windowed || replay.is_some() {
         command.env("PODRACE_WINDOWED", "1");
     } else {
         command.env_remove("PODRACE_WINDOWED");
@@ -879,6 +881,11 @@ fn configure_env(
         command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
         if plan.states {
             command.env("PODRACE_PC_REPLAY_STATES", "1");
+        }
+        if plan.from_frame > 0 {
+            command.env("PODRACE_PC_REPLAY_FROM", plan.from_frame.to_string());
+        } else {
+            command.env_remove("PODRACE_PC_REPLAY_FROM");
         }
     }
 }
@@ -1476,6 +1483,7 @@ mod tests {
             path: PathBuf::from("/tmp/example.podrace-pc"),
             mods: vec!["baby-menu".into(), "other".into()],
             states: false,
+            from_frame: 0,
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
             configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, Some(plan));
@@ -1500,8 +1508,10 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(None));
         plan.states = true;
+        plan.from_frame = 1800;
         configure(&mut command, &plan);
         assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_FROM"), Some(Some("1800".into())));
     }
 
     #[cfg(unix)]
@@ -1757,6 +1767,29 @@ mod tests {
         let chosen = Display { vsync: false, refresh: Some(120), ..automatic };
         assert_eq!(env(chosen, "PODRACE_PC_VSYNC").as_deref(), Some("0"));
         assert_eq!(env(chosen, "PODRACE_PC_REFRESH").as_deref(), Some("120"));
+    }
+
+    #[test]
+    fn replay_always_opens_windowed() {
+        let mut command = Command::new("podrace-pc.exe");
+        let fullscreen = Display {
+            windowed: false,
+            resolution: Some((1280, 720)),
+            refresh: None,
+            vsync: true,
+        };
+        let plan = ReplayPlan {
+            path: PathBuf::from("run.podrace-pc"),
+            mods: Vec::new(),
+            states: false,
+            from_frame: 0,
+        };
+        configure_env(&mut command, false, fullscreen, None, &[], None, Some(&plan));
+        let windowed = command
+            .get_envs()
+            .find(|(k, _)| *k == "PODRACE_WINDOWED")
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
+        assert_eq!(windowed.as_deref(), Some("1"));
     }
 
     #[cfg(unix)]

@@ -665,7 +665,7 @@ double link_sample_ms(unsigned frame) {
 BOOL link_desynced(void) { return desync; }
 
 BOOL link_predicting(void) { return local.rollback && !fallback && !desync; }
-BOOL link_replaying(void) { return cursor < live; }
+BOOL link_replaying(void) { return cursor < live || replay_skip_render(); }
 int link_seat(void) { return seat; }
 unsigned link_current(void) { return cursor; }
 void link_fallback(void) {
