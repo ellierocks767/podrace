@@ -1,0 +1,7 @@
+{
+  "name": "Moon gravity",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Both players fall slower and jump higher.",
+  "changes_game": true
+}

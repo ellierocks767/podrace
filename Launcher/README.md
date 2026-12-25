@@ -288,7 +288,7 @@ once to put DXVK beside them. Set `PODRACE_PC_TRACE=1` to record display, pacing
 input, and linked state-hash diagnostics in `pc-game.log` or `pc-run.log`. The trace includes mean
 bytes per snapshot, save and restore times and wall time per replayed step, including restoration.
 To test packet history, the STUN decoder, repair messages, replay files, snapshots, input, pacing,
-stats and the crash and freeze reports without a game, run these commands from `Launcher/`.
+stats, mods and the crash and freeze reports without a game, run these commands from `Launcher/`.
 
 ```sh
 cc -O2 -Wall -Wextra -Werror pc/link-test.c -o target/link-test && target/link-test
@@ -296,17 +296,14 @@ cc -O2 -Wall -Wextra -Werror pc/repair-test.c -o target/repair-test && target/re
 cc -O2 -Wall -Wextra -Werror pc/pacing-test.c -lm -o target/pacing-test && target/pacing-test
 cc -O2 -Wall -Wextra -Werror pc/stats-test.c -lm -o target/stats-test && target/stats-test
 cc -O2 -Wall -Wextra -Werror pc/replay-test.c -o target/replay-test && target/replay-test
+cc -O2 -Wall -Wextra -Werror pc/code-test.c -o target/code-test && target/code-test
+python3 pc/mods-test.py
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
-i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/snapshot-test.c pc/audit.c pc/cost.c \
-  -o target/snapshot-test.exe && wine target/snapshot-test.exe
-i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/input-test.c pc/link.c pc/snapshot.c pc/audit.c \
-  pc/cost.c pc/effects.c pc/pacing.c pc/present.c pc/repair.c pc/replay.c pc/replay-write.c pc/replayed.c \
-  pc/smooth.c pc/stats.c pc/crash.c pc/devices.c pc/tour.c \
-  -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 -lhid -lsetupapi -lole32 \
-  -o target/input-test.exe && wine target/input-test.exe
-i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/watch-test.c pc/watch.c pc/crash.c \
-  -o target/watch-test.exe && wine target/watch-test.exe
+# build.sh makes these three.
+wine target/debug/snapshot-test.exe
+wine target/debug/input-test.exe
+wine target/debug/watch-test.exe
 ```
 
 To check a linked pair under Wine, run
@@ -359,6 +356,9 @@ again by itself before looking for a bug. Add `--synctest 4` to check every step
 lead to the next room by itself.
 `--saves DIR` checks that both games wrote the same saves and keeps them in `DIR`. When `DIR` already has
 some, the games continue from them through the title menu instead of starting a new game.
+`--mods IDS` turns on those mods in both games, and `--guest-mods IDS` only in Player 2's.
+[The guide to making mods](../docs/pc-modding.md) covers `pc/modkit.py`, which runs all this for a mod.
+`--shots 1400,3300 --shots-to DIR` saves pictures of both games at those frames.
 `--d3d9 FILE` puts a `d3d9.dll` beside the game, to test another Direct3D.
 To test two machines, run `--seat 0 --relay-listen ADDRESS:PORT` on one and
 `--seat 1 --relay-connect ADDRESS:PORT` on the other, with the same test options on both.
@@ -558,6 +558,9 @@ build of each. Mods that only change how the game looks are each player's own ch
 is missing, doesn't fit the game or clashes with another, and doesn't start the run.
 
 A replay lists the mods that were on for both players, with their versions. **Watch** turns on the same ones.
+
+Anyone can make one, from a change to one of the game's functions to a new texture. [Making a mod for the PC
+version](../docs/pc-modding.md) goes from the idea to a pull request.
 
 A room server older than 0.9.0 passes on only the baby menu. With another game-changing mod on, the launcher
 asks you to turn it off or use a newer server.

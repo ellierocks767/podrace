@@ -206,50 +206,53 @@ The GameCube version has Gecko codes and Dolphin's texture packs, which anyone c
 has nothing like them. Anyone should be able to point an agent at this repository, describe a mod for the
 Japanese 1.0 PC release, and get one that works, holds up in co-op and can be contributed.
 
-Most of the parts exist. `Launcher/pc/hooks.c` changes the game in memory, never on disk, and `patch()`
-and `redirect()` refuse a place whose original bytes don't match. The baby menu and the graphics effects
-unlock are already mods in all but name. Cantina runs a separate practice mod inside its rollback step
-(`Source/Retail/Practice.cpp`), and that interface can be ported.
+[Making a mod for the PC version](pc-modding.md) is the guide. Two things turned out differently from the plan:
+
+- **Textures are replaced by content**, as Dolphin does. Nearly all the art sits inside packed scenes, so replacing
+  files as the game opens them would have meant shipping the game's own files with changes in them.
+- **Every mod is built into `podrace-pc.dll`**, not into a DLL of its own. Nothing extra has to be installed or
+  found, and both players have the same mods when they have the same Podrace.
 
 **Making a mod**
 
-- [ ] One folder per mod, `Launcher/pc/mods/<name>/`: a manifest (name, author, version, what it does, and
+- [x] One folder per mod, `Launcher/pc/mods/<name>/`: a manifest (name, author, version, what it does, and
   whether it changes the game or only how it looks), its source, and its evidence.
-- [ ] **Real code patches come first:** C that replaces or wraps a game function, not a list of bytes to
+- [x] **Real code patches come first:** C that replaces or wraps a game function, not a list of bytes to
   poke. Each one names the function in [lsw1-decomp](https://github.com/ellierocks767/lsw1-decomp), its
   PC address and how sure the match is (`confirmed`, `strong`, `partial` or `unverified`, from
   `tools/pc_jp_symbols.py`). Anything below `strong` is read in the PC game first, and the finding goes
-  back to lsw1-decomp.
-- [ ] Changed bytes only where one instruction or value is really all there is to it, and replaced files
+  back to lsw1-decomp through the pull request.
+- [x] Changed bytes only where one instruction or value is really all there is to it, and replaced files
   or textures where the change is only art. Try both ways of replacing textures before choosing: the
   game's own files as it opens them, or by content, as Dolphin does.
-- [ ] A small, versioned interface: start, one call per game step, both players' inputs, drawing, and the
+- [x] A small, versioned interface: start, one call per game step, both players' inputs, drawing, and the
   memory the mod keeps. Podrace saves that memory with every rollback state, repair and replay state.
-- [ ] A template, one small example of each kind, and `docs/pc-modding.md`, linked from `AGENTS.md`. The
+- [x] A template, one small example of each kind, and `docs/pc-modding.md`, linked from `AGENTS.md`. The
   guide takes an agent from finding the function to a pull request, with one command to build and one to
   test.
-- [ ] Move the baby menu onto it first. If that needs a special case, the interface is wrong.
+- [x] Move the baby menu onto it first. If that needs a special case, the interface is wrong.
 
 **Playing with mods**
 
-- [ ] A **Mods** page for the PC version, where **Gecko codes** is for GameCube: a switch for each mod, who
+- [x] A **Mods** page for the PC version, where **Gecko codes** is for GameCube: a switch for each mod, who
   made it, and what it does.
-- [ ] In a room the host picks the mods that change the game, and both games run the same version of each.
+- [x] In a room the host picks the mods that change the game, and both games run the same version of each.
   A guest who lacks one is told which. Mods that only change the look are each player's own choice.
-- [ ] A mod that doesn't fit the game, or two that change the same place, stop the run before it starts
+- [x] A mod that doesn't fit the game, or two that change the same place, stop the run before it starts
   and are named. Nothing is skipped silently.
-- [ ] The replay lists every mod that was on, with its version, for both players. The Replays page shows the
+- [x] The replay lists every mod that was on, with its version, for both players. The Replays page shows the
   list, and it can be read without the game. Playback turns on the same ones, or says which is missing.
 
 **Rules for mods**
 
-- [ ] **Off means stock.** With no mods on, the game runs exactly as it does without the framework.
-- [ ] **Safe in co-op.** No clocks, no randomness from outside the game, no files read during a step. CI
-  builds every mod, and each one that changes the game passes the sync test before it's merged.
-- [ ] **Safe to install.** A code mod can do anything on a player's PC, so Podrace ships only mods whose
+- [x] **Off means stock.** With no mods on, the game runs exactly as it does without the framework.
+- [x] **Safe in co-op.** No clocks, no randomness from outside the game, no files read during a step. CI
+  builds every mod, and each one that changes the game passes the sync test before it's merged. CI has no copy
+  of the game, so whoever makes the mod runs `modkit.py test` and puts the result in the pull request.
+- [x] **Safe to install.** A code mod can do anything on a player's PC, so Podrace ships only mods whose
   source was reviewed and merged here. The launcher never downloads or installs someone's DLL. A mod
   still being written runs from a local build, in solo.
-- [ ] **No game files in the repository.** Art mods hold only what their author made.
+- [x] **No game files in the repository.** Art mods hold only what their author made.
 - **Podrace doesn't judge runs.** Moderators on speedrun.com verify them and can see which mods were used, so
   the list in the replay is all that's needed. No mod is blocked or marked as not counting. Ellie ruled this
   on 25 December 2026.

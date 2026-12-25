@@ -3,6 +3,7 @@
 Podrace is a fork of YG Dolphin (Orca) for LEGO Star Wars co-op: the emulator in `Source/`, the
 launcher and room server in `Launcher/`. [Launcher/README.md](Launcher/README.md) covers building
 and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
+To make or change a mod for the PC game, follow [docs/pc-modding.md](docs/pc-modding.md).
 
 ## Shipping changes
 

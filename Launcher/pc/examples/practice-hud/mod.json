@@ -1,0 +1,7 @@
+{
+  "name": "Practice HUD",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Shows Player 1's position, speed and fastest speed.",
+  "changes_game": false
+}

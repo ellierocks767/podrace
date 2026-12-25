@@ -4,6 +4,8 @@
 
     mods.py check             the manifests and evidence of every mod
     mods.py build DIRECTORY   an object for each mod, and catalogue.c, which lists them
+
+It takes the mods in mods/, and those in any folders of mods that PODRACE_PC_MOD_FOLDERS names.
 """
 import argparse
 import hashlib
@@ -29,6 +31,9 @@ CALLS = {
     "strcat", "strchr", "strrchr", "strstr", "snprintf", "__mingw_vsnprintf", "__mingw_snprintf",
     "_vsnprintf", "vsnprintf", "__chkstk_ms", "_alloca", "__divdi3", "__moddi3", "__udivdi3", "__umoddi3",
 }
+# A replaced texture: the size and hash of the game's own, which "modkit.py textures" names.
+TEXTURE = re.compile(r"[1-9]\d*x[1-9]\d*-[0-9a-f]{16}")
+TEXTURES_MAX = 16 << 20
 ADDRESS = re.compile(r"\b0x([0-9a-f]{6,7})\b", re.I)
 IMAGE = range(0x401000, 0x33B2000)
 
@@ -44,13 +49,38 @@ def folders():
     return [f for root in roots for f in sorted(root.iterdir()) if f.is_dir() and not f.name.startswith((".", "_"))]
 
 
+def read_png(file):
+    """Checks a texture, which has to be one that the game's own Direct3D can load."""
+    data = file.read_bytes()
+    if not TEXTURE.fullmatch(file.stem) or file.suffix != ".png":
+        raise Wrong(f"{file.name} isn't the name of one of the game's textures, as in 256x256-0123456789abcdef.png")
+    if data[:16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR":
+        raise Wrong(f"{file.name} isn't a PNG")
+    width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if any(n > 2048 or n < 1 or n & (n - 1) for n in (width, height)):
+        raise Wrong(f"{file.name} is {width}x{height}: each side has to be 1, 2, 4 and so on up to 2048")
+    if data[24] != 8:
+        raise Wrong(f"{file.name} needs 8 bits for each colour")
+    return len(data)
+
+
+def textures(folder):
+    return sorted((folder / "textures").glob("*"))
+
+
 def read(folder):
     """The manifest, checked, with the mod's id and hash."""
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", folder.name) or len(folder.name) > 40:
         raise Wrong("a mod's folder has a short name of lowercase letters, digits and hyphens")
-    for name in ("mod.json", "mod.c", "README.md"):
+    for name in ("mod.json", "README.md"):
         if not (folder / name).is_file():
             raise Wrong(f"{name} is missing")
+    pictures = textures(folder)
+    if not (folder / "mod.c").is_file() and not pictures:
+        raise Wrong("it needs a mod.c, or pictures in textures/")
+    for file in folder.rglob("*"):
+        if file.is_file() and file not in pictures and file.suffix not in (".c", ".h", ".json", ".md"):
+            raise Wrong(f"{file.relative_to(folder)} can't be in a mod")
     try:
         manifest = json.loads((folder / "mod.json").read_text(encoding="utf-8"))
     except ValueError as error:
@@ -70,8 +100,17 @@ def read(folder):
     if not isinstance(manifest["changes_game"], bool):
         raise Wrong('"changes_game" in mod.json must be true or false')
 
-    # The evidence: every place in the game that the code names is explained.
-    explained = {int(a, 16) for a in ADDRESS.findall((folder / "README.md").read_text(encoding="utf-8"))}
+    if manifest["changes_game"] and not (folder / "mod.c").is_file():
+        raise Wrong('textures only change how the game looks, so "changes_game" in mod.json has to be false')
+
+    # The evidence: every place in the game that the code names is explained, and every texture.
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    if sum(map(read_png, pictures)) > TEXTURES_MAX:
+        raise Wrong(f"its textures are more than {TEXTURES_MAX >> 20} MB")
+    for file in pictures:
+        if file.stem not in readme:
+            raise Wrong(f"README.md doesn't say what {file.stem} is and who made the new one")
+    explained = {int(a, 16) for a in ADDRESS.findall(readme)}
     digest = hashlib.sha256()
     for file in sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix != ".md"):
         data = file.read_bytes()
@@ -89,8 +128,12 @@ def tool(name, *arguments):
     return subprocess.run([name, *map(str, arguments)], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
+def symbol_of(folder):
+    return "mod_" + folder.name.replace("-", "_")
+
+
 def compile_mod(folder, out):
-    symbol = "mod_" + folder.name.replace("-", "_")
+    symbol = symbol_of(folder)
     obj = out / f"{symbol}.o"
     result = subprocess.run([COMPILER, *FLAGS, f"-Dmod={symbol}", "-I", str(HERE), "-c", str(folder / "mod.c"),
                              "-o", str(obj)], check=False)
@@ -105,7 +148,20 @@ def compile_mod(folder, out):
         name = line.removeprefix("_")
         if name not in CALLS and name not in ("mod_text", "mod_box", "mod_log"):
             raise Wrong(f"a mod can't use {name}")
-    return symbol
+
+
+def texture_list(folder):
+    """The C for a mod's textures, or nothing."""
+    symbol, pictures = symbol_of(folder), textures(folder)
+    code = "".join(f"static const BYTE {symbol}_{i}[] = {{\n#embed {c_string(str(file))}\n}};\n"
+                   for i, file in enumerate(pictures))
+    rows = ""
+    for i, file in enumerate(pictures):
+        size, digest = file.stem.split("-")
+        rows += "    {%s, {%s}, %s, %s_%d, sizeof(%s_%d)},\n" % (
+            size.replace("x", ", "), ", ".join(f"0x{b:02x}" for b in bytes.fromhex(digest)), c_string(file.stem),
+            symbol, i, symbol, i)
+    return code + (f"static const ModTexture {symbol}_textures[] = {{\n{rows}}};\n" if rows else "")
 
 
 def c_string(text):
@@ -116,16 +172,22 @@ def build(out):
     out.mkdir(parents=True, exist_ok=True)
     listed, entries, declared = [], [], []
     for folder, manifest in checked():
-        try:
-            symbol = compile_mod(folder, out)
-        except Wrong as error:
-            sys.exit(f"The mod {folder.name}: {error}")
+        symbol, pictures = symbol_of(folder), len(textures(folder))
+        if (folder / "mod.c").is_file():
+            try:
+                compile_mod(folder, out)
+            except Wrong as error:
+                sys.exit(f"The mod {folder.name}: {error}")
+            declared.append(f"extern const Mod {symbol};\n")
+        else:
+            declared.append(f"static const Mod {symbol} = {{.made_for = MOD_INTERFACE}};\n")
+        declared.append(texture_list(folder))
         listed.append(manifest)
-        declared.append(f"extern const Mod {symbol};\n")
-        entries.append("    {&%s, %s, %s, %d},\n" % (symbol, c_string(manifest["id"]), c_string(manifest["name"]),
-                                                    manifest["changes_game"]))
+        entries.append("    {&%s, %s, %s, %d, %s, %d},\n" % (
+            symbol, c_string(manifest["id"]), c_string(manifest["name"]), manifest["changes_game"],
+            f"{symbol}_textures" if pictures else "0", pictures))
     (out / "catalogue.c").write_text(
-        "// Written by mods.py.\n#include \"mods.h\"\n" + "".join(declared) +
+        "// Written by mods.py.\n#include \"mods.h\"\n#pragma clang diagnostic ignored \"-Wc23-extensions\" // #embed\n" + "".join(declared) +
         "const ModEntry mod_entries[] = {\n" + "".join(entries) + "    {0},\n};\n"
         "__attribute__((used)) const char mod_catalogue[] =\n    " + c_string(MARKER) + "\n    " +
         c_string(json.dumps(listed)) + ";\n", encoding="utf-8")

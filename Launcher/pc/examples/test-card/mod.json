@@ -1,0 +1,7 @@
+{
+  "name": "Test card",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Puts a chequerboard on the diner's floor.",
+  "changes_game": false
+}
