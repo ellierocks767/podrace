@@ -61,6 +61,23 @@ def walk(seat):
     yield 6810, 0
 
 
+def resume(seat):
+    # With a save in the first slot, the title's cursor is already on loading it, but the question
+    # after it is on No. Then join Player 2, cross the diner and carry on as the tour does.
+    if not seat:
+        for frame, mask in ((570, 16), (660, 16), (760, 16), (860, 4), (900, 16), (1150, 16)):
+            yield frame, mask
+            yield frame + 3, 0
+    else:
+        yield 1440, 256
+        yield 1445, 0
+    yield 1500, 2
+    yield 1645, 0
+    for frame, mask in tour(seat):
+        if frame >= 3200:
+            yield frame, mask
+
+
 def tour(seat):
     # Enter the diner and drop in, then take the test doors to the first
     # playable rooms of Negotiations and Invasion of Naboo. Each room has a
@@ -160,7 +177,7 @@ def soak(seat, seed, frames, analog=False):
         yield end, 0
 
 
-def visit(seat, seed, rooms):
+def visit(seat, seed, rooms, room_frames=ROOM_FRAMES):
     # Random pads in one room after another, let go while each door opens.
     for frame, mask in walk(seat):
         if frame >= 1360:
@@ -168,8 +185,8 @@ def visit(seat, seed, rooms):
         yield frame, mask
     rng = random.Random(2 * seed + seat)
     for i in range(len(rooms)):
-        frame = FIRST_ROOM + ROOM_FRAMES * i + 50
-        end = frame + ROOM_FRAMES - 80
+        frame = FIRST_ROOM + room_frames * i + 50
+        end = frame + room_frames - 80
         while frame < end:
             # Hold a direction for a while: short steps only shuffle on the spot.
             yield frame, rng.choice((1, 2, 4, 8, 5, 6, 9, 10)) | rng.choice((0, 0, 16, 32, 32, 64, 128))
@@ -223,8 +240,11 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if args.d3d9:
         shutil.copyfile(args.d3d9, folder / "d3d9.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
-    if args.rooms:
-        script = visit(seat, args.soak or 0, args.rooms)
+    if args.resume:
+        shutil.copytree(args.saves, folder, dirs_exist_ok=True)
+        script = resume(seat)
+    elif args.rooms:
+        script = visit(seat, args.soak or 0, args.rooms, args.room_frames)
     elif args.soak is not None:
         script = soak(seat, args.soak, args.frames, args.stick)
     else:
@@ -241,6 +261,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_SCRIPT="input.txt",
         PODRACE_PC_INPUT="00414457534a4b4c491b00252726286162636571",
         PODRACE_PC_ROOMS=",".join(map(str, args.rooms or ())),
+        PODRACE_PC_ROOM_FRAMES=str(args.room_frames),
         PODRACE_PC_TOUR="3" if args.rooms else "2" if args.soak is not None else str(int(args.tour)),
         PODRACE_PC_SYNCTEST=str(args.synctest),
         PODRACE_PC_TRACE="1",
@@ -568,6 +589,17 @@ def needs_net_proxy(args):
     return bool(args.latency or args.jitter or args.loss)
 
 
+def keep_saves(root, folder):
+    """Both games must have written the same saves. Keep them in folder."""
+    saves = [{f.relative_to(root / seat): f.read_bytes() for f in (root / seat).glob("lsw_*/*")} for seat in "01"]
+    if not saves[0] or saves[0] != saves[1]:
+        raise RuntimeError(f"The saves differ or are missing: {[sorted(map(str, s)) for s in saves]}")
+    for name, data in saves[0].items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+    print(f"Both games saved the same {len(saves[0])} files", flush=True)
+
+
 def pair_local(args, root):
     ids = [secrets.token_hex(8) for _ in range(2)]
     run = secrets.token_hex(8)
@@ -700,6 +732,8 @@ def pair_local(args, root):
         if not args.timeout_test:
             for seat, result in enumerate(progress):
                 result.verify(args, root / str(seat))
+            if args.saves:
+                keep_saves(root, args.saves)
             if (
                 args.latency >= 60
                 and args.tour and args.frames >= 4200
@@ -866,6 +900,7 @@ def play(args, root):
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
         "PODRACE_PC_ROOMS": ",".join(map(str, args.rooms or ())),
+        "PODRACE_PC_ROOM_FRAMES": str(args.room_frames),
         "PODRACE_PC_TOUR": "3" if args.rooms else "2" if args.soak is not None else "1" if args.tour else "",
     }
     game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
@@ -1146,6 +1181,8 @@ def build_parser():
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
     parser.add_argument("--rooms", type=room_list, metavar="LIST", help="random pads in each of these rooms, as in 2-4,8")
+    parser.add_argument("--room-frames", type=int, default=ROOM_FRAMES, help="how long --rooms gives each room")
+    parser.add_argument("--saves", type=Path, help="continue from the saves in this folder, or fill it if there are none")
     parser.add_argument("--stick", action="store_true", help="with --soak, mostly analog directions")
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
@@ -1161,7 +1198,10 @@ def build_parser():
 def validate_args(parser, args):
     if args.rooms:
         args.tour = True
-        args.frames = FIRST_ROOM + ROOM_FRAMES * len(args.rooms)
+        args.frames = FIRST_ROOM + args.room_frames * len(args.rooms)
+    args.resume = bool(args.saves and any(args.saves.glob("lsw_*")))
+    if args.saves:
+        args.tour = True
     if args.soak is not None:
         args.tour = True
         if args.frames is None:

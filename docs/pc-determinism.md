@@ -108,6 +108,8 @@ A repair in real play is a bug. File an issue with both logs, and add the cause 
 
 - `pair.py --rooms` has opened every playable room of all three episodes with random inputs and the sync
   test, about 25 seconds each. Later parts of a room, such as its boss or its ending, may not have run.
+- With `--room-frames`, the intros, outros and endings of all three episodes have played through into the
+  next room or the diner, with ordinary rollback but not the sync test.
 - The variables were sorted from the disassembly, not from matched decomp source. Functions that
   lsw1-decomp hasn't named were read as machine code.
 - Reads of memory that was never written were not searched for. Both games use the same addresses and
