@@ -86,11 +86,10 @@ const Names& LauncherNames()
   static const Names names = [] {
     Names out;
     const char* vars[kPorts] = {"ORCA_NAME_P1", "ORCA_NAME_P2"};
+    // The names go into the game's memory, so both PCs must read the same bytes. std::getenv would
+    // give Windows an accented name in its own code page.
     for (int port = 0; port < kPorts; ++port)
-    {
-      const char* value = std::getenv(vars[port]);
-      out[port] = Shown(value ? value : "", port);
-    }
+      out[port] = Shown(Orca::GetEnv(vars[port]), port);
     return out;
   }();
   return names;
