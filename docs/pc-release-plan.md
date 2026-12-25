@@ -13,6 +13,8 @@ Updated 23 December 2026, after 0.7.43. Measurements are in [pc-measurements.md]
 
 ## Where we are
 
+0.8.0 is planned as the first stable release with PC support, before 1.0. The table below is still open.
+
 The features are built: rooms, direct link with reconnect, rollback up to 8 steps, live desync
 repair, saves for both players, restart, replays, controllers, steady display, and logs that explain
 a failure. On one AMD machine, long simulated runs show no differences between the two games.

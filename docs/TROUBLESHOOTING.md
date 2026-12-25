@@ -85,10 +85,16 @@ next stable release, or the other player turns betas on.
 **Finding a path to your partner…** stays up
 
 The room works, but the two games can't reach each other directly. This happens when both
-players are behind strict NAT (CGNAT, some mobile, campus and office networks). On Windows in a PC
-room, also check that Windows Defender Firewall allows `LegoStarwars.exe`. Connect through
-[Tailscale](https://tailscale.com) or another VPN, or set a TURN relay under *Settings →
-Network*. See [connecting](../Launcher/README.md#when-the-direct-link-wont-connect).
+players are behind strict NAT (CGNAT, some mobile, campus and office networks). Connect through
+[Tailscale](https://tailscale.com) or another VPN. For the GameCube version you can also set a TURN
+relay under *Settings → Advanced*; the PC version has no relay. See
+[connecting](../Launcher/README.md#when-the-direct-link-wont-connect).
+
+**Connecting… No link yet** in a PC room
+
+The launcher says what seems to be in the way. On Windows, check that Windows Defender Firewall allows
+`LegoStarwars.exe` on both PCs. The
+[PC guide](PC-GUIDE.md#if-you-cant-connect) lists what to try next.
 
 **I'm ready** stays off
 
@@ -129,7 +135,7 @@ The link between the two games dropped and is rebuilding. The game waits for you
 rather than running ahead. Most drops recover within a few seconds. The game shows
 **Waiting for (name)…** first and switches to **Reconnecting to (name)…** after five seconds.
 
-### How a run ended
+### How a GameCube run ended
 
 When a run ends on its own, the launcher shows **Run over: (reason). Log: (path)**. The log
 path is the run's `podrace-run.log`.
@@ -159,6 +165,30 @@ The game's emulator closed unexpectedly on this computer. Export logs and open a
 
 Someone closed the game window. That ends the run for both players.
 
+### How a PC run ended
+
+The launcher shows **Run over: (reason). Log: (path)** too. The log is `pc-run.log`.
+
+**couldn't connect. …**
+
+The games never reached each other within two minutes. The rest of the message says what seems to be in
+the way: a partner whose game didn't start, a firewall or VPN, or a network that blocks direct
+connections. See the [PC guide](PC-GUIDE.md#if-you-cant-connect).
+
+**the other player stopped answering**
+
+Nothing arrived from the other game for 30 seconds.
+
+**`REPAIRED`** or **`DESYNC`** in the corner of the game
+
+These don't end the run. `REPAIRED` means the two games differed and the guest's was corrected: play on,
+and please report it. `DESYNC` means they no longer match, so stop and start the run again.
+
+**The PC game ended unexpectedly (code 1)** right after starting
+
+Open the log it names. If it says `LegoStarwars.exe is set to run as administrator`, turn that off in
+the file's *Properties → Compatibility*.
+
 ### Solo runs and replays
 
 **The emulator isn't beside Podrace.**
@@ -168,8 +198,18 @@ If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 
 **The replay stopped: it no longer matches the run (Desync at frame …)**
 
-The replay was recorded with a different disc revision or with codes that rewrite the game.
-Use the same disc image as the recording.
+If it stops about a second in, it was recorded with an older Podrace. GameCube replays from 0.7.0 only
+play in 0.7.0, because the game's data changed since. The files aren't damaged:
+[that version](https://github.com/ellierocks767/podrace/releases/tag/podrace-v0.7.0) still plays them.
+
+Otherwise it was recorded with a different disc revision or with codes that rewrite the game. Use the
+same disc image as the recording.
+
+**Failed** after watching someone else's PC replay
+
+**Watch** doesn't use the game states in a file that isn't yours, so it can't put a difference right.
+**Watch with corrections…** does. Only use it if you trust whoever made the file, because a file made to
+do harm could take over your PC that way.
 
 **Leave the room to watch a replay.**
 
@@ -184,7 +224,8 @@ For distribution package lists and first-time setup, see
 
 Podrace runs the 32-bit PC game through Wine on Linux. Install Wine for your distribution (with
 32-bit support where packaged separately, such as `wine32` on Debian and Ubuntu), or set
-`PODRACE_WINE` to a Wine binary (such as Proton's `files/bin/wine` on SteamOS). Click **Check
+`PODRACE_WINE` to a Wine binary (such as the `files/bin/wine` of Proton 11.0 or Proton - Experimental on
+SteamOS and Fedora Atomic). Click **Check
 again** on **Play** once installed.
 
 **Podrace's Wine prefix holds the game**
@@ -193,10 +234,11 @@ Podrace manages `~/.local/share/podrace/pc-wine` itself and refuses to use a pre
 the game install. Unset `PODRACE_WINEPREFIX`, or point it at an empty directory outside your game
 folder.
 
-**Wine couldn't set up `pc-wine` (`wineboot --init failed`)**
+**Wine couldn't set up the PC game** or **Wine took too long to set up the PC game**
 
-Check `pc-game.log` or `pc-run.log` in `~/.local/share/podrace` for Wine's error output (often a
-missing 32-bit Wine package or a damaged prefix). Deleting `~/.local/share/podrace/pc-wine` lets
+Open the log the message names for Wine's error output: `pc-game.log`, `pc-run.log` or, from the
+**Controls** page, `pc-wineboot.log`, in `~/.local/share/podrace`. The cause is often a missing 32-bit
+Wine package or a damaged prefix. Deleting `~/.local/share/podrace/pc-wine` lets
 Podrace recreate the prefix on the next start without touching your saves, settings or replays.
 
 **Game runs slowly or falls back to Wine's built-in Direct3D**

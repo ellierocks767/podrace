@@ -1,14 +1,27 @@
 <img src="assets/header-podrace-menu.jpg" alt="Podrace, a Dolphin fork for rollback co-op in LEGO Star Wars: The Video Game. Two players in the Diner have blue ellie and green P2 nametags above their characters.">
 
-Podrace is a rollback netplay Dolphin fork and launcher for **LEGO Star Wars: The Video Game**
-(GameCube), built for solo and co-op speedruns. Both players run the game on their own computer,
-inputs go peer to peer, and rollback keeps the two games frame-for-frame identical. Auto input
-delay starts at 2 frames and adjusts as you play.
+Podrace is rollback netplay for **LEGO Star Wars: The Video Game** on **GameCube** and **PC**, built for
+solo and co-op speedruns. Both players run the game on their own computer, inputs go peer to peer, and
+rollback keeps the two games frame-for-frame identical. The GameCube game runs in a Dolphin fork, the
+PC game by itself.
 
 **[Download the latest release](https://github.com/ellierocks767/podrace/releases/latest)** for
-Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube disc (`GL5E4F`).
+Windows (`.msi` installer or zip) or Linux x86-64. Bring your own game: the USA GameCube disc
+(`GL5E4F`) or the Japanese 1.0 PC release. New to the PC version? Start with the
+**[PC guide](docs/PC-GUIDE.md)**.
 
 ## Features
+
+**The PC version**
+
+- Online co-op with rollback on Windows and Linux, from the host's saves. Both games restart together
+  with **Ctrl+Shift+R**.
+- A steady 60 fps in 4:3, special effects on any graphics card, and Xbox, PlayStation and GameCube
+  controllers.
+- Replays that check whether a run's inputs alone reproduce it.
+
+The rest of this list is about the GameCube version, though rooms, updates and solo play work the same
+way on both.
 
 **Co-op the way runs need it**
 
@@ -27,8 +40,8 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 - Four-letter room codes, with no port forwarding for most home connections.
 - The lobby checks the disc and co-op compatibility before **I'm ready** turns on. The host
   controls player port swaps, active Gecko codes, the room timer and rollback settings.
-- Included Gecko codes: Baby Menu, Cutscene Pausing, Nocuts Noships 3.9 and Only Barrel (all off at
-  first). You can import your Dolphin controller mappings and codes.
+- Included Gecko codes: Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only
+  Barrel (all off at first). You can import your Dolphin controller mappings and codes.
 - Port 1 defaults to the GameCube adapter. The launcher can also
   [set the adapter polling rate on Windows](Launcher/README.md#gamecube-adapter).
 
@@ -39,7 +52,7 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
   run from the title screen separates into a fresh replay file so any category stays intact across
   mid-run resets. You can turn off recording for practice.
 - **Play solo** runs on one machine with no added input delay, saved to Replays like a co-op run.
-  A second player can join on the adapter's port 2.
+  A second player can join on the adapter's port 2, or with the keys or gamepad set for Port 2.
 - An optional in-game room timer.
 
 **Updates**
@@ -50,10 +63,11 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 
 ## Requirements
 
-- **Game:** your own disc image of the USA GameCube release, `GL5E4F` (ISO, RVZ, WIA or CISO).
-  Podrace never downloads or shares it.
+- **Game:** your own disc image of the USA GameCube release, `GL5E4F` (ISO, RVZ, WIA or CISO), or the
+  Japanese 1.0 PC release, installed. Podrace never downloads or shares either.
 - **Windows:** Windows 10 or later, x86-64.
 - **Linux:** x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
+  The PC version also needs [Wine](Launcher/README.md#requirements-by-distribution).
 - **Controller:** a GameCube controller on an adapter (no setup), a gamepad, or the keyboard. Set up
   keys and gamepad buttons for ports 1 and 2 on the launcher's Controls page.
 - **Network:** most home connections link directly. See
@@ -63,18 +77,25 @@ Windows (`.msi` installer or zip) or Linux x86-64. Bring your own USA GameCube d
 
 1. On **Windows**, run the `.msi` installer (no administrator needed), or extract the full ZIP
    and start `podrace.exe`. On **Linux**, extract the full ZIP and start `podrace`.
-2. Enter your name and choose your disc image.
+2. Enter your name, choose **GameCube** or **PC** at the top of the sidebar, then your disc image or the
+   PC game's folder.
 3. One player clicks **Open a room** and sends the four-letter code. The other enters it and clicks
    **Join**.
 4. Both click **I'm ready**. The host clicks **Start the run**.
 
-The first start compiles the game's shaders, which takes about a minute. To run alone, click
+Only join people you trust: your partner's computer can see your IP address, and in a PC room the host's
+game can change yours.
+
+The GameCube game's first start compiles its shaders, which takes about a minute. To run alone, click
 **Start** under **Play solo** instead.
 
 [Launcher/README.md](Launcher/README.md) is the full guide: input delay, saving, room servers,
 Gecko codes, replays and settings.
 
 ## Performance and input latency
+
+This section is about the GameCube version. For the PC version, see
+[its guide](docs/PC-GUIDE.md#if-something-goes-wrong).
 
 Start with a solo run and turn on **Settings → On screen → Frame meter → FPS, frame time and graph**.
 Use the same section of a level when comparing settings. If solo runs are smooth but co-op hitches,
@@ -116,8 +137,8 @@ rollbacks or ping spikes.
 ## Troubleshooting
 
 - **Stuck on "Finding a path to your partner…"**: you're both behind strict NAT (CGNAT, some mobile
-  and campus networks). Connect through [Tailscale](https://tailscale.com) or another VPN, or set a
-  TURN relay under *Settings → Advanced*.
+  and campus networks). Connect through [Tailscale](https://tailscale.com) or another VPN or, for the
+  GameCube version, set a TURN relay under *Settings → Advanced*.
 - **The lobby says you can't run together**: one of you is on an older release. Restart Podrace to
   update.
 - **I'm ready stays off**: check that your partner has joined and read the lobby's compatibility

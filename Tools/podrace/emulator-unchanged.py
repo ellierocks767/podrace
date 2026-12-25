@@ -50,7 +50,7 @@ def emulator_tests(workflow):
 def emulator_package(script):
     return [
         line for line in without_comments(script).splitlines()
-        if not re.search(r"podrace-pc|PODRACE_PC|dxvk|Launcher/pc", line, re.IGNORECASE)
+        if not re.search(r"podrace-pc|PODRACE_PC|dxvk|Launcher/pc|Launcher/licenses", line, re.IGNORECASE)
     ]
 
 

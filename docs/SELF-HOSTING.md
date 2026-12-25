@@ -23,7 +23,7 @@ on another.
 
 ## Host from the launcher
 
-The host turns on **Host the room on this computer** next to **Open a room**. The launcher runs
+The host opens *More…* in the **Host a room** card on **Play** and turns on **Host on this computer**. The launcher runs
 the room server itself on TCP port 47800 (change it under *Settings → Advanced → Hosting port*).
 The partner enters the host's address under *Settings → Network → Room server* and joins with
 the code.
@@ -135,6 +135,10 @@ seats in its storage across restarts.
 Update your room server when you update Podrace. Podrace 0.6.4 added seat holding for mid-run
 drops. An older server can't hold a seat: launchers on it still play, but leave the room if they
 lose it mid-run.
+
+Servers older than 0.8.0 don't know the **Player names** and **Baby menu** settings and drop them, without
+a message. The host then plays with their own choice and the guest with the default, and the two games
+can desync. Update the server before playing 0.8.0 on it.
 
 If the protocol itself changes, launchers say **This room server speaks protocol N, your launcher
 M: update Podrace.** until the server matches. For `podrace-server`, replace the program with
