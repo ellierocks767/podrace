@@ -106,7 +106,12 @@ impl App {
                 bottom: 12,
             }))
             .show(ui, |ui| {
+                let before = self.page;
                 self.sidebar(ui);
+                let opened = self.page == Page::Play && before != Page::Play;
+                if opened || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+                    self.recheck_pc_install();
+                }
             });
         self.pc_controls_shown = false;
         egui::CentralPanel::default()

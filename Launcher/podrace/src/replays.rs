@@ -45,6 +45,11 @@ fn known_version(header: &[u8; 8]) -> bool {
         && matches!(u16::from_le_bytes([header[4], header[5]]), V2_VERSION | V3_VERSION)
 }
 
+/// The first `LINK_COMPAT` whose GameCube replays play the same in this version. The patches every
+/// run loads changed then, so older recordings go their own way within seconds.
+/// Raise it when a change to the emulator, the patches or the codes does that again.
+pub const FIRST_PLAYABLE_COMPAT: u32 = 65;
+
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
 
@@ -108,6 +113,21 @@ impl Replay {
             .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
     }
 
+    /// Why this recording won't play the way it was played, if it's from before the last change.
+    pub fn warning(&self) -> Option<String> {
+        if self.meta.link_compat.is_some_and(|c| c >= FIRST_PLAYABLE_COMPAT) {
+            return None;
+        }
+        let from = match self.meta.version.as_str() {
+            "" => "an older Podrace".into(),
+            version => format!("Podrace {version}"),
+        };
+        Some(format!(
+            "Recorded with {from}, before a change to the game's patches. It stops matching within \
+             seconds here, so watch it in that version."
+        ))
+    }
+
     pub fn folder(&self) -> &Path {
         if self.path.is_dir() {
             &self.path
@@ -157,31 +177,34 @@ impl PlaybackFiles {
     }
 }
 
-/// One-time cleanup on upgrading to the v2 single-file `.podrace` format: wipes legacy v1
-/// archives, old replay folders, and `.removed-golds`, leaving any v2 `.podrace` files intact.
+/// One-time cleanup on upgrading to the v2 single-file `.podrace` format: removes the v1 archives,
+/// run folders and `.removed-golds`, and nothing it doesn't know.
 pub fn migrate(root: &Path) {
-    if !root.is_dir() {
-        return;
-    }
     let marker = root.join(MIGRATION_MARKER);
-    if marker.exists() {
+    if marker.exists() || fs::create_dir_all(root).is_err() {
         return;
     }
     if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
-            if path == marker || (path.is_dir() && path.file_name().and_then(|n| n.to_str()) == Some("PC")) {
-                continue;
-            }
-            let keep = path.is_file()
-                && path.extension().and_then(|e| e.to_str()) == Some(EXTENSION)
-                && is_v2(&path).unwrap_or(false);
-            if !keep {
+            if is_v1(&path) {
                 let _ = delete(&path);
             }
         }
     }
     let _ = File::create(marker);
+}
+
+/// A v1 replay (a zip, or a folder with the run's pads) or the old list of removed golds.
+fn is_v1(path: &Path) -> bool {
+    if path.is_dir() {
+        return path.join("run.pads").is_file()
+            || path.file_name().is_some_and(|name| name == ".removed-golds");
+    }
+    let mut magic = [0u8; 4];
+    path.extension().is_some_and(|e| e == EXTENSION)
+        && File::open(path).and_then(|mut file| file.read_exact(&mut magic)).is_ok()
+        && magic == *b"PK\x03\x04"
 }
 
 pub fn root(data: &Path) -> PathBuf {
@@ -561,12 +584,16 @@ mod tests {
         finish(&path).unwrap();
         assert!(path.is_file());
 
-        let loaded = list(root.path());
+        let mut loaded = list(root.path());
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].path, path);
         assert_eq!(loaded[0].frames, 120);
         assert!(loaded[0].size > 0);
         assert_eq!(loaded[0].meta.link_compat, Some(35));
+        assert!(loaded[0].warning().unwrap().contains("Podrace 0.5.0"));
+        loaded[0].meta.link_compat = Some(podrace_proto::LINK_COMPAT);
+        assert_eq!(loaded[0].warning(), None);
+        loaded[0].meta.link_compat = Some(35);
         assert!(loaded[0].meta.fast_loads);
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 
@@ -698,7 +725,16 @@ mod tests {
         append_fake_frames_chunk(&v2, 0, 120);
         append_footer(&v2, 120);
 
+        // Things the player put there themselves.
+        let friend = root.path().join("from a friend");
+        fs::create_dir_all(&friend).unwrap();
+        fs::write(friend.join("run.podrace"), MAGIC).unwrap();
+        let zip = root.path().join("runs.zip");
+        fs::write(&zip, b"PK\x03\x04").unwrap();
+
         migrate(root.path());
+
+        assert!(friend.is_dir() && zip.is_file());
 
         assert!(!folder.exists());
         assert!(!legacy_zip.exists());
@@ -709,5 +745,10 @@ mod tests {
         let listed = list(root.path());
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].path, v2);
+
+        // A new install is marked at once, so it never runs the cleanup later.
+        let fresh = root.path().join("fresh");
+        migrate(&fresh);
+        assert!(fresh.join(MIGRATION_MARKER).is_file());
     }
 }

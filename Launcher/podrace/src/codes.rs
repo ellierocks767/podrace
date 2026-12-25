@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::disc::LSW1;
-use crate::settings::Dirs;
+use crate::settings::{write_whole, Dirs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -200,7 +200,7 @@ impl Codes {
     pub fn save(&self, dirs: &Dirs) {
         let _ = std::fs::create_dir_all(&dirs.config);
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(dirs.config.join("codes.json"), text);
+            let _ = write_whole(&dirs.config.join("codes.json"), text.as_bytes());
         }
     }
 

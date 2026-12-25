@@ -191,7 +191,11 @@ int wmain(int argc, WCHAR **argv) {
         !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)) ||
         !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, inherit, CREATE_SUSPENDED,
                         NULL, NULL, &startup, &child)) {
-        fprintf(stderr, "PC startup failed (%lu)\n", GetLastError());
+        DWORD error = GetLastError();
+        fprintf(stderr, "PC startup failed (%lu)\n", error);
+        if (error == ERROR_ELEVATION_REQUIRED)
+            fputs("LegoStarwars.exe is set to run as administrator. Turn that off in its Properties > "
+                  "Compatibility.\n", stderr);
         fflush(stderr);
         if (job)
             CloseHandle(job);

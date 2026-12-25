@@ -95,6 +95,10 @@ jobs:
         working-directory: Launcher
         run: cargo test --workspace --locked
 
+      # The packages' licence texts cover every crate.
+      - name: Licences
+        run: Tools/podrace/third-party-licenses.py --check
+
   pc:
     needs: [compat]
     if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}

@@ -470,6 +470,7 @@ jobs:
           Copy-Item 'Launcher\README.md' "$pkg\README.md"
           Copy-Item 'COPYING' "$pkg\COPYING.txt"
           Copy-Item -Recurse 'LICENSES' "$pkg\LICENSES"
+          Copy-Item 'Launcher\licenses\*.txt' "$pkg\LICENSES"
           Copy-Item 'Externals\licenses.md' "$pkg\THIRD_PARTY.md"
           New-Item -ItemType Directory -Force "$pkg\hidusbf" | Out-Null
           Copy-Item 'Launcher\podrace\assets\hidusbf\*' "$pkg\hidusbf" -Exclude '.gitattributes'

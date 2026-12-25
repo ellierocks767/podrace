@@ -45,9 +45,14 @@ static _Atomic uint32_t step_head, step_tail, blob_head, blob_tail;
 static _Atomic int stopping, closed, lost; // Lost: something didn't fit, so the file isn't whole.
 static uint32_t crc, written_steps, written_hashes, written_states;
 
+static DWORD write_error;
+
 static BOOL write_all(const void *data, DWORD size) {
     DWORD written = 0;
-    return !size || (WriteFile(file, data, size, &written, NULL) && written == size);
+    if (!size || (WriteFile(file, data, size, &written, NULL) && written == size))
+        return TRUE;
+    write_error = GetLastError();
+    return FALSE;
 }
 
 static BOOL write_chunk(uint8_t tag, const uint8_t *data, uint32_t size) {
@@ -89,7 +94,7 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
 
 static DWORD WINAPI writer(void *unused) {
     (void)unused;
-    BOOL ok = TRUE, stop;
+    BOOL ok = TRUE, stop, told = FALSE;
     do {
         WaitForSingleObject(wake, 500);
         stop = atomic_load(&stopping); // Before looking, so that nothing queued by then is missed.
@@ -106,6 +111,13 @@ static DWORD WINAPI writer(void *unused) {
             if (count > MAX_BATCH)
                 count = MAX_BATCH;
             ok = ok && write_steps(at, count);
+        }
+        if (!ok && !told) {
+            DWORD error = write_error;
+            fprintf(stderr, "Podrace PC: the replay stops at frame %u, as its file couldn't be written (%lu)\n",
+                    written_steps, error);
+            fflush(stderr);
+            told = TRUE;
         }
     } while (!stop);
     if (ok && written_steps && !atomic_load(&lost)) {
@@ -400,8 +412,12 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
 }
 
 void replay_close(void) {
-    if (!active || atomic_exchange(&closed, 1))
+    if (!active)
         return;
+    if (atomic_exchange(&closed, 1)) { // Another thread is ending the game too, and may be first.
+        WaitForSingleObject(thread, 2000);
+        return;
+    }
     atomic_store(&stopping, 1);
     SetEvent(wake);
     WaitForSingleObject(thread, 2000);

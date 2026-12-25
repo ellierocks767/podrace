@@ -385,10 +385,19 @@ static BOOL load_winusb(void) {
     return usb.initialize && usb.free && usb.query && usb.policy && usb.read && usb.write;
 }
 
-static BOOL open_path(const WCHAR *path, void *file) {
-    *(HANDLE *)file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    return *(HANDLE *)file == INVALID_HANDLE_VALUE;
+typedef struct {
+    HANDLE file;
+    DWORD error; // Why it didn't open. Going on with the list loses it.
+} Opened;
+
+static BOOL open_path(const WCHAR *path, void *arg) {
+    Opened *opened = arg;
+    opened->file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (opened->file != INVALID_HANDLE_VALUE)
+        return FALSE;
+    opened->error = GetLastError();
+    return TRUE;
 }
 
 // The adapter's WinUSB interface. Its driver's setup chose the interface class, so ask the device.
@@ -422,12 +431,11 @@ static HANDLE open_adapter(void) {
         GUID class;
         if (CLSIDFromString(text, &class) != S_OK)
             continue;
-        HANDLE opened = INVALID_HANDLE_VALUE;
+        Opened opened = {.file = INVALID_HANDLE_VALUE};
         each_interface(&class, id, open_path, &opened);
-        DWORD error = GetLastError();
-        if (opened != INVALID_HANDLE_VALUE)
-            file = opened;
-        else if (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION)
+        if (opened.file != INVALID_HANDLE_VALUE)
+            file = opened.file;
+        else if (opened.error == ERROR_ACCESS_DENIED || opened.error == ERROR_SHARING_VIOLATION)
             state = ADAPTER_BUSY;
     }
     SetupDiDestroyDeviceInfoList(set);
@@ -575,6 +583,38 @@ static int by_path(const void *a, const void *b) {
     return _wcsicmp(((const Sony *)a)->path, ((const Sony *)b)->path);
 }
 
+// The slot a controller had, or -1.
+static int remembered_slot(const WCHAR *path) {
+    for (int s = 0; s < SLOTS; ++s)
+        if (!_wcsicmp(reading[s].sony.path, path))
+            return s;
+    return -1;
+}
+
+static int free_slot(void) {
+    for (int s = 0; s < SLOTS; ++s)
+        if (!reading[s].open)
+            return s;
+    return -1;
+}
+
+static void open_sony(int slot, const Sony *sony) {
+    HANDLE file = CreateFileW(sony->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    reading[slot].sony = *sony;
+    reading[slot].file = file;
+    reading[slot].open = TRUE;
+    HANDLE thread = CreateThread(NULL, 0, sony_reader, (void *)(INT_PTR)slot, 0, NULL);
+    if (thread) {
+        CloseHandle(thread);
+    } else {
+        CloseHandle(file);
+        reading[slot].open = FALSE;
+    }
+}
+
 // In path order, so the launcher and the game number the same controllers alike.
 static void find_sony(void) {
     static SonyList found;
@@ -583,32 +623,18 @@ static void find_sony(void) {
     HidD_GetHidGuid(&hid);
     each_interface(&hid, NULL, add_sony, &found);
     qsort(found.list, (size_t)found.count, sizeof(found.list[0]), by_path);
+    // Ones that come back get the slot they had, even if both dropped.
     for (int i = 0; i < found.count; ++i) {
-        int slot = -1;
-        for (int s = SLOTS - 1; s >= 0; --s) {
-            if (!reading[s].open)
-                slot = s;
-            else if (!_wcsicmp(reading[s].sony.path, found.list[i].path)) {
-                slot = -1;
-                break;
-            }
-        }
-        if (slot < 0)
-            continue;
-        HANDLE file = CreateFileW(found.list[i].path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-        if (file == INVALID_HANDLE_VALUE)
-            continue;
-        reading[slot].sony = found.list[i];
-        reading[slot].file = file;
-        reading[slot].open = TRUE;
-        HANDLE thread = CreateThread(NULL, 0, sony_reader, (void *)(INT_PTR)slot, 0, NULL);
-        if (thread) {
-            CloseHandle(thread);
-        } else {
-            CloseHandle(file);
-            reading[slot].open = FALSE;
-        }
+        int slot = remembered_slot(found.list[i].path);
+        if (slot >= 0 && !reading[slot].open)
+            open_sony(slot, &found.list[i]);
+    }
+    // The rest take the first free slot, used before or not: a controller that comes back by cable
+    // or on another port has a new path, and its player's binding still names the old slot.
+    for (int i = 0; i < found.count; ++i) {
+        int slot = remembered_slot(found.list[i].path) < 0 ? free_slot() : -1;
+        if (slot >= 0)
+            open_sony(slot, &found.list[i]);
     }
 }
 

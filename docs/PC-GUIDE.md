@@ -14,6 +14,10 @@ online co-op. [The README](../Launcher/README.md#pc-version) has the details beh
 
 You can play a Windows and a Linux PC together, but not the PC and GameCube versions.
 
+**Only join people you trust.** The two PCs connect directly, so your partner can see your IP address. The
+host's game also corrects the guest's when the two differ, so a host with a changed game could take over
+your PC. Joining a stranger's room is like running a program they gave you.
+
 ## Set up
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks767/podrace/releases). On Windows
@@ -38,7 +42,7 @@ You can play a Windows and a Linux PC together, but not the PC and GameCube vers
 | Join | | F2, or Start on the second controller |
 
 These are the defaults. Online, the host uses their Player 1 controls and the guest uses their Player 2
-controls, so the guest should set up Player 2.
+controls, so the guest should set up Player 2. The room shows which controls you'll play with.
 
 | Controller | Windows | Linux |
 |---|---|---|
@@ -99,10 +103,18 @@ run back and says whether its inputs alone reproduce it:
 - **Played with corrections:** it differed somewhere and was put right. Fine for watching.
 - **Failed:** it differed and couldn't go on.
 
+**Watch with corrections…** also uses the game states saved in a file you got from someone else, or from
+an older Podrace. A file made to do harm could take over your PC that way, so only use it if you trust
+whoever made it.
+
 ## If something goes wrong
 
 - **It feels slow to respond:** turn **VSync** off. The picture may tear.
-- **It stutters on a 144 or 165 Hz screen:** leave **Refresh rate** on **Automatic**.
+- **It stutters on a 75, 144 or 165 Hz screen:** set **Refresh rate** to 60 Hz, or to 120 or 240 Hz if
+  your screen has it. The game runs at 60 fps, which doesn't divide evenly into the others. With G-Sync or
+  FreeSync, leave it on **Automatic**.
+- **Solo ends at once with `code 1` on Windows:** `LegoStarwars.exe` may be set to run as administrator.
+  Turn that off in its *Properties → Compatibility*.
 - **The game froze:** wait 10 seconds before closing it, so the log can say where.
 - **`REPAIRED` shows on screen:** the two games differed and the guest's was corrected. You can play on,
   but please report it.

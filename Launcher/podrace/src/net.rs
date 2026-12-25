@@ -9,6 +9,7 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error, Message, WebSocket};
 
+use crate::settings::DEFAULT_SERVER;
 use crate::Event;
 
 const PING_EVERY: Duration = Duration::from_secs(10);
@@ -30,7 +31,8 @@ impl Room {
 /// - a full `ws://` or `wss://` URL as it is (`http(s)://` read as `ws(s)://`);
 /// - `host:port`, an IP address, `localhost` or a one-word LAN name: `ws://`, on port 47800 by default;
 /// - a domain name: `wss://name` (a hosted server such as the Cloudflare Worker), then
-///   `ws://name:47800` (a launcher or podrace-server reached by name, say over Tailscale).
+///   `ws://name:47800` (a launcher or podrace-server reached by name, say over Tailscale), except
+///   Podrace's own server, which is always encrypted.
 pub fn server_urls(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches('/');
     if text.starts_with("ws://") || text.starts_with("wss://") {
@@ -57,6 +59,8 @@ pub fn server_urls(text: &str) -> Vec<String> {
         || !text.contains('.');
     if local {
         vec![format!("ws://{text}:{port}")]
+    } else if text.eq_ignore_ascii_case(DEFAULT_SERVER) {
+        vec![format!("wss://{text}")]
     } else {
         vec![format!("wss://{text}"), format!("ws://{text}:{port}")]
     }
@@ -139,6 +143,7 @@ fn run(
     // Hosted servers (Cloudflare's among them) drop a connection that stays quiet for long.
     let mut last_ping = Instant::now();
     let mut last_heard = Instant::now();
+    let mut joined = false;
     loop {
         if last_heard.elapsed() >= SILENT_LIMIT {
             return Err("The room server stopped answering.".into());
@@ -169,17 +174,16 @@ fn run(
         match read {
             Ok(Message::Text(text)) => {
                 if let Ok(msg) = serde_json::from_str::<ServerMsg>(&text) {
-                    let error = match &msg {
-                        ServerMsg::Error { message } => Some(message.clone()),
+                    joined |= matches!(msg, ServerMsg::Joined { .. });
+                    // Before we're in, an error is a refusal (room full, no such room). The server
+                    // closes next, which must not replace the reason.
+                    let refusal = match &msg {
+                        ServerMsg::Error { message } if !joined => Some(message.clone()),
                         _ => None,
                     };
                     on_message(msg);
-                    if let Some(error) = error {
-                        // A refusal (room full, no such room) ends the connection.
-                        if ws.can_read() {
-                            continue;
-                        }
-                        return Err(error);
+                    if let Some(refusal) = refusal {
+                        return Err(refusal);
                     }
                 }
             }
@@ -202,7 +206,56 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::server_urls;
+    use super::*;
+
+    /// Why the room server ended a connection.
+    fn refusal(address: &str, room: &str, resume: Option<&str>) -> Option<String> {
+        let (events_tx, events) = std::sync::mpsc::channel();
+        let room = Some(room.to_string());
+        let resume = resume.map(str::to_string);
+        let player = PlayerInfo {
+            name: "Ada".into(),
+            version: "test".into(),
+            game: None,
+            revision: None,
+            codes: None,
+            link: None,
+            player_ports: false,
+            room_settings: false,
+        };
+        let _room = connect(
+            vec![format!("ws://{address}")],
+            room,
+            player,
+            resume,
+            1,
+            events_tx,
+            || {},
+        );
+        loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Disconnected(_, reason) => return reason,
+                _ => continue,
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_reason() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        runtime.spawn(podrace_server::serve(listener));
+
+        let missing = refusal(&address, "KDRT", None).unwrap();
+        assert!(missing.contains("There is no room KDRT"), "{missing}");
+        // main.rs stops trying to reconnect on these words.
+        let gone = refusal(&address, "KDRT", Some("an old token")).unwrap();
+        assert!(gone.contains("no longer holds"), "{gone}");
+        runtime.shutdown_background();
+    }
 
     #[test]
     fn addresses() {
@@ -218,6 +271,7 @@ mod tests {
                 "ws://podrace.x.workers.dev:47800"
             ]
         );
+        assert_eq!(server_urls(DEFAULT_SERVER), [format!("wss://{DEFAULT_SERVER}")]);
         assert_eq!(server_urls("203.0.113.5"), ["ws://203.0.113.5:47800"]);
         assert_eq!(server_urls("203.0.113.5:9000"), ["ws://203.0.113.5:9000"]);
         assert_eq!(server_urls("star"), ["ws://star:47800"]);

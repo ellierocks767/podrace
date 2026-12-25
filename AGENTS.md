@@ -13,7 +13,7 @@ and releases; [ORCA.md](ORCA.md) and [LSW1.md](LSW1.md) cover the emulator side.
   checked work. Don't bump `Launcher/Cargo.toml`'s version or push tags for routine changes.
   Use a `chore(release):` commit to raise the version for a new minor or major series.
 - **Bump `LINK_COMPAT` for co-op changes.** If your change alters what the games run in co-op (the
-  emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`), bump `LINK_COMPAT` in
+  emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`), bump `LINK_COMPAT` in
   `Launcher/proto/src/lib.rs` in the same pull request, or the release build fails. Check with
   `Tools/podrace/check-link-compat.sh`.
 - **Commit messages:** use Conventional Commits.

@@ -40,6 +40,8 @@ BOOL repair_owed(unsigned frame);
 // Game thread, just before a room loads: the same random numbers for both, if the games differ. TRUE
 // if it set them.
 BOOL repair_reseed(unsigned frame);
+// The value seed I takes when the game reseeds for a repair on FRAME.
+uint32_t repair_seed(unsigned frame, unsigned i);
 
 // Game thread. At the start of a live step: TRUE when the game went back to a repaired frame.
 BOOL repair_step(void);

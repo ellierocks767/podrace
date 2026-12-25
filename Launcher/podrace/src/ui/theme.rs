@@ -33,8 +33,17 @@ pub(super) const SEAT: [Color32; 2] = [
     Color32::from_rgb(0x45, 0xd1, 0x58),
 ];
 
-/// How far every corner is rounded.
-pub(super) const ROUND: u8 = 3;
+/// How far the corners of buttons, fields and other controls are rounded.
+pub(super) const ROUND: u8 = 6;
+/// Panels are bigger, so their corners are rounder.
+pub(super) const ROUND_PANEL: u8 = 10;
+/// The chosen part of a segmented control, inside its track's 3 points of padding.
+pub(super) const ROUND_SEGMENT: u8 = 4;
+
+/// Between two panels, side by side or stacked.
+pub(super) const PANEL_GAP: f32 = 12.0;
+/// Inside every panel.
+pub(super) const PANEL_PAD: Margin = Margin { left: 18, right: 18, top: 14, bottom: 14 };
 
 /// The heading font, Barlow Condensed Bold.
 pub(super) fn display(size: f32) -> FontId {
@@ -61,8 +70,8 @@ pub fn style(ctx: &egui::Context) {
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    v.window_corner_radius = CornerRadius::same(ROUND);
-    v.menu_corner_radius = CornerRadius::same(ROUND);
+    v.window_corner_radius = CornerRadius::same(ROUND_PANEL);
+    v.menu_corner_radius = CornerRadius::same(ROUND + 2);
     v.window_shadow = egui::epaint::Shadow::NONE;
     v.popup_shadow = egui::epaint::Shadow {
         offset: [0, 8],

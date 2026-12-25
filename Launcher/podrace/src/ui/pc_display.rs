@@ -34,8 +34,9 @@ pub(super) fn pc_display_options(ui: &mut egui::Ui, s: &mut settings::Settings, 
                 "Refresh rate",
                 &mut s.pc_refresh,
                 rates,
-                "The game runs at 60 fps. Automatic picks a rate that shows it evenly, and uses \
-                 G-Sync or FreeSync when it's on. Without them, 144 and 165 Hz stutter.",
+                "The game runs at 60 fps. Automatic uses G-Sync or FreeSync when it's on, and may \
+                 keep your highest rate when it can't tell. If motion stutters, pick 60 Hz, or 120 \
+                 or 240 if your monitor has it.",
             );
         }
     });

@@ -5,6 +5,7 @@
 #include "crash.h"
 #include "effects.h"
 #include "pacing.h"
+#include "replay.h"
 #include "stats.h"
 #include "stock.h"
 
@@ -824,8 +825,10 @@ static HRESULT wait_for_device(IDirect3DDevice9 *device) {
     while ((level = get_level(device)) == D3DERR_DEVICELOST) {
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT)
+            if (msg.message == WM_QUIT) {
+                replay_close(); // Only the game's own ExitProcess is hooked.
                 ExitProcess((UINT)msg.wParam);
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

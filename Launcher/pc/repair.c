@@ -836,6 +836,8 @@ int repair_mismatch(unsigned frame) {
     if (reason == WHY_LOAD && !base_lost) {
         // There is nothing to repair from until a room begins.
         BOOL news = !loose || frame > loose + 1;
+        if (!owed) // Now, as the run may end before the repair.
+            replay_event(REPLAY_DESYNC, game.seat, frame, frame, 0, 0);
         owed = TRUE;
         if (news)
             loose_since = frame;
@@ -849,8 +851,9 @@ int repair_mismatch(unsigned frame) {
     }
     if (owed)
         drifted = epoch;
+    else
+        replay_event(REPLAY_DESYNC, game.seat, frame, frame, 0, 0);
     owed = FALSE;
-    replay_event(REPLAY_DESYNC, game.seat, frame, frame, 0, 0);
     if (!reason && start_count >= BURST && frame - starts[start_count % BURST] < BURST_FRAMES)
         reason = WHY_OFTEN;
     if (reason) {
@@ -867,13 +870,15 @@ int repair_mismatch(unsigned frame) {
 // The state that is compared every frame can come to match by itself while the rest still differs.
 BOOL repair_owed(unsigned frame) { return owed && epoch && frame > epoch && *game.first; }
 
+uint32_t repair_seed(unsigned frame, unsigned i) { return (frame + i) * 0x9e3779b1u; }
+
 // Setting up a room draws from the random numbers to place and time things. Both games have compared
 // every step up to this one, so they owe a repair together or not at all.
 BOOL repair_reseed(unsigned frame) {
     if (!owed)
         return FALSE;
     for (unsigned i = 0; i < ROOM_SEEDS; ++i)
-        *(DWORD *)replay_seeds[i] = (frame + i) * 0x9e3779b1u;
+        *(DWORD *)replay_seeds[i] = repair_seed(frame, i);
     fprintf(stderr, "Podrace PC: the games load a room apart at frame %u, with the same random numbers\n",
             frame);
     return TRUE;

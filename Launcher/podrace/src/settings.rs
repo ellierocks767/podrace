@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -213,10 +213,31 @@ impl Settings {
 
     pub fn load(dirs: &Dirs) -> Self {
         std::fs::read_to_string(dirs.config.join("settings.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .map(Self::with_offered_resolution)
+            .map(|text| {
+                let copy = std::fs::read_to_string(dirs.config.join(COPY)).unwrap_or_default();
+                Self::parse(&with_dropped(&text, &copy))
+            })
             .unwrap_or_default()
+            .with_offered_resolution()
+    }
+
+    /// The saved settings. One this version can't read goes back to its default and leaves the
+    /// others alone.
+    fn parse(text: &str) -> Self {
+        if let Ok(settings) = serde_json::from_str(text) {
+            return settings;
+        }
+        let Ok(serde_json::Value::Object(saved)) = serde_json::from_str(text) else {
+            return Self::default();
+        };
+        let mut good = serde_json::Map::new();
+        for (key, value) in saved {
+            good.insert(key.clone(), value);
+            if serde_json::from_value::<Self>(good.clone().into()).is_err() {
+                good.remove(&key);
+            }
+        }
+        serde_json::from_value(good.into()).unwrap_or_default()
     }
 
     /// Older launchers offered sizes the game doesn't have.
@@ -241,14 +262,82 @@ impl Settings {
     pub fn save(&self, dirs: &Dirs) {
         let _ = std::fs::create_dir_all(&dirs.config);
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(dirs.config.join("settings.json"), text);
+            let _ = write_whole(&dirs.config.join("settings.json"), text.as_bytes());
+            let _ = write_whole(&dirs.config.join(COPY), text.as_bytes());
         }
     }
 }
 
+/// An older Podrace, opened to watch an old replay, saves settings.json without the settings it
+/// doesn't know. They come back from this copy.
+const COPY: &str = "settings.copy.json";
+
+/// `text` with the settings that only `copy` has.
+fn with_dropped(text: &str, copy: &str) -> String {
+    use serde_json::{Map, Value};
+    let object = |text| serde_json::from_str::<Map<String, Value>>(text).ok();
+    let (Some(mut saved), Some(copy)) = (object(text), object(copy)) else {
+        return text.to_string();
+    };
+    for (key, value) in copy {
+        saved.entry(key).or_insert(value);
+    }
+    Value::Object(saved).to_string()
+}
+
+/// Replaces a settings file in one step, so a crash never leaves half of one. A link stays a link.
+/// It doesn't wait for the disk: settings are saved while a slider moves.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let temp = path.with_extension("tmp");
+    let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    #[cfg(unix)]
+    use super::write_whole;
+    use super::{Dirs, Settings};
+
+    #[test]
+    fn settings_an_older_podrace_dropped_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            user: dir.path().to_path_buf(),
+        };
+        let mine = Settings { name: "Ada".into(), pc_game: Some("/games/lsw".into()), ..Default::default() };
+        mine.save(&dirs);
+        std::fs::write(dir.path().join("settings.json"), r#"{"name":"Bea"}"#).unwrap();
+        assert_eq!(Settings::load(&dirs), Settings { name: "Bea".into(), ..mine });
+        // Deleting the settings still resets them.
+        std::fs::remove_file(dir.path().join("settings.json")).unwrap();
+        assert_eq!(Settings::load(&dirs).pc_game, None);
+    }
+
+    #[test]
+    fn one_unreadable_setting_leaves_the_others() {
+        let s = Settings::parse(r#"{"name":"ellie","pc_refresh":"fast","dual_core":true,"new":[1]}"#);
+        assert_eq!(s, Settings { name: "ellie".into(), dual_core: true, ..Default::default() });
+        assert_eq!(Settings::parse("{\"name\":"), Settings::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_keeps_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real.json"), dir.path().join("settings.json"));
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_whole(&link, b"new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+    }
 
     #[test]
     fn pc_display_settings_are_independent_of_dolphin() {

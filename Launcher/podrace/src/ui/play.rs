@@ -77,7 +77,7 @@ impl App {
                     if setup_first {
                         self.setup_card(ui, &game, report.as_ref(), complete, edit_id);
                     }
-                    ui.columns(2, |cols| {
+                    panel_columns(ui, |cols| {
                         self.host_card(&mut cols[0], mode, room);
                         self.join_card(&mut cols[1], mode, room);
                     });
@@ -199,6 +199,17 @@ impl App {
                     }
                 }
             });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Only join people you trust. Your computers connect directly, so your partner \
+                         can see your IP address, and the host's game can change yours.",
+                    )
+                    .small()
+                    .color(WEAK),
+                )
+                .wrap(),
+            );
         });
     }
 
@@ -444,6 +455,7 @@ impl App {
                         }
                         if let Some(dir) = dialog.pick_folder() {
                             self.settings.pc_game = Some(dir);
+                            self.pc_check = None;
                             crate::game_art::reload(ui.ctx());
                         }
                     } else if let Some(path) = rfd::FileDialog::new()
@@ -489,6 +501,7 @@ impl App {
                             .clicked()
                         {
                             self.settings.pc_game = Some(path.clone());
+                            self.pc_check = None;
                         }
                         ui.add(egui::Label::new(pc_linux::shorten_home(path)).truncate())
                             .on_hover_text(path.display().to_string());

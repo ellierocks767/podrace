@@ -19,6 +19,7 @@ impl App {
             self.pc_pads = None;
             self.pc_binding = None;
         } else if !linux_blocker
+            && !self.adapter_applying
             && self.pc_pads.is_none()
             && pc::prefix_ready(&pc::prefix(&self.dirs.data))
         {
@@ -91,6 +92,7 @@ impl App {
                 *player.codes_mut() = *default.codes();
                 self.pc_binding = None;
             }
+            Some(PcControl::Look) if self.adapter_applying => {}
             Some(PcControl::Look) => self.look_for_pads(),
             None => {}
         }
@@ -196,6 +198,8 @@ impl App {
     fn advanced_controls(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
+            // As far from its arrow as the one on Settings.
+            ui.spacing_mut().indent = 28.0;
             egui::CollapsingHeader::new(RichText::new("Advanced").font(display(21.0)).color(TEXT))
                 .id_salt("controls advanced")
                 .show_unindented(ui, |ui| {
@@ -448,12 +452,12 @@ pub(super) fn segments(
         let p = ui.painter();
         if on {
             let fill = tint.map_or(segment_fill(enabled), |t| BG.lerp_to_gamma(t[i.min(1)], 0.4));
-            p.rect_filled(inner, ROUND, fill);
+            p.rect_filled(inner, ROUND_SEGMENT, fill);
         } else if response.hovered() && enabled {
-            p.rect_filled(inner, ROUND, RAISED);
+            p.rect_filled(inner, ROUND_SEGMENT, RAISED);
         }
         if response.has_focus() {
-            p.rect_stroke(inner, ROUND, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
+            p.rect_stroke(inner, ROUND_SEGMENT, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
         }
         let color = match (on, enabled) {
             (true, true) => TEXT,

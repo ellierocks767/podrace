@@ -146,6 +146,8 @@ struct Lobby {
     /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
     /// game has closed and the host starts the next run.
     restart: bool,
+    /// The host has asked the server to start and it hasn't answered yet.
+    starting: bool,
 }
 
 struct Reconnect {
@@ -366,14 +368,21 @@ fn playback_result(playback: &PcPlayback, code: Option<i32>) -> PlaybackResult {
         why.push_str(&format!(", at {}", places.join(", ")));
     }
     why.push('.');
-    if !result.starts_with("Verified") && !result.starts_with("Failed") {
+    if result.starts_with("Played with") {
         why.push_str(" The game was put back to the recording there, so this isn't verified.");
     }
     if let Some(notes) = notes {
         why.push_str(&format!(" Also: {notes}."));
     }
-    if result == "Verified" || result.starts_with("Played with") {
+    if result == "Verified" || result.starts_with("Played") {
         Unclear(why)
+    } else if !playback.states {
+        // An older recording, or one a guest made in a run that was repaired, can need its states.
+        Failed(format!(
+            "The PC replay didn't play as recorded. {why} Podrace has no record of making this file on \
+             this PC, so it didn't load the game states saved in it. If you trust who made it, choose \
+             Watch with corrections."
+        ))
     } else {
         Failed(format!("The PC replay didn't play as recorded. {why}"))
     }
@@ -433,6 +442,8 @@ struct PcPlayback {
     mismatch: Option<String>,
     /// The places where playback put the game back to the recording.
     corrections: Vec<String>,
+    /// The game may load the states saved in the file.
+    states: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -487,6 +498,8 @@ struct App {
     solo_fast_loads: bool,
     /// The replay path waiting on a second click of Delete.
     confirm_delete: Option<std::path::PathBuf>,
+    /// The PC replay whose own game states the player is asked to trust.
+    confirm_states: Option<std::path::PathBuf>,
     /// Folded runs of resets the player opened, by their newest replay's path.
     open_resets: std::collections::HashSet<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
@@ -597,6 +610,7 @@ impl App {
             solo: None,
             solo_fast_loads: false,
             confirm_delete: None,
+            confirm_states: None,
             open_resets: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
@@ -659,11 +673,35 @@ impl App {
         if pc::WINE {
             self.finish_wine_games();
         }
+        self.leave_on_exit();
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
             return;
         };
         let _ = update::apply(&self.install, &ready, exe, false);
+    }
+
+    /// Tells the room server that the run is over, or it holds our seat for a while and the room is
+    /// full if we come back.
+    fn leave_on_exit(&mut self) {
+        let in_run = self.run.as_ref().is_some_and(|run| !run.peer_ended);
+        let Some(lobby) = self.lobby.take().filter(|l| in_run && !l.offline) else {
+            return;
+        };
+        lobby.room.send(ClientMsg::Ended {
+            reason: "closed Podrace".into(),
+        });
+        // The connection sends what's queued, then closes.
+        drop(lobby);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(event) = self
+            .events_rx
+            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+        {
+            if matches!(event, Event::Disconnected(g, _) if g == self.room_generation) {
+                break;
+            }
+        }
     }
 
     // on_exit already requested Stop for linked games and replays. Keep
@@ -678,7 +716,7 @@ impl App {
                 self.keep_host_saves();
             }
             if let Some(path) = self.run.as_mut().and_then(|r| r.replay.take()) {
-                self.finish_pc_replay(path);
+                self.finish_pc_replay(path, false);
             }
         }
         if let Some(game) = self.pc_playback.as_ref().and_then(|p| p.game.as_ref()) {
@@ -714,6 +752,13 @@ impl App {
         self.pc_check.as_ref().map(|(_, checked)| checked)
     }
 
+    /// Forgets a failed check, so a folder that has been fixed or plugged back in is looked at again.
+    fn recheck_pc_install(&mut self) {
+        if matches!(self.pc_check, Some((_, Err(_)))) {
+            self.pc_check = None;
+        }
+    }
+
     /// Whether the PC game is still running.
     fn pc_running(&mut self, ctx: &egui::Context) -> bool {
         if pc::WINE || self.pc_game.is_none() {
@@ -740,7 +785,7 @@ impl App {
                 let replay = game.replay.take();
                 self.pc_game = None;
                 if let Some(path) = replay {
-                    self.finish_pc_replay(path);
+                    self.finish_pc_replay(path, matches!(code, Some(0 | pc::RESET_CODE)));
                 }
                 // The game's fast reset (Ctrl+Shift+R) closes it with code 4: start it again.
                 if code == Some(pc::RESET_CODE) {
@@ -765,7 +810,7 @@ impl App {
                 let replay = game.replay.take();
                 self.pc_game = None;
                 if let Some(path) = replay {
-                    self.finish_pc_replay(path);
+                    self.finish_pc_replay(path, false);
                 }
             }
         }
@@ -1071,6 +1116,7 @@ impl App {
             host_saves: None,
             _pc_lock: pc_lock,
             restart: false,
+            starting: false,
         });
     }
 
@@ -1135,6 +1181,21 @@ impl App {
         }
     }
 
+    /// Leaves a room that went away during the run. True if it had.
+    fn leave_gone_room(&mut self) -> bool {
+        let Some(lobby) = &self.lobby else { return false };
+        if lobby.offline {
+            self.leave();
+            self.error = Some("Lost the room server.".into());
+        } else if lobby.host_gone {
+            self.leave();
+            self.notice = Some("The host closed the room.".into());
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn compatible(&self, peer: &PlayerInfo) -> Result<(), String> {
         let mode = self.lobby.as_ref().map_or(RoomMode::GameCube, |l| l.mode);
         let mine = self.player_for(mode);
@@ -1148,11 +1209,11 @@ impl App {
         }
         self.pc_replays_loading = true;
         let generation = self.pc_replays_generation;
-        let root = pc_replays::root(&self.dirs.data);
+        let data = self.dirs.data.clone();
         let events = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
-            let list = pc_replays::list(&root);
+            let list = pc_replays::list_all(&data);
             if events.send(Event::PcReplaysListed(generation, list)).is_ok() {
                 wake();
             }
@@ -1164,10 +1225,24 @@ impl App {
         self.pc_replays_generation += 1;
     }
 
-    fn finish_pc_replay(&mut self, path: std::path::PathBuf) {
-        if let Err(error) = pc_replays::finish(&path) {
-            self.log
-                .push(format!("Couldn't finalize the PC replay: {error}"));
+    /// `closed`: the game ended by itself, so its replay should be whole.
+    fn finish_pc_replay(&mut self, path: std::path::PathBuf, closed: bool) {
+        let finished = pc_replays::finish(&path).and_then(|replay| {
+            if replay.is_some() {
+                pc_replays::remember(&self.dirs.data, &path)?;
+            }
+            Ok(replay)
+        });
+        match finished {
+            Ok(Some(replay)) if closed && replay.truncated => {
+                self.notice = Some(format!(
+                    "The replay of that run stops at {}, as Podrace couldn't write the rest. Check \
+                     that the disk isn't full.",
+                    replays::duration(replay.frames)
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => self.log.push(format!("Couldn't finalize the PC replay: {error}")),
         }
         self.invalidate_pc_replays();
     }
@@ -1226,6 +1301,9 @@ impl App {
             return;
         }
         self.adapter_applying = true;
+        // The controllers' watcher holds the adapter open.
+        self.pc_pads = None;
+        self.pc_binding = None;
         let tx = self.events_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
@@ -1288,9 +1366,8 @@ impl App {
                 self.pc_starting = false;
                 match started {
                     Ok(child) => {
-                        if pc::WINE {
-                            child.notify_on_exit(self.events_tx.clone(), self.wake.clone());
-                        }
+                        // The page only looks while it's drawn: a minimised window isn't.
+                        child.notify_on_exit(self.events_tx.clone(), self.wake.clone());
                         self.pc_game = Some(child);
                     }
                     Err(why) => self.error = Some(why),
@@ -1329,6 +1406,7 @@ impl App {
                             }
                         }
                         self.pending_signals.clear();
+                        self.leave_gone_room();
                         self.error = Some(why);
                     }
                 }
@@ -1602,7 +1680,7 @@ impl App {
                     if let Some(path) = run.replay {
                         match run.mode {
                             RoomMode::GameCube => self.finish_replay(path),
-                            RoomMode::Pc => self.finish_pc_replay(path),
+                            RoomMode::Pc => self.finish_pc_replay(path, code == Some(0)),
                         }
                     }
                     if pc::WINE && pc_run && !run.stopping && code != Some(0) {
@@ -1643,14 +1721,15 @@ impl App {
                         }
                     }
                 }
-                if self.lobby.as_ref().is_some_and(|l| l.offline) {
-                    self.leave();
-                    self.error = Some("Lost the room server.".into());
-                } else if self.lobby.as_ref().is_some_and(|l| l.host_gone) {
-                    self.leave();
-                    self.notice = Some("The host closed the room.".into());
-                } else if pc_run && self.lobby.as_ref().is_some_and(|l| l.restart) {
-                    self.ready_to_restart();
+                if !self.leave_gone_room() {
+                    // Player names can change on the Settings page during a GameCube run. The server
+                    // takes it only now, after Ended.
+                    if !pc_run {
+                        self.sync_host_room_settings();
+                    }
+                    if pc_run && self.lobby.as_ref().is_some_and(|l| l.restart) {
+                        self.ready_to_restart();
+                    }
                 }
             }
         }
@@ -1751,6 +1830,7 @@ impl App {
                 }
             }
             ServerMsg::PeerLeft => {
+                lobby.starting = false;
                 if lobby.seat != 0 {
                     self.leave();
                     self.notice = Some("The host closed the room.".into());
@@ -1763,6 +1843,7 @@ impl App {
                 lobby.swapped = false;
             }
             ServerMsg::PeerReady { ready } => {
+                lobby.starting = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = ready;
                 }
@@ -1773,6 +1854,7 @@ impl App {
                     return;
                 }
                 lobby.swapped = swapped;
+                lobby.starting = false;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -1780,6 +1862,7 @@ impl App {
             }
             ServerMsg::RoomSettings { settings } => {
                 lobby.room_settings = settings;
+                lobby.starting = false;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -1793,6 +1876,7 @@ impl App {
             } => {
                 lobby.ready = false;
                 lobby.restart = false;
+                lobby.starting = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
@@ -1861,7 +1945,10 @@ impl App {
                     .unwrap_or_default();
                 self.log.push(format!("{name}: {text}"));
             }
-            ServerMsg::Error { message } => self.error = Some(message),
+            ServerMsg::Error { message } => {
+                lobby.starting = false;
+                self.error = Some(message);
+            }
         }
     }
 
@@ -2053,6 +2140,9 @@ impl App {
     /// they go just before Start, over the relay that keeps them in order.
     fn start_room_run(&mut self) {
         let Some(lobby) = &self.lobby else { return };
+        if lobby.starting {
+            return;
+        }
         if lobby.mode == RoomMode::Pc {
             let Some(Ok(install)) = self.pc_install().cloned() else {
                 self.error = Some("Choose your PC game folder first.".into());
@@ -2071,7 +2161,8 @@ impl App {
             });
             lobby.host_saves = Some(saves);
         }
-        let Some(lobby) = &self.lobby else { return };
+        let Some(lobby) = &mut self.lobby else { return };
+        lobby.starting = true;
         lobby.room.send(ClientMsg::Start {
             delay: self.settings.delay,
             swapped: if lobby.mode == RoomMode::Pc { false } else { lobby.swapped },
@@ -2108,6 +2199,9 @@ impl App {
     }
 
     fn start_pc_run(&mut self, delay: u8, run: String) {
+        // The game needs the adapter, and a minimised window doesn't draw the page that frees it.
+        self.pc_pads = None;
+        self.pc_binding = None;
         let install = match self.pc_install().cloned() {
             Some(Ok(install)) => install,
             Some(Err(why)) => {
@@ -2390,8 +2484,9 @@ impl App {
         }
     }
 
-    /// Plays a saved PC replay from its recorded saves in an isolated playback folder.
-    fn play_pc_replay(&mut self, index: usize, title: String) {
+    /// Plays a saved PC replay from its recorded saves in an isolated playback folder. `trusted`: the
+    /// player lets the file's own game states in, though this PC may not have made it.
+    fn play_pc_replay(&mut self, index: usize, title: String, trusted: bool) {
         self.error = None;
         self.notice = None;
         if self.run.is_some() || self.lobby.is_some() {
@@ -2439,9 +2534,11 @@ impl App {
                 return;
             }
         };
+        let states = trusted || pc_replays::recorded_here(&self.dirs.data, &opened.path);
         let plan = pc::ReplayPlan {
             path: opened.path.clone(),
             baby_menu: opened.meta.baby_menu,
+            states,
         };
         self.pc_playback = Some(PcPlayback {
             game: None,
@@ -2453,6 +2550,7 @@ impl App {
             detail: String::new(),
             mismatch: None,
             corrections: Vec::new(),
+            states,
         });
         let playback_dir = pc_saves::playback_dir(&self.dirs.data);
         let log = self.dirs.data.join("pc-replay.log");
@@ -2780,7 +2878,7 @@ mod tests {
     #[test]
     fn only_an_exact_whole_clean_playback_reads_as_verified() {
         use super::PlaybackResult::*;
-        let result = |status: &str, detail: &str, corrections: &[&str], code| {
+        let play = |status: &str, detail: &str, corrections: &[&str], code, states| {
             let playback = super::PcPlayback {
                 game: None,
                 path: Default::default(),
@@ -2791,8 +2889,12 @@ mod tests {
                 detail: detail.into(),
                 mismatch: None,
                 corrections: corrections.iter().map(|c| c.to_string()).collect(),
+                states,
             };
             super::playback_result(&playback, code)
+        };
+        let result = |status: &str, detail: &str, corrections: &[&str], code| {
+            play(status, detail, corrections, code, true)
         };
         assert_eq!(result("ended", "Verified", &[], Some(0)), Verified);
         assert_eq!(
@@ -2819,7 +2921,14 @@ mod tests {
             )
         );
         let failed = result("ended", "Failed: different from frame 60 on (hash)", &[], Some(5));
-        assert!(matches!(failed, Failed(why) if why.contains("different from frame 60")));
+        assert!(matches!(failed, Failed(why) if why.contains("different from frame 60")
+            && !why.contains("Watch with corrections")));
+        let untrusted = play("ended", "Failed: different from frame 60 on (hash)", &[], Some(5), false);
+        assert!(matches!(untrusted, Failed(why) if why.contains("Watch with corrections")));
+        assert_eq!(
+            result("ended", "Played, but the file has nothing to check it with", &[], Some(6)),
+            Unclear("Played, but the file has nothing to check it with.".into())
+        );
         assert_eq!(result("playing", "60/6000", &[], Some(0)), Closed);
         assert!(matches!(result("playing", "60/6000", &[], None), Failed(_)));
     }

@@ -144,6 +144,7 @@ find "$PKG/Sys/GameSettings" -maxdepth 1 -type f ! -name 'GL5*' -delete
 cp "$ROOT/Launcher/README.md" "$PKG/README.md"
 cp "$ROOT/COPYING" "$PKG/COPYING"
 cp -R "$ROOT/LICENSES" "$PKG/LICENSES"
+cp "$ROOT"/Launcher/licenses/*.txt "$PKG/LICENSES/"
 
 if [ -n "$FROM" ]; then
   # The earlier release's emulator part, as it shipped.

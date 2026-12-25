@@ -1,27 +1,31 @@
 # Podrace
 
-A Dolphin fork for rollback co-op in **LEGO Star Wars: The Video Game**, made for co-op speedruns.
-It runs the GameCube disc (USA, `GL5E4F`). Each player runs the game on their own computer.
-Inputs travel straight between the two machines, and rollback hides the delay, so both games stay
-frame-for-frame identical.
+Rollback co-op for **LEGO Star Wars: The Video Game**, made for co-op speedruns. It runs the GameCube
+disc (USA, `GL5E4F`) in a Dolphin fork, or the Japanese 1.0 PC release ([PC version](#pc-version)). Each
+player runs the game on their own computer. Inputs travel straight between the two machines, and
+rollback hides the delay, so both games stay frame-for-frame identical.
 
 - Two players, P1 and P2, as in the game's own drop-in co-op.
-- A shared memory card in slot A. You can save as on a console.
-- A synced **Reset** button: either player presses it and both games reset on the same frame, which
-  skips episode-end cutscenes.
+- A shared memory card in slot A (GameCube). You can save as on a console.
+- A synced **Reset** button (GameCube): either player presses it and both games reset on the same
+  frame, which skips episode-end cutscenes. On PC the same keys restart both games.
 - A launcher that finds your partner through a room code, checks that you both have the same
   game and version, then starts both games together.
-- Replays of every run as a single compact `.podrace` file, separated whenever a new run starts, to
-  watch again in the game.
+- Replays of every run as a single compact file, to watch again in the game.
 - **Play solo** for runs on one machine: no added input delay, saved to Replays like a co-op run.
 
 ## What you need
 
-- Your own disc image of the game (ISO, RVZ, WIA or CISO), USA release `GL5E4F`. Podrace never
-  downloads or shares it.
+- Your own copy of the game, either one. Podrace never downloads or shares it.
+  - **GameCube:** a disc image of the USA release, `GL5E4F` (ISO, RVZ, WIA or CISO).
+  - **PC:** the Japanese 1.0 release, installed. On Linux it also needs Wine.
 - Windows 10 or later, or Linux on x86-64 (glibc 2.35 or newer: Ubuntu 22.04, Debian 12, SteamOS 3
   and later).
-- A controller. Your Dolphin mappings can be imported.
+- A controller or the keyboard. Your Dolphin mappings can be imported for the GameCube version.
+
+The PC version has its own [section](#pc-version). From [Playing a run](#playing-a-run) on, this guide
+covers both, and says where something is GameCube only: Gecko codes, the memory card, the room timer,
+**Fast loads** and TURN relays.
 
 ## PC version
 
@@ -59,8 +63,9 @@ desktop: Hyprland needs `general:allow_tearing` and an `immediate` rule for the 
 On Windows, fullscreen also has:
 
 - **Refresh rate:** leave it on **Automatic**. The game runs at 60 fps, which only divides evenly
-  into rates such as 60, 120 or 240 Hz. Automatic picks one that does, or uses G-Sync or FreeSync
-  when it's on. Without those, 144 and 165 Hz stutter.
+  into rates such as 60, 120 or 240 Hz. Automatic picks one that does. With G-Sync or FreeSync
+  on, or when it can't tell, it may keep the display's highest rate instead. If motion stutters at 75,
+  144 or 165 Hz, choose 60 Hz, or 120 or 240 if your display has it.
 
 On Linux the game draws through [DXVK](https://github.com/doitsujin/dxvk) (`podrace-dxvk.dll`), which
 runs its Direct3D 9 on Vulkan. Frames arrive more evenly than with Wine's own Direct3D. If the file
@@ -109,7 +114,7 @@ These local controls are independent of Dolphin and the game's own binding menu.
 
 In a PC room both players must select the Japanese 1.0 PC install on **Play** (a room
 won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
-2's. Press Start to join as Player 2 in the diner.
+2's. The room shows the guest which controls those are. Press Start to join as Player 2 in the diner.
 
 Both games in a room boot from the host's saves. The host's launcher sends them just before the
 run starts, and each launcher runs the linked game from `pc-link` in Podrace's data folder. That
@@ -155,8 +160,11 @@ Direct3D.
   `xorg-x11-drv-nvidia-libs.i686` from RPM Fusion for NVIDIA). Fedora's `wine` meta-package pulls
   both 64-bit and 32-bit Wine.
 - **SteamOS:** SteamOS preinstalls 32-bit and 64-bit Vulkan drivers on its read-only root
-  filesystem, but has no system `wine`. Set `PODRACE_WINE` to Proton's Wine binary, for example:
-  `PODRACE_WINE="$HOME/.local/share/Steam/steamapps/common/Proton 10.0/files/bin/wine"`.
+  filesystem, but has no system `wine`. Install **Proton 11.0** or **Proton - Experimental**
+  in Steam (Proton 10.0 is too old for DXVK 3.2.1) and set `PODRACE_WINE` to its Wine binary, for example:
+  `PODRACE_WINE="$HOME/.local/share/Steam/steamapps/common/Proton 11.0/files/bin/wine"`.
+- **Fedora Atomic** (Bazzite, Silverblue, Kinoite): the system image is read-only, so use Proton's Wine
+  as on SteamOS, or layer Wine with `rpm-ostree install wine` and restart.
 
 #### First start and Podrace's Wine prefix
 
@@ -192,13 +200,19 @@ For missing Wine, DXVK fallback, prefix resets or controller issues, see
 [Troubleshooting: PC version on Linux](../docs/TROUBLESHOOTING.md#pc-version-on-linux).
 
 Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
-in the Replays folder. Each holds the run's inputs, starting saves and settings, and the game's state
+in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, and the game's state
 in every room and every 30 seconds. **Watch** plays one back and compares it with the recording:
 
 - **Verified:** the inputs alone gave the recorded run from start to end.
 - **Played with corrections:** it differed somewhere, and a state from the file put it right. That is
   good for watching, not for verifying.
-- **Failed:** it differed, and the file had no later state to go on from.
+- **Failed:** it differed, and there was no later state to go on from.
+- **Played, but the file has nothing to check it with:** the recording is too short or too damaged.
+
+**Watch** never loads the game states in a file that isn't yours, so one of those that differs ends as
+**Failed**. **Watch with corrections…** loads them. A file made to do harm could take over your PC that
+way, so only use it if you trust whoever made it. Replays from Podrace versions before 0.7.55 count as
+someone else's.
 
 A recording that stopped early or is damaged still plays up to that point, and the result says so.
 [The format](../docs/pc-replay-format.md) is written down, and later releases keep opening these files.
@@ -356,8 +370,10 @@ writes to, as it was when the room began: about 150 pages, or 0.6 MB, and 1.6 MB
 confirmed hash differs, the host sends each word that has changed since then, for its newest
 confirmed frame, in packets beside the inputs at up to 4 Mbit/s. The guest checks the whole message,
 puts the words over its own copy of the room's beginning, and replays to the present on both
-players' real pads. The host never stops. The guest's own addresses (Direct3D objects, heap blocks)
-are never overwritten: those that move are matched to its own. After three
+players' real pads. The host never stops. The host's game sends the guest's own addresses (Direct3D objects, heap blocks)
+as references, which the guest matches to its own. That keeps two honest games apart, but it isn't a
+guard: the guest trusts the host, so a changed game could send anything (see
+[Connecting](#connecting)). After three
 tries with a Direct3D object that has no match, the repair is refused.
 
 Both logs then have a `Podrace PC: repaired desync` line with the frame, what differed, the bytes and
@@ -454,8 +470,8 @@ link to wait on, so the game reads your controller on the frame it runs: no adde
 no rollback. It uses your settings, Gecko codes and a fresh memory card, as a co-op run does, and the
 **Ctrl+Shift+R** resets the game the same way.
 
-Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2, so a second
-player can join on the same adapter. Without an adapter, port 2 stays empty.
+Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2 when a controller
+is plugged in there. Otherwise it's the keys or gamepad set for Port 2 on the **Controls** page.
 
 **Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on under
 **Play solo**, or as the host in a room, to skip emulated disc delays and the game's wait after each file it loads, and to
@@ -482,13 +498,17 @@ The launcher needs a **room server** to swap room codes and set up the link. The
 connects **directly** between the two computers, peer to peer over UDP, with NAT traversal (ICE
 and STUN). The room server never carries any game traffic.
 
+**Only play with people you trust.** Your partner's computer can see your IP address. In a PC room the
+host's game also corrects the guest's when the two differ, so a host with a changed game could take over
+the guest's PC. Joining a stranger's room is like running a program they gave you.
+
 Pick one:
 
 - **Podrace's own room server**, `podrace.podrace-room-server.workers.dev`. The launcher uses it
   unless you enter another under *Settings → Network → Room server*, so there is nothing to set up.
 - **A community room server.** Everyone enters its address under *Room server*. A group can run one
   for free on Cloudflare: see [Launcher/cloudflare](cloudflare).
-- **The host runs it.** Turn on *Host the room on this computer*. Your partner enters your address
+- **The host runs it.** Turn on *Host on this computer*, under *More…* in the **Host a room** card. Your partner enters your address
   as their room server. They have to reach TCP port 47800 on your computer: on the same network,
   through a VPN like [Tailscale](https://tailscale.com), or with that port forwarded on your router.
 - **Run `podrace-server` yourself** on any small server (`podrace-server 0.0.0.0:47800`). Put it
@@ -511,7 +531,8 @@ Most home connections link directly. Two players who are both behind strict NAT 
 networks, CGNAT, campus networks) can't, and the launcher stays on "Finding a path to your partner…". Then:
 
 - Connect through Tailscale or another VPN. The games then see each other on the VPN's addresses.
-- Or set a TURN relay under *Settings → Advanced*. Game traffic then goes through the relay.
+- Or, for the GameCube version only, set a TURN relay under *Settings → Advanced*. Game traffic then
+  goes through the relay. The PC version has no relay.
 
 Once the run is going, the launcher shows the path: "Connected directly" or "Connected through a relay",
 with the round trip.
@@ -568,8 +589,9 @@ Play and in the room. Recording is on Replays. The rest is in Settings:
 - **Sound and input** (GameCube): game volume and background input.
 - **Network:** the room server.
 - **Updates:** automatic updates and betas.
-- **Help and logs:** **Export logs…** for a bug report, and sharing shader lists.
-- **Advanced:** the hosting port and STUN and TURN servers. For GameCube, also shader mode (Hybrid
+- **Help and logs:** **Export logs…** for a bug report and, for the GameCube version on Linux and macOS,
+  sharing shader lists.
+- **Advanced:** the hosting port. For GameCube, also STUN and TURN servers, shader mode (Hybrid
   ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend multithreading, a custom
   emulator path, debug logs, the emulator's data and log folders, and **Open Podrace Dolphin**, the
   emulator's full settings window. It opens with the launcher’s settings on Podrace's own emulator data.
@@ -624,10 +646,11 @@ installer (`Tools/podrace/podrace.wxs`, WiX 5) to keep compiler caches warm. Whe
 next version (`Tools/podrace/release-version.sh`: the newest `podrace-v*` tag's patch number up by
 one) and publishes both platforms together as a prerelease, which launchers with *Beta releases* on update to
 (`podrace/src/update.rs`). `Tools/podrace/promote-release.sh [VERSION]` makes a beta with both
-platforms' packages the stable (Latest) release, which every other launcher updates to. A pushed
+platforms' packages the stable (Latest) release, which every other launcher updates to, with
+`docs/releases/VERSION.md` as its notes. A pushed
 `podrace-vX.Y.Z` tag is published as stable directly.
-To start a new series, raise the version in `Launcher/Cargo.toml` in a
-`chore(release):` commit. The package names and `SHA256SUMS` are what the updater looks for.
+To start a new series, raise the version in `Launcher/Cargo.toml` and `Launcher/Cargo.lock` in a
+`chore(release):` commit, and deploy the [room server Worker](cloudflare) from it before promoting. The package names and `SHA256SUMS` are what the updater looks for.
 
 A release whose emulator sources haven't changed since the last one (only `Launcher/`,
 `Tools/podrace/`, `Data/Sys` or docs did) doesn't build the emulator: both platforms copy the last
@@ -637,7 +660,7 @@ comes with a `-update.zip` without them, which launchers whose emulator part mat
 of the whole package. `PODRACE_EMULATOR_FROM=<an unzipped release's podrace folder>` does the same for
 `Tools/podrace-package-linux.sh` locally.
 
-A change to what the games run in co-op (the emulator, `Data/Sys` or `Launcher/podrace/src/game.rs`)
+A change to what the games run in co-op (the emulator, `Data/Sys`, `Launcher/pc` or `Launcher/podrace/src/game.rs`)
 bumps `LINK_COMPAT` in `Launcher/proto/src/lib.rs` in the same pull request; the release build stops
 otherwise (`Tools/podrace/check-link-compat.sh`, which you can run before merging).
 
@@ -662,7 +685,11 @@ The launcher headings and the room timer use [Podrace Menu](../assets/fonts/READ
 scalable version of the game's menu lettering. The original letterforms belong to LEGO and
 Lucasfilm and are outside the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the
 LGPL v3 (`LICENSES/LGPL-3.0-only.txt`). The zips ship its unmodified libraries. The Barlow fonts are
-under the SIL Open Font License (`podrace/assets/fonts/OFL.txt`).
+under the SIL Open Font License (`LICENSES/barlow-fonts.txt`).
+
+The packages' `LICENSES` folder also has the licences of the Rust crates, the emulator's libraries and
+the MinGW-w64 runtime (`Launcher/licenses` in the source). After changing `Launcher/Cargo.lock` or a
+library in `Externals`, run `Tools/podrace/third-party-licenses.py`.
 
 The Windows launcher bundles [hidusbf](podrace/assets/hidusbf/README.md) by SweetLow, unmodified
 and signed with Battle Beaver Customs' help, to overclock the GameCube adapter. It isn't covered by

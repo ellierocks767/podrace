@@ -3,6 +3,7 @@
 // Fixed-size static histograms only: no heap allocation, no per-frame I/O,
 // and no state touched by snapshots or rollback replays.
 #include "repair.h"
+#include "replay.h"
 #include "stats.h"
 #include "stock.h"
 #include "audit.h"
@@ -398,6 +399,7 @@ static void(WINAPI *real_exit_process)(UINT);
 
 static void WINAPI stats_exit_process(UINT code) {
     stats_finish("window closed");
+    replay_ended();
     real_exit_process(code);
 }
 

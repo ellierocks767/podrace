@@ -162,6 +162,8 @@ pub struct PcReplay {
     pub desynced: bool,
     /// Desyncs that Podrace repaired during play. See `desync_label`.
     pub repairs: u32,
+    /// This PC probably recorded it, going by its size. `recorded_here` makes sure.
+    pub own: bool,
 }
 
 /// The commit this Podrace was built from, where the build knows it.
@@ -504,13 +506,45 @@ pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result
     Ok(path)
 }
 
-/// Drops recordings shorter than one second (e.g. a failed start or immediate close).
-pub fn finish(path: &Path) -> io::Result<()> {
+/// The recordings this PC made: a SHA-256 and a size on each line. It is kept outside the replays, so
+/// a file can't claim to be one. Playback may load the game states saved in these without asking.
+fn recorded_list(data: &Path) -> PathBuf {
+    data.join("pc-recorded.txt")
+}
+
+fn recorded(data: &Path) -> Vec<(String, u64)> {
+    let list = fs::read_to_string(recorded_list(data)).unwrap_or_default();
+    list.lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(sum, size)| Some((sum.to_string(), size.parse().ok()?)))
+        .collect()
+}
+
+/// Notes a finished recording as made on this PC.
+pub fn remember(data: &Path, path: &Path) -> io::Result<()> {
+    let line = format!("{} {}\n", pc::sha256_file(path)?, fs::metadata(path)?.len());
+    let mut list = File::options().create(true).append(true).open(recorded_list(data))?;
+    list.write_all(line.as_bytes())
+}
+
+/// Whether this PC recorded this file and it hasn't changed since.
+pub fn recorded_here(data: &Path, path: &Path) -> bool {
+    let Ok(size) = fs::metadata(path).map(|m| m.len()) else {
+        return false;
+    };
+    let mut sums = recorded(data).into_iter().filter(|(_, s)| *s == size).peekable();
+    sums.peek().is_some()
+        && pc::sha256_file(path).is_ok_and(|found| sums.any(|(sum, _)| sum == found))
+}
+
+/// Drops recordings shorter than one second (e.g. a failed start or immediate close), and returns
+/// any other.
+pub fn finish(path: &Path) -> io::Result<Option<PcReplay>> {
     // A sharing violation or read error says nothing about the length of a run.
     match load_checked(path) {
-        Ok(replay) if replay.frames >= FPS => Ok(()),
-        Ok(_) | Err(OpenError::NoFrames) => fs::remove_file(path),
-        Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(replay) if replay.frames >= FPS => Ok(Some(replay)),
+        Ok(_) | Err(OpenError::NoFrames) => fs::remove_file(path).map(|()| None),
+        Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(OpenError::Io(e)) => Err(e),
         Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
     }
@@ -552,6 +586,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         truncated: known && !found.complete,
         desynced: found.desynced,
         repairs: found.repairs,
+        own: false,
     })
 }
 
@@ -562,8 +597,17 @@ pub fn load(path: &Path) -> Option<PcReplay> {
     load_checked(path).ok()
 }
 
-/// Every saved PC replay, newest first.
-pub fn list(root: &Path) -> Vec<PcReplay> {
+/// Every saved PC replay, newest first, with the ones this PC recorded marked.
+pub fn list_all(data: &Path) -> Vec<PcReplay> {
+    let recorded = recorded(data);
+    let mut replays = list(&root(data));
+    for replay in &mut replays {
+        replay.own = recorded.iter().any(|(_, size)| *size == replay.size);
+    }
+    replays
+}
+
+fn list(root: &Path) -> Vec<PcReplay> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -616,14 +660,31 @@ pub fn import(src: &Path, root: &Path) -> Result<PathBuf, OpenError> {
         dst = root.join(format!("{stem}-{n}.{EXTENSION}"));
         n += 1;
     }
-    fs::copy(src, &dst)?;
+    copy_whole(src, &dst)?;
     Ok(dst)
 }
 
 /// Copies a saved PC replay to `dst` to share with another runner.
 pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::copy(src, dst)?;
-    Ok(())
+    if fs::canonicalize(src)? == fs::canonicalize(dst).unwrap_or_default() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "that's the replay itself. Choose another name or folder",
+        ));
+    }
+    copy_whole(src, dst)
+}
+
+/// Copies beside `dst` first, so a full disk doesn't leave half a replay or lose an older one.
+fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut part = dst.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    fs::copy(src, &part)
+        .and_then(|_| fs::rename(&part, dst))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&part);
+        })
 }
 
 #[cfg(test)]
@@ -735,6 +796,42 @@ mod tests {
         assert_eq!(opened.frames, 90);
         assert_eq!(opened.meta, meta);
         assert_eq!(opened.saves, saves);
+    }
+
+    #[test]
+    fn only_a_recording_finished_here_counts_as_this_pcs() {
+        let data = tempfile::tempdir().unwrap();
+        let root = root(data.path());
+        let path = create(&root, &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &[(0x0010, 0x0002); 90], &[(1, 0x11223344)]);
+        append_footer(&path, 90, 1);
+        assert!(!recorded_here(data.path(), &path));
+        finish(&path).unwrap();
+        remember(data.path(), &path).unwrap();
+        assert!(recorded_here(data.path(), &path));
+        assert!(list_all(data.path())[0].own);
+
+        // The same size, but one byte differs.
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        assert!(!recorded_here(data.path(), &path));
+    }
+
+    #[test]
+    fn exporting_onto_itself_keeps_the_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(export(&path, &path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let copy = root.path().join("copy.podrace-pc");
+        fs::write(&copy, b"an older export").unwrap();
+        export(&path, &copy).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), before);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     }
 
     #[test]

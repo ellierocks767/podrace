@@ -131,7 +131,7 @@ impl App {
                         draw(ui, i, seat);
                     }
                 } else {
-                    ui.columns(2, |cols| {
+                    panel_columns(ui, |cols| {
                         for ((i, seat), ui) in seats.into_iter().enumerate().zip(cols) {
                             draw(ui, i, seat);
                         }
@@ -210,7 +210,7 @@ impl App {
                             && lobby.seat == 0
                             && lobby.fast_loads != lobby.room_settings.fast_loads;
                         let can_ready = !fast_loads_changed && lobby.peer.is_some() && peer_problem.is_none();
-                        let both_ready = can_ready && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
+                        let both_ready = can_ready && !lobby.starting && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
                         // Too narrow for Ready, the delay and Start side by side: Start gets a line.
                         let narrow = !spectate && ui.available_width() < 580.0;
                         let mut start = false;
@@ -307,7 +307,7 @@ impl App {
                 let lobby = self.lobby.as_mut().unwrap();
                 // Chat and what happened.
                 room_card(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     heading(ui, "Room chat");
                     egui::Frame::new()
                         .fill(WELL)
@@ -335,6 +335,8 @@ impl App {
                             egui::TextEdit::singleline(&mut lobby.chat)
                                 .hint_text("Say something")
                                 .margin(Margin::symmetric(10, 7))
+                                .min_size(Vec2::new(0.0, 34.0))
+                                .align(Align2::LEFT_CENTER)
                                 .desired_width(ui.available_width() - 90.0),
                         );
                         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -384,6 +386,33 @@ impl App {
             }
             ui.label(RichText::new("Your partner picks their own.").small().color(WEAK));
         });
+        // Each seat has its own controls, and a guest who only set up Player 1's finds their
+        // controller does nothing.
+        let port = usize::from(!host);
+        let players = s.pc_players;
+        let missed = !host
+            && players[1] == crate::pc_input::defaults(1)
+            && players[0] != crate::pc_input::defaults(0);
+        ui.horizontal_wrapped(|ui| {
+            let (kind, n) = crate::pc_input::device(players[port].controller);
+            use crate::pc_input::Kind;
+            let device = match kind {
+                Kind::Keyboard => "keyboard".to_owned(),
+                Kind::Xbox => format!("Xbox controller {n}"),
+                Kind::GameCube => format!("GameCube port {n}"),
+                Kind::PlayStation => format!("PlayStation controller {n}"),
+            };
+            let text = format!("You play with your Player {} controls: {device}.", port + 1);
+            ui.label(RichText::new(text).color(if missed { ACCENT } else { TEXT }));
+            if ui.link("Change controls").clicked() {
+                self.page = Page::Controls;
+                self.controls_port = port as u8 + 1;
+            }
+        });
+        if missed {
+            let why = "You've only changed Player 1's, which play when you host or play solo.";
+            ui.add(egui::Label::new(RichText::new(why).small().color(WEAK)).wrap());
+        }
         ui.checkbox(&mut s.pc_show_ping, "Show ping").on_hover_text(
             "Show the round trip to your partner in place of the frame counter at the bottom right of your game.",
         );
@@ -391,14 +420,10 @@ impl App {
 }
 
 fn room_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(SURFACE)
-        .corner_radius(ROUND)
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.with_layout(Layout::top_down(Align::Min), add);
-        });
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
 }
 
 fn swap_available(lobby: &crate::Lobby, in_run: bool, spectate: bool) -> bool {
@@ -563,8 +588,8 @@ fn player_card(
 fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(ROUND)
-        .inner_margin(Margin::symmetric(16, 12))
+        .corner_radius(ROUND_PANEL)
+        .inner_margin(PANEL_PAD)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
