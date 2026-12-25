@@ -1,19 +1,32 @@
 # PC release plan
 
-**Goal:** Podrace 1.0 by 31 December 2026. Two players with the Japanese 1.0 PC release of
-*LEGO Star Wars* open a room, link over ordinary home connections, and play Episode I in co-op from
-a new game to the end on Windows. No desync stops the run, neither player feels the link, and
+**Goal:** Podrace 1.0, when the list under priority 9 is done. Two players with the Japanese 1.0 PC
+release of *LEGO Star Wars* open a room, link over ordinary home connections, and play Episode I in
+co-op from a new game to the end on Windows. No desync stops the run, neither player feels the link, and
 the replay file is enough to verify the run, now and years from now.
 
 **Who decides:** Ellie. She moderates the game, has run it for eight years and owns its Discord. What
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 23 December 2026, after 0.7.43. Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 24 December 2026, with 0.8.0. Measurements are in [pc-measurements.md](pc-measurements.md).
+
+## The way to 1.0
+
+| Release | What it's for |
+|---|---|
+| **0.8.0** | The first stable release with PC support |
+| **0.8.x** | Fixes for what players report, a first PC session between two homes, and full PC runs |
+| **0.9.0** | Much better replays (priority 5), and the release candidate for 1.0. Only fixes after it |
+| **1.0.0** | The same build once priority 9 holds, with any blockers fixed |
+
+There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
+stable version. Replays come before 1.0 because Ellie asked for it on 24 December.
 
 ## Where we are
 
-0.8.0 is planned as the first stable release with PC support, before 1.0. The table below is still open.
+Runners have played full runs on the GameCube version with great feedback. The PC version has seemed
+good so far, but nobody has tested it in full runs yet.
 
 The features are built: rooms, direct link with reconnect, rollback up to 8 steps, live desync
 repair, saves for both players, restart, replays, controllers, steady display, and logs that explain
@@ -25,7 +38,7 @@ Ellie reports that testing the current build on Windows is mostly done. What isn
 |---|---|
 | No link between two real home networks | There is no relay, so some pairs may never connect |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
-| Rooms have had only short automated runs | Bosses, the later parts of rooms and later saves could desync or crash |
+| No full run has been played on the PC version, and rooms have had only short automated runs | Bosses, the later parts of rooms and later saves could desync or crash |
 | No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
@@ -34,8 +47,8 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** After priorities 3 to 6, only fixes for problems found in testing. A new idea
-  goes under *After 1.0*.
+- **Feature freeze.** Replays are the one big feature left. After 0.9.0, only fixes for problems
+  found in testing. A new idea goes under *After 1.0*.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
 - **Testers stay on one version.** Every releasable merge to `main` publishes a beta, so name the
@@ -46,9 +59,9 @@ stop 1.0.
 
 ## Priorities
 
-In order of importance. 1 and 2 start now, side by side. Dates are targets.
+1 to 4, 6 and 7 are what 0.8.x has left. 5 is the work for 0.9.0. 8 and 9 follow it.
 
-### 1. Prove the current build (agent, 22–23 December)
+### 1. Prove the current build (agent)
 
 Finish what #210 stopped, on `main` as it is now:
 
@@ -61,7 +74,7 @@ Finish what #210 stopped, on `main` as it is now:
 
 **Done when:** no differences, and that version is named as the one for the first session.
 
-### 2. First real session (Ellie and someone from the Discord, by 24 December)
+### 2. First real session (Ellie and someone from the Discord)
 
 Ellie has mostly finished testing the current build on Windows. Tick what that covered; the rest still
 stands.
@@ -69,7 +82,7 @@ stands.
 [#171](https://github.com/ellierocks767/podrace/issues/171), with the [checklist](pc-windows-check.md).
 Keep it to about 45 minutes, because its job is to find problems while there is time to fix them.
 Don't wait for priority 1 if a partner is free sooner. Ask the Discord for runners with the Japanese
-1.0 PC release, noting their CPU and region, and keep the others for priorities 5 and 7.
+1.0 PC release, noting their CPU and region, and keep the others for priorities 6 and 8.
 
 - [ ] Windows on both sides if possible, otherwise Star on Windows and Surface on Linux. Use two
   separate networks; two machines in one home don't count.
@@ -79,7 +92,7 @@ Don't wait for priority 1 if a partner is free sooner. Ask the Discord for runne
 
 **Done when:** both networks connected without router changes, and every problem has an issue.
 
-### 3. Account for every desync (agent, 23–26 December)
+### 3. Account for every desync (agent)
 
 The two games must stay the same by design. Use lsw1-decomp and its PC symbol map to go from "no
 test has differed" to "we know why it can't". Write the result in `docs/pc-determinism.md`.
@@ -92,7 +105,7 @@ test has differed" to "we know why it can't". Write the result in `docs/pc-deter
   never read by the game's logic, with the decomp function that shows it. `snapshot.c` picks its
   ranges by hand today, so check each gap between them.
 - [x] Fix what the lists turn up, in as few `LINK_COMPAT` breaks as possible.
-- [ ] Test what the lists don't cover hardest in priority 5: see *What isn't covered* in
+- [ ] Test what the lists don't cover hardest in priority 6: see *What isn't covered* in
   [pc-determinism.md](pc-determinism.md).
 - [ ] Make repair a fallback that can be trusted. Force one in every kind of room, on both seats,
   during cutscenes and next to loads and saves. Loads, saves and cutscenes no longer make it refuse;
@@ -102,7 +115,7 @@ test has differed" to "we know why it can't". Write the result in `docs/pc-deter
 **Done when:** both lists have no unexplained row, and every forced repair recovers or has a written
 reason it can't.
 
-### 4. A replay file to verify runs with (agent, 23–27 December)
+### 4. A replay file to verify runs with (agent)
 
 The replay file is the proof of a run, so its format has to be settled before 1.0. It is
 written down in [pc-replay-format.md](pc-replay-format.md).
@@ -132,16 +145,53 @@ written down in [pc-replay-format.md](pc-replay-format.md).
   timing, frame waits and settings.
 - [ ] If the game's behaviour has changed since the recording, offer the Podrace release that made the
   file. Releases stay on GitHub, so exact playback stays possible.
-- [ ] Jump to a level or time from the nearest saved state.
 - [ ] Keep a set of reference replays, played before every release. One that stops verifying blocks
   the release unless the change was meant to do that.
 
-If time runs short, seeking and picking the old release can follow 1.0. The file's contents can't.
+The file's contents have to be final in 0.9.0. If seeking needs anything new in the file, add it
+before then.
 
 **Done when:** an hour-long co-op replay verifies on Windows and on Wine, on a machine that didn't
 record it, and a damaged or altered file is caught.
 
-### 5. Cover all of Episode I (agent and players, by 27 December)
+### 5. Replays that are good to watch (agent, for 0.9.0)
+
+Finding a moment in a run should be quick, and both versions should have the same controls. Today:
+
+- **PC:** playback only has **Stop**. There is no pause, seeking or speed.
+- **GameCube:** the bar has **Pause**, **Stop** and a timeline you click. Seeking forward plays
+  everything in between, even past a point already saved. Seeking back starts from one of about 12
+  points spread over the run, up to 10 minutes apart in a two-hour run. Those points are made while
+  watching and lost when the window closes. There are no keys, and the bar always covers the bottom of
+  the picture.
+
+**Controls, the same in both versions**
+
+- [ ] Play and pause, back and forward by a few seconds, one frame at a time, and slow and fast speeds.
+- [ ] Keys for all of these, and a controller if it's cheap.
+- [ ] A timeline to drag, with the time under the pointer and marks for levels, loads, pauses and
+  desyncs. Jump to the next or previous level.
+- [ ] The controls hide by themselves, and never cover the picture while a run plays.
+- [ ] Start from a chosen level or time on the Replays page.
+
+**Seeking**
+
+- [ ] **GameCube:** use the nearest saved point in both directions, and keep many more of them
+  within a memory limit. Measure first what one costs. Then see whether they can be made ahead of
+  the viewer, or kept on disk for the next time.
+- [ ] **PC, inside a room:** go to the nearest state in the file or in memory, then play forward unseen.
+- [ ] **PC, between rooms:** a state only fits once the game has loaded its room, so find a way to
+  load any room from a replay. This is the riskiest part, so try it first.
+- [ ] A seek never changes the result. **Verified** still means the inputs alone gave the whole run from
+  start to end, so a viewing that jumped says that it wasn't checked.
+- [ ] The rule about whose states may be loaded still holds. States made on this PC while watching are
+  fine for any file.
+
+**Done when:** in a two-hour GameCube run and an hour-long PC run, a jump to anywhere shows the right
+picture in about two seconds, dragging the timeline feels smooth, and Ellie is happy with the controls.
+Two seconds is a target until the first measurements.
+
+### 6. Cover all of Episode I (agent and players)
 
 - [x] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.
   `--rooms` does this for every playable room of the game.
@@ -152,41 +202,40 @@ record it, and a damaged or altered file is caught.
 **Done when:** every Episode I level has passed a sync test and a short soak. If a level can't be
 automated, two people have played it through.
 
-### 6. Say why a connection failed (agent, by 27 December)
+### 7. Say why a connection failed (agent)
 
 - [x] Tell the players when their networks can't reach each other directly, and what to try.
 - [ ] Count how many real pairs connect. If a normal home pair can't, a relay becomes a 1.0
   decision for Ellie. Otherwise it stays after 1.0.
 
-### 7. Release candidate (everyone, 27–30 December)
+### 8. Release candidate (everyone, 0.9.0)
 
-- [ ] Name one beta the candidate. Freeze `main` except for fixes to blockers.
+- [ ] Promote 0.9.0 to stable once priority 5 is done and the replay format is final. Then freeze `main`
+  except for fixes to blockers.
 - [ ] Two or three more pairs from the Discord play it, on different PCs and networks.
 - [ ] One full Episode I co-op run from a new game, on Windows, between two networks.
-- [ ] One emulator co-op session. 1.0 updates everyone, and the stable release is still 0.7.0 from
-  9 December, so GameCube players get every change since then at once.
-- [ ] Find out whether [#165](https://github.com/ellierocks767/podrace/issues/165) is a flaky test or a real
-  link fault.
+- [x] Full GameCube runs by runners, before 0.8.0.
+- [x] [#165](https://github.com/ellierocks767/podrace/issues/165) was the test, not a link fault (#223).
 - [x] [A guide](PC-GUIDE.md) for setup, the firewall prompt, controllers, what differs from stock, and
   how to send logs.
 
-### 8. Decide and release (Ellie, 30–31 December)
+### 9. Decide and release (Ellie)
 
 Ship 1.0 only if all of these hold:
 
 - [ ] The full Episode I run finished with no repair, crash or freeze.
 - [ ] At least three pairs connected and played for an hour with nothing unexplained.
 - [ ] At least one of those pairs was Intel against AMD.
-- [ ] Priority 5 has no level left out.
+- [ ] Priority 6 has no level left out.
 - [ ] Priority 3's lists have no unexplained row.
 - [ ] The full run's replay verifies on a third machine, and the file format is final.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 
 Then merge a `chore(release):` commit for 1.0.0, install that beta from its release page, play one
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,
-promote a fixed 1.0.1; players already on 1.0 won't go back to 0.7.0 by themselves.
+promote a fixed 1.0.1; players already on 1.0 won't go back to 0.9 by themselves.
 
-**If a box is empty on the 31st,** keep the candidate as a beta and move the date.
+**If a box is empty,** 0.9 stays the stable release and 1.0 waits.
 
 ## Cut from 1.0
 
@@ -204,11 +253,12 @@ promote a fixed 1.0.1; players already on 1.0 won't go back to 0.7.0 by themselv
 
 | Risk | Sign | Answer |
 |---|---|---|
-| Priorities 3 and 4 are too much for the week | Lists or file format unfinished on 27 December | Move the date. A format we can't rely on would hurt every run made with it |
-| No partner over the holidays | No session by 26 December | Post in the Discord now; move the date rather than skip the test |
+| A PC room can't be loaded from a replay | The first try in priority 5 fails | Seek inside a room, and play fast and unseen to reach another. Tell Ellie what that costs before going on |
+| Replay work breaks verification | A reference replay stops verifying | Fix it before merging. Proof comes before comfort |
+| No partner for PC sessions | No session between two homes by the time priority 5 is done | Post in the Discord; hold 1.0 rather than skip the test |
 | Intel and AMD differ | Repairs or audit differences in session 1 | Drop other work and find the first part that differs |
 | Home networks don't connect | One normal pair fails | Find the cause, then decide on a relay |
-| Late fixes break sync | A co-op change after the 28th | Repeat priority 1, or move the date |
+| Late fixes break sync | A co-op change after 0.9.0 | Repeat priority 1 before 1.0 |
 
 ## What a change may do
 
@@ -251,7 +301,7 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 ## After 1.0
 
 - Instant room retries, for practice only. Not tried yet.
-- A relay for players whose networks can't connect directly, unless priority 6 brings it forward.
+- A relay for players whose networks can't connect directly, unless priority 7 brings it forward.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors
