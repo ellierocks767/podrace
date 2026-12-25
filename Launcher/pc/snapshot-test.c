@@ -85,6 +85,15 @@ static void objects(void) {
     assert(system_object((DWORD)stream));
     fake[0] = table;
     assert(system_object((DWORD)fake));
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    if ((DWORD)info.lpMaximumApplicationAddress >= 0x80000000u) {
+        DWORD *high = VirtualAlloc(NULL, PAGE, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE);
+        assert((DWORD)high >= 0x80000000u);
+        high[0] = table;
+        assert(system_object((DWORD)high));
+        VirtualFree(high, 0, MEM_RELEASE);
+    }
     assert(!system_object(table));      // Inside a library, and leads to its code.
     fake[0] = (DWORD)ole;
     assert(!system_object((DWORD)fake)); // Leads to a library, but not to a table of functions.

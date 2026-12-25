@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
+#include "game-start.h"
 #include "stock.h"
 #include "watch.h"
 
@@ -123,11 +124,16 @@ static BOOL load_hooks(HANDLE game) {
         fflush(stderr);
     }
     VirtualFreeEx(game, buffer, 0, MEM_RELEASE);
-    if (!module) {
-        fprintf(stderr, "Podrace PC: LoadLibraryW failed for podrace-pc.dll\n");
+    // If an import was missing, the loader thread may have exited with the process's
+    // exception code instead of a module handle. Catch that before resuming the game.
+    MEMORY_BASIC_INFORMATION region;
+    if (!module || !VirtualQueryEx(game, (void *)module, &region, sizeof(region)) ||
+        region.Type != MEM_IMAGE || region.AllocationBase != (void *)module) {
+        fprintf(stderr, "Podrace PC: LoadLibraryW failed for podrace-pc.dll (0x%08lx)\n", module);
         fflush(stderr);
+        return FALSE;
     }
-    return module != 0;
+    return TRUE;
 }
 
 int wmain(int argc, WCHAR **argv) {
@@ -187,24 +193,47 @@ int wmain(int argc, WCHAR **argv) {
     DWORD result = 2;
     const char *failure = NULL;
 
+    GameImage image = {0};
+    if (!prepare_image(&image)) {
+        watch_log("LegoStarwars.exe does not match Japanese 1.0");
+        if (linked)
+            puts("lk {\"status\":\"ended\",\"detail\":\"Expected the Japanese 1.0 executable\"}");
+        return on_wine() ? WINE_START_FAILED : 1;
+    }
     for (;;) {
+        // Pass the reason for using the original to the game's address-space diagnostic.
+        char note[128];
+        snprintf(note, sizeof(note), "original, %s (error %lu)", image.fallback ? image.fallback : "", image.error);
+        SetEnvironmentVariableA("PODRACE_PC_IMAGE_NOTE", image.file ? NULL : note);
         PROCESS_INFORMATION child;
         WCHAR command[] = L"LegoStarwars.exe";
         HANDLE job = CreateJobObjectW(NULL, NULL);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION policy = {0};
         policy.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!job ||
-            !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)) ||
-            !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, inherit, CREATE_SUSPENDED,
-                            NULL, NULL, &startup, &child)) {
-            DWORD error = GetLastError();
+        BOOL started = job &&
+                       SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy));
+        if (started) {
+            game_dlls(TRUE);
+            started = CreateProcessW(image.file ? image.path : L".\\LegoStarwars.exe", command, NULL, NULL,
+                                     inherit, CREATE_SUSPENDED, NULL, NULL, &startup, &child);
+        }
+        DWORD error = GetLastError();
+        game_dlls(FALSE);
+        if (!started) {
+            if (job)
+                CloseHandle(job);
+            if (image.file) {
+                CloseHandle(image.file);
+                image.file = NULL;
+                image.fallback = "cached launch failed";
+                image.error = error;
+                continue;
+            }
             fprintf(stderr, "PC startup failed (%lu)\n", error);
             if (error == ERROR_ELEVATION_REQUIRED)
                 fputs("LegoStarwars.exe is set to run as administrator. Turn that off in its Properties > "
                       "Compatibility.\n", stderr);
             fflush(stderr);
-            if (job)
-                CloseHandle(job);
             if (linked) {
                 puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
                 fflush(stdout);
@@ -244,10 +273,20 @@ int wmain(int argc, WCHAR **argv) {
             if (keep_awake)
                 SetThreadExecutionState(ES_CONTINUOUS);
         }
+        watch_close();
         CloseHandle(child.hThread);
         CloseHandle(child.hProcess);
         CloseHandle(job);
 
+        // A policy or missing import can also stop the cached executable during loader
+        // initialization. Retry only before the game's main thread has ever run.
+        if (failure && image.file) {
+            CloseHandle(image.file);
+            image.file = NULL;
+            image.fallback = "cached startup failed";
+            image.error = result;
+            continue;
+        }
         // Seamless backward cross-room seek: replay.c exits with 0x50000000 | (speed<<25) | (paused<<24) | target.
         if (replaying && !failure && (result & 0xf0000000u) == 0x50000000u) {
             DWORD target = result & 0x00ffffffu;
@@ -264,6 +303,8 @@ int wmain(int argc, WCHAR **argv) {
         }
         break;
     }
+    if (image.file)
+        CloseHandle(image.file);
     if (result == 0xc0000135u)
         failure = "Missing game DLL. Check Bink and 32-bit DirectX or Wine components";
     else if (result == 0xc000007bu)

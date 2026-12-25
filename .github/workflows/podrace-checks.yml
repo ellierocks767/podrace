@@ -159,7 +159,7 @@ jobs:
           path: pc-tests
       - name: Crash reports, rollback memory and input
         run: |
-          foreach ($test in 'watch-test', 'snapshot-test', 'input-test') {
+          foreach ($test in 'game-start-test', 'watch-test', 'snapshot-test', 'input-test') {
             & ".\pc-tests\$test.exe"
             if ($LASTEXITCODE -ne 0) { Write-Output "$test failed: $LASTEXITCODE"; exit 1 }
           }
