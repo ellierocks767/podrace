@@ -20,22 +20,23 @@ impl App {
                     [Face::Anakin, Face::JarJar],
                 );
                 self.banners(ui);
-                if pc {
-                    self.pc_display_card(ui);
-                } else {
-                    gamecube_settings(ui, &mut self.settings);
-                }
-                network_settings_card(ui, &mut self.settings);
-                updates_card(ui, &mut self.settings, &self.install);
-                self.help_card(ui);
-                self.advanced_card(ui);
+                panel(ui, |ui| {
+                    if pc {
+                        self.pc_display_section(ui);
+                    } else {
+                        gamecube_settings(ui, &mut self.settings);
+                    }
+                    network_settings(ui, &mut self.settings);
+                    updates_section(ui, &mut self.settings, &self.install);
+                    self.help_section(ui);
+                    self.advanced_section(ui);
+                });
             });
         });
     }
 
-    fn help_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
+    fn help_section(&mut self, ui: &mut egui::Ui) {
+        section(ui, |ui| {
             heading(ui, "Help and logs");
             ui.columns(2, |cols| {
                 if cols[0].horizontal(|ui| ui.button("Export logs…")).inner.on_hover_text(
@@ -56,10 +57,9 @@ impl App {
         });
     }
 
-    fn advanced_card(&mut self, ui: &mut egui::Ui) {
+    fn advanced_section(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
+        section(ui, |ui| {
             let changed = advanced_changes(&self.settings);
             let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
                 ui.ctx(),
@@ -99,14 +99,13 @@ impl App {
         });
     }
 
-    fn pc_display_card(&mut self, ui: &mut egui::Ui) {
+    fn pc_display_section(&mut self, ui: &mut egui::Ui) {
         let running = self.pc_running(ui.ctx())
             || self.pc_starting
             || self.pc_playback.is_some()
             || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
         let guest = self.lobby.as_ref().is_some_and(|l| l.seat != 0);
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
+        section(ui, |ui| {
             heading(ui, "Display");
             ui.add_enabled_ui(!running, |ui| {
                 pc_display_options(
@@ -177,10 +176,10 @@ impl App {
                     open_path(&self.dirs.user.join("Logs"));
                 }
             });
-            row(ui, "All options", |ui| {
+            row(ui, "Dolphin", |ui| {
                 let text = if open { "Podrace Dolphin is open" } else { "Open Podrace Dolphin" };
                 launch = ui.add_enabled(!open && !busy, egui::Button::new(text))
-                    .on_hover_text("Open Dolphin with Podrace’s settings and data. Use the launcher to change options it controls.")
+                    .on_hover_text("Open Dolphin with Podrace's settings and data. Use the launcher to change options it controls.")
                     .on_disabled_hover_text("Close Dolphin or finish your run and make sure you aren't ready in a room.")
                     .clicked();
             });
@@ -210,7 +209,10 @@ pub(super) fn setting_switch(ui: &mut egui::Ui, label: &str, on: &mut bool, help
     ui.checkbox(on, label).on_hover_text(help)
 }
 
-fn choice<T: PartialEq>(
+/// How far down a checkbox sits to line up with the menu of a `choice` beside it.
+pub(super) const CHOICE_LABEL: f32 = 25.0;
+
+pub(super) fn choice<T: PartialEq>(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut T,
@@ -234,8 +236,7 @@ fn choice<T: PartialEq>(
 }
 
 fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+    section(ui, |ui| {
         heading(ui, "Display");
         ui.columns(2, |cols| {
             choice(
@@ -284,7 +285,7 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
                 ],
                 "Anisotropic filtering keeps surfaces sharp when seen at an angle.",
             );
-            cols[1].add_space(22.0);
+            cols[1].add_space(CHOICE_LABEL);
             setting_switch(
                 &mut cols[1],
                 "Fullscreen",
@@ -297,8 +298,7 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
             );
         });
     });
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+    section(ui, |ui| {
         heading(ui, "On screen");
         ui.columns(2, |cols| {
             choice(&mut cols[0], "Connection stats", &mut s.link_stats,
@@ -308,39 +308,43 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
                 [("off".into(), "Off".into()), ("fps".into(), "FPS and frame time".into()), ("detailed".into(), "FPS, frame time and graph".into())],
                 "Top left. Show FPS and the longest frame time in milliseconds, optionally with a two-second graph.");
             setting_switch(&mut cols[0], "Player names", &mut s.nametags,
-                "Show each name over the character in that player's colour. The host chooses for both players in a room.");
+                "Show each name over the character in that player's color. The host chooses for both players in a room.");
             setting_switch(&mut cols[1], "On-screen messages", &mut s.osd,
                 "Show emulator messages over the game, including connection status.");
         });
     });
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+    section(ui, |ui| {
         heading(ui, "Sound and input");
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
-            ui.label(RichText::new("Volume").color(WEAK)).on_hover_text("How loud the game sounds.");
+            ui.label(RichText::new("Volume").color(WEAK));
             ui.add_space(-6.0);
             ui.spacing_mut().slider_width = ui.available_width() - 88.0;
             ui.add(egui::Slider::new(&mut s.volume, 0..=100).suffix("%"))
-                .on_hover_text("Set the game volume. Slide to zero to mute.");
+                .on_hover_text("Slide to zero to mute.");
             setting_switch(
                 &mut cols[1],
                 "Background input",
                 &mut s.background_input,
                 "Keep reading the controller while another window, like your stream or chat, is in front.",
             );
-            cols[1].add_space(-6.0);
-            cols[1].label(RichText::new("Keep playing when you switch windows.").small().color(WEAK));
+            cols[1].add_space(-8.0);
+            cols[1].horizontal(|ui| {
+                // Under the checkbox's label.
+                ui.spacing_mut().interact_size.y = 16.0;
+                ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(RichText::new("Keep playing when you switch windows.").small().color(WEAK));
+            });
         });
     });
 }
 
-pub(super) fn network_settings_card(ui: &mut egui::Ui, s: &mut Settings) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+pub(super) fn network_settings(ui: &mut egui::Ui, s: &mut Settings) {
+    section(ui, |ui| {
         heading(ui, "Network");
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Room server").color(WEAK)).on_hover_text("The server that connects players in a room.");
+            ui.label(RichText::new("Room server").color(WEAK));
             ui.add(egui::TextEdit::singleline(&mut s.server)
                 .hint_text(DEFAULT_SERVER).desired_width(ui.available_width()))
                 .on_hover_text("Leave blank for Podrace's free server or enter an address like podrace.example.org or 203.0.113.5.");
@@ -348,9 +352,8 @@ pub(super) fn network_settings_card(ui: &mut egui::Ui, s: &mut Settings) {
     });
 }
 
-pub(super) fn updates_card(ui: &mut egui::Ui, s: &mut Settings, install: &update::Install) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+pub(super) fn updates_section(ui: &mut egui::Ui, s: &mut Settings, install: &update::Install) {
+    section(ui, |ui| {
         heading(ui, "Updates");
         ui.columns(2, |cols| {
             setting_switch(&mut cols[0], "Check for updates", &mut s.check_updates,

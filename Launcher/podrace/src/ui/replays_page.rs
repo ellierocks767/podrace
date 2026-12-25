@@ -41,7 +41,7 @@ impl App {
         let pc = self.settings.play_pc;
         ui.spacing_mut().item_spacing.y = 10.0;
         // Two switches and the buttons don't fit on one row in a small window.
-        let stacked = ui.available_width() < 600.0;
+        let stacked = ui.available_width() < if pc { 600.0 } else { 500.0 };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             let settings = &mut self.settings;
@@ -68,7 +68,7 @@ impl App {
         if pc {
             ui.add_space(-6.0);
             ui.label(
-                RichText::new("Level music and opening movies don’t play while recording solo runs.")
+                RichText::new("The opening movies are skipped while recording solo runs.")
                     .small()
                     .color(WEAK),
             );
@@ -166,7 +166,7 @@ impl App {
                     let times = if n == 1 { "once".into() } else { format!("{n} times") };
                     ui.label(
                         RichText::new(format!(
-                            "Put back to the recording {times}, last at {}.",
+                            "Resynced {times}, last at {}.",
                             crate::correction_time(last)
                         ))
                         .color(ACCENT),
@@ -217,19 +217,14 @@ impl App {
             None
         };
         let mut action = None;
-        let mut primary = true;
         let mut show = |ui: &mut egui::Ui, index, run: RunCard<'_>| {
             let can_delete = watching != Some(run.path);
             let confirming = can_delete && self.confirm_delete.as_deref() == Some(run.path);
-            let highlight = primary && run.playable && blocked.is_none();
-            if highlight {
-                primary = false;
-            }
-            if let Some(clicked) = replay_card(ui, &run, index, blocked, can_delete, confirming, highlight) {
+            if let Some(clicked) = replay_card(ui, &run, index, blocked, can_delete, confirming) {
                 action = Some(clicked);
             }
         };
-        if pc {
+        panel(ui, |ui| if pc {
             for (i, replay) in self.pc_replays.iter().flatten().enumerate() {
                 show(ui, i, RunCard::pc(replay));
             }
@@ -249,16 +244,14 @@ impl App {
                             }
                         }
                         if open {
-                            ui.indent(("resets", key), |ui| {
-                                for &i in &indices {
-                                    show(ui, i, RunCard::gc(&list[i]));
-                                }
-                            });
+                            for &i in &indices {
+                                show(ui, i, RunCard::gc(&list[i]));
+                            }
                         }
                     }
                 }
             }
-        }
+        });
         action
     }
 
@@ -297,7 +290,7 @@ pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
         ui,
         "Save solo runs",
         on,
-        "Level music and the opening movies are off while recording so playback stays in sync.",
+        "Save PC solo runs as replays. The opening movies are skipped while recording.",
     );
 }
 
@@ -389,13 +382,14 @@ pub(super) fn resets_card(ui: &mut egui::Ui, group: &[&replays::Replay], open: b
             about.push_str(&format!(" to {}", replays::date(newest.meta.started)));
         }
     }
+    let total = if group.len() > 1 { " total" } else { "" };
     about.push_str(&format!(
-        "  ·  {} in all  ·  {}  ·  None got past the first level",
+        "  ·  {}{total}  ·  {}",
         replays::duration(frames),
         replays::format_size(size)
     ));
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+    section(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 toggle = ui.button(if open { "Hide" } else { "Show" }).clicked();
@@ -472,7 +466,7 @@ impl<'a> RunCard<'a> {
             (m.spectator, "Spectator"),
             (m.dual_core, "Dual core"),
             (m.fast_loads, "Fast loads"),
-            (m.codes, "Gecko codes on"),
+            (m.codes, "Gecko codes"),
         ] {
             if enabled {
                 badges.push((label.into(), WEAK));
@@ -541,24 +535,17 @@ pub(super) fn replay_card(
     blocked: Option<&str>,
     can_delete: bool,
     confirming: bool,
-    primary: bool,
 ) -> Option<ReplayAction> {
     let mut action = None;
     let partner = run.partner.map(|name| if name.is_empty() { "your partner" } else { name });
     let who = partner.map_or_else(|| "Solo".into(), |p| format!("With {p}"));
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+    section(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if run.warning.is_some() { "Watch anyway" } else { "Watch" };
-                let watch = if primary {
-                    egui::Button::new(RichText::new(label).color(INK)).fill(ACCENT).stroke(Stroke::NONE)
-                } else {
-                    egui::Button::new(RichText::new(label).color(ACCENT))
-                };
-                let response =
-                    ui.add_enabled(blocked.is_none() && run.playable, watch.min_size(Vec2::new(88.0, 32.0)));
+                let watch = egui::Button::new(label).min_size(Vec2::new(88.0, 32.0));
+                let response = ui.add_enabled(blocked.is_none() && run.playable, watch);
                 let reason = if !run.playable {
                     run.warning.as_deref().unwrap_or("This replay cannot be played.")
                 } else {
@@ -605,7 +592,7 @@ pub(super) fn replay_card(
                 } else if ui.add_enabled(can_delete, quiet("Delete")).clicked() {
                     action = Some(ReplayAction::Confirm(Some(run.path.to_owned())));
                 }
-                if ui.add(quiet("Folder")).on_hover_text("Open this recording’s folder.").clicked() {
+                if ui.add(quiet("Folder")).on_hover_text("Open this recording's folder.").clicked() {
                     action = Some(ReplayAction::Folder(run.folder.to_path_buf()));
                 }
                 if run.pc

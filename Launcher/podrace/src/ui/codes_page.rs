@@ -66,7 +66,7 @@ impl App {
             ui.set_min_height(34.0);
             let on = self.codes.active().len();
             if !self.codes.list.is_empty() {
-                let color = if on > 0 { ACCENT } else { WEAK };
+                let color = if on > 0 { TEXT } else { WEAK };
                 ui.label(RichText::new(format!("{on} of {} on", self.codes.list.len())).color(color));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

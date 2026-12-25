@@ -99,11 +99,11 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         progress: Some(replays::Progress { new_game: true, furthest: 40 }),
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::gc(&replay), 0, None, true, false, true);
+        replay_card(ui, &RunCard::gc(&replay), 0, None, true, false);
     });
     assert!(texts.iter().any(|(t, _)| t == "With Alex"));
     assert!(texts.iter().any(|(t, _)| t == "Watch"));
-    for detail in ["24:18", "214 KB", "Dual core", "Gecko codes on", "Room ROOM", "Retake Theed Palace"] {
+    for detail in ["24:18", "214 KB", "Dual core", "Gecko codes", "Room ROOM", "Retake Theed Palace"] {
         assert!(texts.iter().any(|(t, _)| t.contains(detail)), "missing {detail}");
     }
     for (_, rect) in &texts {
@@ -336,7 +336,7 @@ fn render_ui_previews() {
     settings.room_timer = true;
     let img = rasterize_egui(900, 620, |ui| {
         page_body(ui, |ui| {
-            network_settings_card(ui, &mut settings);
+            network_settings(ui, &mut settings);
         });
     });
     img.save(dir.join("network_settings.png")).unwrap();
@@ -347,7 +347,7 @@ fn render_ui_previews() {
     };
     let img = rasterize_egui(900, 260, |ui| {
         page_body(ui, |ui| {
-            updates_card(ui, &mut updates, &update::Install::Zip("/nowhere".into()));
+            updates_section(ui, &mut updates, &update::Install::Zip("/nowhere".into()));
         });
     });
     img.save(dir.join("updates_settings.png")).unwrap();
@@ -657,7 +657,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         repairs: 2,
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, false, true);
+        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, false);
     });
     assert!(texts.iter().any(|(t, _)| t.contains("Incompatible version")));
     assert!(texts.iter().any(|(t, _)| t.contains("Incomplete")));

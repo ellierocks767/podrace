@@ -653,6 +653,11 @@ GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com
 unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
 Nintendo.
 
+The launcher's game logo and character portraits belong to LEGO and Lucasfilm. Podrace ships neither: it
+reads them from your own disc image or PC install each time it opens (`podrace/src/game_art.rs`), and
+shows plain stars when it can't. Disc images are read with [nod](https://github.com/encounter/nod)
+(MIT or Apache-2.0).
+
 The launcher headings and the room timer use [Podrace Menu](../assets/fonts/README.md), a
 scalable version of the game's menu lettering. The original letterforms belong to LEGO and
 Lucasfilm and are outside the GPL. Podrace Dolphin's window uses [Qt](https://www.qt.io) under the

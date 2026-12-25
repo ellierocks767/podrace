@@ -49,6 +49,29 @@ pub(super) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
         .inner
 }
 
+/// One panel of `section`s, each ruled off from the one above.
+pub(super) fn panel(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(SURFACE).corner_radius(ROUND).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
+}
+
+pub(super) fn section<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let first = ui.min_rect().height() < 1.0;
+    let shown = egui::Frame::new().inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 12.0;
+        ui.with_layout(Layout::top_down(Align::Min), add).inner
+    });
+    if !first {
+        let rect = shown.response.rect;
+        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, EDGE));
+    }
+    shown.inner
+}
+
 /// A card's heading.
 pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(display(21.0)).color(TEXT));

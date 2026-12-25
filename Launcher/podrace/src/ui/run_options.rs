@@ -47,8 +47,8 @@ impl App {
                 } else {
                     Some(false)
                 },
-                "Debug menu and cutscene pauses.",
-                "For practice. Find the developers’ LEGO Options menu in Extras.",
+                "Debug menu and pausable cutscenes.",
+                "For practice. Adds the developers' Baby Menu to Extras and lets you pause cutscenes.",
             );
             return;
         }
@@ -82,8 +82,8 @@ impl App {
         let mut watching = false;
         if let Some(lobby) = self.lobby.as_mut().filter(|_| synced) {
             option(ui, "Spectator mode", &mut lobby.spectator, host_spectator,
-                "Host plays both slots. Guest watches.",
-                "The host controls both players, with port 2 on a GameCube adapter. The guest watches a few frames behind, without rollback.");
+                "Host plays both ports. Guest watches.",
+                "Port 2 uses the controller in adapter port 2, or your port 2 bindings. The guest watches a few frames behind, without rollback.");
             watching = host_spectator.unwrap_or(lobby.spectator);
         }
         ui.horizontal(|ui| {

@@ -18,10 +18,9 @@ impl App {
         let active = self.codes.active().len();
         let play = if self.pc_starting || self.pc_game.is_some() || self.run.is_some() {
             Some("playing".to_string())
-        } else if self.lobby.is_some() {
-            Some("in room".to_string())
         } else {
-            None
+            // The room's code, to read out from any page.
+            self.lobby.as_ref().map(|l| l.code.clone().unwrap_or_else(|| "connecting".into()))
         };
         let replays = (self.playback.is_some() || self.pc_playback.is_some())
             .then(|| "playing".to_string());
@@ -62,14 +61,9 @@ impl App {
             });
             self.update_line(ui);
             ui.add_space(3.0);
-            if let Some(l) = &self.lobby {
-                let (ok, text) = match &l.code {
-                    _ if l.offline && l.reconnect.is_some() => (false, "Reconnecting…".to_string()),
-                    _ if l.offline => (false, "Room server lost".to_string()),
-                    Some(code) => (true, format!("In room {code}")),
-                    None => (false, "Connecting…".to_string()),
-                };
-                status_line(ui, ok, &text);
+            if let Some(l) = self.lobby.as_ref().filter(|l| l.offline) {
+                let text = if l.reconnect.is_some() { "Reconnecting…" } else { "Room server lost" };
+                status_line(ui, false, text);
             }
             let (ok, text) = self.game_status();
             status_line(ui, ok, &text);
@@ -80,7 +74,7 @@ impl App {
     pub(super) fn game_status(&mut self) -> (bool, String) {
         if self.settings.play_pc {
             return match self.pc_install() {
-                Some(Ok(_)) => (true, "PC game ready".into()),
+                Some(Ok(_)) => (true, "PC folder ready".into()),
                 Some(Err(_)) => (false, "Can't use this PC game".into()),
                 None => (false, "No PC game chosen".into()),
             };
