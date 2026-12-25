@@ -140,6 +140,9 @@ Servers older than 0.8.0 don't know the **Player names** and **Baby menu** setti
 a message. The host then plays with their own choice and the guest with the default, and the two games
 can desync. Update the server before playing 0.8.0 on it.
 
+Servers older than 0.9.0 don't know the PC version's **Mods**. On one, only the baby menu can be on in a room
+as a mod that changes the game. The launcher says so before a run.
+
 If the protocol itself changes, launchers say **This room server speaks protocol N, your launcher
 M: update Podrace.** until the server matches. For `podrace-server`, replace the program with
 the one from the new release's zip and restart it. For the Worker, pull the new release and

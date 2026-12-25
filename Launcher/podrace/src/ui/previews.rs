@@ -49,6 +49,19 @@ pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
             Ok(pc::Install { exe: path.join(pc::EXE_NAME), root: path }),
         ));
     }
+    let module = |id: &str, name: &str, about: &str, changes_game| crate::pc_mods::Mod {
+        id: id.into(),
+        name: name.into(),
+        author: "ellierocks".into(),
+        version: "1.0".into(),
+        about: about.into(),
+        changes_game,
+        hash: "0011223344556677".into(),
+    };
+    app.pc_mods = Some(Ok(vec![
+        module("baby-menu", "Baby menu", "Lists the developers' LEGO Options menu in the pause menu, and lets you pause during cutscenes.", true),
+        module("test-hud", "Test HUD", "Draws the frame number and both players' inputs.", false),
+    ]));
     app.replays = Some(replay_list());
     app.pc_replays = Some(pc_replay_list());
     app
@@ -74,6 +87,7 @@ fn replay_list() -> Vec<replays::Replay> {
             frames: if i == 2 { 60 * 73 } else { 60 * 60 * (41 + 7 * i) },
             size: 3_400_000,
             progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
+            code_names: if i == 0 { vec!["Nocuts Noships 3.9".into()] } else { Vec::new() },
         })
         .collect()
 }
@@ -116,6 +130,7 @@ fn player(name: &str) -> PlayerInfo {
         link: Some(podrace_proto::LINK_COMPAT),
         player_ports: true,
         room_settings: true,
+        mods: None,
     }
 }
 
@@ -124,6 +139,7 @@ pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
     let mut them = player("Partner");
     if mode == RoomMode::Pc {
         them.game = Some(podrace_proto::PC_JP_1_0.into());
+        them.mods = Some(vec!["baby-menu:0011223344556677".into()]);
     }
     app.lobby = Some(Lobby {
         mode,
@@ -131,7 +147,7 @@ pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         code: Some("KDRT".into()),
         seat,
         id: "me".into(),
-        peer: partner.then(|| Peer { seat: 1 - seat, id: "them".into(), player: them, ready: true }),
+        peer: partner.then(|| Peer { seat: 1 - seat, id: "them".into(), player: them, ready: true, looks: Vec::new() }),
         ready: false,
         player_ports: true,
         swapped: false,
@@ -151,6 +167,7 @@ pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         _pc_lock: None,
         restart: false,
         starting: false,
+        told_looks: Vec::new(),
     });
     app.log = vec!["Partner joined the room.".into(), "Partner: gl hf".into()];
 }
@@ -175,6 +192,16 @@ fn render_page_previews() {
             a.code_open = Some(1);
         }),
         ("codes-empty", |a, _| a.page = Page::Codes),
+        ("mods", |a, _| {
+            a.page = Page::Mods;
+            a.settings.pc_mods = vec!["baby-menu".into(), "test-hud".into(), "old-mod".into()];
+        }),
+        ("mods-guest", |a, mode| {
+            enter_room(a, mode, 1, true);
+            a.page = Page::Mods;
+            let baby = a.pc_mod_list()[0].room_mod();
+            a.lobby.as_mut().unwrap().room_settings.mods = vec![baby];
+        }),
         ("replays", |a, _| a.page = Page::Replays),
         ("replays-trust", |a, _| {
             a.page = Page::Replays;
@@ -233,7 +260,12 @@ fn render_page_previews() {
             let settings = &mut a.lobby.as_mut().unwrap().room_settings;
             settings.nametags = false;
             settings.fast_loads = true;
-            settings.baby_menu = true;
+            settings.mods = vec![podrace_proto::RoomMod {
+                id: "baby-menu".into(),
+                name: "Baby menu".into(),
+                version: "1.1".into(),
+                hash: "ffff".into(),
+            }];
             settings.code_names = vec!["Nocuts Noships 3.9".into()];
         }),
         ("room-ready", |a, mode| {
@@ -277,7 +309,7 @@ fn render_page_previews() {
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
             if match game {
                 "pc" => name.starts_with("codes") || name == "room-spectate",
-                _ => name == "playing",
+                _ => name == "playing" || name.starts_with("mods"),
             } {
                 continue;
             }

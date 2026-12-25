@@ -24,8 +24,8 @@ rollback hides the delay, so both games stay frame-for-frame identical.
 - A controller or the keyboard. Your Dolphin mappings can be imported for the GameCube version.
 
 The PC version has its own [section](#pc-version). From [Playing a run](#playing-a-run) on, this guide
-covers both, and says where something is GameCube only: Gecko codes, the memory card, **Player names**,
-**Fast loads** and TURN relays.
+covers both, and says where something is GameCube only: Gecko codes (the PC version has
+[mods](#mods)), the memory card, **Player names**, **Fast loads** and TURN relays.
 
 ## PC version
 
@@ -550,6 +550,18 @@ and the guest keeps their saved codes. Older room servers may require both playe
 same codes. A code
 that rewrites the game's own code while you play can make the two games drift apart and end the run.
 
+## Mods
+
+The PC version has a **Mods** page instead. Its mods come with Podrace, all off at first, and the ones you tick
+run in every game. In a room, the host picks the mods that change the game and both players need the same
+build of each. Mods that only change how the game looks are each player's own choice. Podrace says which mod
+is missing, doesn't fit the game or clashes with another, and doesn't start the run.
+
+A replay lists the mods that were on for both players, with their versions. **Watch** turns on the same ones.
+
+A room server older than 0.9.0 passes on only the baby menu. With another game-changing mod on, the launcher
+asks you to turn it off or use a newer server.
+
 ## Replays
 
 Each run is saved as a single compressed `.podrace` file containing controller inputs, metadata and
@@ -577,8 +589,7 @@ Everything a run needs is in the launcher. See the [performance guide](../Readme
 for graphics, system and connection settings.
 
 The switch at the top of the sidebar picks the GameCube or PC version, and every page follows it. Options
-that change a run, such as player names, fast loads, dual core and the PC version's baby menu, are on
-Play and in the room. Recording is on Replays. The rest is in Settings:
+that change a run, such as player names, fast loads and dual core, are on Play and in the room. Recording is on Replays. The rest is in Settings:
 
 - **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture
   filtering and fullscreen. For PC, resolution, VSync, windowed mode and, on Windows, refresh rate.

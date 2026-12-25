@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use podrace_proto::{
-    normalize_code, ClientMsg, PlayerInfo, RoomSettings, ServerMsg, CODE_ALPHABET, CODE_LEN,
-    MAX_CODES_INI, MAX_CODE_NAMES, MAX_CODE_NAME_CHARS, MAX_MESSAGE, PROTOCOL, SEAT_HOLD_SECS,
+    normalize_code, valid_mod_key, ClientMsg, PlayerInfo, RoomMod, RoomSettings, ServerMsg,
+    CODE_ALPHABET, CODE_LEN, MAX_CODES_INI, MAX_CODE_NAMES, MAX_CODE_NAME_CHARS, MAX_MESSAGE,
+    MAX_MODS, MAX_MOD_CHARS, PROTOCOL, SEAT_HOLD_SECS,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -79,6 +80,15 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
         spectator: settings.spectator,
         nametags: settings.nametags,
         baby_menu: settings.baby_menu,
+        mods: settings
+            .mods
+            .into_iter()
+            .take(MAX_MODS)
+            .map(|m| {
+                let cut = |text: String| text.chars().take(MAX_MOD_CHARS).collect();
+                RoomMod { id: cut(m.id), name: cut(m.name), version: cut(m.version), hash: cut(m.hash) }
+            })
+            .collect(),
     }
 }
 
@@ -164,6 +174,9 @@ async fn connection(stream: TcpStream, addr: SocketAddr, state: &Shared) {
     let player = PlayerInfo {
         name: player.name.chars().take(24).collect(),
         codes: player.codes.map(|c| c.chars().take(64).collect()),
+        mods: player
+            .mods
+            .map(|mods| mods.into_iter().filter(|m| valid_mod_key(m)).take(MAX_MODS).collect()),
         ..player
     };
 
@@ -566,6 +579,7 @@ mod tests {
             link: Some(podrace_proto::LINK_COMPAT),
             player_ports: false,
             room_settings: false,
+            mods: None,
         }
     }
 

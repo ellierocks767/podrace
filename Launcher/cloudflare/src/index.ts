@@ -16,6 +16,9 @@ const MAX_MESSAGE = 64 * 1024;
 const MAX_CODES_INI = 48 * 1024;
 const MAX_CODE_NAMES = 64;
 const MAX_CODE_NAME_CHARS = 80;
+const MAX_MODS = 64;
+const MAX_MOD_CHARS = 80;
+const MOD_KEY = /^[a-z0-9:-]{1,64}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LEN = 4;
 const HELLO_TIMEOUT_MS = 10_000;
@@ -41,6 +44,15 @@ interface PlayerInfo {
   link: number | null;
   player_ports: boolean;
   room_settings: boolean;
+  /** PC: the mods this player's Podrace has, "id:hash"; null from launchers before 0.9.0. */
+  mods: string[] | null;
+}
+
+interface RoomMod {
+  id: string;
+  name: string;
+  version: string;
+  hash: string;
 }
 
 interface RoomSettings {
@@ -54,6 +66,8 @@ interface RoomSettings {
   spectator: boolean;
   nametags: boolean;
   baby_menu: boolean;
+  /** PC: the mods that change the game, as the host picked them. */
+  mods: RoomMod[];
 }
 
 /** A socket's state, kept in its attachment through hibernation. */
@@ -227,6 +241,7 @@ export class Rooms extends DurableObject<Env> {
       link: hello.player.link,
       player_ports: hello.player.player_ports,
       room_settings: hello.player.room_settings,
+      mods: hello.player.mods === null ? null : hello.player.mods.filter((m) => MOD_KEY.test(m)).slice(0, MAX_MODS),
     };
 
     if (hello.room !== null && hello.resume !== null) return this.rejoin(ws, hello.room, hello.resume, player);
@@ -493,6 +508,12 @@ function sanitizeRoomSettings(settings: RoomSettings): RoomSettings {
     spectator: settings.spectator === true,
     nametags: settings.nametags !== false,
     baby_menu: settings.baby_menu === true,
+    mods: settings.mods.slice(0, MAX_MODS).map((m) => ({
+      id: chars(m.id, MAX_MOD_CHARS),
+      name: chars(m.name, MAX_MOD_CHARS),
+      version: chars(m.version, MAX_MOD_CHARS),
+      hash: chars(m.hash, MAX_MOD_CHARS),
+    })),
   };
 }
 
@@ -558,9 +579,23 @@ function normalizeCode(text: string): string | null {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
+const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
 const isUint = (v: unknown, max: number): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max;
 const opt = <T>(v: unknown, check: (v: unknown) => v is T): T | null | undefined =>
   v === undefined || v === null ? null : check(v) ? v : undefined;
+
+/** Text left out is empty, as in podrace-proto. */
+function roomMods(v: unknown): RoomMod[] | null {
+  if (!Array.isArray(v)) return null;
+  const mods: RoomMod[] = [];
+  for (const m of v) {
+    if (!isObj(m)) return null;
+    const { id = "", name = "", version = "", hash = "" } = m;
+    if (!isStr(id) || !isStr(name) || !isStr(version) || !isStr(hash)) return null;
+    mods.push({ id, name, version, hash });
+  }
+  return mods;
+}
 
 function parse(text: string): ClientMsg | null {
   let v: unknown;
@@ -580,10 +615,11 @@ function parse(text: string): ClientMsg | null {
       const codes = opt(p.codes, isStr);
       const link = opt(p.link, (l): l is number => isUint(l, 0xffff_ffff));
       const resume = opt(v.resume, isStr);
+      const mods = opt(p.mods, isStrs);
       if (p.player_ports !== undefined && typeof p.player_ports !== "boolean") return null;
       if (p.room_settings !== undefined && typeof p.room_settings !== "boolean") return null;
       if (room === undefined || game === undefined || revision === undefined || codes === undefined || link === undefined ||
-          resume === undefined)
+          resume === undefined || mods === undefined)
         return null;
       return {
         t: "hello",
@@ -599,6 +635,7 @@ function parse(text: string): ClientMsg | null {
           link,
           player_ports: p.player_ports ?? false,
           room_settings: p.room_settings ?? false,
+          mods,
         },
       };
     }
@@ -616,6 +653,7 @@ function parse(text: string): ClientMsg | null {
       const spectator = s.spectator === undefined ? false : s.spectator;
       const nametags = s.nametags === undefined ? true : s.nametags;
       const baby_menu = s.baby_menu === undefined ? false : s.baby_menu;
+      const mods = s.mods === undefined ? [] : roomMods(s.mods);
       if (
         typeof pause !== "boolean" ||
         typeof spectator !== "boolean" ||
@@ -627,7 +665,7 @@ function parse(text: string): ClientMsg | null {
         codes_ini === undefined
       )
         return null;
-      if (!Array.isArray(code_names) || !code_names.every(isStr)) return null;
+      if (!isStrs(code_names) || mods === null) return null;
       return {
         t: "set_room_settings",
         settings: {
@@ -640,6 +678,7 @@ function parse(text: string): ClientMsg | null {
           spectator,
           nametags,
           baby_menu,
+          mods,
         },
       };
     }

@@ -222,6 +222,7 @@ mod tests {
             link: None,
             player_ports: false,
             room_settings: false,
+            mods: None,
         };
         let _room = connect(
             vec![format!("ws://{address}")],

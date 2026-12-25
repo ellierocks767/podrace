@@ -91,8 +91,17 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 - **Online only:** the opening movies are skipped, and level music and ambience are off. Cutscenes and
   sound effects still play.
 
-**Baby menu** is the developers' debug menu, for practice. It's off unless you turn it on, and in a
-room the host decides. Replays show when it was on.
+## Mods
+
+The **Mods** page lists the mods that come with Podrace, all off at first. Tick one to have it on in every
+game. **Baby menu**, the developers' debug menu, is there for practice.
+
+- **Changes the game:** in a room the host picks these for both of you. You both need the same build of
+  each, and the room names one that doesn't match.
+- **Looks only:** each player picks their own.
+
+A mod that doesn't fit your game stops it from starting, and the launcher names it. Replays list the mods
+that were on, for both players, and **Watch** turns on the same ones.
 
 ## Replays
 

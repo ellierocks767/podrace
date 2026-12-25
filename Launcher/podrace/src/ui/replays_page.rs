@@ -508,6 +508,8 @@ pub(super) struct RunCard<'a> {
     version: &'a str,
     level: Option<&'static str>,
     badges: Vec<(String, Color32)>,
+    /// The mods or Gecko codes that were on, on a line of their own so none is cut off.
+    extras: Option<String>,
     pc: bool,
     playable: bool,
     warning: Option<String>,
@@ -524,12 +526,13 @@ impl<'a> RunCard<'a> {
             (m.spectator, "Spectator"),
             (m.dual_core, "Dual core"),
             (m.fast_loads, "Fast loads"),
-            (m.codes, "Gecko codes"),
+            (m.codes && replay.code_names.is_empty(), "Gecko codes"),
         ] {
             if enabled {
                 badges.push((label.into(), WEAK));
             }
         }
+        let codes = &replay.code_names;
         Self {
             path: &replay.path,
             folder: replay.folder(),
@@ -542,6 +545,7 @@ impl<'a> RunCard<'a> {
             version: &m.version,
             level: replay.progress.and_then(|p| crate::chapters::name(p.furthest)),
             badges,
+            extras: (!codes.is_empty()).then(|| format!("Gecko codes: {}", codes.join(", "))),
             pc: false,
             playable: true,
             warning: replay.warning(),
@@ -567,7 +571,7 @@ impl<'a> RunCard<'a> {
             badges.push((format!("Player {}", m.seat.min(1) + 1), WEAK));
             badges.push((delay, WEAK));
         }
-        badges.extend(replay.mods.iter().map(|m| (m.label(), WEAK)));
+        let mods: Vec<_> = replay.mods.iter().map(|used| used.label_in(m.solo)).collect();
         Self {
             path: &replay.path,
             folder: replay.folder(),
@@ -580,6 +584,7 @@ impl<'a> RunCard<'a> {
             version: &m.version,
             level: None,
             badges,
+            extras: (!mods.is_empty()).then(|| format!("Mods: {}", mods.join(", "))),
             pc: true,
             playable: replay.can_play(),
             warning: compat.message(),
@@ -644,6 +649,9 @@ pub(super) fn replay_card(
             about.push_str(&format!("   ·   Reached {level}"));
         }
         ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
+        if let Some(extras) = &run.extras {
+            ui.add(egui::Label::new(RichText::new(extras).color(WEAK)).wrap());
+        }
         if let Some(warning) = &run.warning {
             ui.add(egui::Label::new(RichText::new(warning).small().color(BAD)).wrap());
         }

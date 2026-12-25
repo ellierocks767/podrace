@@ -449,7 +449,27 @@ fn finish_log(log: &Mutex<Option<BoundedLog>>, status: Option<&ExitStatus>) {
     }
 }
 
-fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<BoundedLog>>>) -> Receiver<()> {
+/// Why the game ended, if this line of its output says so.
+fn ended_because(line: &str) -> Option<String> {
+    let status: serde_json::Value = serde_json::from_str(line.strip_prefix("lk ")?).ok()?;
+    if status.get("status")? != "ended" {
+        return None;
+    }
+    Some(status.get("detail")?.as_str()?.to_string())
+}
+
+fn drain_pipe(
+    reader: impl Read + Send + 'static,
+    log_file: Arc<Mutex<Option<BoundedLog>>>,
+) -> Receiver<()> {
+    drain_lines(reader, log_file, |_| {})
+}
+
+fn drain_lines(
+    reader: impl Read + Send + 'static,
+    log_file: Arc<Mutex<Option<BoundedLog>>>,
+    on_line: impl Fn(&str) + Send + 'static,
+) -> Receiver<()> {
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -462,6 +482,7 @@ fn drain_pipe(reader: impl Read + Send + 'static, log_file: Arc<Mutex<Option<Bou
             {
                 continue;
             }
+            on_line(&line);
             if let Some(file) = log_file.lock().unwrap().as_mut() {
                 file.write_line(&line);
             }
@@ -480,9 +501,15 @@ pub struct SoloGame {
     log_file: Arc<Mutex<Option<BoundedLog>>>,
     pipes_done: Vec<Receiver<()>>,
     logged_exit: bool,
+    ended: Arc<Mutex<Option<String>>>,
 }
 
 impl SoloGame {
+    /// What the game gave as its reason to end, such as a mod that doesn't fit.
+    pub fn ended(&self) -> Option<String> {
+        self.ended.lock().unwrap().clone()
+    }
+
     /// Finish the replay even when the user has left the PC page.
     pub fn notify_on_exit(&self, events: Sender<Event>, wake: Arc<dyn Fn() + Send + Sync>) {
         let child = self.child.clone();
@@ -976,8 +1003,16 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         .stderr(Stdio::piped());
     let mut child = spawn_runner(&mut command, log)?;
     let mut pipes_done = Vec::new();
+    let ended = Arc::new(Mutex::new(None));
     if let Some(stdout) = child.stdout.take() {
-        pipes_done.push(drain_pipe(stdout, log_file.clone()));
+        pipes_done.push(drain_lines(stdout, log_file.clone(), {
+            let ended = ended.clone();
+            move |line| {
+                if let Some(why) = ended_because(line) {
+                    *ended.lock().unwrap() = Some(why);
+                }
+            }
+        }));
     }
     if let Some(stderr) = child.stderr.take() {
         pipes_done.push(drain_pipe(stderr, log_file.clone()));
@@ -989,6 +1024,7 @@ fn spawn_solo(mut command: Command, log: &Path) -> Result<SoloGame, String> {
         log_file,
         pipes_done,
         logged_exit: false,
+        ended,
     })
 }
 
@@ -1735,6 +1771,19 @@ mod tests {
         let automatic = crate::settings::Settings::default().pc_display();
         assert_eq!(env(automatic).as_deref(), Some("0"));
         assert_eq!(env(Display { vsync: true, ..automatic }).as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_solo_game_that_refuses_to_start_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"echo 'lk {"status":"linked"}'; echo 'lk {"status":"ended","detail":"The mods A and B change the same place"}'; exit 2"#]);
+        let mut game = spawn_solo(command, &dir.path().join("pc-game.log")).unwrap();
+        while game.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(game.ended().as_deref(), Some("The mods A and B change the same place"));
     }
 
     #[cfg(unix)]
