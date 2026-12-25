@@ -99,7 +99,7 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         progress: Some(replays::Progress { new_game: true, furthest: 40 }),
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::gc(&replay), 0, None, true, None);
+        replay_card(ui, &RunCard::gc(&replay), 0, None, true, None, None);
     });
     assert!(texts.iter().any(|(t, _)| t == "With Alex"));
     assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
@@ -657,7 +657,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         own: false,
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, None);
+        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, None, None);
     });
     assert!(texts.iter().any(|(t, _)| t.contains("Incompatible version")));
     assert!(texts.iter().any(|(t, _)| t.contains("Incomplete")));

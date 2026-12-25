@@ -608,6 +608,39 @@ pub fn duration(frames: u32) -> String {
     }
 }
 
+/// Parses "ss", "m:ss" or "h:mm:ss" into frames at 60 fps.
+pub fn parse_time(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    let secs: u32 = match parts.as_slice() {
+        [s] => s.parse().ok()?,
+        [m, s] => {
+            let m: u32 = m.parse().ok()?;
+            let s: u32 = s.parse().ok()?;
+            if s >= 60 {
+                return None;
+            }
+            m.checked_mul(60)?.checked_add(s)?
+        }
+        [h, m, s] => {
+            let h: u32 = h.parse().ok()?;
+            let m: u32 = m.parse().ok()?;
+            let s: u32 = s.parse().ok()?;
+            if m >= 60 || s >= 60 {
+                return None;
+            }
+            h.checked_mul(3600)?
+                .checked_add(m.checked_mul(60)?)?
+                .checked_add(s)?
+        }
+        _ => return None,
+    };
+    secs.checked_mul(FPS)
+}
+
 /// File size as "184 KB" or "1.4 MB".
 pub fn format_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -653,6 +686,11 @@ mod tests {
     fn durations_and_sizes() {
         assert_eq!(duration(60 * 125), "2:05");
         assert_eq!(duration(60 * 3723), "1:02:03");
+        assert_eq!(parse_time("45"), Some(45 * FPS));
+        assert_eq!(parse_time("2:05"), Some(125 * FPS));
+        assert_eq!(parse_time("1:02:03"), Some(3723 * FPS));
+        assert_eq!(parse_time("1:60"), None);
+        assert_eq!(parse_time(""), None);
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(184 * 1024), "184 KB");
         assert_eq!(format_size(1_572_864), "1.5 MB");

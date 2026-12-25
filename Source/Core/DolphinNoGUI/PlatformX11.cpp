@@ -97,6 +97,7 @@ private:
   void ProcessEvents();
   void ProcessEmbeddedEvent(const XEvent& event);
   std::set<KeySym> m_modifier_keys;
+  std::set<KeySym> m_replay_held;
   bool AppHasFocus();
   void UpdateAppState();
   void UpdateEmbedFocus();
@@ -179,7 +180,9 @@ bool PlatformX11::Init()
                                  m_window_width, m_window_height, 0, 0, BlackPixel(m_display, 0));
   XSelectInput(m_display, m_window,
                StructureNotifyMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
-                   (Rollback::LinkReplay::Enabled() ? ButtonPressMask : 0));
+                   (Rollback::LinkReplay::Enabled() ?
+                        (ButtonPressMask | ButtonReleaseMask | PointerMotionMask) :
+                        0));
   Atom wmProtocols[1];
   wmProtocols[0] = XInternAtom(m_display, "WM_DELETE_WINDOW", True);
   XSetWMProtocols(m_display, m_window, wmProtocols, 1);
@@ -622,13 +625,63 @@ void PlatformX11::ProcessEvents()
     }
     switch (event.type)
     {
+    case MotionNotify:
+      if (m_window_width > 0 && m_window_height > 0)
+        Rollback::LinkReplay::PointerMove(static_cast<float>(event.xmotion.x) / m_window_width,
+                                          static_cast<float>(event.xmotion.y) / m_window_height);
+      break;
     case ButtonPress:
       if (event.xbutton.button == Button1 && m_window_width > 0 && m_window_height > 0)
-        Rollback::LinkReplay::ClickControls(static_cast<float>(event.xbutton.x) / m_window_width,
-                                           static_cast<float>(event.xbutton.y) / m_window_height);
+        Rollback::LinkReplay::PointerButton(static_cast<float>(event.xbutton.x) / m_window_width,
+                                            static_cast<float>(event.xbutton.y) / m_window_height,
+                                            true);
+      break;
+    case ButtonRelease:
+      if (event.xbutton.button == Button1 && m_window_width > 0 && m_window_height > 0)
+        Rollback::LinkReplay::PointerButton(static_cast<float>(event.xbutton.x) / m_window_width,
+                                            static_cast<float>(event.xbutton.y) / m_window_height,
+                                            false);
+      break;
+    case KeyRelease:
+      m_replay_held.erase(XLookupKeysym((XKeyEvent*)&event, 0));
       break;
     case KeyPress:
       key = XLookupKeysym((XKeyEvent*)&event, 0);
+      if (Rollback::LinkReplay::Enabled())
+      {
+        const bool repeat = !m_replay_held.insert(key).second;
+        if ((key == XK_f || key == XK_F) && !repeat)
+        {
+          RequestFullscreenToggle();
+          break;
+        }
+        using RK = Rollback::LinkReplay::ReplayKey;
+        std::optional<RK> rk;
+        switch (key)
+        {
+        case XK_space: rk = RK::Space; break;
+        case XK_k: case XK_K: rk = RK::K; break;
+        case XK_j: case XK_J: rk = RK::J; break;
+        case XK_l: case XK_L: rk = RK::L; break;
+        case XK_Left: rk = RK::Left; break;
+        case XK_Right: rk = RK::Right; break;
+        case XK_comma: rk = RK::Comma; break;
+        case XK_period: rk = RK::Period; break;
+        case XK_minus: case XK_bracketleft: rk = RK::Minus; break;
+        case XK_equal: case XK_plus: case XK_bracketright: rk = RK::Plus; break;
+        case XK_0: rk = RK::Zero; break;
+        case XK_n: case XK_N: rk = RK::N; break;
+        case XK_p: case XK_P: rk = RK::P; break;
+        case XK_Page_Up: rk = RK::PageUp; break;
+        case XK_Page_Down: rk = RK::PageDown; break;
+        case XK_Home: rk = RK::Home; break;
+        case XK_q: case XK_Q: rk = RK::Q; break;
+        case XK_Escape: rk = RK::Escape; break;
+        default: break;
+        }
+        if (rk && Rollback::LinkReplay::KeyEvent(*rk, repeat))
+          break;
+      }
       if (key == XK_Escape)
       {
         RequestShutdown();
@@ -685,6 +738,7 @@ void PlatformX11::ProcessEvents()
     case FocusOut:
     {
       m_window_focus = false;
+      m_replay_held.clear();
       if (Config::Get(Config::MAIN_SHOW_CURSOR) == Config::ShowCursor::Never)
         XUndefineCursor(m_display, m_window);
     }

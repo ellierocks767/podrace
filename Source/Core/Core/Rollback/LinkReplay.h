@@ -2,7 +2,10 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
+
+#include "InputCommon/GCPadStatus.h"
 
 namespace Core
 {
@@ -23,19 +26,57 @@ class System;
 //                                 split a recording made without it
 // and reads its status on stdout as LinkMatch's "lk" lines: "seeking" (detail
 // "<begin>/<frame>/<target>", every second of game time), "playing", "paused", and "ended" with the
-// reason. Timeline clicks seek within the running process using local checkpoints.
+// reason.
 namespace Rollback::LinkReplay
 {
+enum class ReplayKey
+{
+  Space,
+  K,
+  J,
+  L,
+  Left,
+  Right,
+  Comma,
+  Period,
+  Minus,
+  Plus,
+  Zero,
+  N,
+  P,
+  PageUp,
+  PageDown,
+  Home,
+  Q,
+  Escape,
+};
+
 // ORCA_LINK_REPLAY is set in a session that isn't a link run.
 bool Enabled();
 
-// Controls drawn over the replay picture. Pointer coordinates are fractions of the window size.
+// Controls drawn over the replay picture.
 void DrawControls();
+
+// Pointer events with coordinates as fractions [0, 1] of the window size.
+// Returns true if the replay bar consumed the event.
+bool PointerMove(float x, float y);
+bool PointerButton(float x, float y, bool down);
+// Convenience wrapper for a single left-click press+release.
 bool ClickControls(float x, float y);
+
+// Keyboard shortcut event in replay mode. Returns true if consumed.
+bool KeyEvent(ReplayKey key, bool repeat = false);
 
 // Present an occasional frame during fast-forward so the timeline can display progress.
 bool ShowSeekPreview();
 
+// Skip rendering intermediate frames during fast playback (>1x) so VSync does not cap speed.
+bool SkipRenderFrame();
+
+// Mute audio while paused, seeking, or playing at non-1x speed.
+bool MuteAudio();
+
 // At each frame boundary, on the CPU thread, like LinkMatch::OnBoundary.
-std::optional<int> OnBoundary(Core::System& system);
+std::optional<int> OnBoundary(Core::System& system,
+                              const std::function<GCPadStatus()>& read_local_pad = {});
 }  // namespace Rollback::LinkReplay

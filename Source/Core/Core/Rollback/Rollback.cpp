@@ -1081,7 +1081,8 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   else if (LinkReplay::Enabled())
   {
     // A recorded link run played back: every pad comes from the recording.
-    if (const auto rewound_to = LinkReplay::OnBoundary(guard.GetSystem()))
+    if (const auto rewound_to =
+            LinkReplay::OnBoundary(guard.GetSystem(), [] { return ReadLocalPad(); }))
       Harness::RewindTo(*rewound_to);
   }
 
@@ -1122,7 +1123,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
 
   // Skip host rendering for re-run frames. The emulated GPU still runs, so RAM and timing match.
   VideoCommon_SetSkipRender((IsResimulating() && !LinkReplay::ShowSeekPreview()) ||
-                            Orca::TestSkipRender());
+                            LinkReplay::SkipRenderFrame() || Orca::TestSkipRender());
   s_frame_shown = !IsResimulating();
   // The app's activity lines read this machine's controllers before a frame that runs for the
   // first time in real time. Host-only: nothing it does reaches emulation.

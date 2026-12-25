@@ -455,6 +455,12 @@ enum Page {
     Controls,
 }
 
+struct StartFrom {
+    path: std::path::PathBuf,
+    markers: Vec<replays::Marker>,
+    time_text: String,
+}
+
 struct App {
     dirs: Dirs,
     settings: Settings,
@@ -500,6 +506,8 @@ struct App {
     confirm_delete: Option<std::path::PathBuf>,
     /// The PC replay whose own game states the player is asked to trust.
     confirm_states: Option<std::path::PathBuf>,
+    /// The replay whose "Start from…" level/time picker is open.
+    start_from: Option<StartFrom>,
     /// Folded runs of resets the player opened, by their newest replay's path.
     open_resets: std::collections::HashSet<std::path::PathBuf>,
     /// How this copy was installed, so how it updates.
@@ -611,6 +619,7 @@ impl App {
             solo_fast_loads: false,
             confirm_delete: None,
             confirm_states: None,
+            start_from: None,
             open_resets: Default::default(),
             install,
             exe: std::env::current_exe().ok(),
@@ -2412,8 +2421,8 @@ fn compatible_players(
 }
 
 impl App {
-    /// Plays a saved full-run replay from the beginning.
-    fn play_replay(&mut self, index: usize, title: String) {
+    /// Plays a saved full-run replay from the beginning (or `from_frame`).
+    fn play_replay(&mut self, index: usize, title: String, from_frame: u32) {
         self.error = None;
         if self.run.is_some() || self.lobby.is_some() {
             self.error = Some("Leave the room to watch a replay.".into());
@@ -2444,6 +2453,7 @@ impl App {
             dual_core: replay.meta.dual_core,
             nametags: replay.meta.nametags,
             fast_loads: replay.meta.fast_loads,
+            from_frame: from_frame.min(replay.frames.saturating_sub(1)),
         };
         self.start_playback(plan, title);
     }

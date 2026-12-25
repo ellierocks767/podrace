@@ -225,7 +225,10 @@ impl App {
             } else {
                 None
             };
-            if let Some(clicked) = replay_card(ui, &run, index, blocked, can_delete, confirming) {
+            let picker = self.start_from.as_mut().filter(|s| s.path == run.path);
+            if let Some(clicked) =
+                replay_card(ui, &run, index, blocked, can_delete, confirming, picker)
+            {
                 action = Some(clicked);
             }
         };
@@ -263,11 +266,37 @@ impl App {
     fn replay_action(&mut self, action: ReplayAction) {
         let pc = self.settings.play_pc;
         match action {
-            ReplayAction::Watch(index, title, trusted) if pc => {
+            ReplayAction::Watch(index, title, trusted, from_frame) if pc => {
                 self.confirm_states = None;
+                self.start_from = None;
+                let _ = from_frame;
                 self.play_pc_replay(index, title, trusted);
             }
-            ReplayAction::Watch(index, title, _) => self.play_replay(index, title),
+            ReplayAction::Watch(index, title, _, from_frame) => {
+                self.start_from = None;
+                self.play_replay(index, title, from_frame);
+            }
+            ReplayAction::OpenStartFrom(path) => {
+                self.confirm_delete = None;
+                self.confirm_states = None;
+                if self.start_from.as_ref().is_some_and(|s| s.path == path) {
+                    self.start_from = None;
+                } else {
+                    let markers = if pc {
+                        pc_replays::timeline(&path).unwrap_or_default()
+                    } else {
+                        replays::timeline(&path).unwrap_or_default()
+                    };
+                    self.start_from = Some(crate::StartFrom {
+                        path,
+                        markers,
+                        time_text: String::new(),
+                    });
+                }
+            }
+            ReplayAction::CloseStartFrom => {
+                self.start_from = None;
+            }
             ReplayAction::Folder(path) => open_path(&path),
             ReplayAction::Confirm(path) => {
                 self.confirm_delete = path;
@@ -338,8 +367,10 @@ pub(super) enum Confirming {
 }
 
 pub(super) enum ReplayAction {
-    /// The run, what to call it, and whether to load the game states saved in the file.
-    Watch(usize, String, bool),
+    /// The run, what to call it, whether to load the game states saved in the file, and starting frame.
+    Watch(usize, String, bool, u32),
+    OpenStartFrom(PathBuf),
+    CloseStartFrom,
     Folder(PathBuf),
     Export(PathBuf),
     Confirm(Option<PathBuf>),
@@ -566,6 +597,7 @@ pub(super) fn replay_card(
     blocked: Option<&str>,
     can_delete: bool,
     confirming: Option<Confirming>,
+    start_from: Option<&mut crate::StartFrom>,
 ) -> Option<ReplayAction> {
     let mut action = None;
     let partner = run.partner.map(|name| if name.is_empty() { "your partner" } else { name });
@@ -597,7 +629,7 @@ pub(super) fn replay_card(
                     blocked.unwrap_or_default()
                 };
                 if response.on_disabled_hover_text(reason).clicked() {
-                    action = Some(ReplayAction::Watch(index, title(), false));
+                    action = Some(ReplayAction::Watch(index, title(), false, 0));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(replays::duration(run.frames)).font(display(23.0)).color(ACCENT));
@@ -639,7 +671,7 @@ pub(super) fn replay_card(
                 if confirming == Some(Confirming::States) {
                     let trust = egui::Button::new(RichText::new("I trust it, watch").color(ACCENT));
                     if ui.add_enabled(blocked.is_none(), trust).clicked() {
-                        action = Some(ReplayAction::Watch(index, title(), true));
+                        action = Some(ReplayAction::Watch(index, title(), true, 0));
                     }
                     if ui.button("Cancel").clicked() {
                         action = Some(ReplayAction::ConfirmStates(None));
@@ -658,6 +690,15 @@ pub(super) fn replay_card(
                 }
                 if ui.add(quiet("Folder")).on_hover_text("Open this recording's folder.").clicked() {
                     action = Some(ReplayAction::Folder(run.folder.to_path_buf()));
+                }
+                if !run.pc
+                    && run.playable
+                    && ui
+                        .add_enabled(blocked.is_none(), quiet("Start from…"))
+                        .on_hover_text("Start playback from a chosen level or timestamp.")
+                        .clicked()
+                {
+                    action = Some(ReplayAction::OpenStartFrom(run.path.to_owned()));
                 }
                 if run.pc
                     && ui
@@ -695,6 +736,56 @@ pub(super) fn replay_card(
                 });
             });
         });
+        if let Some(picker) = start_from {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(2.0);
+            let mut chapters_seen: Vec<(&str, u32)> = Vec::new();
+            for m in &picker.markers {
+                if m.kind == replays::MarkerKind::Level
+                    && chapters_seen.last().is_none_or(|(last, _)| *last != m.label)
+                {
+                    chapters_seen.push((m.label.as_str(), m.frame));
+                }
+            }
+            if !chapters_seen.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    for (label, frame) in &chapters_seen {
+                        let text = format!("{label} ({})", replays::duration(*frame));
+                        if ui
+                            .add_enabled(blocked.is_none(), egui::Button::new(RichText::new(text).small()))
+                            .clicked()
+                        {
+                            action = Some(ReplayAction::Watch(index, title(), false, *frame));
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Time:").small().color(WEAK));
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut picker.time_text)
+                        .desired_width(84.0)
+                        .hint_text("m:ss"),
+                );
+                let parsed = replays::parse_time(&picker.time_text)
+                    .map(|f| f.min(run.frames.saturating_sub(1)));
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .add_enabled(blocked.is_none() && parsed.is_some(), egui::Button::new("Watch from time"))
+                    .clicked()
+                    || (enter && blocked.is_none() && parsed.is_some())
+                {
+                    if let Some(frame) = parsed {
+                        action = Some(ReplayAction::Watch(index, title(), false, frame));
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    action = Some(ReplayAction::CloseStartFrom);
+                }
+            });
+        }
     });
     action
 }
