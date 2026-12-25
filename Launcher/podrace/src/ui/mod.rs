@@ -30,7 +30,9 @@ mod previews;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 use controls_page::*;
+#[cfg(test)]
 use replays_page::*;
 use settings_page::*;
 use theme::*;

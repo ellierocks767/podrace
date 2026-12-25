@@ -115,14 +115,12 @@ impl App {
                             }
                         });
                     }
-                    if pc && pc::WINE {
-                        let note = match report.as_ref().and_then(|r| r.wine_version.as_deref()) {
-                            Some(ver) if pc::prefix_ready(&pc::prefix(&self.dirs.data)) => {
-                                format!("Podrace runs the game in its own Wine prefix ({ver}).")
-                            }
-                            _ => "Podrace sets up its own Wine prefix on first launch.".into(),
-                        };
-                        ui.label(RichText::new(note).small().color(WEAK));
+                    if pc && pc::WINE && !pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
+                        ui.label(
+                            RichText::new("Podrace sets up its own Wine prefix on the first launch.")
+                                .small()
+                                .color(WEAK),
+                        );
                     }
                 });
             });

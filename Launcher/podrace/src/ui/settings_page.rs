@@ -110,14 +110,14 @@ impl App {
                     if guest { "Same as the host's game" } else { "Game default" },
                 );
             });
-            if pc::WINE {
-                let note = match self.linux_report().and_then(|r| r.wine_version) {
-                    Some(ver) if pc::prefix_ready(&pc::prefix(&self.dirs.data)) => {
-                        format!("Podrace runs the game in its own Wine prefix ({ver}).")
-                    }
-                    _ => "Podrace sets up its own Wine prefix on the first launch.".into(),
-                };
-                ui.label(RichText::new(note).small().color(WEAK));
+            if pc::WINE && pc::prefix_ready(&pc::prefix(&self.dirs.data)) {
+                if let Some(ver) = self.linux_report().and_then(|r| r.wine_version) {
+                    ui.label(
+                        RichText::new(format!("Podrace runs the game in its own Wine prefix ({ver})."))
+                            .small()
+                            .color(WEAK),
+                    );
+                }
             }
         });
     }

@@ -9,13 +9,13 @@ you report a bad run. For first steps with Podrace, see the [player guide](../La
 turned on **Beta releases** under *Settings → Updates*, your partner may need betas on too.
 - **Try a solo run.** If **Play solo** stutters too, the cause is this computer's settings rather
 than the link. See the [performance guide](../Readme.md#performance-and-input-latency).
-- **Turn on connection stats.** *Settings → Video → Connection stats → Ping, delay and rollbacks*
+- **Turn on connection stats.** *Settings → On screen → Connection stats → Ping, delay and rollbacks*
 shows the round trip, the path (direct or TURN), input delay and rollbacks per second in the
 top left of the game.
 
 ## Reporting a bad run
 
-After a run goes wrong, open *Settings → Emulator → After a bad run → Export logs…*. It saves one
+After a run goes wrong, open *Settings → Help and logs → Export logs…*. It saves one
 zip. Attach it to an [issue](https://github.com/ellierocks767/podrace/issues) with a line about
 what happened and roughly when. If you can, have your partner export theirs too: each side's log
 only shows its own half of the link.
@@ -47,7 +47,7 @@ link was rebuilt. Loss in only one direction usually points at one player's uplo
 - `Link: frame N: … rollbacks, … re-run frames, deepest …, … stalls, …` with rollback totals.
 - `Link: match ended at frame N (reason): …` with the reason the run ended.
 
-**Debug logs** under *Settings → Emulator* writes much more from the next game on. Turn it on only
+**Debug logs** under *Settings → Advanced* writes much more from the next game on. Turn it on only
 when an issue asks for it, and turn it off for runs.
 
 ## Messages in the launcher
@@ -93,7 +93,7 @@ Network*. See [connecting](../Launcher/README.md#when-the-direct-link-wont-conne
 **I'm ready** stays off
 
 Your partner hasn't joined yet, or the lobby shows a compatibility message. Close **Podrace
-Dolphin** if you opened it from *Settings → Emulator*.
+Dolphin** if you opened it from *Settings → Advanced*.
 
 **The host closed the room.**
 
@@ -164,7 +164,7 @@ Someone closed the game window. That ends the run for both players.
 **The emulator isn't beside Podrace.**
 
 The emulator is missing from Podrace's folder. Reinstall, or extract the whole zip again.
-If you keep the emulator elsewhere, set it under *Settings → Emulator*.
+If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 
 **The replay stopped: it no longer matches the run (Desync at frame …)**
 
@@ -185,7 +185,7 @@ For distribution package lists and first-time setup, see
 Podrace runs the 32-bit PC game through Wine on Linux. Install Wine for your distribution (with
 32-bit support where packaged separately, such as `wine32` on Debian and Ubuntu), or set
 `PODRACE_WINE` to a Wine binary (such as Proton's `files/bin/wine` on SteamOS). Click **Check
-again** on the **GGPO** tab once installed.
+again** on **Play** once installed.
 
 **Podrace's Wine prefix holds the game**
 
@@ -209,7 +209,7 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
 
 **Controller doesn't show up, or shows up twice**
 
-- Click **Look for controllers** on **Play → GGPO** if Podrace hasn't set up its Wine prefix yet.
+- Click **Look for controllers** on **Controls** if Podrace hasn't set up its Wine prefix yet.
 - For **DualSense / DualShock 4**, Wine uses raw `/dev/hidraw*` access when your user has
   permission (install `steam-devices` or matching udev rules), and otherwise relies on SDL2 XInput
   mapping. If Steam Input is also active, one pad can appear once as an Xbox controller and once as
@@ -219,5 +219,5 @@ Vulkan packages for pure WoW64 Wine such as Arch's `wine`). If a Vulkan driver c
 
 **Exporting PC logs on Linux**
 
-Open *Settings → Emulator → After a bad run → Export logs…*. The zip includes `pc-game.log`,
+Open *Settings → Help and logs → Export logs…*. The zip includes `pc-game.log`,
 `pc-run.log`, `pc-replay.log` and up to ten earlier runs of each from `~/.local/share/podrace`.

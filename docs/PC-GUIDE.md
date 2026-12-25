@@ -18,11 +18,11 @@ You can play a Windows and a Linux PC together, but not the PC and GameCube vers
 
 1. Get Podrace from the [releases page](https://github.com/ellierocks767/podrace/releases). On Windows
    run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`.
-2. Open **Play**, then the **GGPO** tab. Click **Browse…** and choose the folder with
+2. Choose **PC** at the top of the sidebar and open **Play**. Click **Browse…** and choose the folder with
    `LegoStarwars.exe`.
-3. Under **PC controls**, pick a keyboard or controller for each player. **Set all in order** goes
+3. Open **Controls** and pick a keyboard or controller for each player. **Set all in order** goes
    through every action.
-4. Click **Play locally** to check that the picture, sound and controls are right. On Linux the first
+4. Click **Start** under **Play solo** to check that the picture, sound and controls are right. On Linux the first
    start takes longer, while Podrace sets up its own Wine folder.
 
 ### Controls
@@ -50,15 +50,15 @@ If Steam Input or DS4Windows is running, a PlayStation controller can be listed 
 
 ## Play online
 
-1. One player clicks **Open a room** on the **GGPO** tab and sends the four-letter code. The other
+1. One player clicks **Open a room** on **Play** and sends the four-letter code. The other
    enters it and clicks **Join**.
 2. Both click **I'm ready**, then the host clicks **Start the run**. Leave the input delay on **Auto**.
 3. **Windows asks about the firewall the first time.** Allow `LegoStarwars.exe`, or your partner can't
    reach you.
 4. When the game reaches the diner, the guest presses Start to join.
 
-Resolution, VSync, Windowed and **Show ping** are each player's own. They're in the room under **Your game
-only** and don't have to match your partner's.
+Resolution, VSync and Windowed are under *Settings → Display*, and **Show ping** is in the room. They're each
+player's own and don't have to match your partner's.
 
 The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves
 stay separate.
@@ -92,7 +92,7 @@ room the host decides. Replays show when it was on.
 
 ## Replays
 
-Co-op runs are saved to **Replays**. Turn on **Record solo runs** to save solo ones too. **Watch** plays a
+Co-op runs are saved to **Replays**. Turn on **Save solo runs** to save solo ones too. **Watch** plays a
 run back and says whether its inputs alone reproduce it:
 
 - **Verified:** they do, from start to end.
@@ -108,7 +108,7 @@ run back and says whether its inputs alone reproduce it:
   but please report it.
 - **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
 
-To report a problem, use *Settings → Emulator → Export logs…* **before** starting many more runs, and
+To report a problem, use *Settings → Help and logs → Export logs…* **before** starting many more runs, and
 have your partner do the same. Attach both zips to an
 [issue](https://github.com/ellierocks767/podrace/issues) with what happened and roughly when.
 [What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.

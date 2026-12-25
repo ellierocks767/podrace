@@ -32,10 +32,10 @@ Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Vi
 zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
 beside the launcher; the same 32-bit binaries run natively on Windows and through Wine on Linux.
 
-On the **GGPO** tab of **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
+Choose **PC** at the top of the sidebar. On **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
-file, `SWLEGO.BIN`, after a co-op run you host. Choose **Play
-locally**, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
+file, `SWLEGO.BIN`, after a co-op run you host. Then
+start a solo run, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
 
@@ -46,8 +46,8 @@ is made for 4:3, so its picture is always 4:3 with black bars, never stretched: 
 resolution, so nothing changes modes at start or on Alt+Tab, and a saved size your display doesn't
 list no longer stops the game. Fullscreen is exclusive, on Wine too, where it falls back to a
 borderless window if the display refuses. **Windowed** makes the game draw in a normal window. The launcher saves
-these settings separately from Dolphin's graphics settings. In a room they're under **Your game
-only**, with **Show ping**: each player picks their own, and they don't have to match. Only the guest's
+these settings separately from Dolphin's graphics settings. They're under
+*Settings → Display* and apply in rooms too: each player picks their own, and they don't have to match. Only the guest's
 default size comes from the host's game. The frame limit is 60 fps in either mode
 (the game can still run slower during movies and menus).
 
@@ -76,7 +76,7 @@ cards from its own list. Podrace skips that slow query, so the game also starts 
 effects in the game's video options. In co-op both games use the host's options, and level music and
 ambience are off. Cutscenes and sound effects still play.
 
-**PC controls** lists the keyboard and each connected controller, by name. Press a button on a
+With **PC** chosen, the **Controls** page lists the keyboard and each connected controller, by name. Press a button on a
 controller to see which one it is. Pick one for each player, then click an action and press the key
 or button for it, or use **Set all in order** to go through every action. Esc cancels, and
 right-clicking an action picks from a list instead. A key or button another action had swaps with
@@ -107,7 +107,7 @@ Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and 
 1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
 These local controls are independent of Dolphin and the game's own binding menu.
 
-In a PC room both players must select the Japanese 1.0 PC install on the **GGPO** tab (a room
+In a PC room both players must select the Japanese 1.0 PC install on **Play** (a room
 won't mix GameCube and PC players). The host uses Player 1's bindings and the guest uses Player
 2's. Press Start to join as Player 2 in the diner.
 
@@ -160,7 +160,7 @@ Direct3D.
 
 #### First start and Podrace's Wine prefix
 
-When you open **Play → GGPO** on Linux, Podrace checks for Wine, its version, 32-bit support and
+When you open **Play** with **PC** chosen on Linux, Podrace checks for Wine, its version, 32-bit support and
 Vulkan drivers in the background. Missing Wine stops a launch; older Wine, missing 32-bit Wine or
 missing Vulkan drivers show a warning banner with the packages for your distribution without
 blocking setups that still work.
@@ -180,7 +180,7 @@ shortcuts, Mono/Gecko prompts and slow USB passthrough probes.
 
 #### Controllers and Linux troubleshooting
 
-On Linux, **PC controls** shows whatever Wine exposes to the game: Xbox-style pads through XInput,
+On Linux, **Controls** shows whatever Wine exposes to the game: Xbox-style pads through XInput,
 and DualSense or DualShock 4 either through Wine's `hidraw` (when `/dev/hidraw*` is readable by
 your user, such as with `steam-devices` udev rules) or through Wine's SDL XInput mapping. If Steam
 Input is also running, a PlayStation controller can appear twice (as an Xbox controller and a
@@ -191,7 +191,7 @@ Numpad keys (`Num 0`–`Num 9`) or Caps Lock explicitly.
 For missing Wine, DXVK fallback, prefix resets or controller issues, see
 [Troubleshooting: PC version on Linux](../docs/TROUBLESHOOTING.md#pc-version-on-linux).
 
-Podrace records every co-op run, and solo runs when **Record solo runs** is on, as `.podrace-pc` files
+Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
 in the Replays folder. Each holds the run's inputs, starting saves and settings, and the game's state
 in every room and every 30 seconds. **Watch** plays one back and compares it with the recording:
 
@@ -226,7 +226,7 @@ confirmed frame once packets return (even if a peer's address changed). If nothi
 30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder. The ten runs before are
-kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Emulator → Export logs…*
+kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Help and logs → Export logs…*
 includes them all.
 
 The log always ends with how the game ended and how long it ran. If it crashes, `Podrace PC: crash`
@@ -252,7 +252,7 @@ The slowest also gives its frame.
 
 To time the stock game on Windows, close Podrace. In the release folder type `cmd` in
 Explorer's address bar, press Enter, then run `set PODRACE_PC_STOCK=1` followed by
-`podrace.exe`. Choose **GGPO → Play locally**. Stock keeps the game's own controls,
+`podrace.exe`. Choose **PC**, then **Start** under **Play solo**. Stock keeps the game's own controls,
 display settings, renderer, movies, loads and game clock. The switch only applies to solo
 play. Quit the game normally, export logs, quit Podrace and close that command window.
 Launch normally for the Podrace comparison. Keep the same display, resolution, refresh
@@ -458,7 +458,7 @@ Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's p
 player can join on the same adapter. Without an adapter, port 2 stays empty.
 
 **Fast loads** defaults to off, which uses Wii disc timing for the GameCube disc. Turn it on under
-**Play solo** to skip emulated disc delays and the game's wait after each file it loads, and to
+**Play solo**, or as the host in a room, to skip emulated disc delays and the game's wait after each file it loads, and to
 run loading screens at full speed (muted), for NoCuts runs that allow it.
 
 Solo runs are saved to **Replays** too. Click **Stop** or close the game window to end one.
@@ -511,7 +511,7 @@ Most home connections link directly. Two players who are both behind strict NAT 
 networks, CGNAT, campus networks) can't, and the launcher stays on "Finding a path to your partner…". Then:
 
 - Connect through Tailscale or another VPN. The games then see each other on the VPN's addresses.
-- Or set a TURN relay under *Settings → Network*. Game traffic then goes through the relay.
+- Or set a TURN relay under *Settings → Advanced*. Game traffic then goes through the relay.
 
 Once the run is going, the launcher shows the path: "Connected directly" or "Connected through a relay",
 with the round trip.
@@ -520,7 +520,7 @@ with the round trip.
 
 The **Gecko codes** page keeps your codes. Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie,
 Nocuts Noships 3.9 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
-(`$Name`, then the code lines), import a Dolphin game INI, or pick up the codes your Dolphin install
+(`$Name`, then the code lines), import a Dolphin game INI, or use **Import** to pick up the codes your Dolphin install
 already has for the game. Turn a code on or off with its switch. The codes that are on run in every
 game Podrace starts. Podrace never touches your own Dolphin's codes.
 
@@ -544,8 +544,10 @@ one file per run.
 **Watch** opens the replay in a window with **Pause**, **Stop** and a seekable timeline. Leave your
 room before watching, and use the same game disc revision as the recording.
 
-Turn off **Save replays** on Play or Replays before starting a practice run. On Play, **Room
-timer** shows the current room time in the bottom right of the in-game HUD (hidden during
+Turn off **Save replays** on the Replays page before starting a practice run. The PC version has separate
+switches there for co-op and solo runs.
+
+On Play or in a room, **Room timer** shows the current room time in the bottom right of the in-game HUD (hidden during
 cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter,
 holding the finished time through loads. In loaded saves it resets to zero on each room load. In
 co-op, the host controls the room timer for both players.
@@ -555,17 +557,27 @@ co-op, the host controls the room timer for both players.
 Everything a run needs is in the launcher. See the [performance guide](../Readme.md#performance-and-input-latency)
 for graphics, system and connection settings.
 
-- **Video:** backend, internal resolution, aspect ratio, anti-aliasing, texture filtering,
-  shader mode (Hybrid ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend
-  multithreading, fullscreen, connection stats (ping by default, or ping with delay and
-  rollbacks), a frame meter, on-screen messages, and player names.
-- **Audio:** game volume.
-- **Network:** the room server, the hosting port, and STUN and TURN servers.
-- **Emulator:** a custom emulator path, the emulator's data and log folders, and **Open Podrace
-  Dolphin**, the emulator's full settings window. It opens with the launcher’s settings on
-  Podrace's own emulator data. Change launcher-controlled options in Podrace, and use Dolphin
-  for the remaining settings. Close it before you get ready for a run.
-- **Controls:** the key map, importing your Dolphin GameCube controller config, and Podrace's defaults.
+The switch at the top of the sidebar picks the GameCube or PC version, and every page follows it. Options
+that change a run, such as the room timer, fast loads, dual core and the PC version's baby menu, are on
+Play and in the room. Recording is on Replays. The rest is in Settings:
+
+- **Display:** for GameCube, the graphics backend, internal resolution, aspect ratio, anti-aliasing, texture
+  filtering and fullscreen. For PC, resolution, VSync, windowed mode and, on Windows, refresh rate.
+- **On screen** (GameCube): connection stats, a frame meter, player names and on-screen messages. The PC
+  version's **Show ping** is in the room.
+- **Sound and input** (GameCube): game volume and background input.
+- **Network:** the room server.
+- **Updates:** automatic updates and betas.
+- **Help and logs:** **Export logs…** for a bug report, and sharing shader lists.
+- **Advanced:** the hosting port and STUN and TURN servers. For GameCube, also shader mode (Hybrid
+  ubershaders or Skip drawing), GPU texture decoding, CPU culling, backend multithreading, a custom
+  emulator path, debug logs, the emulator's data and log folders, and **Open Podrace Dolphin**, the
+  emulator's full settings window. It opens with the launcher’s settings on Podrace's own emulator data.
+  Change launcher-controlled options in Podrace, and use Dolphin for the rest. Close it before you get
+  ready for a run.
+
+The **Controls** page sets both players' controllers and the GameCube hotkeys, and can copy your own
+Dolphin's GameCube controller setup.
 
 ### GameCube adapter
 
@@ -587,7 +599,7 @@ loaded.
 Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
 `~/.config/podrace` on Linux. The emulator's folder, with controller mappings, logs and the shader
 cache, is `%APPDATA%\Podrace\data\User` or `~/.local/share/podrace/User`. The buttons under
-*Settings → Emulator* open these folders.
+*Settings → Advanced* open the emulator’s folders.
 
 ## Building
 

@@ -3,10 +3,10 @@
 ## Windows solo first
 
 1. Use the same Podrace beta on both machines. On Windows select the Japanese 1.0 folder
-   on the **GGPO** tab. Set **Refresh rate** to Automatic, **VSync** on and **Resolution** to
+   on **Play** with **PC** chosen. Set **Refresh rate** to Automatic, **VSync** on and **Resolution** to
    640 × 480, which has looked smoothest in motion so far. 1600 × 1200 is sharper. Note the monitor, GPU,
    Windows refresh setting and whether variable refresh is enabled.
-2. **Play locally** with **Windowed** off, then on. From the first logo on, circles must be
+2. **Play solo → Start** with **Windowed** off, then on. From the first logo on, circles must be
    round with black bars at the sides, never stretched. Check the picture and controls.
    Then play the same room once per change, putting each back before the next: **VSync** off, then
    variable refresh switched the other way in the driver, if the display has it. Say which feels
@@ -16,9 +16,9 @@
    a crash, export the logs. Earlier runs are in there too.
 3. Close Podrace completely. In the release folder containing `podrace.exe`, type `cmd`
    in Explorer's address bar and press Enter. Run `set PODRACE_PC_STOCK=1`, then
-   `podrace.exe`. Choose **Play locally**. Use the game's own controls. Let the opening
+   `podrace.exe`. Choose **Play solo → Start**. Use the game's own controls. Let the opening
    play, start a new game and stand still for one minute in the diner. Play into
-   Negotiations. Quit normally. **Settings → Emulator → Export logs…** and label the
+   Negotiations. Quit normally. **Settings → Help and logs → Export logs…** and label the
    archive `Windows-stock-60`. Quit Podrace and close that command window.
 4. Start Podrace normally. Repeat the same route and minute in the diner fullscreen.
    Export as `Windows-Podrace-60`. Keep resolution, refresh and graphics settings fixed.
@@ -28,7 +28,7 @@
 ## Co-op on two networks
 
 1. Put Surface on a separate internet connection. Note both connection types. Use
-   the **GGPO** tab, Auto delay and the same beta. Host on Windows, join from Surface,
+   **Play** with **PC** chosen, Auto delay and the same beta. Host on Windows, join from Surface,
    allow the firewall prompt for the game, and record time to connect and ping.
 2. Start a new game. Join Player 2 at the diner and play Negotiations. Compare controls,
    frame pacing, fades and loads with solo. Pause and resume. Try Ctrl+Shift+R together
