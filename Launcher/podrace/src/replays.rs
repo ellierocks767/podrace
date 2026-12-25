@@ -39,6 +39,148 @@ const TAG_PROGRESS: u8 = 0x07;
 /// Optional timeline markers (12-byte little-endian records: u32 frame, u8 kind, u8 flags,
 /// u16 reserved, i32 value). Skipped by older Podrace versions.
 pub const TAG_MARKERS: u8 = 0x08;
+/// Optional per-room splits, New Game start, Continue and Run End records.
+pub const TAG_ROOMS: u8 = 0x09;
+
+pub const ROOM_FLAG_ANY_PERCENT: u8 = 1;
+pub const ROOM_FLAG_MAUL_END: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RoomKind {
+    Split = 1,
+    ChapterEnd = 2,
+    NewGame = 3,
+    RunEnd = 4,
+    Continue = 5,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSplit {
+    pub start_frame: u32,
+    pub end_frame: u32,
+    pub level: i32,
+    pub kind: RoomKind,
+    pub flags: u8,
+    pub name: String,
+}
+
+impl RoomSplit {
+    pub fn duration_frames(&self) -> u32 {
+        self.end_frame.saturating_sub(self.start_frame)
+    }
+
+    pub fn is_room(&self) -> bool {
+        matches!(self.kind, RoomKind::Split | RoomKind::ChapterEnd)
+    }
+}
+
+/// Decodes the shared binary ROOMS chunk layout used by both `.podrace` (`0x09`) and
+/// `.podrace-pc` (`0x0b`).
+pub fn decode_rooms(payload: &[u8]) -> Vec<RoomSplit> {
+    let mut out = Vec::new();
+    let mut off = 0;
+    while off + 16 <= payload.len() {
+        let start_frame = u32::from_le_bytes([
+            payload[off],
+            payload[off + 1],
+            payload[off + 2],
+            payload[off + 3],
+        ]);
+        let end_frame = u32::from_le_bytes([
+            payload[off + 4],
+            payload[off + 5],
+            payload[off + 6],
+            payload[off + 7],
+        ]);
+        let level = i32::from_le_bytes([
+            payload[off + 8],
+            payload[off + 9],
+            payload[off + 10],
+            payload[off + 11],
+        ]);
+        let kind = match payload[off + 12] {
+            1 => RoomKind::Split,
+            2 => RoomKind::ChapterEnd,
+            3 => RoomKind::NewGame,
+            4 => RoomKind::RunEnd,
+            5 => RoomKind::Continue,
+            _ => {
+                let nlen = payload[off + 14] as usize;
+                off = off.saturating_add(16 + nlen);
+                continue;
+            }
+        };
+        let flags = payload[off + 13];
+        let nlen = payload[off + 14] as usize;
+        off += 16;
+        if off + nlen > payload.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&payload[off..off + nlen]).into_owned();
+        off += nlen;
+        out.push(RoomSplit {
+            start_frame,
+            end_frame,
+            level,
+            kind,
+            flags,
+            name,
+        });
+    }
+    out
+}
+
+/// Fallback room spans derived from timeline `Level` markers for older replays that lack a ROOMS
+/// chunk.
+pub fn derive_rooms_from_markers(markers: &[Marker], total_frames: u32) -> Vec<RoomSplit> {
+    let levels: Vec<&Marker> = markers
+        .iter()
+        .filter(|m| m.kind == MarkerKind::Level && m.level >= 0)
+        .collect();
+    let mut out = Vec::new();
+    for (i, m) in levels.iter().enumerate() {
+        let end = levels
+            .get(i + 1)
+            .map(|next| next.frame)
+            .unwrap_or(total_frames)
+            .max(m.frame);
+        out.push(RoomSplit {
+            start_frame: m.frame,
+            end_frame: end,
+            level: m.level,
+            kind: RoomKind::Split,
+            flags: 0,
+            name: m.label.clone(),
+        });
+    }
+    out
+}
+
+/// Returns `(new_game_frame, maul_end_frame)` if the rooms list contains an Any% start and end.
+pub fn any_percent_bounds(rooms: &[RoomSplit]) -> Option<(u32, u32)> {
+    let start = rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::NewGame)
+        .map(|r| r.start_frame)?;
+    let end = rooms
+        .iter()
+        .rev()
+        .find(|r| r.kind == RoomKind::RunEnd && r.flags & ROOM_FLAG_MAUL_END != 0)
+        .map(|r| r.start_frame)?;
+    (end > start).then_some((start, end))
+}
+
+/// Frames as "1:02:03.45" or "2:03.45" (centiseconds at 60 fps).
+pub fn format_split_time(frames: u32) -> String {
+    let cs = (frames % FPS) * 100 / FPS;
+    let secs = frames / FPS;
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{cs:02}")
+    } else {
+        format!("{m}:{s:02}.{cs:02}")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MarkerKind {
@@ -500,6 +642,63 @@ pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
     Ok(markers)
 }
 
+/// Reads per-room splits (`TAG_ROOMS`) from a `.podrace` replay without decoding frames, falling
+/// back to spans derived from `TAG_MARKERS` on older files.
+pub fn rooms(path: &Path) -> io::Result<Vec<RoomSplit>> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < HEADER_SIZE {
+        return Ok(Vec::new());
+    }
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)?;
+    if !known_version(&header) {
+        return Ok(Vec::new());
+    }
+    let mut pos = HEADER_SIZE;
+    let mut out = Vec::new();
+    let mut total_frames = 0u32;
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        if tag == TAG_ROOMS {
+            let mut body = vec![0u8; len as usize];
+            if file.read_exact(&mut body).is_err() {
+                break;
+            }
+            out.extend(decode_rooms(&body));
+            pos += len;
+        } else if tag == TAG_FOOTER && len == 8 {
+            let mut body = [0u8; 8];
+            if file.read_exact(&mut body).is_ok() && &body[4..8] == FOOTER_MAGIC {
+                total_frames = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+            }
+            pos += len;
+        } else {
+            pos += len;
+            if file.seek(SeekFrom::Start(pos)).is_err() {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        let markers = timeline(path)?;
+        if total_frames == 0 {
+            total_frames = load(path).map(|r| r.frames).unwrap_or(0);
+        }
+        out = derive_rooms_from_markers(&markers, total_frames);
+    }
+    Ok(out)
+}
+
 /// Every replay saved, newest first.
 pub fn list(root: &Path) -> Vec<Replay> {
     let Ok(entries) = fs::read_dir(root) else {
@@ -863,6 +1062,50 @@ mod tests {
         assert_eq!((markers[1].frame, markers[1].kind), (120, MarkerKind::Load));
         assert_eq!((markers[2].frame, markers[2].kind, markers[2].level, markers[2].label.as_str()), (180, MarkerKind::Level, 2, "Negotiations"));
         assert_eq!((markers[3].frame, markers[3].kind), (240, MarkerKind::Pause));
+
+        // Without TAG_ROOMS, rooms() derives spans from markers.
+        let fallback = rooms(&path).unwrap();
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0].name, "Dexter's Diner");
+        assert_eq!((fallback[0].start_frame, fallback[0].end_frame), (60, 180));
+        assert_eq!(fallback[1].name, "Negotiations");
+        assert_eq!((fallback[1].start_frame, fallback[1].end_frame), (180, 180));
+    }
+
+    #[test]
+    fn reads_room_splits_and_any_percent_bounds() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        append_fake_frames_chunk(&path, 0, 500);
+        let mut payload = Vec::new();
+        let mut push = |start: u32, end: u32, level: i32, kind: u8, flags: u8, name: &str| {
+            payload.extend_from_slice(&start.to_le_bytes());
+            payload.extend_from_slice(&end.to_le_bytes());
+            payload.extend_from_slice(&level.to_le_bytes());
+            payload.push(kind);
+            payload.push(flags);
+            payload.push(name.len() as u8);
+            payload.push(0);
+            payload.extend_from_slice(name.as_bytes());
+        };
+        push(10, 10, 124, 3, 1, "New Game");
+        push(40, 220, 2, 1, 1, "Negotiations - Room 1");
+        push(220, 400, 3, 2, 1, "Negotiations - Hangar");
+        push(460, 460, 19, 4, 3, "Darth Maul (Any% End)");
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write_chunk(&mut file, TAG_ROOMS, &payload).unwrap();
+        drop(file);
+        append_footer(&path, 500);
+
+        let splits = rooms(&path).unwrap();
+        assert_eq!(splits.len(), 4);
+        assert_eq!(splits[0].kind, RoomKind::NewGame);
+        assert_eq!(splits[1].name, "Negotiations - Room 1");
+        assert_eq!(splits[1].duration_frames(), 180);
+        assert_eq!(format_split_time(splits[1].duration_frames()), "0:03.00");
+        assert_eq!(splits[2].kind, RoomKind::ChapterEnd);
+        assert_eq!(splits[3].kind, RoomKind::RunEnd);
+        assert_eq!(any_percent_bounds(&splits), Some((10, 460)));
     }
 
     #[test]

@@ -281,14 +281,21 @@ impl App {
                 if self.start_from.as_ref().is_some_and(|s| s.path == path) {
                     self.start_from = None;
                 } else {
-                    let markers = if pc {
-                        pc_replays::timeline(&path).unwrap_or_default()
+                    let (markers, rooms) = if pc {
+                        (
+                            pc_replays::timeline(&path).unwrap_or_default(),
+                            pc_replays::rooms(&path).unwrap_or_default(),
+                        )
                     } else {
-                        replays::timeline(&path).unwrap_or_default()
+                        (
+                            replays::timeline(&path).unwrap_or_default(),
+                            replays::rooms(&path).unwrap_or_default(),
+                        )
                     };
                     self.start_from = Some(crate::StartFrom {
                         path,
                         markers,
+                        rooms,
                         time_text: String::new(),
                     });
                 }
@@ -699,7 +706,7 @@ pub(super) fn replay_card(
                 if run.playable
                     && ui
                         .add_enabled(blocked.is_none(), quiet("Start from…"))
-                        .on_hover_text("Start playback from a chosen level or timestamp.")
+                        .on_hover_text("Inspect room times or start playback from a chosen room or timestamp.")
                         .clicked()
                 {
                     action = Some(ReplayAction::OpenStartFrom(run.path.to_owned()));
@@ -744,27 +751,82 @@ pub(super) fn replay_card(
             ui.add_space(4.0);
             ui.separator();
             ui.add_space(2.0);
-            let mut chapters_seen: Vec<(&str, u32)> = Vec::new();
-            for m in &picker.markers {
-                if m.kind == replays::MarkerKind::Level
-                    && chapters_seen.last().is_none_or(|(last, _)| *last != m.label)
-                {
-                    chapters_seen.push((m.label.as_str(), m.frame));
-                }
+            let run_start = picker
+                .rooms
+                .iter()
+                .find(|r| r.kind == replays::RoomKind::NewGame)
+                .map(|r| r.start_frame);
+            if let Some((ng, end)) = replays::any_percent_bounds(&picker.rooms) {
+                ui.label(
+                    RichText::new(format!(
+                        "Any% run time (New Game -> Darth Maul): {}",
+                        replays::format_split_time(end.saturating_sub(ng))
+                    ))
+                    .small()
+                    .color(GOOD),
+                );
+                ui.add_space(2.0);
             }
-            if !chapters_seen.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                    for (label, frame) in &chapters_seen {
-                        let text = format!("{label} ({})", replays::duration(*frame));
-                        if ui
-                            .add_enabled(blocked.is_none(), egui::Button::new(RichText::new(text).small()))
-                            .clicked()
-                        {
-                            action = Some(ReplayAction::Watch(index, title(), false, *frame));
+            let room_rows: Vec<&replays::RoomSplit> =
+                picker.rooms.iter().filter(|r| r.is_room()).collect();
+            if !room_rows.is_empty() {
+                ui.label(
+                    RichText::new(format!("Rooms ({}) — click any room to jump there:", room_rows.len()))
+                        .small()
+                        .color(WEAK),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt(("rooms_scroll", index))
+                    .max_height(168.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        for r in &room_rows {
+                            let split = replays::format_split_time(r.duration_frames());
+                            let at = match run_start {
+                                Some(ng) if r.start_frame >= ng => {
+                                    replays::duration(r.start_frame - ng)
+                                }
+                                _ => replays::duration(r.start_frame),
+                            };
+                            let text = format!("{}  ·  {}  (@ {at})", r.name, split);
+                            if ui
+                                .add_enabled(
+                                    blocked.is_none(),
+                                    egui::Button::new(RichText::new(text).small()),
+                                )
+                                .clicked()
+                            {
+                                action =
+                                    Some(ReplayAction::Watch(index, title(), false, r.start_frame));
+                            }
                         }
+                    });
+            } else {
+                let mut chapters_seen: Vec<(&str, u32)> = Vec::new();
+                for m in &picker.markers {
+                    if m.kind == replays::MarkerKind::Level
+                        && chapters_seen.last().is_none_or(|(last, _)| *last != m.label)
+                    {
+                        chapters_seen.push((m.label.as_str(), m.frame));
                     }
-                });
+                }
+                if !chapters_seen.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        for (label, frame) in &chapters_seen {
+                            let text = format!("{label} ({})", replays::duration(*frame));
+                            if ui
+                                .add_enabled(
+                                    blocked.is_none(),
+                                    egui::Button::new(RichText::new(text).small()),
+                                )
+                                .clicked()
+                            {
+                                action = Some(ReplayAction::Watch(index, title(), false, *frame));
+                            }
+                        }
+                    });
+                }
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Time:").small().color(WEAK));
@@ -860,6 +922,32 @@ mod tests {
                         label: "Invasion of Naboo".into(),
                     },
                 ],
+                rooms: vec![
+                    replays::RoomSplit {
+                        start_frame: 10,
+                        end_frame: 0,
+                        level: 124,
+                        kind: replays::RoomKind::NewGame,
+                        flags: replays::ROOM_FLAG_ANY_PERCENT,
+                        name: "New Game".into(),
+                    },
+                    replays::RoomSplit {
+                        start_frame: 2762,
+                        end_frame: 3240,
+                        level: 0,
+                        kind: replays::RoomKind::Split,
+                        flags: replays::ROOM_FLAG_ANY_PERCENT,
+                        name: "Negotiations · Room 1".into(),
+                    },
+                    replays::RoomSplit {
+                        start_frame: 3240,
+                        end_frame: 3750,
+                        level: 2,
+                        kind: replays::RoomKind::ChapterEnd,
+                        flags: replays::ROOM_FLAG_ANY_PERCENT,
+                        name: "Negotiations · Hangar".into(),
+                    },
+                ],
                 time_text: "0:46".into(),
             });
             let texts = rendered_text(624.0, 1400.0, |ui| {
@@ -867,9 +955,13 @@ mod tests {
                 app.replay_list(ui, true);
             });
             let has = |label| texts.iter().any(|(t, _)| t == label);
-            for label in ["Start from…", "Watch from time", "Close", "Negotiations (0:46)"] {
+            for label in ["Start from…", "Watch from time", "Close"] {
                 assert!(has(label), "pc={pc}: missing {label}");
             }
+            assert!(
+                texts.iter().any(|(t, _)| t.contains("Negotiations · Room 1")),
+                "pc={pc}: missing room split row"
+            );
             for (label, rect) in &texts {
                 assert!(rect.right() <= 584.0, "pc={pc}: {label} overflowed: {rect:?}");
             }

@@ -7,12 +7,14 @@
 //! starts, `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
 //! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::pc_mods::{self, Used};
 use crate::{pc, pc_saves, replays};
@@ -41,6 +43,8 @@ pub const TAG_DESYNC: u8 = 0x05;
 pub const TAG_SUMMARY: u8 = 0x08;
 pub const TAG_EVENT: u8 = 0x09;
 pub const TAG_MODS: u8 = 0x0a;
+pub const TAG_ROOMS: u8 = 0x0b;
+pub const TAG_END_SAVES: u8 = 0x0c;
 const DESYNC_FOUND: u32 = 1;
 const DESYNC_REPAIRED: u32 = 2;
 const DESYNC_GAVE_UP: u32 = 3;
@@ -784,6 +788,79 @@ pub fn timeline(path: &Path) -> Result<Vec<replays::Marker>, OpenError> {
     Ok(markers)
 }
 
+#[derive(Deserialize)]
+struct EndSavesChunk {
+    slots: BTreeMap<String, String>,
+}
+
+/// Reads per-room splits (`TAG_ROOMS`) from a `.podrace-pc` file, falling back to spans derived
+/// from `TAG_SUMMARY` on older recordings.
+pub fn rooms(path: &Path) -> Result<Vec<replays::RoomSplit>, OpenError> {
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
+    }
+    let mut out = Vec::new();
+    let mut total_frames = 0u32;
+    while let Some((tag, len, payload)) = reader.next_with(false, &[TAG_ROOMS, TAG_FOOTER])? {
+        match tag {
+            TAG_ROOMS => out.extend(replays::decode_rooms(&payload)),
+            TAG_FOOTER if len >= 12 && &payload[8..12] == FOOTER_MAGIC => {
+                total_frames = word(&payload, 0);
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        let markers = timeline(path)?;
+        if total_frames == 0 {
+            total_frames = load_checked(path).map(|r| r.frames).unwrap_or(0);
+        }
+        out = replays::derive_rooms_from_markers(&markers, total_frames);
+    }
+    Ok(out)
+}
+
+/// Reads the ending save-slot SHA-256 map (`TAG_END_SAVES`) recorded when a PC run closed.
+pub fn end_saves(path: &Path) -> Result<BTreeMap<String, String>, OpenError> {
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
+    }
+    let mut slots = BTreeMap::new();
+    while let Some((tag, _, payload)) = reader.next_with(false, &[TAG_END_SAVES])? {
+        if tag == TAG_END_SAVES {
+            if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&payload) {
+                slots = parsed.slots;
+            }
+        }
+    }
+    Ok(slots)
+}
+
+/// Computes SHA-256 hex digests for each save slot file in `TAG_SAVES` (starting saves).
+pub fn start_save_hashes(path: &Path) -> Result<BTreeMap<String, String>, OpenError> {
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
+    }
+    let mut out = BTreeMap::new();
+    while let Some((tag, _, payload)) = reader.next_with(false, &[TAG_SAVES])? {
+        if tag == TAG_SAVES {
+            if let Some(saves) = decode_saves(&payload) {
+                for (name, bytes) in saves {
+                    if name.starts_with("lsw_") {
+                        let hash = format!("{:x}", Sha256::digest(&bytes));
+                        out.insert(name, hash);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Opens a PC replay for playback, checking every byte. A damaged file opens up to the damage.
 /// Refuses GameCube (`PODR`) files and unsupported format versions.
 pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
@@ -1308,6 +1385,55 @@ mod tests {
         assert_eq!((markers[2].frame, markers[2].kind), (80, replays::MarkerKind::Load));
         assert_eq!((markers[3].frame, markers[3].kind, markers[3].label.as_str()), (90, replays::MarkerKind::Level, "Negotiations"));
         assert_eq!((markers[4].frame, markers[4].kind, markers[4].label.as_str()), (100, replays::MarkerKind::Desync, "Desync (repaired)"));
+
+        // Older files without TAG_ROOMS derive room spans from SUMMARY markers.
+        let fallback = rooms(&path).unwrap();
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0].name, "Dexter's Diner");
+        assert_eq!((fallback[0].start_frame, fallback[0].end_frame), (1, 90));
+        assert_eq!(fallback[1].name, "Negotiations");
+        assert_eq!((fallback[1].start_frame, fallback[1].end_frame), (90, 120));
+    }
+
+    #[test]
+    fn reads_pc_room_splits_and_save_continuity_hashes() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = sample_saves();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &saves).unwrap();
+        append_frames_chunk(&path, 1, &vec![(0, 0); 200], &[(1, 1)]);
+
+        let mut payload = Vec::new();
+        let mut push = |start: u32, end: u32, level: i32, kind: u8, flags: u8, name: &str| {
+            payload.extend_from_slice(&start.to_le_bytes());
+            payload.extend_from_slice(&end.to_le_bytes());
+            payload.extend_from_slice(&level.to_le_bytes());
+            payload.push(kind);
+            payload.push(flags);
+            payload.push(name.len() as u8);
+            payload.push(0);
+            payload.extend_from_slice(name.as_bytes());
+        };
+        push(5, 5, 124, 3, 1, "New Game");
+        push(30, 150, 2, 1, 1, "Negotiations - Room 1");
+        push(190, 190, 19, 4, 3, "Darth Maul (Any% End)");
+        append(&path, TAG_ROOMS, &payload);
+
+        let expected_start = start_save_hashes(&path).unwrap();
+        assert_eq!(expected_start.len(), 2);
+        assert!(expected_start.contains_key("lsw_0/LSW.BIN"));
+        assert!(expected_start.contains_key("lsw_0/CODE.BIN"));
+
+        let end_json = serde_json::json!({ "slots": expected_start }).to_string();
+        append(&path, TAG_END_SAVES, end_json.as_bytes());
+        append_footer(&path, 200, 1);
+
+        let splits = rooms(&path).unwrap();
+        assert_eq!(splits.len(), 3);
+        assert_eq!(splits[0].kind, replays::RoomKind::NewGame);
+        assert_eq!(splits[1].name, "Negotiations - Room 1");
+        assert_eq!(splits[1].duration_frames(), 120);
+        assert_eq!(replays::any_percent_bounds(&splits), Some((5, 190)));
+        assert_eq!(end_saves(&path).unwrap(), expected_start);
     }
 
     #[test]

@@ -38,6 +38,15 @@ typedef struct {
 } ReplayMarker;
 
 typedef struct {
+    uint32_t start_frame;
+    uint32_t end_frame;
+    int32_t level;
+    uint8_t kind;
+    uint8_t flags;
+    char name[64];
+} ReplayRoom;
+
+typedef struct {
     uint32_t frame;
     uint32_t total;
     uint32_t target; // 0 when not seeking
@@ -49,6 +58,8 @@ typedef struct {
     int speed_index;
     const ReplayMarker *markers;
     uint32_t marker_count;
+    const ReplayRoom *rooms;
+    uint32_t room_count;
 } ReplayUiState;
 
 void replay_ui_snapshot(ReplayUiState *out);

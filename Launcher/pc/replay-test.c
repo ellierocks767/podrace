@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "replay-format.h"
+#include "splits.c"
 
 static uint8_t file[4096];
 static size_t length;
@@ -141,10 +142,73 @@ static void states(void) {
     assert(!state(words, size));
 }
 
+static void room_splits_test(void) {
+    SplitTracker t;
+    splits_init(&t);
+    SplitSample s;
+    memset(&s, 0, sizeof(s));
+    s.level = 124;
+    s.title = 1;
+    s.currscene = 124;
+    splits_step(&t, 1, &s);
+
+    // Press A on New Game at frame 10.
+    s.start = 1;
+    splits_step(&t, 10, &s);
+    // Enter Diner.
+    s.level = 123;
+    s.title = 0;
+    s.currscene = 123;
+    splits_step(&t, 30, &s);
+    // Enter Negotiations Room 1 at frame 60, Hangar at 150, chapter end at 240.
+    s.level = 0;
+    s.currscene = 0;
+    splits_step(&t, 60, &s);
+    strcpy(s.door, "door_to_hangar");
+    splits_step(&t, 150, &s);
+    s.status = 18;
+    splits_step(&t, 240, &s);
+    // Enter Darth Maul Boss at 300, last hit before outro cutscene at 420.
+    s.status = 0;
+    s.level = 44;
+    strcpy(s.levelpath, "levels\\episode_i\\chapter_07\\Maul_F");
+    strcpy(s.door, "door_8");
+    splits_step(&t, 300, &s);
+    s.cutscene = 1;
+    splits_step(&t, 420, &s);
+    splits_finish(&t, 450);
+
+    assert(t.count >= 5);
+    assert(t.records[0].kind == ROOM_KIND_NEW_GAME && t.records[0].start_frame == 10);
+    assert(t.records[1].kind == ROOM_KIND_SPLIT && t.records[1].start_frame == 60 &&
+           t.records[1].end_frame == 150);
+    assert(t.records[2].kind == ROOM_KIND_CHAPTER_END && t.records[2].start_frame == 150 &&
+           t.records[2].end_frame == 240);
+    assert(t.records[t.count - 1].kind == ROOM_KIND_RUN_END &&
+           t.records[t.count - 1].start_frame == 420 &&
+           (t.records[t.count - 1].flags & ROOM_FLAG_MAUL_END));
+
+    uint8_t *enc = NULL;
+    uint32_t sz = splits_encode(&t, &enc);
+    assert(sz > 0 && enc != NULL);
+    // Verify record framing decodes cleanly.
+    uint32_t off = 0, decoded = 0;
+    while (off + 16 <= sz) {
+        uint8_t nlen = enc[off + 14];
+        assert(off + 16 + nlen <= sz);
+        off += 16 + nlen;
+        ++decoded;
+    }
+    assert(off == sz && decoded == t.count);
+    free(enc);
+    splits_free(&t);
+}
+
 int main(void) {
     bytes();
     versions();
     damage();
     states();
+    room_splits_test();
     puts("replay tests: ok");
 }
