@@ -16,10 +16,11 @@ use crate::{
 
 mod codes_page;
 mod controls_page;
-mod pc_page;
+mod pc_display;
 mod play;
 mod replays_page;
 mod room;
+mod run_options;
 mod settings_page;
 mod shell;
 mod theme;
@@ -30,10 +31,7 @@ mod previews;
 mod tests;
 
 use controls_page::*;
-use pc_page::*;
-use play::*;
 use replays_page::*;
-use room::*;
 use settings_page::*;
 use theme::*;
 use widgets::*;

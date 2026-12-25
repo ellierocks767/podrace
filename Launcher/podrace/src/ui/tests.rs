@@ -99,184 +99,6 @@ fn network_card_wraps_dropout_caveats_inside_card() {
 }
 
 #[test]
-fn room_run_options_renders_host_and_greyed_out_guest_controls() {
-    let ctx = egui::Context::default();
-    style(&ctx);
-    let host_codes = vec!["Nocuts Noships 3.9".to_string()];
-    let run_case = |editable: bool, spectating: bool| {
-        let mut spectator = spectating;
-        let mut pause = true;
-        let mut dual = true;
-        let mut room_timer = true;
-        let mut fast_loads = false;
-        let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 360.0))),
-            ..Default::default()
-        };
-        let mut shapes = Vec::new();
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(raw.clone(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    page_body(ui, |ui| {
-                        card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            room_run_options(
-                                ui,
-                                Some(&mut spectator),
-                                &mut pause,
-                                &mut dual,
-                                &mut room_timer,
-                                Some(&mut fast_loads),
-                                editable,
-                                true,
-                                Some(&host_codes),
-                            );
-                        });
-                    });
-                });
-            });
-            out.textures_delta.clear();
-            shapes = out.shapes;
-        }
-        let mut texts = Vec::new();
-        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => {
-                    texts.push((
-                        t.galley.text().to_string(),
-                        t.galley.rect.translate(t.pos.to_vec2()),
-                    ));
-                }
-                egui::epaint::Shape::Vec(v) => {
-                    for s in v {
-                        collect(s, texts);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for clipped in &shapes {
-            collect(&clipped.shape, &mut texts);
-        }
-        texts
-    };
-
-    let host_texts = run_case(true, false);
-    let dropout = host_texts
-        .iter()
-        .find(|(t, _)| t == "Pause rollback on drop-out")
-        .expect("host dropout checkbox")
-        .1;
-    let dual = host_texts
-        .iter()
-        .find(|(t, _)| t == "Dual core (experimental)")
-        .expect("host dual core checkbox")
-        .1;
-    assert!(dual.top() >= dropout.bottom());
-    let spectator = host_texts
-        .iter()
-        .find(|(t, _)| t == "Spectator mode")
-        .expect("host spectator checkbox")
-        .1;
-    assert!(dropout.top() >= spectator.bottom());
-    assert!(host_texts.iter().any(|(t, _)| t == "The host plays both slots while the guest watches."));
-    assert!(host_texts.iter().any(|(t, _)| t == "Room timer"));
-    assert!(host_texts.iter().any(|(t, _)| t == "Gecko codes: Nocuts Noships 3.9"));
-    assert!(host_texts.iter().any(|(t, _)| t == "Manage"));
-
-    let spectating = run_case(true, true);
-    assert!(spectating.iter().any(|(t, _)| t == "Spectator mode has no rollback."));
-
-    let guest_texts = run_case(false, false);
-    assert!(guest_texts.iter().any(|(t, _)| t == "Spectator mode"));
-    assert!(guest_texts.iter().any(|(t, _)| t == "Pauses rollback after a player drops out for 3 seconds."));
-    assert!(guest_texts.iter().any(|(t, _)| t == "Room timer"));
-    assert!(guest_texts
-        .iter()
-        .any(|(t, _)| t == "Shows an in-game timer that pauses during loads."));
-    assert!(!guest_texts.iter().any(|(t, _)| t == "Manage"));
-    for (_, rect) in &guest_texts {
-        assert!(
-            rect.right() <= 720.0 - 40.0 - 20.0 + 1.0,
-            "guest room option overflowed card: {rect:?}"
-        );
-    }
-}
-
-#[test]
-fn solo_card_renders_fast_loads_without_overflow() {
-    let ctx = egui::Context::default();
-    style(&ctx);
-    for width in [600.0_f32, 780.0_f32] {
-        let mut save_replays = true;
-        let mut room_timer = false;
-        let mut fast_loads = true;
-        let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 260.0))),
-            ..Default::default()
-        };
-        let mut shapes = Vec::new();
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(raw.clone(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    page_body(ui, |ui| {
-                        let _ = solo_card_view(
-                            ui,
-                            None,
-                            &mut save_replays,
-                            &mut room_timer,
-                            &mut fast_loads,
-                        );
-                    });
-                });
-            });
-            out.textures_delta.clear();
-            shapes = out.shapes;
-        }
-        let mut texts = Vec::new();
-        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => texts.push((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                )),
-                egui::epaint::Shape::Vec(v) => {
-                    for s in v {
-                        collect(s, texts);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for clipped in &shapes {
-            collect(&clipped.shape, &mut texts);
-        }
-        let start = texts
-            .iter()
-            .find(|(t, _)| t == "Start")
-            .expect("Start button")
-            .1;
-        let fast = texts
-            .iter()
-            .find(|(t, _)| t == "Fast loads")
-            .expect("Fast loads checkbox")
-            .1;
-        assert!(texts.iter().any(|(t, _)| t == "Save replays"));
-        assert!(texts.iter().any(|(t, _)| t == "Room timer"));
-        assert!(
-            fast.right() < start.left(),
-            "Fast loads overlapped Start button at width {width}: fast={fast:?} start={start:?}"
-        );
-        for (_, rect) in &texts {
-            assert!(
-                rect.right() <= width - 40.0 - 20.0 + 1.0,
-                "solo card text overflowed at width {width}: {rect:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn resets_fold_between_runs() {
     let replay = |partner: &str, furthest: Option<i32>| replays::Replay {
         path: std::path::PathBuf::new(),
@@ -344,6 +166,21 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         out.textures_delta.clear();
         shapes = out.shapes;
     }
+    let texts = rendered_text(&shapes);
+    assert!(texts.iter().any(|(t, _)| t == "With Alex"));
+    assert!(texts.iter().any(|(t, _)| t == "Watch"));
+    assert!(texts
+        .iter()
+        .any(|(t, _)| t.contains("24:18") && t.contains("214 KB") && t.contains("Dual core")));
+    for (_, rect) in &texts {
+        assert!(
+            rect.right() <= 760.0 - 40.0 - 20.0 + 1.0,
+            "replay card text overflowed: {rect:?}"
+        );
+    }
+}
+
+pub(super) fn rendered_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
     let mut texts = Vec::new();
     fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
         match shape {
@@ -359,20 +196,10 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
             _ => {}
         }
     }
-    for clipped in &shapes {
+    for clipped in shapes {
         collect(&clipped.shape, &mut texts);
     }
-    assert!(texts.iter().any(|(t, _)| t == "With Alex"));
-    assert!(texts.iter().any(|(t, _)| t == "Watch"));
-    assert!(texts
-        .iter()
-        .any(|(t, _)| t.contains("24:18") && t.contains("214 KB") && t.contains("Dual core")));
-    for (_, rect) in &texts {
-        assert!(
-            rect.right() <= 760.0 - 40.0 - 20.0 + 1.0,
-            "replay card text overflowed: {rect:?}"
-        );
-    }
+    texts
 }
 
 pub(super) fn rasterize_egui(
@@ -793,91 +620,6 @@ fn render_ui_previews() {
         img.save(dir.join(name)).unwrap();
     }
 
-    let codes = vec!["Nocuts Noships 3.9".to_string(), "Baby Menu".to_string()];
-    for (name, editable, spectating) in [
-        ("room_host.png", true, false),
-        ("room_guest.png", false, false),
-        ("room_spectate_host.png", true, true),
-        ("room_spectate_guest.png", false, true),
-    ] {
-        let mut spectator = spectating;
-        let mut save_replays = true;
-        let mut pause = true;
-        let mut dual = true;
-        let mut room_timer = true;
-        let mut fast_loads = !editable;
-        let mut delay = 0u8;
-        let img = rasterize_egui(760, 610, |ui| {
-            page_body(ui, |ui| {
-                ui.checkbox(&mut save_replays, "Save replays");
-                if editable && !spectating {
-                    let _ = ui.button("Swap player ports");
-                }
-                let (host, guest) = if spectating {
-                    (Ports::Both, Ports::Watching)
-                } else {
-                    (Ports::One(0), Ports::One(1))
-                };
-                ui.columns(2, |cols| {
-                    player_card(&mut cols[0], host, 0, "ellie", editable, ("Not ready", false), Some("2:synced"), true);
-                    player_card(&mut cols[1], guest, 1, "partner", !editable, ("Ready", true), Some("2:synced"), true);
-                });
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    room_run_options(
-                        ui,
-                        Some(&mut spectator),
-                        &mut pause,
-                        &mut dual,
-                        &mut room_timer,
-                        Some(&mut fast_loads),
-                        editable,
-                        true,
-                        Some(&codes),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let _ = ui.add_sized([160.0, 44.0], big_button("I'm ready", false));
-                        if editable {
-                            ui.add_space(12.0);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(RichText::new("Input delay").small().color(WEAK));
-                                ui.add(
-                                    egui::Slider::new(&mut delay, 0..=6)
-                                        .custom_formatter(|_, _| "Auto".into()),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let _ = ui.add_enabled_ui(false, |ui| {
-                                    ui.add_sized([180.0, 44.0], big_button("Start the run", true))
-                                });
-                            });
-                        } else {
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new("The host starts the run when you're both ready.")
-                                    .color(WEAK),
-                            );
-                        }
-                    });
-                });
-            });
-        });
-        img.save(dir.join(name)).unwrap();
-    }
-    for (name, host) in [("pc_room_host.png", true), ("pc_room_guest.png", false)] {
-        let mut settings = settings::Settings::default();
-        let img = rasterize_egui(760, 390, |ui| {
-            page_body(ui, |ui| {
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    pc_room_options(ui, &mut settings, host, true, true);
-                });
-            });
-        });
-        img.save(dir.join(name)).unwrap();
-    }
     let mut save_replays = true;
     let sample_replays = vec![
         replays::Replay {
@@ -975,22 +717,6 @@ fn render_ui_previews() {
     });
     img.save(dir.join("replays.png")).unwrap();
 
-    let img = rasterize_egui(760, 260, |ui| {
-        let mut save_replays = true;
-        let mut room_timer = false;
-        let mut fast_loads = true;
-        page_body(ui, |ui| {
-            let _ = solo_card_view(
-                ui,
-                None,
-                &mut save_replays,
-                &mut room_timer,
-                &mut fast_loads,
-            );
-        });
-    });
-    img.save(dir.join("solo_card.png")).unwrap();
-
     eprintln!("Wrote previews to {}", dir.display());
 }
 
@@ -1040,26 +766,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         out.textures_delta.clear();
         shapes = out.shapes;
     }
-    let mut texts = Vec::new();
-    fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-        match shape {
-            egui::epaint::Shape::Text(t) => {
-                texts.push((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                ));
-            }
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    collect(s, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    for clipped in &shapes {
-        collect(&clipped.shape, &mut texts);
-    }
+    let texts = rendered_text(&shapes);
     assert!(texts.iter().any(|(t, _)| t == "Incompatible version"));
     assert!(texts.iter().any(|(t, _)| t == "Incomplete"));
     assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
@@ -1109,26 +816,7 @@ fn linux_setup_banners_wrap_and_fit_width() {
         out.textures_delta.clear();
         shapes = out.shapes;
     }
-    let mut texts = Vec::new();
-    fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-        match shape {
-            egui::epaint::Shape::Text(t) => {
-                texts.push((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                ));
-            }
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    collect(s, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    for clipped in &shapes {
-        collect(&clipped.shape, &mut texts);
-    }
+    let texts = rendered_text(&shapes);
     assert!(texts.iter().any(|(t, _)| t.contains("Wine isn't installed")));
     assert!(texts.iter().any(|(t, _)| t.contains("32-bit Vulkan graphics driver")));
     assert!(texts.iter().any(|(t, _)| t == "Check again"));
