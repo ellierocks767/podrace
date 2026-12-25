@@ -83,10 +83,8 @@ pub struct Settings {
     /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
     /// (PODRACE_PC_SHOW_PING). Each player's own choice.
     pub pc_show_ping: bool,
-    /// The Play page shows the PC version's tab, not YG Dolphin's.
+    /// The game every page is about: the PC version, not the GameCube one.
     pub play_pc: bool,
-    /// The Replays page shows the PC tab, not GameCube's.
-    pub replays_pc: bool,
     pub pc_players: [crate::pc_input::Player; 2],
     pub pc_resolution: Option<(u16, u16)>,
     /// The PC game's refresh rate in fullscreen on Windows (pc::Display::refresh).
@@ -143,7 +141,6 @@ impl Default for Settings {
             pc_record_solo: false,
             pc_show_ping: true,
             play_pc: false,
-            replays_pc: false,
             pc_players: std::array::from_fn(crate::pc_input::defaults),
             pc_resolution: None,
             pc_refresh: None,

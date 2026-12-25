@@ -548,6 +548,19 @@ impl App {
         }
         let data = dirs.data.clone();
         std::thread::spawn(move || shaders::fetch(&data));
+        Self::assemble(dirs, settings, codes, disc_id, install, (events_tx, events_rx), ctx)
+    }
+
+    /// The app at rest on the Play page, with nothing started: `new` and the page previews.
+    fn assemble(
+        dirs: Dirs,
+        settings: Settings,
+        codes: Codes,
+        disc_id: Option<DiscId>,
+        install: update::Install,
+        (events_tx, events_rx): (Sender<Event>, Receiver<Event>),
+        ctx: egui::Context,
+    ) -> Self {
         Self {
             dirs,
             saved: settings.clone(),

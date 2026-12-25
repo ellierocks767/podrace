@@ -1,0 +1,679 @@
+//! The Replays page.
+
+use super::*;
+use std::path::{Path, PathBuf};
+
+impl App {
+    pub(super) fn replays_page(&mut self, ui: &mut egui::Ui) {
+        let pc = self.settings.play_pc;
+        if pc {
+            self.load_pc_replays();
+        } else {
+            self.load_replays();
+        }
+        let installed = !pc || matches!(self.pc_install(), Some(Ok(_)));
+        egui::ScrollArea::vertical().id_salt(("replays", pc)).auto_shrink([false, false]).show(ui, |ui| {
+            page_body(ui, |ui| {
+                let subtitle = if pc {
+                    "Watch PC runs with their recorded saves. Your saves stay untouched."
+                } else {
+                    "Watch your saved GameCube runs."
+                };
+                page_header(ui, "Replays", subtitle);
+                self.banners(ui);
+                self.replay_toolbar(ui);
+                if !installed {
+                    banner_fixed(
+                        ui,
+                        "Choose the Japanese 1.0 PC game folder on Play to watch replays.",
+                        ACCENT,
+                    );
+                }
+                self.now_playing(ui);
+                if let Some(action) = self.replay_list(ui, installed) {
+                    self.replay_action(action);
+                }
+            });
+        });
+    }
+
+    fn replay_toolbar(&mut self, ui: &mut egui::Ui) {
+        let pc = self.settings.play_pc;
+        ui.spacing_mut().item_spacing.y = 10.0;
+        // Two switches and three buttons don't fit on one row in a small window.
+        let stacked = pc && ui.available_width() < 600.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let label = if pc { "Save co-op runs" } else { "Save replays" };
+            setting_switch(
+                ui,
+                label,
+                &mut self.settings.save_replays,
+                "Save GameCube runs and PC co-op runs. Both games use this switch.",
+            );
+            if pc {
+                ui.add_space(4.0);
+                ui.add_enabled_ui(!self.pc_starting && self.pc_game.is_none(), |ui| {
+                    record_solo_checkbox(ui, &mut self.settings.pc_record_solo);
+                });
+            }
+            if !stacked {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.replay_buttons(ui, true));
+            }
+        });
+        if pc {
+            ui.add_space(-6.0);
+            ui.label(
+                RichText::new("Level music and opening movies don’t play while recording solo runs.")
+                    .small()
+                    .color(WEAK),
+            );
+        }
+        if stacked {
+            ui.horizontal(|ui| self.replay_buttons(ui, false));
+        }
+    }
+
+    /// Drawn from the right on a shared row, so the order flips to read the same either way.
+    fn replay_buttons(&mut self, ui: &mut egui::Ui, from_right: bool) {
+        let pc = self.settings.play_pc;
+        let mut order = [0, 1, 2];
+        if from_right {
+            order.reverse();
+        }
+        for button in order {
+            match button {
+                0 if ui.button("Open folder").clicked() => {
+                    let root = if pc { pc_replays::root } else { replays::root };
+                    open_path(&root(&self.dirs.data));
+                }
+                1 if ui.button("Refresh").clicked() => self.refresh_replays(),
+                2 if pc
+                    && ui
+                        .button("Import…")
+                        .on_hover_text("Add a .podrace-pc file to your replays.")
+                        .clicked() =>
+                {
+                    if let Some(src) = rfd::FileDialog::new()
+                        .set_title("Import a PC replay")
+                        .add_filter("Podrace PC replay", &[pc_replays::EXTENSION])
+                        .pick_file()
+                    {
+                        self.import_pc_replay(&src);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn refresh_replays(&mut self) {
+        if self.settings.play_pc {
+            self.invalidate_pc_replays();
+            self.load_pc_replays();
+        } else {
+            self.invalidate_replays();
+            self.load_replays();
+        }
+    }
+
+    fn now_playing(&mut self, ui: &mut egui::Ui) {
+        let (title, status, fraction) = if let Some(p) = &self.playback {
+            let progress = (p.status == "seeking").then(|| {
+                seek_progress(&p.detail).map_or(0.0, |(begin, at, target)| {
+                    at.saturating_sub(begin) as f32 / target.saturating_sub(begin).max(1) as f32
+                })
+            });
+            (&p.title, playback_status(p), progress)
+        } else if let Some(p) = &self.pc_playback {
+            let progress = pc_play_progress(&p.detail).map(|(at, total)| at as f32 / total.max(1) as f32);
+            (&p.title, pc_playback_status(p), progress)
+        } else {
+            return;
+        };
+        let stop = card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let stop = ui
+                .horizontal(|ui| {
+                    let width = ui.available_width() - 72.0 - ui.spacing().item_spacing.x;
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        heading(ui, &format!("Watching {title}"));
+                        ui.label(RichText::new(status).color(WEAK));
+                    });
+                    ui.add_sized([72.0, 32.0], egui::Button::new("Stop")).clicked()
+                })
+                .inner;
+            let pc = self.pc_playback.as_ref();
+            let mismatch = pc.and_then(|p| p.mismatch.as_ref());
+            if let Some(fraction) = fraction {
+                ui.add(
+                    egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+                        .fill(if mismatch.is_some() { BAD } else { ACCENT })
+                        .desired_height(8.0),
+                );
+            }
+            if let Some(mismatch) = mismatch {
+                ui.label(RichText::new(format!("Not as recorded: {mismatch}")).color(BAD));
+            }
+            if let Some(corrections) = pc.map(|p| &p.corrections) {
+                if let Some(last) = corrections.last() {
+                    let n = corrections.len();
+                    let times = if n == 1 { "once".into() } else { format!("{n} times") };
+                    ui.label(
+                        RichText::new(format!(
+                            "Put back to the recording {times}, last at {}.",
+                            crate::correction_time(last)
+                        ))
+                        .color(ACCENT),
+                    );
+                }
+            }
+            stop
+        });
+        if stop {
+            if let Some(playback) = &mut self.playback {
+                playback.stopping = true;
+                playback.game.kill();
+            } else {
+                self.stop_pc_replay();
+            }
+        }
+    }
+
+    fn replay_list(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
+        let pc = self.settings.play_pc;
+        let count =
+            if pc { self.pc_replays.as_ref().map(Vec::len) } else { self.replays.as_ref().map(Vec::len) };
+        match count {
+            None => {
+                ui.spinner();
+                return None;
+            }
+            Some(0) => {
+                empty_replays(ui, &self.settings);
+                return None;
+            }
+            _ => {}
+        }
+        let watching = self
+            .playback
+            .as_ref()
+            .map(|p| p.plan.path.as_path())
+            .or_else(|| self.pc_playback.as_ref().map(|p| p.path.as_path()));
+        let blocked = if !installed {
+            Some("Choose your PC game folder on Play first.")
+        } else if self.lobby.is_some() || self.run.is_some() {
+            Some("Leave the room to watch a replay.")
+        } else if watching.is_some() {
+            Some("Stop playback to watch another run.")
+        } else if self.solo.is_some() || (pc && (self.pc_starting || self.pc_game.is_some())) {
+            Some("Close the game to watch a replay.")
+        } else {
+            None
+        };
+        let mut action = None;
+        let mut primary = true;
+        let mut show = |ui: &mut egui::Ui, index, run: RunCard<'_>| {
+            let can_delete = watching != Some(run.path);
+            let confirming = can_delete && self.confirm_delete.as_deref() == Some(run.path);
+            let highlight = primary && run.playable && blocked.is_none();
+            if highlight {
+                primary = false;
+            }
+            if let Some(clicked) = replay_card(ui, &run, index, blocked, can_delete, confirming, highlight) {
+                action = Some(clicked);
+            }
+        };
+        if pc {
+            for (i, replay) in self.pc_replays.iter().flatten().enumerate() {
+                show(ui, i, RunCard::pc(replay));
+            }
+        } else if let Some(list) = &self.replays {
+            for row in replay_rows(list) {
+                match row {
+                    ReplayRow::Run(i) => show(ui, i, RunCard::gc(&list[i])),
+                    ReplayRow::Resets(indices) => {
+                        let key = &list[indices[0]].path;
+                        let open = self.open_resets.contains(key);
+                        let group: Vec<_> = indices.iter().map(|&i| &list[i]).collect();
+                        if resets_card(ui, &group, open) {
+                            if open {
+                                self.open_resets.remove(key);
+                            } else {
+                                self.open_resets.insert(key.clone());
+                            }
+                        }
+                        if open {
+                            ui.indent(("resets", key), |ui| {
+                                for &i in &indices {
+                                    show(ui, i, RunCard::gc(&list[i]));
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        action
+    }
+
+    fn replay_action(&mut self, action: ReplayAction) {
+        let pc = self.settings.play_pc;
+        match action {
+            ReplayAction::Watch(index, title) if pc => self.play_pc_replay(index, title),
+            ReplayAction::Watch(index, title) => self.play_replay(index, title),
+            ReplayAction::Folder(path) => open_path(&path),
+            ReplayAction::Confirm(path) => self.confirm_delete = path,
+            ReplayAction::Delete(path) => {
+                let result = if pc { pc_replays::delete(&path) } else { replays::delete(&path) };
+                if let Err(e) = result {
+                    self.error = Some(format!("Couldn't delete the replay: {e}"));
+                }
+                self.confirm_delete = None;
+                self.refresh_replays();
+            }
+            ReplayAction::Export(src) => {
+                let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("replay.podrace-pc");
+                if let Some(dst) = rfd::FileDialog::new()
+                    .set_title("Export PC replay")
+                    .set_file_name(name)
+                    .add_filter("Podrace PC replay", &[pc_replays::EXTENSION])
+                    .save_file()
+                {
+                    self.export_pc_replay(&src, &dst);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
+    setting_switch(
+        ui,
+        "Save solo runs",
+        on,
+        "Level music and the opening movies are off while recording so playback stays in sync.",
+    );
+}
+
+fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
+    let note = match (s.play_pc, s.save_replays, s.pc_record_solo) {
+        (false, true, _) | (true, true, true) => "Finish a run and it shows up here.",
+        (false, false, _) => "Turn on Save replays to keep your next run.",
+        (true, true, false) => {
+            "Finish a co-op run and it shows up here. Turn on Save solo runs to keep those too."
+        }
+        (true, false, true) => {
+            "Finish a solo run and it shows up here. Turn on Save co-op runs to keep those too."
+        }
+        (true, false, false) => "Turn on saving for co-op or solo to keep your next run.",
+    };
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        heading(ui, "No replays yet");
+        ui.label(RichText::new(note).color(WEAK));
+        if s.play_pc {
+            ui.label(RichText::new("You can also import a .podrace-pc file.").color(WEAK));
+        }
+    });
+}
+
+pub(super) enum ReplayAction {
+    Watch(usize, String),
+    Folder(PathBuf),
+    Export(PathBuf),
+    Confirm(Option<PathBuf>),
+    Delete(PathBuf),
+}
+
+pub(super) fn seek_progress(detail: &str) -> Option<(u32, u32, u32)> {
+    let (begin, rest) = detail.split_once('/')?;
+    let (at, target) = rest.split_once('/')?;
+    Some((begin.parse().ok()?, at.parse().ok()?, target.parse().ok()?))
+}
+pub(super) enum ReplayRow {
+    Run(usize),
+    /// Back-to-back resets with the same partner (or solo), newest first.
+    Resets(Vec<usize>),
+}
+
+/// The Replays page's rows: each run on its own, and each stretch of resets folded into one row.
+pub(super) fn replay_rows(list: &[replays::Replay]) -> Vec<ReplayRow> {
+    let mut rows = Vec::new();
+    for (index, replay) in list.iter().enumerate() {
+        if !replay.is_reset() {
+            rows.push(ReplayRow::Run(index));
+            continue;
+        }
+        if let Some(ReplayRow::Resets(group)) = rows.last_mut() {
+            let last = &list[*group.last().unwrap()].meta;
+            if last.solo == replay.meta.solo && last.partner == replay.meta.partner {
+                group.push(index);
+                continue;
+            }
+        }
+        rows.push(ReplayRow::Resets(vec![index]));
+    }
+    rows
+}
+
+/// A folded stretch of resets. True when Show or Hide was clicked.
+pub(super) fn resets_card(ui: &mut egui::Ui, group: &[&replays::Replay], open: bool) -> bool {
+    let mut toggle = false;
+    let newest = group[0];
+    let oldest = group[group.len() - 1];
+    let frames: u32 = group.iter().map(|r| r.frames).sum();
+    let size: u64 = group.iter().map(|r| r.size).sum();
+    let count = if group.len() == 1 { "1 reset".to_string() } else { format!("{} resets", group.len()) };
+    let who = if newest.meta.solo {
+        "Solo".to_string()
+    } else if newest.meta.partner.is_empty() {
+        "With your partner".to_string()
+    } else {
+        format!("With {}", newest.meta.partner)
+    };
+    let mut about = replays::date(oldest.meta.started);
+    if group.len() > 1 {
+        let (y0, m0, d0, ..) = replays::civil(oldest.meta.started);
+        let (y1, m1, d1, h, mi, _) = replays::civil(newest.meta.started);
+        if (y0, m0, d0) == (y1, m1, d1) {
+            // "7 Dec 2026, 23:47 to 23:58 UTC"
+            about.truncate(about.len() - " UTC".len());
+            about.push_str(&format!(" to {h:02}:{mi:02} UTC"));
+        } else {
+            about.push_str(&format!(" to {}", replays::date(newest.meta.started)));
+        }
+    }
+    about.push_str(&format!(
+        "  ·  {} in all  ·  {}  ·  None got past the first level",
+        replays::duration(frames),
+        replays::format_size(size)
+    ));
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                toggle = ui.button(if open { "Hide" } else { "Show" }).clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{count}   ·   {who}")).font(display(21.0)).color(TEXT),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+        ui.add(egui::Label::new(RichText::new(about).small().color(WEAK)).wrap());
+    });
+    toggle
+}
+
+pub(super) fn playback_status(playback: &crate::Playback) -> String {
+    match playback.status.as_str() {
+        "preparing" => format!("Preparing shaders {}", playback.detail),
+        "seeking" => seek_progress(&playback.detail)
+            .map(|(_, _, target)| format!("Seeking to {}", replays::duration(target)))
+            .unwrap_or_else(|| "Seeking in the recording".to_string()),
+        "playing" => "Playing in the game window.".to_string(),
+        "paused" => "Paused in the game window.".to_string(),
+        "ended" => playback.detail.clone(),
+        _ => "Starting the game".to_string(),
+    }
+}
+
+pub(super) fn pc_play_progress(detail: &str) -> Option<(u32, u32)> {
+    let (at, total) = detail.split_once('/')?;
+    Some((at.parse().ok()?, total.parse().ok()?))
+}
+
+pub(super) fn pc_playback_status(playback: &crate::PcPlayback) -> String {
+    match playback.status.as_str() {
+        "playing" => match pc_play_progress(&playback.detail) {
+            Some((at, total)) => format!(
+                "Playing in the game window ({} / {}).",
+                replays::duration(at),
+                replays::duration(total)
+            ),
+            None => format!("Playing in the game window ({}).", replays::duration(playback.total_frames)),
+        },
+        "ended" => playback.detail.clone(),
+        _ => "Starting the PC game…".to_string(),
+    }
+}
+
+pub(super) struct RunCard<'a> {
+    path: &'a Path,
+    folder: &'a Path,
+    partner: Option<&'a str>,
+    room: &'a str,
+    started: u64,
+    frames: u32,
+    size: u64,
+    version: &'a str,
+    level: Option<&'static str>,
+    badges: Vec<(String, Color32)>,
+    pc: bool,
+    playable: bool,
+    warning: Option<String>,
+}
+
+impl<'a> RunCard<'a> {
+    pub(super) fn gc(replay: &'a replays::Replay) -> Self {
+        let m = &replay.meta;
+        let mut badges = Vec::new();
+        for (enabled, label) in [
+            (replay.is_reset(), "Reset"),
+            (m.spectator, "Spectator"),
+            (m.dual_core, "Dual core"),
+            (m.fast_loads, "Fast loads"),
+            (m.codes, "Gecko codes on"),
+        ] {
+            if enabled {
+                badges.push((label.into(), WEAK));
+            }
+        }
+        Self {
+            path: &replay.path,
+            folder: replay.folder(),
+            partner: (!m.solo).then_some(&m.partner),
+            room: &m.room,
+            started: m.started,
+            frames: replay.frames,
+            size: replay.size,
+            version: &m.version,
+            level: replay.progress.and_then(|p| crate::room_timer::chapter_name(p.furthest)),
+            badges,
+            pc: false,
+            playable: true,
+            warning: None,
+        }
+    }
+
+    pub(super) fn pc(replay: &'a pc_replays::PcReplay) -> Self {
+        let m = &replay.meta;
+        let compat = replay.compatibility();
+        let mut badges = Vec::new();
+        if !compat.is_compatible() {
+            badges.push(("Incompatible version".into(), BAD));
+        }
+        if let Some(label) = replay.desync_label() {
+            badges.push((label, BAD));
+        }
+        if replay.truncated {
+            badges.push(("Incomplete".into(), ACCENT));
+        }
+        if !m.solo {
+            let delay = if m.delay == 0 { "Auto delay".into() } else { format!("Delay {}", m.delay) };
+            badges.push((format!("P{}  ·  {delay}", m.seat.min(1) + 1), WEAK));
+        }
+        if m.baby_menu {
+            badges.push(("Baby menu".into(), WEAK));
+        }
+        Self {
+            path: &replay.path,
+            folder: replay.folder(),
+            partner: (!m.solo).then_some(&m.partner),
+            room: &m.room,
+            started: m.started,
+            frames: replay.frames,
+            size: replay.size,
+            version: &m.version,
+            level: None,
+            badges,
+            pc: true,
+            playable: replay.can_play(),
+            warning: compat.message(),
+        }
+    }
+}
+
+pub(super) fn replay_card(
+    ui: &mut egui::Ui,
+    run: &RunCard<'_>,
+    index: usize,
+    blocked: Option<&str>,
+    can_delete: bool,
+    confirming: bool,
+    primary: bool,
+) -> Option<ReplayAction> {
+    let mut action = None;
+    let partner = run.partner.map(|name| if name.is_empty() { "your partner" } else { name });
+    let who = partner.map_or_else(|| "Solo".into(), |p| format!("With {p}"));
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if run.warning.is_some() { "Watch anyway" } else { "Watch" };
+                let watch = if primary {
+                    egui::Button::new(RichText::new(label).color(INK)).fill(ACCENT).stroke(Stroke::NONE)
+                } else {
+                    egui::Button::new(RichText::new(label).color(ACCENT))
+                };
+                let response =
+                    ui.add_enabled(blocked.is_none() && run.playable, watch.min_size(Vec2::new(88.0, 32.0)));
+                let reason = if !run.playable {
+                    run.warning.as_deref().unwrap_or("This replay cannot be played.")
+                } else {
+                    blocked.unwrap_or_default()
+                };
+                if response.on_disabled_hover_text(reason).clicked() {
+                    let game = if run.pc { "PC " } else { "GameCube " };
+                    let title = match partner {
+                        Some(p) => format!("the {game}run with {p}"),
+                        None => format!("your {game}solo run"),
+                    };
+                    action = Some(ReplayAction::Watch(index, title));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(replays::duration(run.frames)).font(display(23.0)).color(ACCENT));
+                    ui.separator();
+                    ui.add(egui::Label::new(RichText::new(&who).font(display(21.0)).color(TEXT)).truncate());
+                });
+            });
+        });
+        let mut about = replays::date(run.started);
+        if partner.is_some() && !run.room.is_empty() {
+            about.push_str(&format!("   ·   Room {}", run.room));
+        }
+        if let Some(level) = run.level {
+            about.push_str(&format!("   ·   Reached {level}"));
+        }
+        ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
+        if !run.badges.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().interact_size.y = 20.0;
+                for (label, color) in &run.badges {
+                    // Frames only know their width after layout. Wrap before starting a pill.
+                    let text = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(13.0), *color);
+                    if ui.available_size_before_wrap().x < text.size().x + 18.0 {
+                        ui.end_row();
+                    }
+                    pill(ui, label, *color);
+                }
+            });
+        }
+        if let Some(warning) = &run.warning {
+            ui.add(egui::Label::new(RichText::new(warning).small().color(BAD)).wrap());
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let quiet = |text: &str| egui::Button::new(RichText::new(text).color(WEAK)).frame(false);
+                if confirming {
+                    if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
+                        action = Some(ReplayAction::Delete(run.path.to_owned()));
+                    }
+                    if ui.button("Keep").clicked() {
+                        action = Some(ReplayAction::Confirm(None));
+                    }
+                } else if ui.add_enabled(can_delete, quiet("Delete")).clicked() {
+                    action = Some(ReplayAction::Confirm(Some(run.path.to_owned())));
+                }
+                if ui.add(quiet("Folder")).on_hover_text("Open this recording’s folder.").clicked() {
+                    action = Some(ReplayAction::Folder(run.folder.to_path_buf()));
+                }
+                if run.pc
+                    && ui
+                        .add(quiet("Export…"))
+                        .on_hover_text("Save a copy of this .podrace-pc replay.")
+                        .clicked()
+                {
+                    action = Some(ReplayAction::Export(run.path.to_owned()));
+                }
+                let mut info = Vec::new();
+                if run.size > 0 {
+                    info.push(replays::format_size(run.size));
+                }
+                if !run.version.is_empty() {
+                    info.push(format!("Podrace {}", run.version));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(info.join("   ·   ")).small().color(WEAK)).truncate(),
+                    );
+                });
+            });
+        });
+    });
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::rendered_text;
+
+    #[test]
+    fn recording_switches_and_delete_confirmation_fit_at_minimum_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        for pc in [false, true] {
+            app.settings.play_pc = pc;
+            app.confirm_delete = Some(if pc {
+                app.pc_replays.as_ref().unwrap()[0].path.clone()
+            } else {
+                app.replays.as_ref().unwrap()[0].path.clone()
+            });
+            let texts = rendered_text(624.0, 1400.0, |ui| {
+                app.replay_toolbar(ui);
+                app.replay_list(ui, true);
+            });
+            let has = |label| texts.iter().any(|(t, _)| t == label);
+            assert_eq!(has("Save replays"), !pc);
+            for label in ["Save co-op runs", "Save solo runs", "Import…", "Export…"] {
+                assert_eq!(has(label), pc);
+            }
+            for label in ["Open folder", "Refresh", "Delete it", "Keep", "Watch"] {
+                assert!(has(label), "missing {label}");
+            }
+            for (label, rect) in &texts {
+                assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
+            }
+        }
+    }
+}

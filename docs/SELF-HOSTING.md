@@ -24,7 +24,7 @@ on another.
 ## Host from the launcher
 
 The host turns on **Host the room on this computer** next to **Open a room**. The launcher runs
-the room server itself on TCP port 47800 (change it under *Settings → Network → Hosting port*).
+the room server itself on TCP port 47800 (change it under *Settings → Advanced → Hosting port*).
 The partner enters the host's address under *Settings → Network → Room server* and joins with
 the code.
 

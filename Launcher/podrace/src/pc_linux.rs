@@ -91,6 +91,12 @@ impl Monitor {
         Self(report)
     }
 
+    /// A finished check, for the page previews.
+    #[cfg(test)]
+    pub fn fixed(report: SetupReport) -> Self {
+        Self(Arc::new(Mutex::new(report)))
+    }
+
     pub fn report(&self) -> SetupReport {
         self.0.lock().unwrap().clone()
     }

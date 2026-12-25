@@ -76,7 +76,7 @@ Gecko codes, replays and settings.
 
 ## Performance and input latency
 
-Start with a solo run and turn on **Settings → Video → Frame meter → FPS, frame time and graph**.
+Start with a solo run and turn on **Settings → On screen → Frame meter → FPS, frame time and graph**.
 Use the same section of a level when comparing settings. If solo runs are smooth but co-op hitches,
 turn on **Connection stats → Ping, delay and rollbacks** to see whether the hitches line up with
 rollbacks or ping spikes.
@@ -86,7 +86,7 @@ rollbacks or ping spikes.
 - Start with Direct3D 11 on Windows or Vulkan on Linux and leave **Hybrid ubershaders** enabled.
   Podrace defaults to **1x (480p)** internal resolution with anti-aliasing **Off**. Try Vulkan
   on Windows if Direct3D 11 hitches. Compare after the shader cache warms up.
-- Keep **Emulate Disc Speed** enabled for Wii-comparable load timing.
+- Leave **Fast loads** off for Wii-comparable load timing.
 - In co-op, use wired Ethernet if available and pause large downloads or uploads. Start with
   **Auto** input delay. If frequent rollbacks cause hitches, the host can try a higher fixed
   delay. Each extra frame trades immediate response for fewer rollbacks.
@@ -117,11 +117,11 @@ rollbacks or ping spikes.
 
 - **Stuck on "Finding a path to your partner…"**: you're both behind strict NAT (CGNAT, some mobile
   and campus networks). Connect through [Tailscale](https://tailscale.com) or another VPN, or set a
-  TURN relay under *Settings → Network*.
+  TURN relay under *Settings → Advanced*.
 - **The lobby says you can't run together**: one of you is on an older release. Restart Podrace to
   update.
 - **I'm ready stays off**: check that your partner has joined and read the lobby's compatibility
-  message. Close **Podrace Dolphin** if you opened it from **Settings → Emulator**.
+  message. Close **Podrace Dolphin** if you opened it from **Settings → Advanced**.
 - **The game stutters on a long-distance link**: check **Ping, delay and rollbacks** and try raising input
   delay if rollback spikes coincide with the stutter.
 - **The run ends with a desync**: turn off any Gecko code that rewrites the game's code while it
