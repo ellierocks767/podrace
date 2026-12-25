@@ -1,0 +1,105 @@
+//! Barlow for body text and Podrace Menu for titles, headings, seat badges and room codes.
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Stroke, Vec2,
+};
+use podrace_proto::{normalize_code, ClientMsg};
+
+use crate::art;
+use crate::codes::{self, Code};
+use crate::settings::{self, DEFAULT_SERVER};
+use crate::{
+    adapter, controls, describe_path, disc, game, open_path, open_url, pc, pc_linux, pc_replays,
+    replays, update, App, Page, RoomMode, VERSION,
+};
+
+mod codes_page;
+mod controls_page;
+mod pc_page;
+mod play;
+mod replays_page;
+mod room;
+mod settings_page;
+mod shell;
+mod theme;
+mod widgets;
+#[cfg(test)]
+mod tests;
+
+use controls_page::*;
+use pc_page::*;
+use play::*;
+use replays_page::*;
+use room::*;
+use settings_page::*;
+use theme::*;
+use widgets::*;
+pub use controls_page::PcBinding;
+pub use theme::style;
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(event) = self.events_rx.try_recv() {
+            self.handle(event);
+        }
+        self.reconnect_room(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let nav = egui::Panel::left("nav")
+            .exact_size(212.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin {
+                left: 14,
+                right: 14,
+                top: 26,
+                bottom: 18,
+            }))
+            .show(ui, |ui| self.sidebar(ui));
+        let edge = nav.response.rect;
+        ui.painter()
+            .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
+        self.pc_controls_shown = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG))
+            .show(ui, |ui| match self.page {
+                Page::Play => self.play_page(ui),
+                Page::Codes => self.codes_page(ui),
+                Page::Replays => self.replays_page(ui),
+                Page::Settings => self.settings_page(ui),
+                Page::Controls => self.controls_page(ui),
+            });
+        if !self.pc_controls_shown {
+            self.pc_pads = None;
+            self.pc_binding = None;
+        }
+        if self.settings != self.saved {
+            self.settings.save(&self.dirs);
+            self.saved = self.settings.clone();
+            self.sync_host_room_settings();
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.settings.save(&self.dirs);
+        self.codes.save(&self.dirs);
+        if let Some(run) = &mut self.run {
+            run.stop("the other player closed Podrace");
+        }
+        if let Some(playback) = &self.playback {
+            playback.game.kill();
+        }
+        if let Some(playback) = &mut self.pc_playback {
+            playback.stopping = true;
+            if let Some(game) = &playback.game {
+                game.stop("closed");
+            }
+        }
+        if let Some(solo) = &self.solo {
+            solo.game.kill();
+        }
+        self.update_on_exit();
+    }
+}
