@@ -48,7 +48,7 @@ impl App {
                     Some(false)
                 },
                 "Debug menu and pausable cutscenes.",
-                "For practice. Adds the developers' Baby Menu to Extras and lets you pause cutscenes.",
+                "For practice. Adds the developers' Baby Menu to the pause menu and lets you pause cutscenes.",
             );
             return;
         }

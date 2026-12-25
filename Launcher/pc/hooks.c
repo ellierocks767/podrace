@@ -5,10 +5,12 @@
 
 static BOOL trace;
 
+#include "code.h"
 #include "crash.h"
 #include "link.h"
 #include "snapshot.h"
 #include "effects.h"
+#include "mods.h"
 #include "pacing.h"
 #include "present.h"
 #include "repair.h"
@@ -133,6 +135,7 @@ static void update(int *flag) {
         replay_step(flag);
         if (!sampled)
             sample_frame();
+        mods_step(replay_current(), frame_input);
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
         tour_door(replay_current(), 0);
@@ -143,10 +146,21 @@ static void update(int *flag) {
     if (!sampled)
         sample_frame();
     do {
+        mods_step(link_current(), frame_input);
         pin_fpu();
         ((void (*)(int *))0x457220)(flag);
     } while (link_settle(frame_input));
     link_step(NULL);
+}
+
+// Outside co-op and replays, only for the mods.
+static void update_mods(int *flag) {
+    static unsigned frame;
+    if (!sampled)
+        sample_frame();
+    mods_step(++frame, frame_input);
+    pin_fpu();
+    ((void (*)(int *))0x457220)(flag);
 }
 
 // Measure pad sampling to Present even when PODRACE_PC_INPUT is unset.
@@ -308,20 +322,6 @@ static int present(int a, int b) {
     return result;
 }
 
-// Takes a call or a tail jump.
-static BOOL redirect(BYTE *site, DWORD target, void *hook) {
-    DWORD displacement, protection;
-    memcpy(&displacement, site + 1, 4);
-    if ((*site != 0xe8 && *site != 0xe9) || (DWORD)(site + 5) + displacement != target ||
-        !VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &protection))
-        return FALSE;
-    displacement = (DWORD)hook - (DWORD)(site + 5);
-    memcpy(site + 1, &displacement, 4);
-    VirtualProtect(site, 5, protection, &protection);
-    FlushInstructionCache(GetCurrentProcess(), site, 5);
-    return TRUE;
-}
-
 // The game resets a lost device here, such as after leaving fullscreen and coming back.
 static int __attribute__((fastcall)) reset_device(void *device) {
     snapshot_device_reset(FALSE);
@@ -338,48 +338,8 @@ static int __attribute__((fastcall)) reset_device(void *device) {
 // Drawing also consumes game RNG, and the swap clears the input latch.
 // Keep the active flag set. Local keyboard focus is still checked by sample().
 static BOOL keep_active(void) {
-    BYTE *site = (BYTE *)0x5283a5;
-    const BYTE expected[] = {0x0f, 0x95, 0xc0, 0xa3, 0xa0, 0x5a, 0x77, 0x00};
-    const BYTE active[] = {0xb0, 0x01, 0x90}; // setnz al -> mov al, 1; nop
-    DWORD old;
-    if (memcmp(site, expected, sizeof(expected)) ||
-        !VirtualProtect(site, sizeof(active), PAGE_EXECUTE_READWRITE, &old))
-        return FALSE;
-    memcpy(site, active, sizeof(active));
-    VirtualProtect(site, sizeof(active), old, &old);
-    return FlushInstructionCache(GetCurrentProcess(), site, sizeof(active));
-}
-
-// Writes one patch if the bytes are stock; an exe already patched on disk
-// (lsw1-jp-patch --debug) passes as it is.
-static BOOL patch(DWORD address, const BYTE *stock, const BYTE *patched, size_t size) {
-    BYTE *site = (BYTE *)address;
-    DWORD old;
-    if (!memcmp(site, patched, size))
-        return TRUE;
-    if (memcmp(site, stock, size) || !VirtualProtect(site, size, PAGE_EXECUTE_READWRITE, &old))
-        return FALSE;
-    memcpy(site, patched, size);
-    VirtualProtect(site, size, old, &old);
-    return FlushInstructionCache(GetCurrentProcess(), site, size);
-}
-
-// Baby menu, for practice: lists "LEGO Options", the developers' debug menu, in
-// Extras by skipping its flag checks (0x45ecc4 selects it, 0x45eda9 lists it),
-// labels it ベビー メニュー, and lets cutscenes pause (0x41cd00 answers yes).
-// 1.0 strings store each character above U+00FF as 0x08 and its two bytes; the
-// label goes in .rdata's zero padding after the section's end at 0x74e66a.
-static BOOL baby_menu(void) {
-    static const BYTE label[] = {0x08, 0xd9, 0x30, 0x08, 0xd3, 0x30, 0x08, 0xfc, 0x30, 0x20, 0x08, 0xe1,
-                                 0x30, 0x08, 0xcb, 0x30, 0x08, 0xe5, 0x30, 0x08, 0xfc, 0x30, 0x00};
-    static const BYTE zero[sizeof(label)] = {0};
-    const DWORD label_at = 0x74e670, stock_label = 0x650254;
-    return patch(0x41cd00, (const BYTE[]){0x81, 0x3d, 0xd0, 0x32, 0x77, 0x00},
-                 (const BYTE[]){0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3}, 6) &&
-           patch(0x45ecc4, (const BYTE[]){0x74, 0x16}, (const BYTE[]){0x90, 0x90}, 2) &&
-           patch(0x45eda9, (const BYTE[]){0x74, 0x20}, (const BYTE[]){0x90, 0x90}, 2) &&
-           patch(label_at, zero, label, sizeof(label)) &&
-           patch(0x45edbe, (const BYTE *)&stock_label, (const BYTE *)&label_at, 4);
+    return patch(0x5283a5, (const BYTE[]){0x0f, 0x95, 0xc0, 0xa3, 0xa0, 0x5a, 0x77, 0x00},
+                 (const BYTE[]){0xb0, 0x01, 0x90, 0xa3, 0xa0, 0x5a, 0x77, 0x00}, 8); // setnz al -> mov al, 1
 }
 
 // Stands in for the panel's sprintf of "fps: %d" (0x480acd, format 0x650818),
@@ -557,7 +517,7 @@ static BOOL install(void) {
         return present_hook_stock() &&
                redirect(site, 0x51f160, stock_frame) &&
                redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) &&
-               redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad);
+               redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad) && mods_install();
     }
     BOOL use_window = GetEnvironmentVariableW(L"PODRACE_WINDOWED", NULL, 0) != 0;
     UINT width = 0, height = 0;
@@ -586,8 +546,6 @@ static BOOL install(void) {
         fprintf(stderr, "PC effects unlock unavailable\n");
         fflush(stderr);
     }
-    if (GetEnvironmentVariableW(L"PODRACE_PC_BABY_MENU", NULL, 0) && !baby_menu())
-        return FALSE;
     if (GetEnvironmentVariableW(L"PODRACE_PC_TEST_PLAIN_D3DX", NULL, 0) && !plain_d3dx())
         return FALSE;
     if (!effects_fix_sounds(redirect))
@@ -642,7 +600,10 @@ static BOOL install(void) {
         (!redirect((BYTE *)0x45665a, 0x4faaa0, trace_pad) ||
          !redirect((BYTE *)0x4b48f3, 0x4faaa0, trace_pad)))
         return FALSE;
-    return redirect(site, 0x51f160, present) && (!linked || link_start());
+    // The mods go in after everything of Podrace's own, so that one that touches the same place is refused.
+    return redirect(site, 0x51f160, present) && mods_install() &&
+           (steady || !mods_step_wanted() || redirect((BYTE *)0x458859, 0x457220, update_mods)) &&
+           (!linked || link_start());
 }
 
 BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {

@@ -1,0 +1,7 @@
+{
+  "name": "Baby menu",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Lists the developers' LEGO Options menu in the pause menu, and lets you pause during cutscenes.",
+  "changes_game": true
+}

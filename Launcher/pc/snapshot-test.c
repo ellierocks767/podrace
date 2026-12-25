@@ -8,11 +8,17 @@ static unsigned char data[0x33b2000 - 0x740000];
 BOOL link_predicting(void) { return TRUE; }
 BOOL replay_playing(void) { return FALSE; }
 BOOL replay_recording_alone(void) { return FALSE; }
+// A mod that changes the game keeps one page, after the four of the game's own.
+unsigned mods_shared_size(void) { return PAGE; }
+static BYTE *mod_memory;
+void mods_place(BYTE *memory) { mod_memory = memory; }
+void mods_save(unsigned frame) { (void)frame; }
+void mods_load(unsigned frame) { (void)frame; }
 static BOOL fallback;
 void link_fallback(void) { fallback = TRUE; }
 
 // What repair.c does with these: keep each page as it was when the history began.
-static BYTE *kept[4 + 1024];
+static BYTE *kept[5 + 1024];
 void repair_history(unsigned frame) {
     (void)frame;
     memset(kept, 0, sizeof(kept));
@@ -46,7 +52,7 @@ static void repair(BYTE *heap, DWORD *rng, DWORD *audio) {
         heap[f % 2 * PAGE] = f + 1;
     }
     unsigned size, globals = snapshot_arena_pages();
-    assert(globals == 4 && kept[0] && kept[1] && !kept[2] && !kept[3]);
+    assert(globals == 5 && kept[0] && kept[1] && !kept[2] && !kept[3]);
     assert(snapshot_view(110, view) == 110);
     assert(view[0][0] == 109 && view[1][0] == 110 && view[3][0] == 5 && heap[0] == 121);
     BYTE *first = snapshot_place(globals, &size);
@@ -92,13 +98,13 @@ int main(void) {
     // Stand in for JP's .data. Exercise the actual inclusion list, including
     // the gaps for the audio thread, loader and device state.
     BYTE *heap = snapshot_arena(4 * PAGE, NULL, 0);
-    assert(heap);
+    assert(heap && mod_memory == heap + 4 * PAGE);
     DWORD *rng = (DWORD *)JP_DATA(0x76b024), *pad = (DWORD *)JP_DATA(0x2f52340);
     DWORD *audio = (DWORD *)JP_DATA(0x2c1c028), *worker = (DWORD *)JP_DATA(0x78afcc);
     DWORD *device = (DWORD *)JP_DATA(0x2f52484);
     for (unsigned f = 1; f <= 40; ++f) {
         *rng = *pad = *audio = *worker = *device = f;
-        heap[0] = f;
+        heap[0] = mod_memory[7] = f;
         heap[(1 + f % 3) * PAGE] = f;
         assert(snapshot_save(f, f));
     }
@@ -106,7 +112,7 @@ int main(void) {
     int flag;
     heap[PAGE] = 0;
     snapshot_load(32, &flag);
-    assert(flag == 32 && *rng == 32 && *pad == 32 && heap[0] == 32);
+    assert(flag == 32 && *rng == 32 && *pad == 32 && heap[0] == 32 && mod_memory[7] == 32);
     assert(heap[PAGE] == 30 && heap[2 * PAGE] == 31 && heap[3 * PAGE] == 32);
     assert(*audio == 40 && *worker == 40 && *device == 40 && !snapshot_has(33));
     // Rebuild a different future, rewind through it into the previous history.

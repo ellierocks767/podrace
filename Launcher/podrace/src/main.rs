@@ -16,6 +16,7 @@ mod net;
 mod pc;
 mod pc_input;
 mod pc_linux;
+mod pc_mods;
 mod pc_pads;
 mod pc_replays;
 mod pc_saves;
@@ -849,11 +850,18 @@ impl App {
             self.error = Some(why);
             return;
         }
+        let mods = pc_mods::picked(self.settings.pc_baby_menu);
+        let used = match pc_mods::named(&mods) {
+            Ok(list) => list.iter().map(|m| pc_mods::Used::new(m, &[0])).collect::<Vec<_>>(),
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
         self.pc_starting = true;
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
         let players = self.settings.pc_players;
-        let baby_menu = self.settings.pc_baby_menu;
         let record = self.settings.pc_record_solo.then(|| {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
@@ -865,7 +873,7 @@ impl App {
                 me: self.settings.name.trim().to_string(),
                 partner: String::new(),
                 solo: true,
-                baby_menu,
+                baby_menu: false,
                 all_effects: true,
                 delay: 0,
                 exe_sha256: pc::JP_SHA256.to_string(),
@@ -883,13 +891,13 @@ impl App {
                 let replay = match record {
                     Some((root, meta)) => Some(
                         pc_saves::solo(&install.root)
-                            .and_then(|saves| pc_replays::create(&root, &meta, &saves))
+                            .and_then(|saves| pc_replays::create(&root, &meta, &used, &saves))
                             .map_err(|e| format!("Couldn't start recording: {e}"))?,
                     ),
                     None => None,
                 };
                 pc::launch(
-                    &install, &prefix, &log, display, players, baby_menu, replay.clone(),
+                    &install, &prefix, &log, display, players, &mods, replay.clone(),
                 )
                 .inspect_err(|_| {
                     if let Some(path) = &replay {
@@ -2247,9 +2255,22 @@ impl App {
         };
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
-        let baby_menu = lobby.room_settings_sync
-            && peer.player.room_settings
-            && lobby.room_settings.baby_menu;
+        // Both games need the host's choice; an older partner never sees it.
+        let mods = pc_mods::picked(
+            lobby.room_settings_sync
+                && peer.player.room_settings
+                && lobby.room_settings.baby_menu,
+        );
+        let used = match pc_mods::named(&mods) {
+            Ok(list) => list.iter().map(|m| pc_mods::Used::new(m, &[0, 1])).collect::<Vec<_>>(),
+            Err(why) => {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "couldn't turn on the mods".into(),
+                });
+                self.error = Some(why);
+                return;
+            }
+        };
         let record = if self.settings.save_replays {
             let meta = pc_replays::PcMeta {
                 game: podrace_proto::PC_JP_1_0.to_string(),
@@ -2261,13 +2282,13 @@ impl App {
                 me: self.settings.name.trim().to_string(),
                 partner: peer.player.name.clone(),
                 solo: false,
-                baby_menu,
+                baby_menu: false,
                 all_effects: true,
                 delay,
                 exe_sha256: pc::JP_SHA256.to_string(),
                 commit: pc_replays::commit(),
             };
-            match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &saves) {
+            match pc_replays::create(&pc_replays::root(&self.dirs.data), &meta, &used, &saves) {
                 Ok(path) => Some(path),
                 Err(e) => {
                     self.log
@@ -2284,8 +2305,7 @@ impl App {
             me: lobby.id.clone(),
             peer: peer.id.clone(),
             delay,
-            // Both games need the host's choice; an older partner never sees it.
-            baby_menu,
+            mods,
             show_ping: self.settings.pc_show_ping,
             record: record.clone(),
         };
@@ -2537,10 +2557,20 @@ impl App {
                 return;
             }
         };
+        let mods = match pc_mods::for_playback(&opened.mods, opened.meta.seat) {
+            Ok((mods, note)) => {
+                self.notice = note;
+                mods
+            }
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
         let states = trusted || pc_replays::recorded_here(&self.dirs.data, &opened.path);
         let plan = pc::ReplayPlan {
             path: opened.path.clone(),
-            baby_menu: opened.meta.baby_menu,
+            mods,
             states,
         };
         self.pc_playback = Some(PcPlayback {

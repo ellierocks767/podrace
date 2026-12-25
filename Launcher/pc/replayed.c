@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "replayed.h"
+#include "code.h"
 #include "link.h"
 #include "window.h"
 
@@ -87,18 +88,6 @@ static int pump(void) { return link_replaying() || ((int (*)(void))0x528870)(); 
 static void update_sounds(void) {
     if (!link_replaying())
         ((void (*)(void))0x4e7110)();
-}
-
-static BOOL jump(DWORD address, const BYTE *stock, unsigned size, void *target) {
-    BYTE *site = (BYTE *)address;
-    DWORD old, displacement = (DWORD)target - (address + 5);
-    if (memcmp(site, stock, size) || !VirtualProtect(site, size, PAGE_EXECUTE_READWRITE, &old))
-        return FALSE;
-    memset(site, 0x90, size);
-    *site = 0xe9;
-    memcpy(site + 1, &displacement, 4);
-    VirtualProtect(site, size, old, &old);
-    return FlushInstructionCache(GetCurrentProcess(), site, size);
 }
 
 BOOL replayed_install(Redirect redirect) {

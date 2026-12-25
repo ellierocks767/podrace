@@ -567,9 +567,7 @@ impl<'a> RunCard<'a> {
             badges.push((format!("Player {}", m.seat.min(1) + 1), WEAK));
             badges.push((delay, WEAK));
         }
-        if m.baby_menu {
-            badges.push(("Baby menu".into(), WEAK));
-        }
+        badges.extend(replay.mods.iter().map(|m| (m.label(), WEAK)));
         Self {
             path: &replay.path,
             folder: replay.folder(),

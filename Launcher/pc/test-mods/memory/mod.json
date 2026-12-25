@@ -1,0 +1,7 @@
+{
+  "name": "Test memory",
+  "author": "Podrace",
+  "version": "1.0",
+  "about": "For the checks: changes the game's random numbers with its own memory, so a step run again must find that as it was.",
+  "changes_game": true
+}

@@ -12,6 +12,7 @@
 #include "snapshot.h"
 #include "effects.h"
 #include "lockstep.h"
+#include "mods.h"
 #include "pacing.h"
 #include "repair.h"
 #include "replay.h"
@@ -1099,6 +1100,7 @@ static void repair_replaying(unsigned frame) {
     repaired = TRUE;
     smooth_before();
     replay_origin = frame;
+    mods_load(frame);
     cost_begin();
 }
 

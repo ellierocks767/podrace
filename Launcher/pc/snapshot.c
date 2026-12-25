@@ -4,6 +4,7 @@
 #include "audit.h"
 #include "cost.h"
 #include "link.h"
+#include "mods.h"
 #include "repair.h"
 #include <emmintrin.h>
 #include <stdio.h>
@@ -82,16 +83,18 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
         audit_arena(block, size);
         return block;
     }
-    length = size;
+    // What the mods keep goes at the end, so that all this file does covers it.
+    unsigned whole = size + mods_shared_size();
+    length = whole;
     // The same address in both games keeps even their pointers equal. Nothing else is up here.
     const DWORD type = MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH;
-    arena = VirtualAlloc((void *)0x20000000, size, type, PAGE_READWRITE);
+    arena = VirtualAlloc((void *)0x20000000, whole, type, PAGE_READWRITE);
     if (!arena)
-        arena = VirtualAlloc(NULL, size, type, PAGE_READWRITE);
-    BYTE *initial = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    shadow = malloc(sizeof(*shadow) * (size / PAGE));
-    dirty = malloc(sizeof(void *) * (size / PAGE));
-    if (!arena || !initial || !shadow || !dirty || size % PAGE) {
+        arena = VirtualAlloc(NULL, whole, type, PAGE_READWRITE);
+    BYTE *initial = VirtualAlloc(NULL, whole, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    shadow = malloc(sizeof(*shadow) * (whole / PAGE));
+    dirty = malloc(sizeof(void *) * (whole / PAGE));
+    if (!arena || !initial || !shadow || !dirty || whole % PAGE) {
         if (arena)
             VirtualFree(arena, 0, MEM_RELEASE);
         if (initial)
@@ -104,8 +107,10 @@ void *snapshot_arena(unsigned size, const char *file, int line) {
         audit_arena(block, size);
         return block;
     }
-    for (unsigned i = 0; i < size / PAGE; ++i)
+    for (unsigned i = 0; i < whole / PAGE; ++i)
         shadow[i] = initial + i * PAGE;
+    if (whole > size)
+        mods_place(arena + size);
     audit_arena(arena, size);
     return arena;
 }
@@ -274,6 +279,7 @@ BOOL snapshot_save(unsigned frame, int flag) {
     s = &ring[frame % SLOTS];
     s->frame = latest = frame;
     s->flag = flag;
+    mods_save(frame);
     saving += clock_ticks() - start;
     ++saves;
     return TRUE;
@@ -331,6 +337,7 @@ void snapshot_load(unsigned frame, int *flag) {
     if (!watched || ResetWriteWatch(arena, length))
         link_fallback();
     *flag = ring[frame % SLOTS].flag;
+    mods_load(frame);
     loaded = TRUE;
     loading += clock_ticks() - start;
     ++loads;

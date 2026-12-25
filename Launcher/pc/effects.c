@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "effects.h"
+#include "code.h"
 #include "link.h"
 #include "window.h"
 #include <dsound.h>
@@ -200,17 +201,11 @@ static LRESULT WINAPI send_quit(HWND window, UINT message, WPARAM w, LPARAM l) {
 }
 
 static BOOL redirect_quit(void) {
-    BYTE *site = (BYTE *)0x45eb02;
     const BYTE stock[] = {0xff, 0x15, 0x74, 0x62, 0x64, 0x00}; // call [SendMessageA]
     BYTE hooked[] = {0xe8, 0, 0, 0, 0, 0x90};
-    DWORD displacement = (DWORD)send_quit - (DWORD)(site + 5), old;
+    DWORD displacement = (DWORD)send_quit - (0x45eb02 + 5);
     memcpy(hooked + 1, &displacement, 4);
-    if (memcmp(site, stock, sizeof(stock)) ||
-        !VirtualProtect(site, sizeof(hooked), PAGE_EXECUTE_READWRITE, &old))
-        return FALSE;
-    memcpy(site, hooked, sizeof(hooked));
-    VirtualProtect(site, sizeof(hooked), old, &old);
-    return FlushInstructionCache(GetCurrentProcess(), site, sizeof(hooked));
+    return patch(0x45eb02, stock, hooked, sizeof(stock));
 }
 
 static int open_file(const char *name, int mode) {

@@ -270,6 +270,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     )
     if args.fullscreen:
         del settings["PODRACE_WINDOWED"], settings["PODRACE_PC_RESOLUTION"]
+    if seat and args.guest_mods:
+        settings["PODRACE_PC_MODS"] = ",".join(filter(None, (args.mods, args.guest_mods)))
     if extra_env:
         settings.update(extra_env)
     if os.name == "nt":
@@ -308,11 +310,12 @@ def silence(env):
 
 def prepare_env(args):
     if os.name == "nt":
-        return dict(os.environ)
+        return dict(os.environ, PODRACE_PC_MODS=args.mods)
     wine = os.getenv("PODRACE_WINE", "wine")
     env = dict(
         os.environ,
         WINEPREFIX=str(args.prefix),
+        PODRACE_PC_MODS=args.mods,
         WINEDEBUG="-all",
         WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"
         + (";d3d9=n" if args.d3d9 else ""),
@@ -1178,6 +1181,8 @@ def build_parser():
         "--lose-device", type=int, metavar="FRAMES", help="lose the Direct3D device this often, as alt-tab does"
     )
     parser.add_argument("--synctest", type=int, choices=range(9), default=0)
+    parser.add_argument("--mods", metavar="IDS", default="", help="mods to turn on, with commas between")
+    parser.add_argument("--guest-mods", metavar="IDS", default="", help="more of them, only in P2's game")
     parser.add_argument("--fullscreen", action="store_true", help="exclusive fullscreen, as on Windows")
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")

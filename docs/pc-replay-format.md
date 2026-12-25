@@ -62,8 +62,8 @@ desynced.
 
 ## Order and endings
 
-META is first and SAVES second. The launcher writes both before the game starts, and the game adds
-the rest as it runs. FRAMES chunks are in order with no gaps, and each SUMMARY follows the FRAMES
+META is first, SAVES second and MODS third. The launcher writes them before the game starts, and the
+game adds the rest as it runs. FRAMES chunks are in order with no gaps, and each SUMMARY follows the FRAMES
 with the same hashes. Other chunks can come between, so go by the frame number in each. FOOTER is
 last.
 
@@ -86,6 +86,7 @@ last.
 | 7 | ROOM | The start of a room |
 | 8 | SUMMARY | What each hash covers, readable without the game |
 | 9 | EVENT | Loads and waits, in real time |
+| 10 | MODS | Every mod that was on |
 
 ### META (1)
 
@@ -101,7 +102,7 @@ table says otherwise.
 | `solo` | One machine, no link |
 | `room`, `me`, `partner` | The room code and the players' names |
 | `seat` | Who recorded it: 0 the host (player 1), 1 the guest (player 2) |
-| `baby_menu` | The practice menu was on, so this is practice and not a run |
+| `baby_menu` | The mod `baby-menu` was on. Files with a MODS chunk list it there too |
 | `all_effects` | The game's full effects were on. True if missing |
 | `delay` | Input delay asked for: 0 for Auto, else 1 to 6 frames |
 | `exe_sha256` | SHA-256 of the game's executable |
@@ -130,7 +131,8 @@ A pad is 16 bits:
 
 There is a hash at frame 1, every 30 frames, and whenever the level, cutscene, menu or pause
 changes. It is 32-bit FNV-1a (start 2166136261, prime 16777619) over the 72 bytes of the state words
-listed under SUMMARY.
+listed under SUMMARY. If a mod that changes the game keeps any memory, the hash goes on over that,
+taking four bytes at a time.
 
 ### FOOTER (4)
 
@@ -147,7 +149,7 @@ Six `u32`:
 | First | The first frame known to differ |
 | At | Found: the same as First. Repaired: the frame the host's state was from. Gave up: the frame the game had reached |
 | Through | Repaired: the last frame affected. Otherwise 0 |
-| Cause | Repaired: which state words differed, bit 0 for the first word under SUMMARY, up to bit 17. Gave up: a number for the reason, below. Found: 0 |
+| Cause | Repaired: which state words differed, bit 0 for the first word under SUMMARY, up to bit 17. Bit 18 is a mod's memory, and bits 24 and up are parts of the level. Gave up: a number for the reason, below. Found: 0 |
 
 The reasons for giving up: 1 rollback or repair is off, 2 a load or save since the games last agreed,
 3 the difference is older than the room, 4 too much differs, 5 an address with no match, 6 bad repair
@@ -228,6 +230,22 @@ Three `u32`: the kind, the frame and the ms. The kinds are 1 load started, 2 loa
 waiting for the partner, 4 finished waiting, 5 a room's memory is ready. Frames don't count while the
 game loads, so use ms to time a run.
 
+### MODS (10)
+
+A JSON object in UTF-8. `mods` holds one object for each mod that either player had on, and is empty
+when there were none. Unknown fields are ignored.
+
+| Field | Meaning |
+|---|---|
+| `id` | The mod's folder in `Launcher/pc/mods` |
+| `name`, `author`, `version` | As its author wrote them |
+| `hash` | The start of a SHA-256 of its source. Two mods with the same version and different hashes are different |
+| `changes_game` | False for one that only changes how the game looks |
+| `seats` | Whose game had it on: 0 the host's, 1 the guest's. `[0]` for a solo run |
+
+A file from before 0.9 has no MODS chunk. The only mod then was the baby menu, and META says whether
+that was on.
+
 ## Playback
 
 Playback starts from the file's saves and options, feeds the game the recorded inputs, and compares
@@ -237,6 +255,10 @@ state in the file and carries on, if it may.
 A state is written straight into the game's memory, so one made to do harm could run code. **Watch**
 therefore loads states only from a file this PC recorded and nobody has changed since. **Watch with
 corrections…** loads them from any file, after a warning.
+
+Playback turns on the mods that change the game, and the ones the recording player had for looks. If
+this Podrace lacks one that changes the game, it names it and doesn't start. If it has another build
+of one, it says so and plays.
 
 A co-op repair also reseeds both random generators, and the ROOM chunk marks it with flag 1. Playback
 follows that flag only if the file has a DESYNC and the seeds are the ones a repair sets at that frame.
@@ -256,7 +278,7 @@ The result also says when the recording stopped early, is damaged, or had a desy
 - Playback catches inputs that don't produce the recorded run, however the file was made.
 - Nothing in the file shows whether a person made the inputs. Judge that as with any run.
 - **Verified** says the run is what the game does with those inputs in this Podrace. Check
-  `baby_menu` and `exe_sha256` too.
+  the mods in MODS and `exe_sha256` too.
 
 ## Size
 

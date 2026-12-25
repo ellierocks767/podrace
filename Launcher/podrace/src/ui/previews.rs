@@ -91,9 +91,9 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
                 me: "Runner".into(),
                 partner: if i == 2 { "A runner with a very long display name".into() } else { "Partner".into() },
                 solo: i == 1,
-                baby_menu: i == 1,
                 ..Default::default()
             },
+            mods: if i == 1 { vec![crate::pc_mods::Used::old_baby_menu(true)] } else { Vec::new() },
             frames: 60 * 60 * (41 + 7 * i),
             hashes: 200,
             size: 1_420_000,

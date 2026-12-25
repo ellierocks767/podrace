@@ -514,8 +514,8 @@ pub struct LinkPlan {
     pub me: String,
     pub peer: String,
     pub delay: u8,
-    /// RoomSettings::baby_menu: the host's choice, the same on both seats.
-    pub baby_menu: bool,
+    /// Ids of the mods to turn on (crate::pc_mods).
+    pub mods: Vec<String>,
     /// Settings::pc_show_ping: this player's own choice.
     pub show_ping: bool,
     /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
@@ -526,7 +526,8 @@ pub struct LinkPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayPlan {
     pub path: PathBuf,
-    pub baby_menu: bool,
+    /// Ids of the mods to turn on (crate::pc_mods).
+    pub mods: Vec<String>,
     /// Let the game load the states saved in the file. They write to its memory, so only for a file
     /// the player trusts.
     pub states: bool,
@@ -788,7 +789,7 @@ fn configure_env(
     wine: bool,
     display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
-    baby_menu: bool,
+    mods: &[String],
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) {
@@ -820,10 +821,10 @@ fn configure_env(
     if let Some((w, h)) = display.resolution.filter(|size| RESOLUTIONS.contains(size)) {
         command.env("PODRACE_PC_RESOLUTION", format!("{w}x{h}"));
     }
-    if baby_menu {
-        command.env("PODRACE_PC_BABY_MENU", "1");
+    if mods.is_empty() {
+        command.env_remove("PODRACE_PC_MODS");
     } else {
-        command.env_remove("PODRACE_PC_BABY_MENU");
+        command.env("PODRACE_PC_MODS", mods.join(","));
     }
     for var in LINK_VARS {
         command.env_remove(var);
@@ -882,7 +883,7 @@ fn prepare_command(
     log: &Path,
     display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
-    baby_menu: bool,
+    mods: &[String],
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) -> Result<Command, String> {
@@ -900,7 +901,7 @@ fn prepare_command(
         wine,
         display,
         players,
-        baby_menu,
+        mods,
         link,
         replay,
     );
@@ -925,7 +926,7 @@ pub fn launch(
     log: &Path,
     display: Display,
     players: [crate::pc_input::Player; 2],
-    baby_menu: bool,
+    mods: &[String],
     record: Option<PathBuf>,
 ) -> Result<SoloGame, String> {
     let log = &rotate_log(log);
@@ -936,7 +937,7 @@ pub fn launch(
         log,
         display,
         Some(players),
-        baby_menu,
+        mods,
         None,
         None,
     )?;
@@ -1016,7 +1017,7 @@ pub fn launch_link(
         log,
         display,
         Some(players),
-        plan.baby_menu,
+        &plan.mods,
         Some(plan),
         None,
     )?;
@@ -1050,7 +1051,7 @@ pub fn launch_replay(
         log,
         display,
         None,
-        plan.baby_menu,
+        &plan.mods,
         None,
         Some(plan),
     )
@@ -1252,7 +1253,7 @@ mod tests {
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, false, WINDOWED_768P, Some(players), true, None, None);
+        configure_env(&mut command, false, WINDOWED_768P, Some(players), &["baby-menu".into()], None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1265,14 +1266,14 @@ mod tests {
             env(&command, "PODRACE_PC_INPUT"),
             Some(Some(players.map(crate::pc_input::Player::encode).concat()))
         );
-        assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(Some("1".into())));
+        assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(Some("baby-menu".into())));
         for var in LINK_VARS {
             assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
         assert!(test_only("PODRACE_PC_TEST_DESYNC") && test_only("PODRACE_PC_SCRIPT"));
         assert!(!test_only("PODRACE_PC_STOCK") && !test_only("PODRACE_PC_REFRESH"));
-        configure_env(&mut command, false, Display::default(), Some(players), false, None, None);
-        assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(None));
+        configure_env(&mut command, false, Display::default(), Some(players), &[], None, None);
+        assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
     }
 
     // The fake PC runner is a shell script.
@@ -1289,11 +1290,11 @@ mod tests {
             &fake_runner,
             format!(
                 "#!/bin/sh\n\
-                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s BABY=%s PING=%s\\n' \\\n\
+                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s MODS=%s PING=%s\\n' \\\n\
                    \"$PODRACE_PC_LINK\" \"$PODRACE_PC_SEAT\" \"$PODRACE_PC_RUN\" \\\n\
                    \"$PODRACE_PC_ME\" \"$PODRACE_PC_PEER\" \"$PODRACE_PC_DELAY\" \\\n\
                    \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\" \\\n\
-                   \"$PODRACE_PC_BABY_MENU\" \"$PODRACE_PC_SHOW_PING\"\n\
+                   \"$PODRACE_PC_MODS\" \"$PODRACE_PC_SHOW_PING\"\n\
                  printf 'lk {{\"status\":\"connecting\",\"detail\":\"udp\"}}\\n'\n\
                  printf 'lk {{\"signal\":{{\"addr\":\"198.51.100.1:5000\",\"secret\":\"top-secret\"}}}}\\n'\n\
                  printf 'lk {{\"status\":\"playing\"}}\\n'\n\
@@ -1315,7 +1316,7 @@ mod tests {
             me: "me-1111".into(),
             peer: "peer-2222".into(),
             delay: 3,
-            baby_menu: true,
+            mods: vec!["baby-menu".into(), "other".into()],
             show_ping: true,
             record: None,
         };
@@ -1326,7 +1327,7 @@ mod tests {
             false,
             WINDOWED_768P,
             Some(players),
-            plan.baby_menu,
+            &plan.mods,
             Some(&plan),
             None,
         );
@@ -1374,7 +1375,7 @@ mod tests {
         let expected_in = players.map(crate::pc_input::Player::encode).concat();
         assert!(
             log_text.contains(&format!(
-                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} BABY=1 PING=1\n"
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} MODS=baby-menu,other PING=1\n"
             )),
             "unexpected log:\n{log_text}"
         );
@@ -1437,11 +1438,11 @@ mod tests {
         let mut command = Command::new("podrace-pc.exe");
         let mut plan = ReplayPlan {
             path: PathBuf::from("/tmp/example.podrace-pc"),
-            baby_menu: true,
+            mods: vec!["baby-menu".into(), "other".into()],
             states: false,
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
-            configure_env(command, true, WINDOWED_768P, None, plan.baby_menu, None, Some(plan));
+            configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, Some(plan));
         };
         configure(&mut command, &plan);
         let env = |command: &Command, key: &str| {
@@ -1454,7 +1455,10 @@ mod tests {
             env(&command, "PODRACE_PC_REPLAY"),
             Some(Some("Z:\\tmp\\example.podrace-pc".into()))
         );
-        assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(Some("1".into())));
+        assert_eq!(
+            env(&command, "PODRACE_PC_MODS"),
+            Some(Some("baby-menu,other".into()))
+        );
         assert_eq!(env(&command, "PODRACE_PC_INPUT"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_LINK"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
@@ -1706,7 +1710,7 @@ mod tests {
     fn display_env_only_says_what_differs_from_the_default() {
         let env = |display: Display, key: &str| {
             let mut command = Command::new("podrace-pc.exe");
-            configure_env(&mut command, false, display, None, false, None, None);
+            configure_env(&mut command, false, display, None, &[], None, None);
             let value = command.get_envs().find(|(k, _)| *k == key);
             value.and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
@@ -1724,7 +1728,7 @@ mod tests {
     fn wine_is_told_whether_to_sync() {
         let env = |display: Display| {
             let mut command = Command::new("podrace-pc.exe");
-            configure_env(&mut command, true, display, None, false, None, None);
+            configure_env(&mut command, true, display, None, &[], None, None);
             let value = command.get_envs().find(|(k, _)| *k == "PODRACE_PC_VSYNC");
             value.and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };

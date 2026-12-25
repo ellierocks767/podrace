@@ -3,8 +3,8 @@
 //! `<data>/Replays/PC`.
 //!
 //! `docs/pc-replay-format.md` is the format's specification, and `Launcher/pc/replay-format.h` the
-//! game's side of it. This file writes the header, META and SAVES before the game starts,
-//! `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
+//! game's side of it. This file writes the header, META, SAVES and MODS before the game
+//! starts, `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
 //! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
 use std::fmt;
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::pc_mods::{self, Used};
 use crate::{pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
@@ -39,6 +40,7 @@ pub const TAG_FOOTER: u8 = 0x04;
 pub const TAG_DESYNC: u8 = 0x05;
 pub const TAG_SUMMARY: u8 = 0x08;
 pub const TAG_EVENT: u8 = 0x09;
+pub const TAG_MODS: u8 = 0x0a;
 const DESYNC_FOUND: u32 = 1;
 const DESYNC_REPAIRED: u32 = 2;
 const DESYNC_GAVE_UP: u32 = 3;
@@ -79,7 +81,8 @@ pub struct PcMeta {
     pub partner: String,
     pub solo: bool,
     /// The settings that change what the game does, the same for both players in a room. The game's
-    /// own options are in SAVES. `baby_menu` is the practice menu: a run with it on is practice.
+    /// own options are in SAVES, and mods in MODS. `baby_menu` is that mod, for a Podrace from before
+    /// there was a list of them.
     pub baby_menu: bool,
     #[serde(default = "yes")]
     pub all_effects: bool,
@@ -162,6 +165,8 @@ impl Compatibility {
 pub struct PcReplay {
     pub path: PathBuf,
     pub meta: PcMeta,
+    /// Every mod either player had on.
+    pub mods: Vec<Used>,
     pub frames: u32,
     pub hashes: u32,
     pub size: u64,
@@ -274,6 +279,7 @@ impl fmt::Display for OpenError {
 pub struct PcPlaybackData {
     pub path: PathBuf,
     pub meta: PcMeta,
+    pub mods: Vec<Used>,
     pub saves: pc_saves::Saves,
     pub frames: u32,
 }
@@ -320,10 +326,17 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
+#[derive(Serialize, Deserialize)]
+struct ModList {
+    mods: Vec<Used>,
+}
+
 /// Everything in a file up to its footer, or to where it was cut short or damaged.
 #[derive(Default)]
 struct Contents {
     meta: Option<PcMeta>,
+    /// None in a file from before replays listed them.
+    mods: Option<Vec<Used>>,
     /// None when the file has none, an error when they can't be used.
     saves: Option<Result<pc_saves::Saves, OpenError>>,
     frames: u32,
@@ -406,7 +419,7 @@ impl Reader {
     }
 
     fn next(&mut self, check: bool) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
-        self.next_with(check, &[TAG_META])
+        self.next_with(check, &[TAG_META, TAG_MODS])
     }
 
     /// Reads the file through. `check` reads every byte and stops at the first damage; without it
@@ -416,6 +429,13 @@ impl Reader {
         while let Some((tag, len, payload)) = self.next(check)? {
             match tag {
                 TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
+                TAG_MODS => {
+                    // One that can't be read must not look like a run without mods.
+                    found.mods = Some(serde_json::from_slice::<ModList>(&payload).map_or_else(
+                        |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
+                        |list| list.mods,
+                    ));
+                }
                 TAG_SAVES if check => {
                     found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
                 }
@@ -447,6 +467,15 @@ impl Reader {
             }
         }
         Ok(found)
+    }
+}
+
+impl Contents {
+    fn mods(&mut self) -> Vec<Used> {
+        self.mods.take().unwrap_or_else(|| match &self.meta {
+            Some(meta) if meta.baby_menu => vec![Used::old_baby_menu(meta.solo)],
+            _ => Vec::new(),
+        })
     }
 }
 
@@ -502,9 +531,14 @@ fn decode_saves(mut data: &[u8]) -> Option<pc_saves::Saves> {
     Some(saves)
 }
 
-/// Creates a new single-file `.podrace-pc` replay with its header, metadata and starting saves
+/// Creates a new single-file `.podrace-pc` replay with its header, metadata, starting saves and mods
 /// already synced on disk so `podrace-pc.dll` can append frames asynchronously.
-pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result<PathBuf> {
+pub fn create(
+    root: &Path,
+    meta: &PcMeta,
+    mods: &[Used],
+    saves: &pc_saves::Saves,
+) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
     let (y, mo, d, h, mi, s) = replays::civil(meta.started);
     let base = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}");
@@ -515,10 +549,13 @@ pub fn create(root: &Path, meta: &PcMeta, saves: &pc_saves::Saves) -> io::Result
         n += 1;
     }
     let mut writer = Writer::new(File::create(&path)?)?;
-    let meta =
-        serde_json::to_vec(meta).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    writer.chunk(TAG_META, &meta)?;
+    let meta = PcMeta {
+        baby_menu: mods.iter().any(|m| m.id == pc_mods::BABY_MENU),
+        ..meta.clone()
+    };
+    writer.chunk(TAG_META, &serde_json::to_vec(&meta)?)?;
     writer.chunk(TAG_SAVES, &encode_saves(saves)?)?;
+    writer.chunk(TAG_MODS, &serde_json::to_vec(&ModList { mods: mods.to_vec() })?)?;
     writer.file.sync_all()?;
     Ok(path)
 }
@@ -580,7 +617,7 @@ pub fn delete(path: &Path) -> io::Result<()> {
 pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     let mut reader = Reader::open(path)?;
     let known = readable(reader.version);
-    let found = if known {
+    let mut found = if known {
         reader.contents(false)?
     } else {
         // Only META, which later formats are meant to keep first, to say what the file is.
@@ -595,6 +632,7 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
     }
     Ok(PcReplay {
         path: path.to_path_buf(),
+        mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
         frames: found.frames,
         hashes: found.hashes,
@@ -753,13 +791,14 @@ pub fn open_for_playback(path: &Path) -> Result<PcPlaybackData, OpenError> {
     if !readable(reader.version) {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
-    let found = reader.contents(true)?;
-    let saves = found.saves.transpose()?;
+    let mut found = reader.contents(true)?;
+    let saves = found.saves.take().transpose()?;
     if found.frames == 0 {
         return Err(OpenError::NoFrames);
     }
     Ok(PcPlaybackData {
         path: path.to_path_buf(),
+        mods: found.mods(),
         meta: found.meta.unwrap_or_default(),
         saves: saves.unwrap_or_default(),
         frames: found.frames,
@@ -836,6 +875,18 @@ mod tests {
         }
     }
 
+    fn sample_mods() -> Vec<Used> {
+        vec![Used {
+            id: pc_mods::BABY_MENU.into(),
+            name: "Baby menu".into(),
+            author: "Someone".into(),
+            version: "1.0".into(),
+            hash: "0123456789abcdef".into(),
+            changes_game: true,
+            seats: vec![0, 1],
+        }]
+    }
+
     fn sample_saves() -> pc_saves::Saves {
         pc_saves::Saves::from([
             (pc_saves::OPTIONS.to_string(), vec![1; 512]),
@@ -899,7 +950,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let meta = sample_meta();
         let saves = sample_saves();
-        let path = create(root.path(), &meta, &saves).unwrap();
+        let path = create(root.path(), &meta, &sample_mods(), &saves).unwrap();
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some(EXTENSION));
 
         let pads = vec![(0x0010, 0x0002); 90];
@@ -914,12 +965,14 @@ mod tests {
         assert_eq!(listed[0].hashes, 2);
         assert!(!listed[0].truncated);
         assert_eq!(listed[0].meta, meta);
+        assert_eq!(listed[0].mods, sample_mods());
         assert_eq!(listed[0].compatibility(), Compatibility::Compatible);
         assert!(listed[0].can_play());
 
         let opened = open_for_playback(&path).unwrap();
         assert_eq!(opened.frames, 90);
         assert_eq!(opened.meta, meta);
+        assert_eq!(opened.mods, sample_mods());
         assert_eq!(opened.saves, saves);
     }
 
@@ -927,7 +980,7 @@ mod tests {
     fn only_a_recording_finished_here_counts_as_this_pcs() {
         let data = tempfile::tempdir().unwrap();
         let root = root(data.path());
-        let path = create(&root, &sample_meta(), &sample_saves()).unwrap();
+        let path = create(&root, &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &[(0x0010, 0x0002); 90], &[(1, 0x11223344)]);
         append_footer(&path, 90, 1);
         assert!(!recorded_here(data.path(), &path));
@@ -947,7 +1000,7 @@ mod tests {
     #[test]
     fn exporting_onto_itself_keeps_the_replay() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         let before = fs::read(&path).unwrap();
         assert!(export(&path, &path).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -962,7 +1015,7 @@ mod tests {
     #[test]
     fn crashed_pc_replay_without_footer_and_with_truncated_tail_still_loads() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(1, 2); 60], &[(1, 0xaaaa), (30, 0xbbbb)]);
         append_frames_chunk(&path, 61, &vec![(3, 4); 60], &[(61, 0xcccc), (90, 0xdddd)]);
         // Simulate a crash mid-write on a third chunk.
@@ -995,7 +1048,7 @@ mod tests {
     #[test]
     fn finish_deletes_short_pc_recordings() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(0, 0); 30], &[(1, 0x1234)]);
         append_footer(&path, 30, 1);
         finish(&path).unwrap();
@@ -1027,7 +1080,7 @@ mod tests {
         ));
 
         // Create a real PC replay.
-        let pc_path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let pc_path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&pc_path, 1, &vec![(0, 0); 60], &[(1, 0x1234)]);
         append_footer(&pc_path, 60, 1);
         // Opening it as a GameCube replay must fail, even if renamed to .podrace.
@@ -1058,7 +1111,7 @@ mod tests {
         ));
 
         // A future format version.
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &[(0, 0); 60], &[(1, 1)]);
         let future = as_version(&path, FORMAT_VERSION + 1);
         assert!(matches!(
@@ -1074,7 +1127,7 @@ mod tests {
     #[test]
     fn a_desynced_run_never_looks_clean() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         assert_eq!(load(&path).unwrap().desync_label(), None);
 
@@ -1122,7 +1175,7 @@ mod tests {
     #[test]
     fn every_older_version_still_opens() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &[(1, 2); 60], &[(1, 1)]);
         append_footer(&path, 60, 1);
         for version in 1..FORMAT_VERSION {
@@ -1134,6 +1187,17 @@ mod tests {
             let opened = open_for_playback(&old).unwrap();
             assert_eq!((opened.frames, opened.saves), (60, sample_saves()));
         }
+        // Before the list of mods, META said whether the baby menu was on.
+        let path = root.path().join(format!("no-list.{EXTENSION}"));
+        let mut writer = Writer::new(File::create(&path).unwrap()).unwrap();
+        writer.chunk(TAG_META, &serde_json::to_vec(&sample_meta()).unwrap()).unwrap();
+        append_frames_chunk(&path, 1, &[(1, 2); 60], &[(1, 1)]);
+        assert_eq!(load(&path).unwrap().mods, [Used::old_baby_menu(false)]);
+        // A list this Podrace can't read isn't the same as no mods.
+        append(&path, TAG_MODS, b"[]");
+        assert_eq!(load(&path).unwrap().mods[0].name, "unknown");
+        append(&path, TAG_MODS, br#"{"mods":[],"later":1}"#);
+        assert_eq!(open_for_playback(&path).unwrap().mods, []);
         // Metadata from before a field existed reads too.
         let old: PcMeta = serde_json::from_str(r#"{"version":"0.7.29","delay":3}"#).unwrap();
         assert_eq!((old.delay, old.all_effects, old.commit.as_str()), (3, true, ""));
@@ -1142,7 +1206,7 @@ mod tests {
     #[test]
     fn a_cut_or_damaged_file_opens_up_to_there() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         let start = fs::metadata(&path).unwrap().len() as usize;
         append_frames_chunk(&path, 1, &[(1, 2); 60], &[(1, 1)]);
         let second = fs::metadata(&path).unwrap().len() as usize;
@@ -1173,7 +1237,7 @@ mod tests {
         let mut old_meta = sample_meta();
         old_meta.version = "0.7.10".into();
         old_meta.link_compat = Some(FIRST_PLAYABLE_COMPAT - 1);
-        let path = create(root.path(), &old_meta, &sample_saves()).unwrap();
+        let path = create(root.path(), &old_meta, &[], &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         append_footer(&path, 60, 1);
 
@@ -1191,7 +1255,7 @@ mod tests {
         let mut compat_meta = sample_meta();
         compat_meta.version = "0.8.0".into();
         compat_meta.link_compat = Some(FIRST_PLAYABLE_COMPAT);
-        let compat_path = create(root.path(), &compat_meta, &sample_saves()).unwrap();
+        let compat_path = create(root.path(), &compat_meta, &[], &sample_saves()).unwrap();
         append_frames_chunk(&compat_path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         append_footer(&compat_path, 60, 1);
         assert_eq!(load(&compat_path).unwrap().compatibility(), Compatibility::Compatible);
@@ -1200,7 +1264,7 @@ mod tests {
         let mut newer_meta = sample_meta();
         newer_meta.version = "9.9.9".into();
         newer_meta.link_compat = Some(podrace_proto::LINK_COMPAT + 1);
-        let newer_path = create(root.path(), &newer_meta, &sample_saves()).unwrap();
+        let newer_path = create(root.path(), &newer_meta, &[], &sample_saves()).unwrap();
         append_frames_chunk(&newer_path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         append_footer(&newer_path, 60, 1);
         let newer = load(&newer_path).unwrap();
@@ -1211,7 +1275,7 @@ mod tests {
     #[test]
     fn extracts_timeline_markers_from_summary_event_and_desync_chunks() {
         let root = tempfile::tempdir().unwrap();
-        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(0, 0); 120], &[(1, 1)]);
 
         let summary_entry = |frame: u32, level: u32, paused: u32| {
@@ -1250,7 +1314,7 @@ mod tests {
     fn import_and_export_round_trip() {
         let src_dir = tempfile::tempdir().unwrap();
         let dst_dir = tempfile::tempdir().unwrap();
-        let path = create(src_dir.path(), &sample_meta(), &sample_saves()).unwrap();
+        let path = create(src_dir.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(1, 2); 60], &[(1, 0xdeadbeef)]);
         append_footer(&path, 60, 1);
 

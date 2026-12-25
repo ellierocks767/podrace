@@ -56,8 +56,9 @@ static const char *reason_text(unsigned reason) {
 static const char *const causes[] = {
     "level", "cutscene", "menu", "paused", "rng", "nu-rng", "p1-flags", "p1-action", "p1-health",
     "p1-x", "p1-y", "p1-z", "p2-flags", "p2-action", "p2-health", "p2-x", "p2-y", "p2-z",
+    "mods",
 };
-enum { CAUSE_AUDIT = 24 };
+enum { CAUSE_MODS = STATE_WORDS, CAUSE_AUDIT = 24 };
 
 static RepairLink game;
 static BOOL enabled, trace;
@@ -467,7 +468,7 @@ static unsigned apply(const RepairReceiver *message, unsigned *frame, uint32_t *
         free(values);
         return WHY_ADDRESS;
     }
-    uint32_t old[ARRAYSIZE(causes)];
+    uint32_t old[STATE_WORDS], before = game.hashes[image->frame % HISTORY];
     memcpy(old, game.state(image->frame), sizeof(old));
     game.replaying(image->frame);
     BOOL restored = restore(runs, image->runs, fixes, image->fixes, values);
@@ -484,6 +485,9 @@ static unsigned apply(const RepairReceiver *message, unsigned *frame, uint32_t *
     for (unsigned i = 0; i < ARRAYSIZE(old); ++i)
         if (old[i] != now[i])
             *cause |= 1u << i;
+    // The hash covers one more thing than the words.
+    if (!*cause && before != game.hashes[slot])
+        *cause = 1u << CAUSE_MODS;
     return game.hashes[slot] == image->hash ? WHY_NOTHING : WHY_DIFFERS;
 }
 
@@ -976,6 +980,12 @@ static void send_image(void) {
     uint8_t *data = NULL;
     uint32_t total = 0;
     unsigned frame = newest_confirmed(), reason = blocked();
+    // A room's first step can be confirmed before its state is saved.
+    if (!reason && !frame && pacing_now_ms() - started < PATIENCE_MS) {
+        if (trace)
+            fprintf(stderr, "PC repair %u waits for a state after frame %u\n", seq, epoch);
+        return;
+    }
     if (!reason)
         reason = frame ? build(frame, &data, &total) : WHY_LOAD;
     if (reason) {

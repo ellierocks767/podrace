@@ -1405,7 +1405,7 @@ mod tests {
             ..Default::default()
         };
         let replay_path =
-            crate::pc_replays::create(&replay_root, &meta, &crate::pc_saves::Saves::new()).unwrap();
+            crate::pc_replays::create(&replay_root, &meta, &[], &crate::pc_saves::Saves::new()).unwrap();
         assert!(replay_path.is_file());
         let export_dst = tmp.path().join("shared replays/my run.podrace-pc");
         std::fs::create_dir_all(export_dst.parent().unwrap()).unwrap();
