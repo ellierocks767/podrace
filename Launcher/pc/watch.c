@@ -482,3 +482,23 @@ DWORD watch_run(void) {
         watch_log("game exited with code %lu after %.1f s%s", result, seconds, pictures);
     return result;
 }
+
+// A loader fallback or backward seek starts a fresh child in this runner.
+void watch_close(void) {
+    if (watch)
+        UnmapViewOfFile(watch);
+    watch = NULL;
+    if (memory)
+        CloseHandle(memory);
+    if (crashed)
+        CloseHandle(crashed);
+    if (reported)
+        CloseHandle(reported);
+    if (log_file != INVALID_HANDLE_VALUE)
+        CloseHandle(log_file);
+    log_file = INVALID_HANDLE_VALUE;
+    if (frozen.thread)
+        CloseHandle(frozen.thread);
+    memset(&frozen, 0, sizeof(frozen));
+    code_count = 0;
+}

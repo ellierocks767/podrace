@@ -126,6 +126,7 @@ static DWORD play(const char *what, DWORD freeze_ms) {
     watch_open(child.hProcess, child.dwProcessId, child.dwThreadId);
     ResumeThread(child.hThread);
     DWORD code = watch_run();
+    watch_close();
     SetStdHandle(STD_ERROR_HANDLE, err);
     SetFilePointer(log, 0, NULL, FILE_BEGIN);
     DWORD size = 0;
@@ -157,7 +158,7 @@ static DWORD dump_size(void) {
     return size;
 }
 
-// watch.c serves one game per process, so each case gets a process of its own.
+// Keep the output and dumps separate for each crash scenario.
 static int check(const char *what) {
     WCHAR folder[MAX_PATH];
     CHECK(GetTempPathW(MAX_PATH, folder));

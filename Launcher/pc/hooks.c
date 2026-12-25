@@ -502,6 +502,40 @@ static BOOL plain_d3dx(void) {
     return patch(0x54a59d, (const BYTE[]){0x0f, 0x84}, (const BYTE[]){0x90, 0xe9}, 2);
 }
 
+// JP strips the file name and changes directory at 5287d6/5287e1. Keep the launcher's
+// working directory for data, options and saves, including an install with a non-ANSI path.
+// Leave the C runtime's other GetModuleFileNameA calls alone.
+static DWORD WINAPI game_path(HMODULE module, char *path, DWORD size) {
+    static const char name[] = ".\\LegoStarwars.exe";
+    if (path != (char *)0x3014d88 || size < sizeof(name))
+        return GetModuleFileNameA(module, path, size);
+    memcpy(path, name, sizeof(name));
+    return sizeof(name) - 1;
+}
+
+static BOOL large_address_aware(void) {
+    IMAGE_DOS_HEADER *base = (void *)GetModuleHandleW(NULL);
+    IMAGE_NT_HEADERS *pe = (void *)((BYTE *)base + base->e_lfanew);
+    return (pe->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) != 0;
+}
+
+// Test from inside the game. On Wine a remote allocation by an LAA runner can be
+// above the game's own limit, and Proton can raise that limit even for the original.
+static void report_image(void) {
+    char note[128];
+    DWORD n = GetEnvironmentVariableA("PODRACE_PC_IMAGE_NOTE", note, sizeof(note));
+    volatile DWORD *page = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE);
+    DWORD error = page ? 0 : GetLastError();
+    if (page) {
+        *page = 1;
+        VirtualFree((void *)page, 0, MEM_RELEASE);
+    }
+    fprintf(stderr, "Podrace PC: large addresses %s (PE LAA %s, probe 0x%08lx, error %lu, %s)\n",
+            (DWORD)page >= 0x80000000u ? "on" : page ? "off" : "unknown", large_address_aware() ? "on" : "off",
+            (DWORD)page, error, n && n < sizeof(note) ? note : "cached JP");
+    fflush(stderr);
+}
+
 static BOOL install(void) {
     if ((uintptr_t)GetModuleHandleW(NULL) != 0x400000)
         return FALSE;
@@ -510,6 +544,9 @@ static BOOL install(void) {
     BYTE *site = (BYTE *)0x4b55bc;
     const BYTE expected[] = {0xe8, 0x9f, 0x9b, 0x06, 0x00};
     if (memcmp(site, expected, sizeof(expected)))
+        return FALSE;
+    if (large_address_aware() &&
+        !replace_import("kernel32.dll", "GetModuleFileNameA", (void *)game_path))
         return FALSE;
     if (on_wine() && !replace_import("user32.dll", "PeekMessageA", (void *)wine_peek))
         return FALSE;
@@ -634,6 +671,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD event, LPVOID reserved) {
         CloseHandle(thread);
     }
     // Last, because Windows unloads this DLL again if anything above fails.
+    report_image();
     crash_install();
     return TRUE;
 }

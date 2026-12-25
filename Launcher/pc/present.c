@@ -3,6 +3,7 @@
 // ported from Cantina (Source/Retail/Dll.cpp).
 #include "present.h"
 #include "crash.h"
+#include "game-start.h"
 #include "effects.h"
 #include "pacing.h"
 #include "replay-ui.h"
@@ -540,6 +541,13 @@ static BOOL stock_mode;
 
 static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
                         const D3DPRESENT_PARAMETERS *shown) {
+    // Native Vulkan threads under Wine inherit the caller's mask at creation.
+    // Wait for CreateDevice to return before narrowing just the game thread.
+    static BOOL placed;
+    if (!placed) {
+        placed = TRUE;
+        game_affinity();
+    }
     char gpu[512] = {0};
     D3DADAPTER_IDENTIFIER9 ident;
     memset(&ident, 0, sizeof(ident));
@@ -595,7 +603,7 @@ static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
         DWORD thread_error = thread_priority == THREAD_PRIORITY_ERROR_RETURN ? GetLastError() : 0;
         fprintf(stderr,
                 "Podrace PC: scheduling: process_class=0x%lx(error=%lu) main_priority=%d(error=%lu)"
-                " mmcss_request=none cpu_placement=os dpi=%s\n",
+                " mmcss_request=none dpi=%s\n",
                 process_class, process_error, thread_priority, thread_error,
                 dpi_aware ? "system-aware" : "request refused");
         last_report = pacing_now_ms();

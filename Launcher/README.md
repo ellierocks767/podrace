@@ -38,8 +38,9 @@ beside the launcher; the same 32-bit binaries run natively on Windows and throug
 
 Choose **PC** at the top of the sidebar. On **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
-file, `SWLEGO.BIN`, after a co-op run you host. Then
-start a solo run, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
+file, `SWLEGO.BIN`, after a co-op run you host. It starts a private copy of the game that can use
+up to 4 GB of address space and keeps the main game thread on one logical processor when possible.
+Then start a solo run, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
 
@@ -237,7 +238,7 @@ the run ends with that reason. The log counts what arrived but holds no addresse
 
 A short drop stalls both games. After 1.5 s of silence the link reports reconnecting, re-offers local and STUN addresses, and resumes from the last
 confirmed frame once packets return (even if a peer's address changed). If nothing arrives for
-30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (the copy in `pc-link`) through Windows Defender Firewall when
+30 s, the run ends cleanly. On Windows, allow **`LegoStarwars.exe`** (normally in `%LOCALAPPDATA%\Podrace\pc-jp-laa`) through Windows Defender Firewall when
 prompted on the first online run so UDP packets from your partner aren't blocked. Solo output goes to
 `pc-game.log` and linked output to `pc-run.log` in Podrace's data folder. The ten runs before are
 kept as `pc-game.N.log`, the highest N the newest, and so on. *Settings → Help and logs → Export logs…*
@@ -300,7 +301,8 @@ cc -O2 -Wall -Wextra -Werror pc/code-test.c -o target/code-test && target/code-t
 python3 pc/mods-test.py
 i686-w64-mingw32-clang -O2 -Wall -Wextra -Werror pc/pacing-test.c pc/pacing.c -lgdi32 -lwinmm \
   -o target/pacing-test.exe && wine target/pacing-test.exe
-# build.sh makes these three.
+# build.sh makes these four.
+wine target/debug/game-start-test.exe
 wine target/debug/snapshot-test.exe
 wine target/debug/input-test.exe
 wine target/debug/watch-test.exe
