@@ -4,6 +4,7 @@
 #include "link.h"
 #include "pad-word.h"
 #include "replay.h"
+#include "smooth.h"
 #include "stock.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -350,10 +351,74 @@ void mod_text(float x, float y, float size, uint32_t colour, ModAlign align, con
     char out[1024];
     game_text(out, sizeof(out), text);
     ((void (*)(void))0x4f34f0)();
-    ((void (*)(const char *, float, float, float, float, float, float, int, int, int, int))0x4f3520)(
+    // 128 is solid, and the top byte of a colour is how much shows through.
+    ((void (*)(const char *, float, float, float, float, float, float, int, int, int, int, int))0x4f29d0)(
         out, x / 320 - 1, 1 - y / 240, 1, size, size, size, across[align] | 1, colour >> 16 & 255, colour >> 8 & 255,
-        colour & 255);
+        colour & 255, (int)((255 - (colour >> 24)) * 128 / 255));
 }
+
+#define FONT (*(const BYTE *const *)0x2ee6304)
+
+// What the game's own measuring (0x529ed0) comes to with the settings that mod_text draws with. That one
+// goes by the scale that was last set, and setting it changes the game's memory.
+float mod_text_width(float size, const char *text) {
+    char out[1024];
+    WORD glyphs[1024];
+    const BYTE *font = FONT;
+    if (!font)
+        return 0;
+    game_text(out, sizeof(out), text);
+    ((void (*)(const char *, WORD *))0x4f2950)(out, glyphs);
+    const float *widths = *(const float *const *)(font + 0x34); // Three numbers for each glyph.
+    float width = 0;
+    for (const WORD *g = glyphs; *g; ++g)
+        width += (*g == ' ' ? 12 : widths[*g * 3 + 2]) + *(const float *)(font + 0x24);
+    return width * size * *(const float *)0x77acb4 * 640 / *(const int *)0x77bfc4;
+}
+
+static BOOL drawable(unsigned c) {
+    return c && c <= 0xffff && ((WORD (*)(const BYTE *, unsigned))0x5294a0)(FONT, c) != 0xffff;
+}
+
+// As the emulator's names are spelled (Shown in Lsw1/Nameplates.cpp), but this font has Japanese too.
+const char *mod_player_name(int player) {
+    static const WCHAR *const vars[] = {L"PODRACE_PC_NAME_P1", L"PODRACE_PC_NAME_P2"};
+    static const char plain[64][3] = { // U+00C0 to U+00FF without their accents.
+        "A", "A", "A", "A", "A", "A", "AE", "C", "E", "E", "E", "E", "I", "I", "I", "I",
+        "D", "N", "O", "O", "O", "O", "O", "x", "O", "U", "U", "U", "U", "Y", "Th", "ss",
+        "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i",
+        "d", "n", "o", "o", "o", "o", "o", "", "o", "u", "u", "u", "u", "y", "th", "y"};
+    static char names[2][24 * 3 + 1];
+    char *name = names[player = !!player];
+    WCHAR raw[128];
+    DWORD length = GetEnvironmentVariableW(vars[player], raw, ARRAYSIZE(raw));
+    unsigned used = 0, count = 0;
+    for (unsigned i = 0; FONT && length < ARRAYSIZE(raw) && i < length && count < 24; ++i) {
+        unsigned c = raw[i] == '~' ? '-' : raw[i] < 0x20 || raw[i] == 0x7f ? ' ' : raw[i];
+        if (c == ' ' && (!used || name[used - 1] == ' '))
+            continue;
+        const char *letters = c >= 0xc0 && c <= 0xff ? plain[c - 0xc0] : "";
+        if (c < 0x80) {
+            name[used++] = (char)c;
+        } else if (*letters) {
+            memcpy(name + used, letters, strlen(letters));
+            used += strlen(letters);
+        } else if (c > 0xff && (c & 0xf800) != 0xd800 && drawable(c)) {
+            used += WideCharToMultiByte(CP_UTF8, 0, raw + i, 1, name + used, 4, NULL, NULL);
+        } else {
+            continue;
+        }
+        ++count;
+    }
+    while (used && name[used - 1] == ' ')
+        --used;
+    name[used] = 0;
+    if (!used)
+        snprintf(name, sizeof(names[0]), "P%d", player + 1);
+    return name;
+}
+
+void mod_drawn_at(const void *object, float place[3]) { smooth_drawn_at(object, place); }
 
 void mod_box(float x, float y, float width, float height, uint32_t colour, float opacity) {
     // In sixteenths of a screen of 640 by 224, with red and blue the other way round. The material is the

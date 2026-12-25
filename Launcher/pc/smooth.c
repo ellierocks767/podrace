@@ -38,7 +38,7 @@ static const float *drawing;
 static float turning[2], pivot[2];
 static float camera_before[16];
 static Shift shift;
-static BOOL shifted;
+static BOOL shifted, scene_shifted; // While the scene is drawn, and until the next one.
 
 static const BYTE *object(unsigned i) { return *(BYTE **)0x792bcc + (size_t)i * OBJECT_SIZE; }
 
@@ -316,7 +316,7 @@ static void set_view(int state, const float *view) {
 // Update sets the camera before it is known whether this step will be drawn, so the shifted view
 // goes to Direct3D just before the scene and the real one goes back after it.
 static void draw_scene(void) {
-    shifted = !link_replaying() && shifting() && !*(int *)0x7a0e98;
+    shifted = scene_shifted = !link_replaying() && shifting() && !*(int *)0x7a0e98;
     if (shifted)
         set_view(2, VIEW);
     ((void (*)(void))0x457b80)();
@@ -324,6 +324,23 @@ static void draw_scene(void) {
         shifted = FALSE;
         set_view(2, VIEW);
     }
+}
+
+void smooth_drawn_at(const void *who, float *point) {
+    size_t i = ((size_t)who - (size_t)object(0)) / OBJECT_SIZE;
+    for (unsigned k = 0; who && i < object_count() && k < 3; ++k)
+        point[k] += offsets[i][k];
+    if (!scene_shifted)
+        return;
+    // Into the camera's space, moved as the view was, and out again.
+    float by[16], view[16];
+    shift_matrix(by, &shift);
+    invert_rigid(view, camera());
+    multiply(by, view, by);
+    multiply(by, by, camera());
+    const float at[3] = {point[0], point[1], point[2]};
+    for (unsigned c = 0; c < 3; ++c)
+        point[c] = at[0] * by[c] + at[1] * by[4 + c] + at[2] * by[8 + c] + by[12 + c];
 }
 
 BOOL smooth_install(Redirect redirect) {

@@ -103,12 +103,26 @@ enum { MOD_MEMORY_MAX = 64 << 10 };
 // --- Drawing, only from draw() ----------------------------------------------------------------------
 
 #define MOD_RGB(R, G, B) ((uint32_t)(R) << 16 | (uint32_t)(G) << 8 | (uint32_t)(B))
+// The same colour for mod_text, seen through: OPACITY is 0 to 1.
+#define MOD_FADE(COLOUR, OPACITY) (((COLOUR) & 0xffffff) | (uint32_t)(255 - (int)((OPACITY) * 255)) << 24)
 typedef enum { MOD_ALIGN_LEFT, MOD_ALIGN_CENTRE, MOD_ALIGN_RIGHT } ModAlign;
 // In the game's own font. The screen is 640 by 480 from its top left corner, whatever its real size,
 // and `size` 1 is the size of the game's menus. The text is UTF-8.
 void mod_text(float x, float y, float size, uint32_t colour, ModAlign align, const char *text);
 // A flat box. `opacity` is 0 to 1.
 void mod_box(float x, float y, float width, float height, uint32_t colour, float opacity);
+// Moves PLACE, a point in the game's world, to where the player sees it. For a moment after a correction in
+// a room, Podrace draws the characters and the camera away from where the game has them. OBJECT is the
+// character that the point goes with, or NULL.
+void mod_drawn_at(const void *object, float place[3]);
+
+// --- Anywhere ---------------------------------------------------------------------------------------
+
+// How wide mod_text would draw this, on its screen of 640. 0 before the game has its font.
+float mod_text_width(float size, const char *text);
+// What the launcher calls Player 1 (0) or Player 2 (1), in letters that the game's font has. "P1" or "P2"
+// without a name. Only for showing: it holds until the next call.
+const char *mod_player_name(int player);
 
 // One line in the game's log. Not from a step that is run again.
 void mod_log(const char *text);
