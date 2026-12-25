@@ -464,6 +464,7 @@ enum Page {
 struct StartFrom {
     path: std::path::PathBuf,
     markers: Vec<replays::Marker>,
+    rooms: Vec<replays::RoomSplit>,
     time_text: String,
 }
 

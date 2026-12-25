@@ -87,6 +87,8 @@ last.
 | 8 | SUMMARY | What each hash covers, readable without the game |
 | 9 | EVENT | Loads and waits, in real time |
 | 10 | MODS | Every mod that was on |
+| 11 | ROOMS | Per-room splits, room times, and Any% start/end markers |
+| 12 | END_SAVES | SHA-256 digests of the save slots when the run closed |
 
 ### META (1)
 
@@ -245,6 +247,34 @@ when there were none. Unknown fields are ignored.
 
 A file from before 0.9 has no MODS chunk. The only mod then was the baby menu, and META says whether
 that was on.
+
+### ROOMS (11)
+
+A sequence of variable-length records written before FOOTER (the same layout as GameCube tag 9):
+
+| Type | Field |
+|---|---|
+| `u32` | Start frame |
+| `u32` | End frame (`0` for a point marker such as New Game or Run End) |
+| `i32` | Level ID |
+| `u8` | Kind: `1` room split, `2` chapter end, `3` New Game start, `4` Any% end (Darth Maul last hit), `5` Continue |
+| `u8` | Flags: bit `0` (`1`) Any% split, bit `1` (`2`) Darth Maul outro end |
+| `u8` | Name length (`0`–`63`) |
+| `u8` | Reserved (`0`) |
+| `u8[name_len]` | UTF-8 room or marker name |
+
+Older files without ROOMS fall back to room spans derived from SUMMARY level changes.
+
+### END_SAVES (12)
+
+A JSON object in UTF-8 written right before FOOTER with the SHA-256 hex digest of each save slot
+file (`lsw_*/LSW.BIN`, `lsw_*/CODE.BIN`) present when recording ended:
+
+```json
+{"slots":{"lsw_0/LSW.BIN":"…","lsw_0/CODE.BIN":"…"}}
+```
+
+Used to prove save continuity when combining save-and-reset replay segments into one full run.
 
 ## Playback
 

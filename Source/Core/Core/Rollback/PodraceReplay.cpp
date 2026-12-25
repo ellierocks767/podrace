@@ -39,12 +39,149 @@ constexpr size_t kMaxStateRawBytes = 256ull << 20;
 // Set to 1 only by choosing New Game on the title menu, cleared once the intro finishes
 // (ellierocks767/autosplitters, lsw1).
 constexpr u32 kLsw1NewGameAddress = 0x80409118;
-// The level-table index being played, the one loading (-1 when none), and pause flag.
+// The level-table index being played, the one loading (-1 when none), pause flag, and
+// room-split signals matching ellierocks767/autosplitters (lsw1).
 constexpr u32 kLsw1LevelAddress = 0x804093AC;
 constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
 constexpr u32 kLsw1PausedAddress = 0x8040912C;
+constexpr u32 kLsw1SaveSlotAddress = 0x80408234;
+constexpr u32 kLsw1FreePlayAddress = 0x804091F8;
+constexpr u32 kLsw1StatusSkipHookAddress = 0x800A170C;
+constexpr u32 kLsw1ScenePlayingAddress = 0x8040AFAC;
+constexpr u32 kLsw1SceneAddress = 0x8040AFB0;
+constexpr u32 kLsw1DoorAddress = 0x801DC964;
 // Level indices from here up are the Diner and the title screen, not story progress.
 constexpr s32 kLsw1FirstHubLevel = 123;
+constexpr s32 kLsw1Diner = 123;
+constexpr s32 kLsw1Title = 124;
+
+struct ChapterRange
+{
+  s32 first;
+  s32 last;
+  const char* short_name;
+};
+
+constexpr ChapterRange kChapters[] = {
+    {0, 6, "Negotiations"},      {7, 13, "Invasion"},     {14, 22, "Escape"},
+    {23, 32, "Podrace"},         {33, 43, "Theed"},       {44, 50, "Darth Maul"},
+    {52, 61, "Kamino"},          {62, 71, "Factory"},     {72, 75, "Jedi Battle"},
+    {76, 78, "Gunship"},         {79, 83, "Dooku"},       {86, 87, "Coruscant"},
+    {88, 97, "Chancellor"},      {98, 99, "Grievous"},    {100, 104, "Kashyyyk"},
+    {105, 110, "Ruin"},          {111, 115, "Vader"},     {119, 122, "Bonus"},
+};
+
+constexpr s32 kOutroLevels[] = {5, 12, 21, 30, 31, 42, 59, 60, 74, 82, 95, 96};
+constexpr s32 kVehicleStarts[] = {23, 76, 86};
+
+const ChapterRange* ChapterRangeOf(s32 level)
+{
+  for (const auto& c : kChapters)
+  {
+    if (level >= c.first && level <= c.last)
+      return &c;
+  }
+  return nullptr;
+}
+
+std::optional<s32> ChapterOf(s32 level)
+{
+  if (const auto* c = ChapterRangeOf(level))
+    return c->first;
+  return std::nullopt;
+}
+
+bool EndsChapter(s32 request)
+{
+  for (s32 o : kOutroLevels)
+  {
+    if (o == request)
+      return true;
+  }
+  for (const auto& c : kChapters)
+  {
+    if (c.last == request)
+      return true;
+  }
+  return false;
+}
+
+struct RoomRule
+{
+  enum class Kind
+  {
+    Enter,
+    Leave,
+    Level,
+  };
+  s32 chapter;
+  Kind kind;
+  const char* door;
+  s32 level;
+  const char* next_name;
+};
+
+constexpr RoomRule kRoomRules[] = {
+    {0, RoomRule::Kind::Enter, "door_to_hangar", -1, "Negotiations · Hangar"},
+    {7, RoomRule::Kind::Enter, "door_into_ruins1", -1, "Invasion · Ruins 1"},
+    {7, RoomRule::Kind::Enter, "door_into_ruins2", -1, "Invasion · Ruins 2"},
+    {7, RoomRule::Kind::Leave, "door_into_ruins2", -1, "Invasion · Swamp"},
+    {7, RoomRule::Kind::Enter, "door_swamp", -1, "Invasion · Swamp"},
+    {14, RoomRule::Kind::Enter, "RescueA_RescueB", -1, "Escape · Room 2"},
+    {14, RoomRule::Kind::Enter, "RescueB_RescueC", -1, "Escape · Room 3"},
+    {14, RoomRule::Kind::Enter, "RescueC_RescueE", -1, "Escape · Room 4"},
+    {33, RoomRule::Kind::Enter, "retakeA_retakeB", -1, "Theed · Room 2"},
+    {33, RoomRule::Kind::Enter, "retakeB_retakeD", -1, "Theed · Room 3"},
+    {33, RoomRule::Kind::Enter, "retakeD_retakeE", -1, "Theed · Room 4"},
+    {33, RoomRule::Kind::Enter, "retakeE_retakeF", -1, "Theed · Room 5"},
+    {33, RoomRule::Kind::Enter, "Palace_Hangar", -1, "Theed · Hangar"},
+    {52, RoomRule::Kind::Enter, "door1in", -1, "Kamino · Room 2"},
+    {52, RoomRule::Kind::Enter, "door10out", -1, "Kamino · Room 3"},
+    {52, RoomRule::Kind::Leave, "door10out", -1, "Kamino · Room 4"},
+    {52, RoomRule::Kind::Enter, "door2corr", -1, "Kamino · Corridor"},
+    {52, RoomRule::Kind::Enter, "door_bossout", -1, "Kamino · Boss"},
+    {62, RoomRule::Kind::Enter, "door_4", -1, "Factory · Room 2"},
+    {62, RoomRule::Kind::Enter, "door_3in", -1, "Factory · Room 3"},
+    {62, RoomRule::Kind::Enter, "door_5in", -1, "Factory · Room 4"},
+    {62, RoomRule::Kind::Enter, "door_6in", -1, "Factory · Room 5"},
+    {62, RoomRule::Kind::Enter, "door_8out", -1, "Factory · Boss"},
+    {76, RoomRule::Kind::Enter, "GunshipA_mid", -1, "Gunship · Part 2"},
+    {76, RoomRule::Kind::Enter, "GunshipA_B", -1, "Gunship · Core"},
+    {79, RoomRule::Kind::Enter, "door_main_in", -1, "Dooku · Boss"},
+    {88, RoomRule::Kind::Enter, "door_grev", -1, "Chancellor · Grievous"},
+    {88, RoomRule::Kind::Level, "", 89, "Chancellor · Cruiser B"},
+    {88, RoomRule::Kind::Level, "", 90, "Chancellor · Cruiser C"},
+    {88, RoomRule::Kind::Level, "", 91, "Chancellor · Cruiser D"},
+    {88, RoomRule::Kind::Level, "", 92, "Chancellor · Cruiser E"},
+    {88, RoomRule::Kind::Level, "", 93, "Chancellor · Cruiser F"},
+    {100, RoomRule::Kind::Enter, "door_to_beach", -1, "Kashyyyk · Beach"},
+    {100, RoomRule::Kind::Enter, "door_to_swamp", -1, "Kashyyyk · Swamp"},
+    {100, RoomRule::Kind::Enter, "door_to_forest", -1, "Kashyyyk · Forest"},
+    {105, RoomRule::Kind::Enter, "door_to_inside", -1, "Ruin · Inside"},
+    {105, RoomRule::Kind::Level, "", 109, "Ruin · Temple C"},
+    {105, RoomRule::Kind::Enter, "door_to_control", -1, "Ruin · Control"},
+    {111, RoomRule::Kind::Level, "", 113, "Vader · Room 2"},
+    {111, RoomRule::Kind::Level, "", 114, "Vader · Room 3"},
+    {111, RoomRule::Kind::Enter, "door_fight", -1, "Vader · Fight"},
+    {44, RoomRule::Kind::Enter, "door_2", -1, "Darth Maul · Room 2"},
+    {44, RoomRule::Kind::Enter, "door_3", -1, "Darth Maul · Room 3"},
+    {44, RoomRule::Kind::Level, "", 48, "Darth Maul · Room 4"},
+    {44, RoomRule::Kind::Enter, "door_8", -1, "Darth Maul · Boss"},
+};
+static_assert(sizeof(kRoomRules) / sizeof(kRoomRules[0]) <= 64);
+
+std::string DefaultRoomName(s32 level)
+{
+  if (const auto* c = ChapterRangeOf(level))
+  {
+    if (c->first == 23)
+      return "Podrace · Lap 1";
+    return fmt::format("{} · Room 1", c->short_name);
+  }
+  if (const char* name = Lsw1LevelName(level))
+    return name;
+  return fmt::format("Level {}", level);
+}
 
 void AppendU16(std::vector<u8>& out, u16 value)
 {
@@ -256,20 +393,246 @@ std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system)
   const Orca::Profile* profile = Orca::ActiveProfile();
   if (!profile || profile->game_id != Orca::UX::Lsw1::GAME_ID)
     return std::nullopt;
-  const auto read = [&](u32 address) -> std::optional<s32> {
+  const auto read_u32 = [&](u32 address) -> std::optional<u32> {
     const std::span<u8> span = system.GetMemory().GetSpanForAddress(address);
     if (span.size() < 4)
       return std::nullopt;
     u32 be = 0;
     std::memcpy(&be, span.data(), sizeof(be));
-    return static_cast<s32>(Common::swap32(be));
+    return Common::swap32(be);
   };
-  const auto level = read(kLsw1LevelAddress);
-  const auto pending = read(kLsw1PendingLevelAddress);
-  const auto paused = read(kLsw1PausedAddress);
+  const auto read_s16 = [&](u32 address) -> std::optional<s16> {
+    const std::span<u8> span = system.GetMemory().GetSpanForAddress(address);
+    if (span.size() < 2)
+      return std::nullopt;
+    u16 be = 0;
+    std::memcpy(&be, span.data(), sizeof(be));
+    return static_cast<s16>(Common::swap16(be));
+  };
+  const auto level = read_u32(kLsw1LevelAddress);
+  const auto pending = read_u32(kLsw1PendingLevelAddress);
   if (!level || !pending)
     return std::nullopt;
-  return Lsw1Progress{*level, *pending, paused.value_or(0) != 0};
+  Lsw1Progress out;
+  out.level = static_cast<s32>(*level);
+  out.pending = static_cast<s32>(*pending);
+  out.paused = read_u32(kLsw1PausedAddress).value_or(0) != 0;
+  out.save_slot = static_cast<s32>(read_u32(kLsw1SaveSlotAddress).value_or(0xffffffffu));
+  out.free_play = read_u32(kLsw1FreePlayAddress).value_or(0);
+  out.status_skip = (read_u32(kLsw1StatusSkipHookAddress).value_or(0) >> 26) == 18;
+  out.scene_playing = read_u32(kLsw1ScenePlayingAddress).value_or(0);
+  out.scene = read_u32(kLsw1SceneAddress).value_or(0);
+  if (out.scene >= 0x80000000u && out.scene < 0x817ffff0u)
+  {
+    if (const auto header = read_u32(out.scene + 8);
+        header && *header >= 0x80000000u && *header < 0x817ffff0u)
+    {
+      out.scene_music = read_s16(*header + 4).value_or(-1) != -1;
+    }
+  }
+  const std::span<u8> door_span = system.GetMemory().GetSpanForAddress(kLsw1DoorAddress);
+  if (door_span.size() >= 16)
+  {
+    size_t len = 0;
+    while (len < 16 && door_span[len] != 0)
+      ++len;
+    out.door.assign(reinterpret_cast<const char*>(door_span.data()), len);
+  }
+  return out;
+}
+
+void Lsw1RoomTracker::Reset()
+{
+  m_has_prev = false;
+  m_prev = {};
+  m_taken = 0;
+  m_laps = 0;
+  m_chapter_ended.reset();
+  m_run_ended = false;
+  m_active = false;
+  m_active_start = 0;
+  m_active_level = -1;
+  m_active_flags = 0;
+  m_active_name.clear();
+}
+
+void Lsw1RoomTracker::Update(u32 frame, const Lsw1Progress& cur, std::vector<RoomSplit>* out)
+{
+  if (!out)
+    return;
+  auto close_active = [&](u8 kind) {
+    if (m_active && frame > m_active_start && !m_active_name.empty())
+    {
+      out->push_back(
+          RoomSplit{m_active_start, frame, m_active_level, kind, m_active_flags, m_active_name});
+    }
+    m_active = false;
+    m_active_name.clear();
+  };
+  auto start_room = [&](s32 level, u8 flags, std::string name) {
+    m_active = true;
+    m_active_start = frame;
+    m_active_level = level;
+    m_active_flags = flags;
+    m_active_name = std::move(name);
+  };
+
+  if (!m_has_prev)
+  {
+    m_prev = cur;
+    m_has_prev = true;
+    if (cur.level >= 0 && cur.level < kLsw1FirstHubLevel)
+      start_room(cur.level, 0, DefaultRoomName(cur.level));
+    return;
+  }
+
+  const Lsw1Progress old = m_prev;
+  m_prev = cur;
+
+  const auto old_ch = ChapterOf(old.level);
+  const auto cur_ch = ChapterOf(cur.level);
+  if (old_ch != cur_ch)
+  {
+    m_taken = 0;
+    m_laps = 0;
+    if (m_chapter_ended != cur_ch)
+      m_chapter_ended.reset();
+  }
+
+  // Exact New Game & Continue detection on Title -> Diner request.
+  if (cur.level == kLsw1Title && old.pending != kLsw1Diner && cur.pending == kLsw1Diner)
+  {
+    if (cur.save_slot == -1)
+    {
+      m_run_ended = false;
+      out->push_back(RoomSplit{frame, 0, kLsw1Title, kRoomNewGame, kRoomFlagAnyPercent, "New Game"});
+    }
+    else
+    {
+      out->push_back(RoomSplit{frame, 0, cur.save_slot, kRoomContinue, 0,
+                               fmt::format("Continue (Slot {})", cur.save_slot + 1)});
+    }
+  }
+
+  // Check boss end scenes (Darth Maul Any% end, Vader, ANH).
+  const bool scene_started = (cur.scene != old.scene && cur.scene != 0) ||
+                             (old.scene_playing == 0 && cur.scene_playing != 0);
+  auto is_end_scene = [&](s32 chapter, const char* door) {
+    return cur_ch == chapter && cur.door == door && scene_started && cur.scene_music;
+  };
+  if (!m_run_ended && is_end_scene(44, "door_8"))
+  {
+    m_run_ended = true;
+    close_active(kRoomChapterEnd);
+    out->push_back(RoomSplit{frame, 0, cur.level, kRoomRunEnd,
+                             kRoomFlagAnyPercent | kRoomFlagMaulEnd, "Darth Maul (Any% End)"});
+    return;
+  }
+  if (!m_run_ended && is_end_scene(111, "door_fight"))
+  {
+    close_active(kRoomChapterEnd);
+    out->push_back(RoomSplit{frame, 0, cur.level, kRoomRunEnd, 0, "Darth Vader (Outro)"});
+    return;
+  }
+  if (!m_run_ended && is_end_scene(119, "door_from_room2"))
+  {
+    close_active(kRoomChapterEnd);
+    out->push_back(RoomSplit{frame, 0, cur.level, kRoomRunEnd, 0, "A New Hope (Outro)"});
+    return;
+  }
+
+  // Chapter end on outro/status request (including Nocuts Noships vehicle skip).
+  bool chapter_split = false;
+  if (cur.pending != old.pending && cur.pending >= 0)
+  {
+    const bool skipping = cur.status_skip && cur.free_play == 0;
+    bool vehicle_skip = false;
+    if (skipping)
+    {
+      for (s32 v : kVehicleStarts)
+      {
+        if (v == cur.pending)
+          vehicle_skip = true;
+      }
+    }
+    if (vehicle_skip)
+    {
+      chapter_split = true;
+    }
+    else if (const auto req_ch = ChapterOf(cur.pending);
+             req_ch && EndsChapter(cur.pending) && m_chapter_ended != req_ch)
+    {
+      m_chapter_ended = req_ch;
+      chapter_split = true;
+    }
+  }
+  if (chapter_split)
+  {
+    close_active(kRoomChapterEnd);
+    return;
+  }
+
+  // Any% room-split rules (Podrace laps + 45 door/level triggers).
+  const bool moved_door = old.door != cur.door;
+  if (cur_ch == 23 && moved_door && cur.door == "door_B" && m_laps < 2)
+  {
+    ++m_laps;
+    close_active(kRoomSplit);
+    start_room(cur.level, kRoomFlagAnyPercent, fmt::format("Podrace · Lap {}", m_laps + 1));
+    return;
+  }
+  for (size_t i = 0; i < sizeof(kRoomRules) / sizeof(kRoomRules[0]); ++i)
+  {
+    if ((m_taken & (1ull << i)) != 0)
+      continue;
+    const RoomRule& r = kRoomRules[i];
+    const bool here = cur_ch == r.chapter || ChapterOf(cur.pending) == r.chapter;
+    bool reached = false;
+    if (r.kind == RoomRule::Kind::Enter)
+      reached = here && moved_door && cur.door == r.door;
+    else if (r.kind == RoomRule::Kind::Leave)
+      reached = here && moved_door && old.door == r.door;
+    else
+      reached = cur.level == r.level && old.level != r.level;
+    if (reached)
+    {
+      m_taken |= (1ull << i);
+      close_active(kRoomSplit);
+      start_room(cur.level >= 0 ? cur.level : r.chapter, kRoomFlagAnyPercent, r.next_name);
+      return;
+    }
+  }
+
+  // Entering a chapter (or leaving a chapter to Diner/Title/Ending).
+  if (cur.level != old.level)
+  {
+    if (cur.level >= 0 && cur.level < kLsw1FirstHubLevel && cur_ch != old_ch)
+    {
+      close_active(kRoomSplit);
+      start_room(cur.level, kRoomFlagAnyPercent, DefaultRoomName(cur.level));
+    }
+    else if (cur.level >= kLsw1FirstHubLevel || cur.level < 0)
+    {
+      close_active(kRoomSplit);
+    }
+    else if (!m_active && cur.level >= 0 && cur.level < kLsw1FirstHubLevel &&
+             !EndsChapter(cur.level))
+    {
+      start_room(cur.level, 0, DefaultRoomName(cur.level));
+    }
+  }
+}
+
+void Lsw1RoomTracker::Finish(u32 frame, std::vector<RoomSplit>* out)
+{
+  if (!out || !m_active)
+    return;
+  if (frame > m_active_start && !m_active_name.empty())
+  {
+    out->push_back(RoomSplit{m_active_start, frame, m_active_level, kRoomSplit, m_active_flags,
+                             m_active_name});
+  }
+  m_active = false;
 }
 
 const char* Lsw1LevelName(s32 level)
@@ -395,6 +758,8 @@ bool Writer::Open(const std::string& path)
   m_marker_loading = false;
   m_marker_paused = false;
   m_pending_markers.clear();
+  m_room_tracker.Reset();
+  m_pending_rooms.clear();
   m_worker_ok = true;
   m_open = true;
   // The worker starts on this path. Split() moves m_current_path on, possibly before the worker
@@ -454,6 +819,7 @@ void Writer::NoteProgress(const Lsw1Progress& progress)
     if (progress.paused)
       m_pending_markers.push_back(Marker{frame, kMarkerPause, 1, 0});
   }
+  m_room_tracker.Update(frame, progress, &m_pending_rooms);
 }
 
 void Writer::EnqueueMarkers()
@@ -464,6 +830,21 @@ void Writer::EnqueueMarkers()
   op.kind = Op::Kind::Markers;
   op.markers = std::move(m_pending_markers);
   m_pending_markers.clear();
+  {
+    std::lock_guard lock(m_mutex);
+    m_queue.push_back(std::move(op));
+  }
+  m_cv.notify_one();
+}
+
+void Writer::EnqueueRooms()
+{
+  if (m_pending_rooms.empty() || m_text_mode)
+    return;
+  Op op;
+  op.kind = Op::Kind::Rooms;
+  op.rooms = std::move(m_pending_rooms);
+  m_pending_rooms.clear();
   {
     std::lock_guard lock(m_mutex);
     m_queue.push_back(std::move(op));
@@ -517,6 +898,7 @@ bool Writer::WriteFrame(int frame, const Orca::Net::Pads& pads, u64 checksum)
   {
     EnqueueBlock();
     EnqueueMarkers();
+    EnqueueRooms();
   }
   return true;
 }
@@ -565,6 +947,8 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
     return {};
   EnqueueBlock();
   EnqueueMarkers();
+  m_room_tracker.Finish(static_cast<u32>(m_recorded), &m_pending_rooms);
+  EnqueueRooms();
   std::string next_path = NextSplitPath(started_unix);
   Op op;
   op.kind = Op::Kind::Split;
@@ -597,6 +981,8 @@ std::string Writer::Split(u64 started_unix, Rollback::MachineImage state)
   m_marker_loading = false;
   m_marker_paused = false;
   m_pending_markers.clear();
+  m_room_tracker.Reset();
+  m_pending_rooms.clear();
   EnqueueProgress();
   return next_path;
 }
@@ -610,6 +996,8 @@ bool Writer::Close()
   }
   EnqueueBlock();
   EnqueueMarkers();
+  m_room_tracker.Finish(static_cast<u32>(m_recorded), &m_pending_rooms);
+  EnqueueRooms();
   {
     std::lock_guard lock(m_mutex);
     Op op;
@@ -911,6 +1299,32 @@ void Writer::WorkerLoop(std::string path)
         }
       }
     }
+    else if (op.kind == Op::Kind::Rooms)
+    {
+      if (!m_text_mode && file.IsOpen() && !op.rooms.empty())
+      {
+        std::vector<u8> payload;
+        for (const RoomSplit& r : op.rooms)
+        {
+          const size_t nlen = std::min<size_t>(r.name.size(), 63);
+          AppendU32(payload, r.start_frame);
+          AppendU32(payload, r.end_frame);
+          AppendU32(payload, static_cast<u32>(r.level));
+          payload.push_back(r.kind);
+          payload.push_back(r.flags);
+          payload.push_back(static_cast<u8>(nlen));
+          payload.push_back(0);
+          payload.insert(payload.end(), r.name.data(), r.name.data() + nlen);
+        }
+        if (!(WriteRawChunk(file, kTagRooms, payload.data(), payload.size()) && file.Flush()))
+        {
+          ok = false;
+          file.Close();
+          std::lock_guard lock(m_mutex);
+          m_worker_ok = false;
+        }
+      }
+    }
     else if (op.kind == Op::Kind::Frames)
     {
       if (!WriteFramesChunk(file, op.frames))
@@ -1125,6 +1539,31 @@ Loaded Load(const std::string& path)
         m.flags = payload[off + 5];
         m.value = static_cast<s32>(ReadU32(payload.data() + off + 8));
         loaded.markers.push_back(m);
+      }
+      continue;
+    }
+
+    if (tag == kTagRooms)
+    {
+      payload.resize(len);
+      if (len > 0 && !file.ReadBytes(payload.data(), len))
+        break;
+      pos += len;
+      for (size_t off = 0; off + 16 <= payload.size();)
+      {
+        RoomSplit r;
+        r.start_frame = ReadU32(payload.data() + off);
+        r.end_frame = ReadU32(payload.data() + off + 4);
+        r.level = static_cast<s32>(ReadU32(payload.data() + off + 8));
+        r.kind = payload[off + 12];
+        r.flags = payload[off + 13];
+        const size_t nlen = payload[off + 14];
+        off += 16;
+        if (off + nlen > payload.size())
+          break;
+        r.name.assign(reinterpret_cast<const char*>(payload.data() + off), nlen);
+        off += nlen;
+        loaded.rooms.push_back(std::move(r));
       }
       continue;
     }

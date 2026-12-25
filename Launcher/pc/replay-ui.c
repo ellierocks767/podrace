@@ -202,15 +202,25 @@ static void push_circle(float cx, float cy, float r, D3DCOLOR c) {
 }
 
 static float text_width(const char *s, float scale) {
-    size_t len = strlen(s);
-    return len ? (float)len * 6.0f * scale - scale : 0.0f;
+    size_t glyphs = 0;
+    for (; *s; ++s, ++glyphs) {
+        if ((unsigned char)s[0] == 0xc2 && (unsigned char)s[1] == 0xb7)
+            ++s;
+    }
+    return glyphs ? (float)glyphs * 6.0f * scale - scale : 0.0f;
 }
 
 static void push_text(float x, float y, float scale, D3DCOLOR c, const char *s) {
     float cx = floorf(x + 0.5f), cy = floorf(y + 0.5f);
     for (; *s; ++s, cx += 6.0f * scale) {
         unsigned char ch = (unsigned char)*s;
-        int idx = (ch >= 32 && ch <= 126) ? (ch - 32) : (ch == 0xb7 ? 95 : 0);
+        int idx;
+        if (ch == 0xc2 && (unsigned char)s[1] == 0xb7) {
+            ++s;
+            idx = 95;
+        } else {
+            idx = (ch >= 32 && ch <= 126) ? (ch - 32) : (ch == 0xb7 ? 95 : 0);
+        }
         const uint8_t *cols = font5x7[idx];
         for (int col = 0; col < 5; ++col) {
             uint8_t bits = cols[col];
@@ -234,6 +244,16 @@ static void fmt_time(uint32_t frame, char *out, size_t cap) {
         snprintf(out, cap, "%u:%02u:%02u", h, m, s);
     else
         snprintf(out, cap, "%u:%02u", m, s);
+}
+
+static void fmt_split_time(uint32_t frames, char *out, size_t cap) {
+    uint32_t cs = (frames % 60) * 100 / 60;
+    uint32_t secs = frames / 60;
+    uint32_t h = secs / 3600, m = (secs / 60) % 60, s = secs % 60;
+    if (h)
+        snprintf(out, cap, "%u:%02u:%02u.%02u", h, m, s, cs);
+    else
+        snprintf(out, cap, "%u:%02u.%02u", m, s, cs);
 }
 
 static const char *speed_label(int idx) {
@@ -415,6 +435,24 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
         push_rect(mx - tw * 0.5f, track_y - hh, mx + tw * 0.5f, track_y + hh, mc);
     }
 
+    // Little room-split markers along the track (subtle ice ticks, green New Game, gold Run End).
+    for (uint32_t i = 0; i < st.room_count; ++i) {
+        const ReplayRoom *r = &st.rooms[i];
+        if (r->start_frame < 1 || r->start_frame > st.total)
+            continue;
+        float rmx = track_x0 + track_w * ((float)(r->start_frame - 1) / span);
+        if (r->kind == ROOM_KIND_NEW_GAME) {
+            push_rect(rmx - 1.0f, track_y - 8.0f, rmx + 1.0f, track_y + 8.0f,
+                      rgba_a(74, 222, 128, 255, bar_alpha));
+        } else if (r->kind == ROOM_KIND_RUN_END) {
+            push_rect(rmx - 1.25f, track_y - 8.5f, rmx + 1.25f, track_y + 8.5f,
+                      rgba_a(250, 204, 21, 255, bar_alpha));
+        } else if (r->kind == ROOM_KIND_SPLIT || r->kind == ROOM_KIND_CHAPTER_END) {
+            push_rect(rmx - 0.75f, track_y - 4.5f, rmx + 0.75f, track_y + 4.5f,
+                      rgba_a(186, 230, 253, 200, bar_alpha));
+        }
+    }
+
     // Seek target indicator.
     if (st.seeking && st.target >= 1 && st.target <= st.total) {
         float tx = track_x0 + track_w * ((float)(st.target - 1) / span);
@@ -431,13 +469,29 @@ void replay_ui_draw(IDirect3DDevice9 *device, UINT width, UINT height) {
     if (dragging || hover_track) {
         uint32_t tip_f = (dragging && drag_frame >= 1) ? drag_frame : frame_for_x(ptr_x, st.total);
         float tip_x = track_x0 + track_w * ((float)(tip_f - 1) / span);
-        char tbuf[32], tip[160];
+        char tbuf[32], sbuf[32], tip[192];
         fmt_time(tip_f, tbuf, sizeof(tbuf));
-        const char *lvl = level_at(&st, tip_f);
-        if (lvl)
-            snprintf(tip, sizeof(tip), "%s \xb7 %s", tbuf, lvl);
-        else
-            snprintf(tip, sizeof(tip), "%s", tbuf);
+        const ReplayRoom *active_room = NULL;
+        for (uint32_t i = 0; i < st.room_count; ++i) {
+            const ReplayRoom *r = &st.rooms[i];
+            if ((r->kind == ROOM_KIND_SPLIT || r->kind == ROOM_KIND_CHAPTER_END) &&
+                r->start_frame <= tip_f && (r->end_frame == 0 || tip_f <= r->end_frame))
+                active_room = r;
+        }
+        if (active_room && active_room->name[0]) {
+            if (active_room->end_frame > active_room->start_frame) {
+                fmt_split_time(active_room->end_frame - active_room->start_frame, sbuf, sizeof(sbuf));
+                snprintf(tip, sizeof(tip), "%s \xb7 %s (%s)", tbuf, active_room->name, sbuf);
+            } else {
+                snprintf(tip, sizeof(tip), "%s \xb7 %s", tbuf, active_room->name);
+            }
+        } else {
+            const char *lvl = level_at(&st, tip_f);
+            if (lvl)
+                snprintf(tip, sizeof(tip), "%s \xb7 %s", tbuf, lvl);
+            else
+                snprintf(tip, sizeof(tip), "%s", tbuf);
+        }
         uint32_t near_f = st.total / 80;
         if (near_f < 30) near_f = 30;
         for (uint32_t i = 0; i < st.marker_count; ++i) {

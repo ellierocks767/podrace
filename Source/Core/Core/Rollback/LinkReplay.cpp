@@ -182,6 +182,19 @@ int s_drag_frame = -1;
 s64 s_last_drag_seek_ms = 0;
 BarLayout s_layout;
 std::vector<PodraceReplay::Marker> s_markers;
+std::vector<PodraceReplay::RoomSplit> s_rooms;
+
+std::string SplitDuration(int frames)
+{
+  const int f = std::max(0, frames);
+  const int cs = (f % 60) * 100 / 60;
+  const int secs = f / 60;
+  const int mins = secs / 60;
+  const int hrs = mins / 60;
+  if (hrs > 0)
+    return fmt::format("{}:{:02}:{:02}.{:02}", hrs, mins % 60, secs % 60, cs);
+  return fmt::format("{}:{:02}.{:02}", mins, secs % 60, cs);
+}
 
 // CPU thread only.
 bool s_show_seek_preview = false;
@@ -486,6 +499,7 @@ void Start(Core::System& system, Player& player)
   {
     std::lock_guard lock(s_ui_mutex);
     s_markers = loaded.markers;
+    s_rooms = loaded.rooms;
   }
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
   {
@@ -684,6 +698,7 @@ void DrawControls()
   bool dragging = false;
   int drag_frame = -1;
   std::vector<PodraceReplay::Marker> markers;
+  std::vector<PodraceReplay::RoomSplit> rooms;
   BarLayout prev_layout;
   {
     std::lock_guard lock(s_ui_mutex);
@@ -693,6 +708,7 @@ void DrawControls()
     dragging = s_dragging;
     drag_frame = s_drag_frame;
     markers = s_markers;
+    rooms = s_rooms;
     prev_layout = s_layout;
   }
 
@@ -889,6 +905,30 @@ void DrawControls()
     draw->AddLine(ImVec2(mx, track_y - half_h), ImVec2(mx, track_y + half_h), mc, thick);
   }
 
+  // Little room-split markers along the track (subtle mint/ice ticks, green New Game, gold Run End).
+  for (const auto& r : rooms)
+  {
+    const int rf = static_cast<int>(r.start_frame);
+    if (rf < start || rf > last)
+      continue;
+    const float room_x = x_for_frame(rf);
+    if (r.kind == PodraceReplay::kRoomNewGame)
+    {
+      draw->AddLine(ImVec2(room_x, track_y - 8.0f), ImVec2(room_x, track_y + 8.0f),
+                    col(74, 222, 128, 255), 2.0f);
+    }
+    else if (r.kind == PodraceReplay::kRoomRunEnd)
+    {
+      draw->AddLine(ImVec2(room_x, track_y - 8.5f), ImVec2(room_x, track_y + 8.5f),
+                    col(250, 204, 21, 255), 2.5f);
+    }
+    else if (r.kind == PodraceReplay::kRoomSplit || r.kind == PodraceReplay::kRoomChapterEnd)
+    {
+      draw->AddLine(ImVec2(room_x, track_y - 4.5f), ImVec2(room_x, track_y + 4.5f),
+                    col(186, 230, 253, 200), 1.5f);
+    }
+  }
+
   // Seek destination marker when seeking.
   if (seeking && target >= start && target <= last)
   {
@@ -908,8 +948,30 @@ void DrawControls()
     const int tip_frame = dragging && drag_frame >= start ? drag_frame : FrameForTrackX(ptr_x, layout);
     const float tip_x = x_for_frame(tip_frame);
     std::string tip = Time(tip_frame - start);
-    if (const std::string lvl = LevelAtFrame(tip_frame); !lvl.empty())
+    const PodraceReplay::RoomSplit* active_room = nullptr;
+    for (const auto& r : rooms)
+    {
+      if ((r.kind == PodraceReplay::kRoomSplit || r.kind == PodraceReplay::kRoomChapterEnd) &&
+          static_cast<int>(r.start_frame) <= tip_frame &&
+          (r.end_frame == 0 || tip_frame <= static_cast<int>(r.end_frame)))
+      {
+        active_room = &r;
+      }
+    }
+    if (active_room)
+    {
+      tip += "  ·  " + active_room->name;
+      if (active_room->end_frame > active_room->start_frame)
+      {
+        tip += " (" +
+               SplitDuration(static_cast<int>(active_room->end_frame - active_room->start_frame)) +
+               ")";
+      }
+    }
+    else if (const std::string lvl = LevelAtFrame(tip_frame); !lvl.empty())
+    {
       tip += "  ·  " + lvl;
+    }
     // Check if pointer is close to a Load / Pause / Desync marker.
     const int near_frames = std::max(30, span / 80);
     for (const auto& m : markers)

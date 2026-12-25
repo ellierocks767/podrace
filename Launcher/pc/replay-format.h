@@ -22,8 +22,20 @@ enum {
     PODP_ROOM = 0x07,
     PODP_SUMMARY = 0x08,
     PODP_EVENT = 0x09,
-    PODP_MODS = 0x0a, // The launcher writes this one, and only it reads it.
+    PODP_MODS = 0x0a,      // The launcher writes this one, and only it reads it.
+    PODP_ROOMS = 0x0b,     // Per-room splits, New Game start, Continue and Run End.
+    PODP_END_SAVES = 0x0c, // SHA-256 of ending save files (JSON), for multi-segment continuity.
     PODP_MAX_CHUNK = 64 << 20,
+};
+
+enum {
+    ROOM_KIND_SPLIT = 1,
+    ROOM_KIND_CHAPTER_END = 2,
+    ROOM_KIND_NEW_GAME = 3,
+    ROOM_KIND_RUN_END = 4,
+    ROOM_KIND_CONTINUE = 5,
+    ROOM_FLAG_ANY_PERCENT = 1,
+    ROOM_FLAG_MAUL_END = 2,
 };
 
 // The words of the game's state that are hashed. A SUMMARY entry holds them after its frame and time.
