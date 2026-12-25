@@ -200,7 +200,7 @@ For missing Wine, DXVK fallback, prefix resets or controller issues, see
 [Troubleshooting: PC version on Linux](../docs/TROUBLESHOOTING.md#pc-version-on-linux).
 
 Podrace records every co-op run, and solo runs when **Save solo runs** is on under **Replays**, as `.podrace-pc` files
-in the Replays folder. Each holds the run's inputs, starting saves and settings, and the game's state
+in the `Replays/PC` folder. Each holds the run's inputs, starting saves and settings, and the game's state
 in every room and every 30 seconds. **Watch** plays one back and compares it with the recording:
 
 - **Verified:** the inputs alone gave the recorded run from start to end.

@@ -68,8 +68,9 @@ way on both.
 - **Windows:** Windows 10 or later, x86-64.
 - **Linux:** x86-64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3 and later).
   The PC version also needs [Wine](Launcher/README.md#requirements-by-distribution).
-- **Controller:** a GameCube controller on an adapter (no setup), a gamepad, or the keyboard. Set up
-  keys and gamepad buttons for ports 1 and 2 on the launcher's Controls page.
+- **Controller:** a GameCube controller on an adapter, a gamepad, or the keyboard. Set up keys and
+  gamepad buttons for ports 1 and 2 on the launcher's Controls page. On Windows an adapter needs the
+  WinUSB driver once, which that page can install.
 - **Network:** most home connections link directly. See
   [connecting](Launcher/README.md#connecting) for strict NAT.
 

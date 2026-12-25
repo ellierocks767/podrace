@@ -201,13 +201,17 @@ If you keep the emulator elsewhere, set it under *Settings → Advanced*.
 If it stops about a second in, it was recorded with an older Podrace. GameCube replays from 0.7.0 only
 play in 0.7.0, because the game's data changed since. The files aren't damaged:
 [that version](https://github.com/ellierocks767/podrace/releases/tag/podrace-v0.7.0) still plays them.
+Take its zip, not the installer, and extract it into its own folder. It updates itself when you close
+it, so keep the zip and extract it again next time.
 
 Otherwise it was recorded with a different disc revision or with codes that rewrite the game. Use the
 same disc image as the recording.
 
-**Failed** after watching someone else's PC replay
+**Failed** after watching someone else's PC replay, or one Podrace has no record of making
 
-**Watch** doesn't use the game states in a file that isn't yours, so it can't put a difference right.
+**Watch** doesn't use the game states in a file Podrace doesn't know is yours, so it can't put a
+difference right. That includes your own runs from an older beta, and ones you finished after closing
+Podrace.
 **Watch with corrections…** does. Only use it if you trust whoever made the file, because a file made to
 do harm could take over your PC that way.
 
