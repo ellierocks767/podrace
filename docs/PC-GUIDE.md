@@ -1,0 +1,111 @@
+# Playing the PC version
+
+A short guide to playing the PC release of *LEGO Star Wars: The Video Game* with Podrace, alone or in
+online co-op. [The README](../Launcher/README.md#pc-version) has the details behind each setting.
+
+## You need
+
+- **The Japanese 1.0 PC release**, already installed. Podrace only accepts that `LegoStarwars.exe`,
+  because the other PC releases have SecuROM copy protection. It never downloads or shares the game.
+- **Windows 10 or later**, or **Linux** with Wine. Wine 10.1 or newer and a Vulkan driver work best.
+  [Packages for each distribution](../Launcher/README.md#requirements-by-distribution).
+- For co-op, a partner with the same game and a Podrace version that runs the same co-op. The room says
+  if yours don't match. Updating both fixes it.
+
+You can play a Windows and a Linux PC together, but not the PC and GameCube versions.
+
+## Set up
+
+1. Get Podrace from the [releases page](https://github.com/ellierocks767/podrace/releases). On Windows
+   run the `.msi`; on Linux unzip the `linux-x64` zip and start `podrace`.
+2. Open **Play**, then the **GGPO** tab. Click **Browse…** and choose the folder with
+   `LegoStarwars.exe`.
+3. Under **PC controls**, pick a keyboard or controller for each player. **Set all in order** goes
+   through every action.
+4. Click **Play locally** to check that the picture, sound and controls are right. On Linux the first
+   start takes longer, while Podrace sets up its own Wine folder.
+
+### Controls
+
+| | Player 1 | Player 2 |
+|---|---|---|
+| Move | WASD | Arrow keys |
+| Jump, confirm | J | Numpad 1 |
+| Attack | K | Numpad 2 |
+| Force | L | Numpad 3 |
+| Tag | I | Numpad 5 |
+| Pause | Esc | |
+| Join | | F2, or Start on the second controller |
+
+These are the defaults. Online, the host uses their Player 1 controls and the guest uses their Player 2
+controls, so the guest should set up Player 2.
+
+| Controller | Windows | Linux |
+|---|---|---|
+| Xbox and other XInput | Works | Works |
+| DualSense, DualShock 4 | Works by USB or Bluetooth | Works, through Wine |
+| GameCube adapter (Wii U mode) | Needs the WinUSB driver, which **Controls** can install. Close Dolphin first. | Through gc2sdl |
+
+If Steam Input or DS4Windows is running, a PlayStation controller can be listed twice. Pick either.
+
+## Play online
+
+1. One player clicks **Open a room** on the **GGPO** tab and sends the four-letter code. The other
+   enters it and clicks **Join**.
+2. Both click **I'm ready**, then the host clicks **Start the run**. Leave the input delay on **Auto**.
+3. **Windows asks about the firewall the first time.** Allow `LegoStarwars.exe`, or your partner can't
+   reach you.
+4. When the game reaches the diner, the guest presses Start to join.
+
+The run uses the **host's** saves and game options, and the host keeps the progress. Your solo saves
+stay separate.
+
+**Ctrl+Shift+R** in the game restarts it. Online, both games restart together.
+
+### If you can't connect
+
+The two PCs connect directly and there is no relay for the PC version, so a few networks can't reach
+each other. The launcher says what seems to be wrong. Try these in order:
+
+1. Allow `LegoStarwars.exe` through Windows Defender Firewall on both PCs, and turn off any VPN.
+2. Install [Tailscale](https://tailscale.com) on both PCs and share the connection.
+3. Try another network. Mobile hotspots, schools and workplaces are the usual problem.
+
+## What's different from the original
+
+Levels, cutscenes and gameplay are the original game's. Podrace changes how it runs:
+
+- **The picture** is always 4:3 with black bars, never stretched, at a steady 60 fps.
+- **Special effects** can be turned on with any graphics card, not only the original's list.
+- **The control stick** gives the same speed in every direction. In the original, a full diagonal push
+  on a round stick only walks.
+- **Short taps count**, even ones shorter than a frame.
+- **Starting is faster**, because the slow graphics card check is skipped.
+- **Online only:** the opening movies are skipped, and level music and ambience are off. Cutscenes and
+  sound effects still play.
+
+**Baby menu** is the developers' debug menu, for practice. It's off unless you turn it on, and in a
+room the host decides. Replays show when it was on.
+
+## Replays
+
+Co-op runs are saved to **Replays**. Turn on **Record solo runs** to save solo ones too. **Watch** plays a
+run back and says whether its inputs alone reproduce it:
+
+- **Verified:** they do, from start to end.
+- **Played with corrections:** it differed somewhere and was put right. Fine for watching.
+- **Failed:** it differed and couldn't go on.
+
+## If something goes wrong
+
+- **It feels slow to respond:** turn **VSync** off. The picture may tear.
+- **It stutters on a 144 or 165 Hz screen:** leave **Refresh rate** on **Automatic**.
+- **The game froze:** wait 10 seconds before closing it, so the log can say where.
+- **`REPAIRED` shows on screen:** the two games differed and the guest's was corrected. You can play on,
+  but please report it.
+- **`DESYNC` shows on screen:** the games no longer match. Stop and restart the run.
+
+To report a problem, use *Settings → Emulator → Export logs…* **before** starting many more runs, and
+have your partner do the same. Attach both zips to an
+[issue](https://github.com/ellierocks767/podrace/issues) with what happened and roughly when.
+[What the zip contains](TROUBLESHOOTING.md#reporting-a-bad-run), which includes your player name.

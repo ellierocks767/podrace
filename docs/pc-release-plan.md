@@ -23,7 +23,7 @@ Ellie reports that testing the current build on Windows is mostly done. What isn
 |---|---|
 | No link between two real home networks | There is no relay, so some pairs may never connect |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
-| Every playable room has had only a short automated run | Story transitions, cutscenes, bosses and later saves could desync or crash |
+| Rooms have had only short automated runs | Bosses, the later parts of rooms and later saves could desync or crash |
 | No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
@@ -143,7 +143,8 @@ record it, and a damaged or altered file is caught.
 
 - [x] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.
   `--rooms` does this for every playable room of the game.
-- [ ] Cover the story transitions between levels, cutscenes, and continuing from a save.
+- [x] Cover the story transitions between levels, cutscenes, and continuing from a save. `pair.py`'s
+  `--room-frames` and `--saves` do this.
 - [ ] Record the slowest replay in each level. Look only at levels where it causes a visible hitch.
 
 **Done when:** every Episode I level has passed a sync test and a short soak. If a level can't be
@@ -164,7 +165,8 @@ automated, two people have played it through.
   9 December, so GameCube players get every change since then at once.
 - [ ] Find out whether [#165](https://github.com/ellierocks767/podrace/issues/165) is a flaky test or a real
   link fault.
-- [ ] A guide for setup, the firewall prompt, controllers, what differs from stock, and how to send logs.
+- [x] [A guide](PC-GUIDE.md) for setup, the firewall prompt, controllers, what differs from stock, and
+  how to send logs.
 
 ### 8. Decide and release (Ellie, 30–31 December)
 

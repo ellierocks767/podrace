@@ -5,8 +5,8 @@
 #include "tour.h"
 
 // As in pair.py. The opening text comes before the first room, and the last is the diner.
-enum { FIRST_ROOM = 3250, ROOM_FRAMES = 1500, LAST_ROOM = 123 };
-static int mode, rooms[128], room_count;
+enum { FIRST_ROOM = 3250, LAST_ROOM = 123 };
+static int mode, rooms[128], room_count, room_frames = 1500;
 
 BOOL tour_init(void) {
     const char *text = getenv("PODRACE_PC_TOUR");
@@ -20,6 +20,9 @@ BOOL tour_init(void) {
                 break;
             room_count++;
         }
+        const char *frames = getenv("PODRACE_PC_ROOM_FRAMES");
+        if (frames && atoi(frames) > 0)
+            room_frames = atoi(frames);
     }
     return mode >= 1 && mode <= 3;
 }
@@ -42,10 +45,10 @@ void tour_door(unsigned frame, int late) {
     // Ask the same outer loop as a story door to load the room, with no save-file edits, intro
     // movie or unlock requirement.
     if (mode == 3) {
-        unsigned since = frame - FIRST_ROOM, next = since / ROOM_FRAMES;
+        unsigned since = frame - FIRST_ROOM, next = since / room_frames;
         if (frame == 1650 && room_count)
             open_door(rooms[0]);
-        else if (frame > FIRST_ROOM && since % ROOM_FRAMES == 0 && next < (unsigned)room_count)
+        else if (frame > FIRST_ROOM && since % room_frames == 0 && next < (unsigned)room_count)
             open_door(rooms[next]);
     }
     if (mode != 1 && mode != 2)

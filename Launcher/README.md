@@ -25,6 +25,8 @@ frame-for-frame identical.
 
 ## PC version
 
+New to it? Start with the [short guide](https://github.com/ellierocks767/podrace/blob/main/docs/PC-GUIDE.md).
+
 Podrace also supports the **Japanese 1.0 PC release** of *LEGO Star Wars: The Video Game*
 (`LegoStarwars.exe`, the one PC build without SecuROM) for solo play and online co-op. Release
 zips (Windows and Linux) and the Windows installer include `podrace-pc.exe` and `podrace-pc.dll`
@@ -337,6 +339,10 @@ and again twice while the game recovers.
 seconds, with `--soak SEED` picking the inputs. The numbers are the game's own, up to 123, and the
 test fails if a room is never seen. Random inputs sometimes walk straight back out of one, so try it
 again by itself before looking for a bug. Add `--synctest 4` to check every step of them.
+`--room-frames 4500` stays in each for 75 seconds instead, long enough for an intro or outro to play and
+lead to the next room by itself.
+`--saves DIR` checks that both games wrote the same saves and keeps them in `DIR`. When `DIR` already has
+some, the games continue from them through the title menu instead of starting a new game.
 `--d3d9 FILE` puts a `d3d9.dll` beside the game, to test another Direct3D.
 To test two machines, run `--seat 0 --relay-listen ADDRESS:PORT` on one and
 `--seat 1 --relay-connect ADDRESS:PORT` on the other, with the same test options on both.
