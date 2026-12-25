@@ -23,7 +23,7 @@ Ellie reports that testing the current build on Windows is mostly done. What isn
 |---|---|
 | No link between two real home networks | There is no relay, so some pairs may never connect |
 | No Intel machine against an AMD one | Every sync result comes from one AMD CPU |
-| Only the diner, *Negotiations* and *Invasion of Naboo* are tested | The other levels, their cutscenes and later saves could desync or crash |
+| Every playable room has had only a short automated run | Story transitions, cutscenes, bosses and later saves could desync or crash |
 | No hour-long replay has been played on another machine | Playback is only proven on runs of about a minute, on the PC that made them |
 
 The old plan finished performance first and made everything else wait. That order is gone: what
@@ -141,7 +141,8 @@ record it, and a damaged or altered file is caught.
 
 ### 5. Cover all of Episode I (agent and players, by 27 December)
 
-- [ ] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.
+- [x] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.
+  `--rooms` does this for every playable room of the game.
 - [ ] Cover the story transitions between levels, cutscenes, and continuing from a save.
 - [ ] Record the slowest replay in each level. Look only at levels where it causes a visible hitch.
 

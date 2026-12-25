@@ -118,6 +118,16 @@ static void push_apart_other(void *ai, int count, void **list, DWORD *fixed, flo
     push_apart(0x4d38c0, ai, count, list, dt);
 }
 
+// Drawing a character works out a matrix for each joint in 0x416a40's 16 KB of stack, then keeps the
+// places of its hands and other attachment points. Some models have points on joints that never get a
+// matrix, so the character would keep whatever was on the stack: not the same after a replayed step,
+// or on the other seat.
+typedef struct { DWORD values[17]; } DrawArgs;
+static int clear_joints(DrawArgs args) {
+    memset((void *)args.values[14], 0, 0x4000);
+    return ((int (*)(DrawArgs))0x4bc590)(args);
+}
+
 static void update(int *flag) {
     if (!linked) {
         replay_step(flag);
@@ -573,6 +583,7 @@ static BOOL install(void) {
          !redirect((BYTE *)0x528f58, 0x4a5e10, trig_table) || !camera_math() ||
          !redirect((BYTE *)0x433959, 0x4d38c0, push_apart_other) ||
          !redirect((BYTE *)0x433982, 0x4d2e10, push_apart_2d) ||
+         !redirect((BYTE *)0x416b0c, 0x4bc590, clear_joints) ||
          !redirect((BYTE *)0x458859, 0x457220, update) ||
          !redirect((BYTE *)0x456834, 0x456590, linked_pad) ||
          !redirect((BYTE *)0x456b27, 0x456590, linked_pad) ||

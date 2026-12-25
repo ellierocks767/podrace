@@ -31,6 +31,8 @@ from pathlib import Path
 
 JP = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e3708ec0db2f0921b"
 
+FIRST_ROOM, ROOM_FRAMES = 3250, 1500  # As in tour.c.
+
 
 def walk(seat):
     # Start a new game, join P2 in the diner, walk through Episode I and
@@ -158,6 +160,34 @@ def soak(seat, seed, frames, analog=False):
         yield end, 0
 
 
+def visit(seat, seed, rooms):
+    # Random pads in one room after another, let go while each door opens.
+    for frame, mask in walk(seat):
+        if frame >= 1360:
+            break
+        yield frame, mask
+    rng = random.Random(2 * seed + seat)
+    for i in range(len(rooms)):
+        frame = FIRST_ROOM + ROOM_FRAMES * i + 50
+        end = frame + ROOM_FRAMES - 80
+        while frame < end:
+            # Hold a direction for a while: short steps only shuffle on the spot.
+            yield frame, rng.choice((1, 2, 4, 8, 5, 6, 9, 10)) | rng.choice((0, 0, 16, 32, 32, 64, 128))
+            frame += rng.randint(5, 40)
+        yield end, 0
+
+
+def room_list(text):
+    # "2-4,8" is rooms 2, 3, 4 and 8 of the game's own list.
+    rooms = []
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        rooms += range(int(first), int(last or first) + 1)
+    if not rooms or min(rooms) < 0 or max(rooms) > 123:
+        raise ValueError(text)
+    return rooms
+
+
 def link_data_dir(src, dst):
     if os.name == "nt":
         subprocess.run(
@@ -193,7 +223,9 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     if args.d3d9:
         shutil.copyfile(args.d3d9, folder / "d3d9.dll")
     link_data_dir(args.exe.parent / "lego_data", folder / "lego_data")
-    if args.soak is not None:
+    if args.rooms:
+        script = visit(seat, args.soak or 0, args.rooms)
+    elif args.soak is not None:
         script = soak(seat, args.soak, args.frames, args.stick)
     else:
         script = (gait if args.gait else tour if args.tour else walk)(seat)
@@ -208,7 +240,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_DELAY=str(args.delay),
         PODRACE_PC_SCRIPT="input.txt",
         PODRACE_PC_INPUT="00414457534a4b4c491b00252726286162636571",
-        PODRACE_PC_TOUR="2" if args.soak is not None else str(int(args.tour)),
+        PODRACE_PC_ROOMS=",".join(map(str, args.rooms or ())),
+        PODRACE_PC_TOUR="3" if args.rooms else "2" if args.soak is not None else str(int(args.tour)),
         PODRACE_PC_SYNCTEST=str(args.synctest),
         PODRACE_PC_TRACE="1",
         PODRACE_WINDOWED="1",
@@ -293,6 +326,7 @@ def stop_game(game):
 
 class Progress:
     def __init__(self, expect_desync=False, expect_drift=False, diverge=(), refused=False):
+        self.reached = set()
         self.initial = {}
         self.moved = set()
         self.tested = set()
@@ -338,6 +372,9 @@ class Progress:
         if text.startswith("PC sync "):
             self.tested.add(int(re.search(r"level=(\d+)", text)[1]))
             self.states.add(text.split("in=")[1])
+        match = re.search(r"level=(\d+) cut=", text)
+        if match:
+            self.reached.add(int(match[1]))
         match = re.search(r"level=(\d+) cut=0", text)
         if match:
             level = int(match[1])
@@ -355,6 +392,19 @@ class Progress:
             raise RuntimeError(f"The games differed again at frame {frame}")
 
     def verify(self, args, folder):
+        if args.rooms:
+            # Random pads can walk out of a door before both have moved, so that only gets a mention.
+            missing = set(args.rooms) - self.reached
+            print(
+                "Rooms",
+                *(f"{r}={'missing' if r in missing else 'ok' if r in self.moved else 'left'}" for r in args.rooms),
+                flush=True,
+            )
+            if missing:
+                raise RuntimeError(f"Never reached rooms {sorted(missing)}")
+            if args.synctest and not set(args.rooms) <= self.tested:
+                raise RuntimeError(f"Missing sync test coverage in {set(args.rooms) - self.tested}")
+            return
         levels = {123, 2, 8} if args.tour else {2}
         if args.frames < (4200 if args.tour else 6780):
             return
@@ -815,7 +865,8 @@ def play(args, root):
         "PODRACE_PC_REPLAY_FAST": "1",
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
-        "PODRACE_PC_TOUR": "2" if args.soak is not None else "1" if args.tour else "",
+        "PODRACE_PC_ROOMS": ",".join(map(str, args.rooms or ())),
+        "PODRACE_PC_TOUR": "3" if args.rooms else "2" if args.soak is not None else "1" if args.tour else "",
     }
     game = launch_seat(args, root, 0, "", "", "", prepare_env(args), extra)
     events = queue.Queue()
@@ -1094,6 +1145,7 @@ def build_parser():
     parser.add_argument("--fullscreen", action="store_true", help="exclusive fullscreen, as on Windows")
     parser.add_argument("--tour", action="store_true", help="test diner, Negotiations and Invasion of Naboo")
     parser.add_argument("--soak", type=int, metavar="SEED", help="random pads across three rooms")
+    parser.add_argument("--rooms", type=room_list, metavar="LIST", help="random pads in each of these rooms, as in 2-4,8")
     parser.add_argument("--stick", action="store_true", help="with --soak, mostly analog directions")
     parser.add_argument("--gait", action="store_true", help="show Player 1's speed at several stick tilts")
     parser.add_argument("--d3d9", type=Path, help="d3d9.dll to put beside the game, such as DXVK's")
@@ -1107,6 +1159,9 @@ def build_parser():
 
 
 def validate_args(parser, args):
+    if args.rooms:
+        args.tour = True
+        args.frames = FIRST_ROOM + ROOM_FRAMES * len(args.rooms)
     if args.soak is not None:
         args.tour = True
         if args.frames is None:

@@ -2,7 +2,8 @@
 #include <windows.h>
 
 // Test only: what the automated tests do to the game, the same in co-op, a solo recording and its
-// playback. PODRACE_PC_TOUR picks the short tour (1) or the long soak (2).
+// playback. PODRACE_PC_TOUR picks the short tour (1), the long soak (2) or
+// every room in PODRACE_PC_ROOMS (3).
 
 BOOL tour_init(void);
 // As a step begins, before its pads.
