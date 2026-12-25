@@ -183,6 +183,7 @@ static void reset_hotkey(void) {
 static void finish_closed_game(const char *reason) {
     replay_close();
     stats_finish(reason);
+    replay_ended();
     TerminateProcess(GetCurrentProcess(), 0);
 }
 
@@ -214,6 +215,22 @@ static DWORD WINAPI local_commands(void *input) {
     return 0;
 }
 
+// The game's own pump doesn't run during a wait, so its X and Alt+F4 would do nothing. Clicks on the
+// rest of the frame stay queued: handling one here would drag the window from inside the wait.
+static BOOL asked_to_close(void) {
+    HWND game = *(HWND *)0x3014d4c;
+    MSG msg;
+    if (!game)
+        return FALSE;
+#define WAITING(message) PeekMessageW(&msg, game, message, message, PM_NOREMOVE)
+    return (WAITING(WM_CLOSE) && msg.message == WM_CLOSE) ||
+           (WAITING(WM_SYSCOMMAND) && msg.message == WM_SYSCOMMAND && (msg.wParam & 0xfff0) == SC_CLOSE) ||
+           (WAITING(WM_SYSKEYDOWN) && msg.message == WM_SYSKEYDOWN && msg.wParam == VK_F4 &&
+            msg.lParam >> 29 & 1) ||
+           (WAITING(WM_NCLBUTTONDOWN) && msg.message == WM_NCLBUTTONDOWN && msg.wParam == HTCLOSE);
+#undef WAITING
+}
+
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
@@ -230,6 +247,8 @@ void link_waiting(void) {
         }
         if (game && !IsWindow(game))
             finish_closed_game("window closed");
+    } else if (asked_to_close()) {
+        finish_closed_game("window closed");
     }
     // Let the same WH_GETMESSAGE hook see taps between 100 ms network
     // polls. Leave system keys (including Alt+F4) to the game's normal pump.

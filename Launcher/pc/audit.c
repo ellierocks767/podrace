@@ -26,10 +26,12 @@ static const struct {
     {0x5d4, TRIGGERS}, {0x230, TRIGGERS}, {0x248, TRIGGERS}, {0x228, TRIGGERS}, {0x758, TRIGGERS},
     {0x714, PICKUPS},
 };
+// Not the 64 score pop-ups below 0x3293b00: drawing the HUD sets where they fly to (47ee82, 47e1cd),
+// which differs between 4:3 and widescreen.
 static const struct {
     DWORD start, end;
 } counters[] = {
-    {0x78b32c, 0x78eda8},   {0x3293470, 0x3293b08}, {0x329bd38, 0x329be68},
+    {0x78b32c, 0x78eda8},   {0x3293b00, 0x3293b08}, {0x329bd38, 0x329be68},
     {0x32b7220, 0x32b7430}, {0x335f15c, 0x3363bb0},
 };
 

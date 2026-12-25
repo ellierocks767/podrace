@@ -93,6 +93,7 @@ The rest are left out for these reasons:
 | `300a000`–`300a0ff`, `2c005f8`–`2c00688` | Screen and device settings |
 | `78afc0`, `2f519f8`, `77c2a8`–`77c2b8`, `3015000`–`301503f` | File loader, file parser and heap bookkeeping during loads |
 | `775aa0` | Whether the window is active; see above |
+| `3291400`–`3293aff`, `+30` of an entry | Where a collected stud flies to on the counter. It is worked out from the screen's size, so its last bits can differ between two PCs. Only drawing reads it |
 | `789da0`–`78afc0` apart from `789db0`, `33afce0` up | The C runtime |
 
 ## When they differ anyway

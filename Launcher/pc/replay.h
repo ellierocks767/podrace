@@ -13,6 +13,7 @@ BOOL replay_recording_alone(void);
 BOOL replay_playing(void);
 unsigned replay_current(void); // The step being played, or being recorded outside co-op.
 BOOL replay_fast(void);
+void replay_ended(void); // The game is closing. Gives the result if that was the file's last step.
 
 // The words every check of the game's state covers, and their hash.
 uint32_t game_state(uint32_t words[STATE_WORDS]);

@@ -385,10 +385,19 @@ static BOOL load_winusb(void) {
     return usb.initialize && usb.free && usb.query && usb.policy && usb.read && usb.write;
 }
 
-static BOOL open_path(const WCHAR *path, void *file) {
-    *(HANDLE *)file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    return *(HANDLE *)file == INVALID_HANDLE_VALUE;
+typedef struct {
+    HANDLE file;
+    DWORD error; // Why it didn't open. Going on with the list loses it.
+} Opened;
+
+static BOOL open_path(const WCHAR *path, void *arg) {
+    Opened *opened = arg;
+    opened->file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (opened->file != INVALID_HANDLE_VALUE)
+        return FALSE;
+    opened->error = GetLastError();
+    return TRUE;
 }
 
 // The adapter's WinUSB interface. Its driver's setup chose the interface class, so ask the device.
@@ -422,12 +431,11 @@ static HANDLE open_adapter(void) {
         GUID class;
         if (CLSIDFromString(text, &class) != S_OK)
             continue;
-        HANDLE opened = INVALID_HANDLE_VALUE;
+        Opened opened = {.file = INVALID_HANDLE_VALUE};
         each_interface(&class, id, open_path, &opened);
-        DWORD error = GetLastError();
-        if (opened != INVALID_HANDLE_VALUE)
-            file = opened;
-        else if (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION)
+        if (opened.file != INVALID_HANDLE_VALUE)
+            file = opened.file;
+        else if (opened.error == ERROR_ACCESS_DENIED || opened.error == ERROR_SHARING_VIOLATION)
             state = ADAPTER_BUSY;
     }
     SetupDiDestroyDeviceInfoList(set);
@@ -575,6 +583,21 @@ static int by_path(const void *a, const void *b) {
     return _wcsicmp(((const Sony *)a)->path, ((const Sony *)b)->path);
 }
 
+// Where a controller goes, or -1 if it's already open or there's no room. One that comes back gets
+// the slot it had, even if both of them dropped.
+static int slot_for(const WCHAR *path) {
+    int unused = -1, closed = -1;
+    for (int s = SLOTS - 1; s >= 0; --s) {
+        if (!_wcsicmp(reading[s].sony.path, path))
+            return reading[s].open ? -1 : s;
+        if (!reading[s].sony.path[0])
+            unused = s;
+        else if (!reading[s].open)
+            closed = s;
+    }
+    return unused >= 0 ? unused : closed;
+}
+
 // In path order, so the launcher and the game number the same controllers alike.
 static void find_sony(void) {
     static SonyList found;
@@ -584,15 +607,7 @@ static void find_sony(void) {
     each_interface(&hid, NULL, add_sony, &found);
     qsort(found.list, (size_t)found.count, sizeof(found.list[0]), by_path);
     for (int i = 0; i < found.count; ++i) {
-        int slot = -1;
-        for (int s = SLOTS - 1; s >= 0; --s) {
-            if (!reading[s].open)
-                slot = s;
-            else if (!_wcsicmp(reading[s].sony.path, found.list[i].path)) {
-                slot = -1;
-                break;
-            }
-        }
+        int slot = slot_for(found.list[i].path);
         if (slot < 0)
             continue;
         HANDLE file = CreateFileW(found.list[i].path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,

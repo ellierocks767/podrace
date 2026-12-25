@@ -13,7 +13,7 @@
 #include <string.h>
 
 enum { DESYNC_WORDS = 6, MAX_DESYNCS = 64 };
-enum { VERIFIED = 0, FAILED = 5, CORRECTED = 6 }; // How the process ends.
+enum { VERIFIED = 0, FAILED = 5, CORRECTED = 6 }; // How the process ends. An unchecked one is CORRECTED.
 
 const uintptr_t replay_seeds[ROOM_SEEDS] = {0x76b024, 0x77a51c, 0x77a624, 0x789db0, 0x798d5c, 0x2c1b588};
 
@@ -217,6 +217,17 @@ static void settle_repairs(void) {
     }
 }
 
+// Whether the recording took the host's state here. A file can call any state a repair, but one that
+// names the repair can't end as a clean run.
+static BOOL repaired_at(uint32_t frame) {
+    for (unsigned i = 0; i < desync_count; ++i) {
+        const uint32_t *d = desyncs[i];
+        if (d[0] == REPLAY_REPAIRED && d[1] == 1 && frame >= d[3] && frame <= d[4] + 1)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static BOOL replaced(uint32_t frame) {
     for (unsigned i = 0; i < desync_count; ++i) {
         const uint32_t *d = desyncs[i];
@@ -253,6 +264,9 @@ static void describe(const PodpReader *r, int end) {
 // --- Playing it ----------------------------------------------------------------------------------
 
 static BOOL playing, fast, strict;
+// A state writes to the game's memory, addresses and all, so a file made for it could take over the
+// PC. The launcher says when the player trusts who made it.
+static BOOL trusted;
 static uint32_t frame, next_check, next_state, next_base, next_room;
 static uint32_t checked, skipped, differences, corrections;
 static BOOL apart; // The game isn't where the file says.
@@ -320,6 +334,7 @@ static BOOL init_playback(const WCHAR *path) {
 
     fast = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_FAST", NULL, 0) != 0;
     strict = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_STRICT", NULL, 0) != 0;
+    trusted = GetEnvironmentVariableW(L"PODRACE_PC_REPLAY_STATES", NULL, 0) != 0;
     if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE) {
         HANDLE t = CreateThread(NULL, 64 * 1024, playback_commands, NULL, 0, NULL);
         if (t)
@@ -328,24 +343,33 @@ static BOOL init_playback(const WCHAR *path) {
     playing = TRUE;
     repair_alone();
     tour_init();
-    say("playing replay (%u frames, %u hashes, %u states)", frame_count, check_count, state_count);
+    say("playing replay (%u frames, %u hashes, %u states%s)", frame_count, check_count, state_count,
+        trusted ? "" : ", not to be used");
     return TRUE;
 }
 
 static void finish(void) {
-    int result = apart ? FAILED : corrections ? CORRECTED : VERIFIED;
+    int result = apart ? FAILED : corrections || !checked ? CORRECTED : VERIFIED;
     say("replay %s frames=%u hashes=%u mismatches=%u corrections=%u skipped=%u%s",
         apart         ? "failed"
         : corrections ? "corrected"
-                      : "complete",
+        : checked     ? "complete"
+                      : "unchecked",
         frame_count, checked, differences, corrections, skipped, note);
     if (apart)
         emit_lk("ended", "Failed: different from frame %u on (%s)%s", first_apart, first_what, note);
     else if (corrections)
         emit_lk("ended", "Played with %u correction%s%s", corrections, corrections == 1 ? "" : "s", note);
+    else if (!checked)
+        emit_lk("ended", "Played, but the file has nothing to check it with%s", note);
     else
         emit_lk("ended", "Verified%s", note);
     TerminateProcess(GetCurrentProcess(), result);
+}
+
+void replay_ended(void) {
+    if (playing && frame == frame_count)
+        finish();
 }
 
 static void differs(uint32_t expected, uint32_t actual, const char *what) {
@@ -388,13 +412,16 @@ static void use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
         const StateHead *h = &s->head;
         if (h->frame != frame || (actual == h->hash && !apart))
             continue;
-        BOOL quiet = h->reason == STATE_REPAIR && !apart; // The recording did the same.
+        // The recording did the same.
+        BOOL quiet = h->reason == STATE_REPAIR && !apart && repaired_at(frame);
         if (!apart && !quiet)
             differs(h->hash, actual, "its saved state");
         const char *why = NULL;
         BOOL tried = FALSE;
         uint32_t words[STATE_WORDS];
-        if (!snapshot_allowed(step_flag))
+        if (!trusted)
+            why = "the file isn't trusted";
+        else if (!snapshot_allowed(step_flag))
             why = "the game is loading";
         else if (now[WORD_LEVEL] != h->level)
             why = "the game is in another level";
@@ -477,13 +504,15 @@ static void play_room(void) {
     if (next_room == room_count || get_u32(rooms[next_room]) != frame)
         return;
     const uint8_t *room = rooms[next_room++];
-    BOOL same = TRUE;
+    // What repair_reseed() sets, if the games had come apart.
+    BOOL same = TRUE, reseeded = desync_count && get_u32(room + 8) & ROOM_RESEEDED;
     for (unsigned i = 0; i < ROOM_SEEDS; ++i) {
         uint32_t *seed = (uint32_t *)replay_seeds[i], value = get_u32(room + 12 + i * 4);
         same = same && *seed == value;
+        reseeded = reseeded && value == repair_seed(frame, i);
         *seed = value;
     }
-    if (same || apart || get_u32(room + 8) & ROOM_RESEEDED)
+    if (same || apart || reseeded)
         return;
     differs(0, 0, "random seeds as a room is built");
     apart = FALSE; // They were all that differed.

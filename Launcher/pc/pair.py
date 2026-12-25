@@ -897,6 +897,7 @@ def play(args, root):
     extra = {
         "PODRACE_PC_REPLAY": str(args.play.resolve()),
         "PODRACE_PC_REPLAY_FAST": "1",
+        "PODRACE_PC_REPLAY_STATES": "" if args.untrusted else "1",
         "PODRACE_PC_LINK": "",
         "PODRACE_PC_SCRIPT": "",
         "PODRACE_PC_ROOMS": ",".join(map(str, args.rooms or ())),
@@ -1191,6 +1192,7 @@ def build_parser():
     parser.add_argument("--record-guest", type=Path, help="the same for seat 1")
     parser.add_argument("--solo", action="store_true", help="play P1's script alone, recording it to --record")
     parser.add_argument("--play", type=Path, metavar="FILE", help="play a replay to its end instead, unpaced")
+    parser.add_argument("--untrusted", action="store_true", help="with --play, don't load the file's game states")
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
     return parser
 

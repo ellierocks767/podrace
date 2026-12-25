@@ -231,14 +231,22 @@ game loads, so use ms to time a run.
 ## Playback
 
 Playback starts from the file's saves and options, feeds the game the recorded inputs, and compares
-the hash wherever there is one. If one differs, it says where and in what, loads the next state in
-the file and carries on.
+the hash wherever there is one. If one differs, it says where and in what. It then loads the next
+state in the file and carries on, if it may.
+
+A state is written straight into the game's memory, so one made to do harm could run code. **Watch**
+therefore loads states only from a file this PC recorded and nobody has changed since. **Watch with
+corrections…** loads them from any file, after a warning.
+
+A co-op repair also reseeds both random generators, and the ROOM chunk marks it with flag 1. Playback
+follows that flag only if the file has a DESYNC and the seeds are the ones a repair sets at that frame.
 
 | Result | Meaning |
 |---|---|
 | **Verified** | The inputs alone gave the recorded state at every hash |
 | **Played with corrections** | It differed, and states from the file put it right. For watching, never proof |
-| **Failed** | It differed, and no later state could be loaded |
+| **Failed** | It differed, and there was no later state, or the file isn't trusted to load one |
+| **Played, but the file has nothing to check it with** | It holds no hash, because it is too short or too damaged |
 
 The result also says when the recording stopped early, is damaged, or had a desync.
 
