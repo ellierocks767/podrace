@@ -32,7 +32,7 @@ mod previews;
 #[cfg(test)]
 mod tests;
 
-use backdrop::hero;
+use backdrop::{band, face, logo_band};
 #[cfg(test)]
 use controls_page::*;
 #[cfg(test)]
@@ -95,7 +95,7 @@ impl App {
         if self.settings.play_pc && self.page == Page::Codes {
             self.page = Page::Play;
         }
-        let nav = egui::Panel::left("nav")
+        egui::Panel::left("nav")
             .exact_size(212.0)
             .resizable(false)
             .show_separator_line(false)
@@ -106,12 +106,8 @@ impl App {
                 bottom: 12,
             }))
             .show(ui, |ui| {
-                backdrop::paint_sidebar_bg(ui.painter(), ui.max_rect().expand2(Vec2::new(14.0, 14.0)));
                 self.sidebar(ui);
             });
-        let edge = nav.response.rect;
-        ui.painter()
-            .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
         self.pc_controls_shown = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))

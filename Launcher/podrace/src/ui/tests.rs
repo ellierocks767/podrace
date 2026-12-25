@@ -659,9 +659,9 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
     let texts = rendered_text(600.0, 480.0, |ui| {
         replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, false, true);
     });
-    assert!(texts.iter().any(|(t, _)| t == "Incompatible version"));
-    assert!(texts.iter().any(|(t, _)| t == "Incomplete"));
-    assert!(texts.iter().any(|(t, _)| t == "Desynced, repaired 2 times"));
+    assert!(texts.iter().any(|(t, _)| t.contains("Incompatible version")));
+    assert!(texts.iter().any(|(t, _)| t.contains("Incomplete")));
+    assert!(texts.iter().any(|(t, _)| t.contains("Desynced, repaired 2 times")));
     assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
     assert!(texts.iter().any(|(t, _)| t == "Export…"));
     assert!(texts.iter().any(|(t, _)| t.contains("Made by an older version")));

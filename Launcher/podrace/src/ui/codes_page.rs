@@ -223,8 +223,7 @@ impl App {
 /// (or Done) was clicked.
 fn code_row(ui: &mut egui::Ui, code: &mut Code, broken: bool, editing: bool) -> bool {
     ui.horizontal(|ui| {
-        toggle(ui, &mut code.enabled);
-        ui.add_space(4.0);
+        ui.checkbox(&mut code.enabled, "");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let clicked = ui.button(if editing { "Done" } else { "Edit" }).clicked();
             ui.with_layout(Layout::top_down(Align::Min), |ui| {

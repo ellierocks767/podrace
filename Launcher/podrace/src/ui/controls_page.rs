@@ -402,12 +402,12 @@ pub(super) enum AdapterAction {
     Credits,
 }
 
-/// The rate the adapter runs at, as a pill: gold when overclocked.
-pub(super) fn rate_pill(ui: &mut egui::Ui, hz: Option<u32>) {
+/// The rate the adapter runs at, gold when overclocked.
+pub(super) fn rate_text(ui: &mut egui::Ui, hz: Option<u32>) {
     match hz {
-        Some(hz) if hz > adapter::STOCK_HZ => pill(ui, &format!("{hz} Hz"), ACCENT),
-        Some(hz) => pill(ui, &format!("{hz} Hz"), WEAK),
-        None => pill(ui, "Not plugged in", WEAK),
+        Some(hz) if hz > adapter::STOCK_HZ => status_text(ui, &format!("{hz} Hz"), ACCENT),
+        Some(hz) => status_text(ui, &format!("{hz} Hz"), WEAK),
+        None => status_text(ui, "Not plugged in", WEAK),
     }
 }
 
@@ -415,7 +415,7 @@ pub(super) fn rate_pill(ui: &mut egui::Ui, hz: Option<u32>) {
 pub(super) fn adapter_heading(ui: &mut egui::Ui, hz: Option<u32>) {
     ui.horizontal(|ui| {
         heading(ui, "GameCube adapter");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| rate_pill(ui, hz));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| rate_text(ui, hz));
     });
 }
 
@@ -435,8 +435,7 @@ pub(super) fn segments(
     );
     let enabled = enabled && ui.is_enabled();
     let p = ui.painter();
-    p.rect_filled(rect, 8, WELL);
-    p.rect_stroke(rect, 8, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+    p.rect_filled(rect, ROUND, WELL);
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + Vec2::new(cell.x * i as f32, 0.0), cell);
@@ -447,13 +446,12 @@ pub(super) fn segments(
         let inner = r.shrink(3.0);
         let p = ui.painter();
         if on {
-            let (fill, edge) = segment_on(enabled);
-            p.rect(inner, 6, fill, edge, egui::StrokeKind::Inside);
+            p.rect_filled(inner, ROUND, segment_fill(enabled));
         } else if response.hovered() && enabled {
-            p.rect_filled(inner, 6, HOVER);
+            p.rect_filled(inner, ROUND, RAISED);
         }
         if response.has_focus() {
-            p.rect_stroke(inner, 6, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
+            p.rect_stroke(inner, ROUND, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
         }
         let color = match (on, enabled) {
             (true, true) => TEXT,
@@ -500,8 +498,7 @@ fn state_line(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(12.0, 19.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 6.0, color.gamma_multiply(0.18));
-        ui.painter().circle_filled(rect.center(), 3.5, color);
+        ui.painter().circle_filled(rect.center(), 4.0, color);
         ui.add(egui::Label::new(RichText::new(text).color(TEXT)).wrap())
     })
     .inner
@@ -1364,7 +1361,7 @@ pub(super) fn keycap(ui: &mut egui::Ui, key: &str) {
     egui::Frame::new()
         .fill(RAISED)
         .stroke(Stroke::new(1.0, EDGE_HOVER))
-        .corner_radius(5)
+        .corner_radius(ROUND)
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(key).size(14.0).color(TEXT));

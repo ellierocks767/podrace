@@ -15,7 +15,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("replays", pc)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
                 let subtitle = if pc {
-                    "Watch your saved PC runs. Your game saves stay untouched."
+                    "Watch your saved PC runs."
                 } else {
                     "Watch your saved GameCube runs."
                 };
@@ -510,7 +510,8 @@ impl<'a> RunCard<'a> {
         }
         if !m.solo {
             let delay = if m.delay == 0 { "Auto delay".into() } else { format!("Delay {}", m.delay) };
-            badges.push((format!("P{}  ·  {delay}", m.seat.min(1) + 1), WEAK));
+            badges.push((format!("Player {}", m.seat.min(1) + 1), WEAK));
+            badges.push((delay, WEAK));
         }
         if m.baby_menu {
             badges.push(("Baby menu".into(), WEAK));
@@ -547,7 +548,7 @@ pub(super) fn replay_card(
     let who = partner.map_or_else(|| "Solo".into(), |p| format!("With {p}"));
     card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if run.warning.is_some() { "Watch anyway" } else { "Watch" };
@@ -586,20 +587,6 @@ pub(super) fn replay_card(
             about.push_str(&format!("   ·   Reached {level}"));
         }
         ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
-        if !run.badges.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.spacing_mut().interact_size.y = 20.0;
-                for (label, color) in &run.badges {
-                    // Frames only know their width after layout. Wrap before starting a pill.
-                    let text = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(13.0), *color);
-                    if ui.available_size_before_wrap().x < text.size().x + 18.0 {
-                        ui.end_row();
-                    }
-                    pill(ui, label, *color);
-                }
-            });
-        }
         if let Some(warning) = &run.warning {
             ui.add(egui::Label::new(RichText::new(warning).small().color(BAD)).wrap());
         }
@@ -629,17 +616,23 @@ pub(super) fn replay_card(
                 {
                     action = Some(ReplayAction::Export(run.path.to_owned()));
                 }
-                let mut info = Vec::new();
+                let mut info = run.badges.clone();
                 if run.size > 0 {
-                    info.push(replays::format_size(run.size));
+                    info.push((replays::format_size(run.size), WEAK));
                 }
                 if !run.version.is_empty() {
-                    info.push(format!("Podrace {}", run.version));
+                    info.push((format!("Podrace {}", run.version), WEAK));
+                }
+                let mut line = egui::text::LayoutJob::default();
+                for (i, (text, color)) in info.iter().enumerate() {
+                    let font = FontId::proportional(13.0);
+                    if i > 0 {
+                        line.append("   ·   ", 0.0, egui::TextFormat::simple(font.clone(), WEAK));
+                    }
+                    line.append(text, 0.0, egui::TextFormat::simple(font, *color));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(info.join("   ·   ")).small().color(WEAK)).truncate(),
-                    );
+                    ui.add(egui::Label::new(line).truncate());
                 });
             });
         });

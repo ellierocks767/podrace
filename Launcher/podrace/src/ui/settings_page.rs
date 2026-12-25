@@ -71,7 +71,7 @@ impl App {
                 let header = ui.horizontal(|ui| {
                     heading(ui, "Advanced");
                     if changed > 0 {
-                        pill(ui, &format!("{changed} changed"), ACCENT);
+                        status_text(ui, &format!("{changed} changed"), WEAK);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let note = if pc { "Port and relays" } else { "Graphics, network and emulator" };
@@ -161,7 +161,7 @@ impl App {
                 });
             });
             row(ui, "Debug logs", |ui| {
-                toggle(ui, &mut s.debug_logs).on_hover_text(
+                ui.checkbox(&mut s.debug_logs, "").on_hover_text(
                     "Log the JIT, warm-up, CPU and connection in detail from the next game. Leave off for runs.",
                 );
             });
@@ -207,15 +207,7 @@ impl App {
 }
 
 pub(super) fn setting_switch(ui: &mut egui::Ui, label: &str, on: &mut bool, help: &str) -> egui::Response {
-    ui.horizontal(|ui| {
-        let mut response = toggle(ui, on).on_hover_text(help);
-        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text(help).clicked() {
-            *on = !*on;
-            response.mark_changed();
-        }
-        response
-    })
-    .inner
+    ui.checkbox(on, label).on_hover_text(help)
 }
 
 fn choice<T: PartialEq>(
@@ -411,15 +403,15 @@ fn advanced_graphics(ui: &mut egui::Ui, s: &mut Settings) {
             ]).on_hover_text("Hybrid ubershaders are recommended. Skip drawing is lighter on slow GPUs but can hide objects while shaders compile.");
         });
         row(ui, "GPU texture decoding", |ui| {
-            toggle(ui, &mut s.gpu_texture_decoding)
+            ui.checkbox(&mut s.gpu_texture_decoding, "")
                 .on_hover_text("Decode GameCube textures on the graphics card instead of the CPU.");
         });
         row(ui, "CPU culling", |ui| {
-            toggle(ui, &mut s.cpu_cull)
+            ui.checkbox(&mut s.cpu_cull, "")
                 .on_hover_text("Skip off-screen draws before sending them to the graphics card.");
         });
         row(ui, "Backend multithreading", |ui| {
-            toggle(ui, &mut s.backend_multithreading)
+            ui.checkbox(&mut s.backend_multithreading, "")
                 .on_hover_text("Record graphics commands on a worker thread with Vulkan or Direct3D 12.");
         });
     });

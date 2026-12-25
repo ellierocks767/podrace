@@ -67,7 +67,7 @@ impl App {
                     } else {
                         format!("LEGO Star Wars: The Video Game  ·  {copy}")
                     };
-                    hero(ui, "Play", &subtitle, |_| {});
+                    logo_band(ui, "Play", &subtitle);
                     self.banners(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {
@@ -467,8 +467,8 @@ impl App {
             });
             if !game.status.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.add_space(94.0);
-                    pill(ui, &game.status, if game.file_ok { GOOD } else { BAD });
+                    ui.add_space(94.0 + ui.spacing().item_spacing.x);
+                    status_text(ui, &game.status, if game.file_ok { GOOD } else { BAD });
                 });
             }
             if let Some(why) = &game.error {
