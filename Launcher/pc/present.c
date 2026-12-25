@@ -541,8 +541,7 @@ static BOOL stock_mode;
 
 static void log_startup(IDirect3D9 *api, UINT adapter, IDirect3DDevice9 *device,
                         const D3DPRESENT_PARAMETERS *shown) {
-    // Native Vulkan threads under Wine inherit the caller's mask at creation.
-    // Wait for CreateDevice to return before narrowing just the game thread.
+    // CreateDevice has returned, so the display driver's own threads are started and stay free.
     static BOOL placed;
     if (!placed) {
         placed = TRUE;

@@ -39,8 +39,8 @@ beside the launcher; the same 32-bit binaries run natively on Windows and throug
 Choose **PC** at the top of the sidebar. On **Play**, select **Browse…** and choose the folder containing `LegoStarwars.exe`. Podrace
 checks the executable's SHA-256 and changes nothing inside the game folder except the options
 file, `SWLEGO.BIN`, after a co-op run you host. It starts a private copy of the game that can use
-up to 4 GB of address space and keeps the main game thread on one logical processor when possible.
-Then start a solo run, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
+up to 4 GB of address space, and on a processor with fast and slow cores it keeps the game on the fast
+ones. Neither needs setting up, so don't patch the game or set its affinity yourself. Then start a solo run, open a PC room or join one. On Linux, install Wine first: Podrace keeps its own prefix
 under its data directory in `pc-wine` (override with `PODRACE_WINEPREFIX` or `PODRACE_WINE`), and
 sets it up automatically on the first start.
 

@@ -8,29 +8,22 @@ static void cpus(void) {
     for (unsigned i = 0; i < ARRAYSIZE(sets); ++i) {
         sets[i].Size = sizeof(*sets);
         sets[i].Type = CpuSetInformation;
-        sets[i].CpuSet.LogicalProcessorIndex = i;
-        sets[i].CpuSet.CoreIndex = i;
-        sets[i].CpuSet.EfficiencyClass = i ? 1 : 0;
+        sets[i].CpuSet.Id = 0x100 + i;
+        sets[i].CpuSet.EfficiencyClass = i > 1;
     }
-    sets[2].CpuSet.CoreIndex = 1; // sibling of CPU 1
-    sets[3].CpuSet.Parked = TRUE;
-    sets[4].CpuSet.Allocated = TRUE;
+    sets[4].CpuSet.Allocated = TRUE; // to another program
     sets[5].CpuSet.Group = 1;
-    sets[6].CpuSet.LogicalProcessorIndex = 33;
-    GROUP_AFFINITY allowed = {.Mask = 0xff};
-    PROCESSOR_NUMBER ideal = {0};
     const BYTE *data = (void *)sets;
-    assert(choose_cpu(data, sizeof(sets), allowed, ideal, 0) == 2);
-    ideal.Number = 2;
-    assert(choose_cpu(data, sizeof(sets), allowed, ideal, 0) == 4);
-    allowed.Mask = 1;
-    assert(choose_cpu(data, sizeof(sets), allowed, ideal, 0) == 1);
-    allowed.Mask = 0xf8;
-    assert(!choose_cpu(data, sizeof(sets), allowed, ideal, 0));
-    allowed.Group = 1;
-    assert(choose_cpu(data, sizeof(sets), allowed, ideal, 0) == 32);
+    ULONG ids[7] = {0};
+    assert(fast_cpus(data, sizeof(sets), 0, ids, 7) == 3);
+    assert(ids[0] == 0x102 && ids[1] == 0x103 && ids[2] == 0x106);
+    // One fast processor isn't a choice, and neither are processors that are all alike.
+    assert(!fast_cpus(data, 3 * sizeof(*sets), 0, ids, 7));
+    assert(!fast_cpus(data, 2 * sizeof(*sets), 0, ids, 7));
+    assert(!fast_cpus(data, sizeof(sets), 1, ids, 7));
     sets[0].Size = 0;
-    assert(!choose_cpu(data, sizeof(sets), allowed, ideal, 0));
+    assert(!fast_cpus(data, sizeof(sets), 0, ids, 7));
+    game_affinity();
 }
 
 static void cache(void) {
@@ -65,9 +58,49 @@ static void cache(void) {
     assert(RemoveDirectoryW(first.path) && RemoveDirectoryW(root.path));
 }
 
-int main(void) {
+// The game must take a d3d9.dll that a player put in its folder over the system's, although its
+// executable is somewhere else. Wine only does that for the executable's own folder.
+static void dlls(void) {
+    WCHAR root[MAX_PATH], before[MAX_PATH], from[MAX_PATH], to[MAX_PATH], self[MAX_PATH];
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"))
+        return;
+    assert(GetCurrentDirectoryW(MAX_PATH, before) && GetTempPathW(MAX_PATH, from));
+    assert(GetTempFileNameW(from, L"pc", 0, root) && DeleteFileW(root) && CreateDirectoryW(root, NULL));
+    assert(GetSystemDirectoryW(from, MAX_PATH) && GetModuleFileNameW(NULL, self, MAX_PATH));
+    wcscat(from, L"\\d3d9.dll");
+    swprintf(to, MAX_PATH, L"%ls\\d3d9.dll", root);
+    assert(CopyFileW(from, to, FALSE) && SetCurrentDirectoryW(root));
+    for (int on = 0; on < 2; ++on) {
+        STARTUPINFOW startup = {.cb = sizeof(startup)};
+        PROCESS_INFORMATION child;
+        WCHAR command[] = L"test dlls";
+        DWORD code;
+        game_dlls(on);
+        assert(CreateProcessW(self, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+        game_dlls(FALSE);
+        assert(WaitForSingleObject(child.hProcess, 30000) == WAIT_OBJECT_0);
+        assert(GetExitCodeProcess(child.hProcess, &code) && code == (on ? 40 : 41));
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
+    assert(SetCurrentDirectoryW(before) && DeleteFileW(to) && RemoveDirectoryW(root));
+}
+
+// 40 if d3d9.dll came from the current folder, 41 if not.
+static int which_dll(void) {
+    WCHAR here[MAX_PATH], there[MAX_PATH];
+    HMODULE dll = LoadLibraryW(L"d3d9.dll");
+    if (!dll || !GetModuleFileNameW(dll, there, MAX_PATH) || !GetFullPathNameW(L"d3d9.dll", MAX_PATH, here, NULL))
+        return 42;
+    return _wcsicmp(here, there) ? 41 : 40;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "dlls"))
+        return which_dll();
     cpus();
     cache();
+    dlls();
     puts("game-start-test: all passed");
     return 0;
 }

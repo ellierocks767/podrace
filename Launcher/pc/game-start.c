@@ -146,3 +146,9 @@ BOOL prepare_image(GameImage *image) {
     CloseHandle(file);
     return check != WRONG;
 }
+
+void game_dlls(BOOL on) {
+    WCHAR folder[MAX_PATH];
+    DWORD length = GetCurrentDirectoryW(ARRAYSIZE(folder), folder);
+    SetDllDirectoryW(on && length && length < ARRAYSIZE(folder) ? folder : NULL);
+}

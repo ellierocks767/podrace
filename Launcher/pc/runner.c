@@ -210,11 +210,16 @@ int wmain(int argc, WCHAR **argv) {
         HANDLE job = CreateJobObjectW(NULL, NULL);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION policy = {0};
         policy.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!job ||
-            !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)) ||
-            !CreateProcessW(image.file ? image.path : L".\\LegoStarwars.exe", command, NULL, NULL,
-                            inherit, CREATE_SUSPENDED, NULL, NULL, &startup, &child)) {
-            DWORD error = GetLastError();
+        BOOL started = job &&
+                       SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy));
+        if (started) {
+            game_dlls(TRUE);
+            started = CreateProcessW(image.file ? image.path : L".\\LegoStarwars.exe", command, NULL, NULL,
+                                     inherit, CREATE_SUSPENDED, NULL, NULL, &startup, &child);
+        }
+        DWORD error = GetLastError();
+        game_dlls(FALSE);
+        if (!started) {
             if (job)
                 CloseHandle(job);
             if (image.file) {

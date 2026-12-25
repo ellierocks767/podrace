@@ -13,5 +13,9 @@ typedef struct {
 // FALSE only for a positively identified wrong executable.
 BOOL prepare_image(GameImage *image);
 
+// Windows looks for the copy's DLLs beside the copy first. A process started while this is on looks in
+// the current folder next, before the system's: binkw32.dll is there, and maybe a player's own d3d9.dll.
+void game_dlls(BOOL on);
+
 // In the game, once the display driver has started its workers.
 void game_affinity(void);

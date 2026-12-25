@@ -4,91 +4,69 @@
 #include "stock.h"
 #include <stdio.h>
 
-// One logical processor for the simulation only. JP's loader waits on an event and sound
-// sleeps between updates. Neither needs to contend with a frame, nor do pads, link or DXVK.
-// Keep the OS's ideal processor on a tie, otherwise spread games over physical cores.
-static DWORD choose_cpu(const BYTE *info, DWORD size, GROUP_AFFINITY allowed, PROCESSOR_NUMBER ideal,
-                        DWORD seed) {
-    DWORD cores[256] = {0};
-    unsigned best = 0;
+// Keep the game's own thread on the fast cores of a processor that also has slow ones. Windows may
+// move it to a slow one, above all while its window isn't in front.
+//
+// The usual fix for old games is a single core. JP 1.0 doesn't need it: its four clock reads take
+// Podrace's clock (hooks.c), its file worker waits for an event and its sound worker sleeps. A game
+// that has to wait for one core while others are free only stutters: held to one, linked games on
+// busy PCs drew 19 late pictures in play, up to 211 ms, against none and 23 ms when free to move.
+
+// The IDs of the fastest processors, or 0 if all are as fast, or too few are to choose from.
+static ULONG fast_cpus(const BYTE *info, DWORD size, WORD group, ULONG *ids, ULONG most) {
+    BYTE best = 0;
+    ULONG count = 0, all = 0;
     for (DWORD at = 0; at < size;) {
         const SYSTEM_CPU_SET_INFORMATION *set = (const void *)(info + at);
         if (size - at < sizeof(*set) || set->Size < sizeof(*set) || set->Size > size - at)
             return 0;
         at += set->Size;
-        if (set->Type != CpuSetInformation || set->CpuSet.Group != allowed.Group ||
-            set->CpuSet.Parked || (set->CpuSet.Allocated && !set->CpuSet.AllocatedToTargetProcess))
+        if (set->Type != CpuSetInformation || set->CpuSet.Group != group ||
+            (set->CpuSet.Allocated && !set->CpuSet.AllocatedToTargetProcess))
             continue;
-        unsigned cpu = set->CpuSet.LogicalProcessorIndex, efficiency = set->CpuSet.EfficiencyClass;
-        // WOW64 masks cannot express processors 32-63. Never fold them onto lower bits.
-        if (cpu >= 32 || !(allowed.Mask & (1ul << cpu)) || efficiency < best)
-            continue;
-        if (efficiency > best) {
-            best = efficiency;
-            memset(cores, 0, sizeof(cores));
+        ++all;
+        if (set->CpuSet.EfficiencyClass > best) {
+            best = set->CpuSet.EfficiencyClass;
+            count = 0;
         }
-        DWORD *core = &cores[set->CpuSet.CoreIndex];
-        if (!*core || (ideal.Group == allowed.Group && cpu == ideal.Number))
-            *core = 1ul << cpu;
+        if (set->CpuSet.EfficiencyClass == best && count < most)
+            ids[count++] = set->CpuSet.Id;
     }
-    unsigned count = 0;
-    for (unsigned i = 0; i < ARRAYSIZE(cores); ++i) {
-        if (!cores[i])
-            continue;
-        if (ideal.Group == allowed.Group && ideal.Number < 32 && cores[i] == (1ul << ideal.Number))
-            return cores[i];
-        cores[count++] = cores[i];
-    }
-    return count ? cores[seed % count] : 0;
+    return count > 1 && count < all ? count : 0;
+}
+
+// Sets *count to how many processors the game's thread was kept to.
+static const char *keep_to_fast(ULONG *count) {
+    HANDLE game = GetCurrentProcess(), thread = GetCurrentThread();
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    typedef BOOL(WINAPI * Get)(HANDLE, ULONG *, ULONG, ULONG *);
+    typedef BOOL(WINAPI * Set)(HANDLE, const ULONG *, ULONG);
+    typedef BOOL(WINAPI * Query)(SYSTEM_CPU_SET_INFORMATION *, ULONG, ULONG *, HANDLE, ULONG);
+    // Not in Windows 8 or older Wine.
+    Get chosen = (void *)GetProcAddress(kernel, "GetProcessDefaultCpuSets");
+    Set choose = (void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets");
+    Query query = (void *)GetProcAddress(kernel, "GetSystemCpuSetInformation");
+    GROUP_AFFINITY affinity;
+    DWORD_PTR process, system;
+    ULONG ids[256], size = 0, already = 0;
+    if (on_wine() || !chosen || !choose || !query)
+        return "left to the system";
+    if (!GetThreadGroupAffinity(thread, &affinity) || !GetProcessAffinityMask(game, &process, &system))
+        return "unknown";
+    if (process != system || !chosen(game, NULL, 0, &already) || already)
+        return "chosen by the player";
+    query(NULL, 0, &size, game, 0);
+    BYTE *info = size ? malloc(size) : NULL;
+    if (info && query((void *)info, size, &size, game, 0))
+        *count = fast_cpus(info, size, affinity.Group, ids, ARRAYSIZE(ids));
+    free(info);
+    if (!*count)
+        return "all alike";
+    return choose(thread, ids, *count) ? "the fast ones" : "could not be chosen";
 }
 
 void game_affinity(void) {
-    HANDLE game = GetCurrentProcess(), thread = GetCurrentThread();
-    GROUP_AFFINITY affinity;
-    if (!GetThreadGroupAffinity(thread, &affinity)) {
-        fprintf(stderr, "Podrace PC: affinity unknown (thread query failed, error %lu)\n", GetLastError());
-        return;
-    }
-    PROCESSOR_NUMBER ideal = {.Number = 255};
-    // Wine reports CPU zero even for simultaneous games.
-    if (!on_wine() && !GetThreadIdealProcessorEx(thread, &ideal))
-        ideal.Number = 255;
-    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
-    // Older Wine builds lack some CPU set APIs. Leave an explicit CPU set alone.
-    typedef BOOL(WINAPI *Selected)(HANDLE, ULONG *, ULONG, ULONG *);
-    Selected defaults = (void *)GetProcAddress(kernel, "GetProcessDefaultCpuSets");
-    Selected selected = (void *)GetProcAddress(kernel, "GetThreadSelectedCpuSets");
-    typedef BOOL(WINAPI *Query)(SYSTEM_CPU_SET_INFORMATION *, ULONG, ULONG *, HANDLE, ULONG);
-    Query query = (void *)GetProcAddress(kernel, "GetSystemCpuSetInformation");
-    ULONG count = 0, size = 0;
-    DWORD error = 0;
-    const char *status = "CPU information unavailable";
-    if ((defaults && (!defaults(game, NULL, 0, &count) || count)) ||
-        (selected && (!selected(thread, NULL, 0, &count) || count))) {
-        status = "keeping existing CPU sets";
-    } else if (query) {
-        query(NULL, 0, &size, game, 0);
-        BYTE *info = size ? malloc(size) : NULL;
-        if (info && query((void *)info, size, &size, game, 0)) {
-            DWORD seed = (GetCurrentProcessId() * 2654435769u) >> 16;
-            DWORD cpu = choose_cpu(info, size, affinity, ideal, seed);
-            if (!cpu) {
-                status = "no suitable CPU";
-            } else if (!SetThreadAffinityMask(thread, cpu)) {
-                error = GetLastError();
-                status = "set failed";
-            } else if (!GetThreadGroupAffinity(thread, &affinity)) {
-                fprintf(stderr, "Podrace PC: affinity unknown (readback failed, error %lu)\n", GetLastError());
-                free(info);
-                return;
-            } else {
-                status = affinity.Mask == cpu ? "simulation only" : "requested mask not in effect";
-            }
-        } else {
-            error = info || !size ? GetLastError() : ERROR_OUTOFMEMORY;
-        }
-        free(info);
-    }
-    fprintf(stderr, "Podrace PC: affinity main group=%u mask=0x%08lx (%s, error %lu)\n",
-            affinity.Group, affinity.Mask, status, error);
+    ULONG count = 0;
+    const char *result = keep_to_fast(&count);
+    fprintf(stderr, "Podrace PC: processors for the game: %s (%lu)\n", result, count);
 }
