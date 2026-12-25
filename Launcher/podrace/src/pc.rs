@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::{game, Event};
+use crate::pc_mods::Mod;
+use crate::{game, pc_mod_files, Event};
 
 /// Cap per-run PC logs on disk so repeated Wine/Xlib/trace errors cannot fill the drive.
 const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
@@ -543,8 +544,8 @@ pub struct LinkPlan {
     pub delay: u8,
     /// What a mod can call the players, Player 1 first (game::seat_names).
     pub names: [String; 2],
-    /// Ids of the mods to turn on (crate::pc_mods).
-    pub mods: Vec<String>,
+    /// The mods to turn on.
+    pub mods: Vec<Mod>,
     /// Settings::pc_show_ping: this player's own choice.
     pub show_ping: bool,
     /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
@@ -557,8 +558,8 @@ pub struct ReplayPlan {
     pub path: PathBuf,
     /// As in LinkPlan, from when it was recorded.
     pub names: [String; 2],
-    /// Ids of the mods to turn on (crate::pc_mods).
-    pub mods: Vec<String>,
+    /// The mods to turn on.
+    pub mods: Vec<Mod>,
     /// Let the game load the states saved in the file. They write to its memory, so only for a file
     /// the player trusts.
     pub states: bool,
@@ -819,12 +820,15 @@ fn drain_until_exit(pipes: &[Receiver<()>]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn configure_env(
     command: &mut Command,
     wine: bool,
     display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
-    mods: &[String],
+    mods: &[Mod],
+    // What pc_mod_files::stage made for those that the player added.
+    mod_files: Option<&Path>,
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) {
@@ -859,8 +863,13 @@ fn configure_env(
     if mods.is_empty() {
         command.env_remove("PODRACE_PC_MODS");
     } else {
-        command.env("PODRACE_PC_MODS", mods.join(","));
+        let name = |m: &Mod| if m.added() { pc_mod_files::staged_name(m) } else { m.id.clone() };
+        command.env("PODRACE_PC_MODS", mods.iter().map(name).collect::<Vec<_>>().join(","));
     }
+    match mod_files {
+        Some(folder) => command.env("PODRACE_PC_MOD_FILES", env_path(folder, wine)),
+        None => command.env_remove("PODRACE_PC_MOD_FILES"),
+    };
     for var in LINK_VARS {
         command.env_remove(var);
     }
@@ -928,7 +937,7 @@ fn prepare_command(
     log: &Path,
     display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
-    mods: &[String],
+    mods: &[Mod],
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
 ) -> Result<Command, String> {
@@ -941,12 +950,15 @@ fn prepare_command(
     } else {
         Command::new(&runner)
     };
+    let added: Vec<&Mod> = mods.iter().filter(|m| m.added()).collect();
+    let mod_files = pc_mod_files::stage(&added).map_err(|why| launch_error(log, why))?;
     configure_env(
         &mut command,
         wine,
         display,
         players,
         mods,
+        mod_files.as_deref(),
         link,
         replay,
     );
@@ -971,7 +983,7 @@ pub fn launch(
     log: &Path,
     display: Display,
     players: [crate::pc_input::Player; 2],
-    mods: &[String],
+    mods: &[Mod],
     record: Option<PathBuf>,
 ) -> Result<SoloGame, String> {
     let log = &rotate_log(log);
@@ -1303,11 +1315,18 @@ mod tests {
         ));
     }
 
+    fn shipped(id: &str) -> Mod {
+        Mod { id: id.into(), ..Default::default() }
+    }
+
     #[test]
     fn solo_env_clears_link_vars_and_keeps_display_and_input() {
         let players = std::array::from_fn(crate::pc_input::defaults);
         let mut command = Command::new("podrace-pc.exe");
-        configure_env(&mut command, false, WINDOWED_768P, Some(players), &["baby-menu".into()], None, None);
+        let mut mods = [shipped("baby-menu"), shipped("moon")];
+        mods[1].file = Some("moon.zip".into());
+        mods[1].hash = "0011223344556677".into();
+        configure_env(&mut command, false, WINDOWED_768P, Some(players), &mods, Some(Path::new("staged")), None, None);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1320,14 +1339,20 @@ mod tests {
             env(&command, "PODRACE_PC_INPUT"),
             Some(Some(players.map(crate::pc_input::Player::encode).concat()))
         );
-        assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(Some("baby-menu".into())));
+        assert_eq!(
+            env(&command, "PODRACE_PC_MODS"),
+            Some(Some("baby-menu,moon@0011223344556677".into()))
+        );
+        let files = env(&command, "PODRACE_PC_MOD_FILES").flatten().unwrap();
+        assert!(Path::new(&files).is_absolute() && files.ends_with("staged"), "{files}");
         for var in LINK_VARS {
             assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
         assert!(test_only("PODRACE_PC_TEST_DESYNC") && test_only("PODRACE_PC_SCRIPT"));
         assert!(!test_only("PODRACE_PC_STOCK") && !test_only("PODRACE_PC_REFRESH"));
-        configure_env(&mut command, false, Display::default(), Some(players), &[], None, None);
+        configure_env(&mut command, false, Display::default(), Some(players), &[], None, None, None);
         assert_eq!(env(&command, "PODRACE_PC_MODS"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_MOD_FILES"), Some(None));
     }
 
     // The fake PC runner is a shell script.
@@ -1371,7 +1396,7 @@ mod tests {
             peer: "peer-2222".into(),
             delay: 3,
             names: ["Ada".into(), "Bo".into()],
-            mods: vec!["baby-menu".into(), "other".into()],
+            mods: vec![shipped("baby-menu"), shipped("other")],
             show_ping: true,
             record: None,
         };
@@ -1383,6 +1408,7 @@ mod tests {
             WINDOWED_768P,
             Some(players),
             &plan.mods,
+            None,
             Some(&plan),
             None,
         );
@@ -1494,12 +1520,12 @@ mod tests {
         let mut plan = ReplayPlan {
             path: PathBuf::from("/tmp/example.podrace-pc"),
             names: ["Ada".into(), "Bo".into()],
-            mods: vec!["baby-menu".into(), "other".into()],
+            mods: vec![shipped("baby-menu"), shipped("other")],
             states: false,
             from_frame: 0,
         };
         let configure = |command: &mut Command, plan: &ReplayPlan| {
-            configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, Some(plan));
+            configure_env(command, true, WINDOWED_768P, None, &plan.mods, None, None, Some(plan));
         };
         configure(&mut command, &plan);
         let env = |command: &Command, key: &str| {
@@ -1771,7 +1797,7 @@ mod tests {
     fn display_env_only_says_what_differs_from_the_default() {
         let env = |display: Display, key: &str| {
             let mut command = Command::new("podrace-pc.exe");
-            configure_env(&mut command, false, display, None, &[], None, None);
+            configure_env(&mut command, false, display, None, &[], None, None, None);
             let value = command.get_envs().find(|(k, _)| *k == key);
             value.and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
@@ -1800,7 +1826,7 @@ mod tests {
             states: false,
             from_frame: 0,
         };
-        configure_env(&mut command, false, fullscreen, None, &[], None, Some(&plan));
+        configure_env(&mut command, false, fullscreen, None, &[], None, None, Some(&plan));
         let windowed = command
             .get_envs()
             .find(|(k, _)| *k == "PODRACE_WINDOWED")
@@ -1813,7 +1839,7 @@ mod tests {
     fn wine_is_told_whether_to_sync() {
         let env = |display: Display| {
             let mut command = Command::new("podrace-pc.exe");
-            configure_env(&mut command, true, display, None, &[], None, None);
+            configure_env(&mut command, true, display, None, &[], None, None, None);
             let value = command.get_envs().find(|(k, _)| *k == "PODRACE_PC_VSYNC");
             value.and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };

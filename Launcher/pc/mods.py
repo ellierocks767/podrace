@@ -5,6 +5,8 @@
     mods.py check             the manifests and evidence of every mod
     mods.py build DIRECTORY   an object for each mod, and catalogue.c, which lists them
 
+modkit.py pack makes a mod into a file for the launcher's Mods page.
+
 It takes the mods in mods/, and those in any folders of mods that PODRACE_PC_MOD_FOLDERS names.
 """
 import argparse
@@ -14,6 +16,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +39,8 @@ PODRACE = {"mod_text", "mod_text_width", "mod_box", "mod_drawn_at", "mod_player_
 # A replaced texture: the size and hash of the game's own, which "modkit.py textures" names.
 TEXTURE = re.compile(r"[1-9]\d*x[1-9]\d*-[0-9a-f]{16}")
 TEXTURES_MAX = 16 << 20
+# The most that the launcher takes in one file: podrace/src/pc_mod_files.rs has these too.
+PACKED_TEXTURES, PACKED_PIXELS = 4096, 64 << 20
 ADDRESS = re.compile(r"\b0x([0-9a-f]{6,7})\b", re.I)
 IMAGE = range(0x401000, 0x33B2000)
 
@@ -73,6 +79,8 @@ def read(folder):
     """The manifest, checked, with the mod's id and hash."""
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", folder.name) or len(folder.name) > 40:
         raise Wrong("a mod's folder has a short name of lowercase letters, digits and hyphens")
+    if re.fullmatch(r"con|prn|aux|nul|(com|lpt)[0-9]", folder.name):
+        raise Wrong(f"Windows can't have a file called {folder.name}, so the mod's folder needs another name")
     for name in ("mod.json", "README.md"):
         if not (folder / name).is_file():
             raise Wrong(f"{name} is missing")
@@ -191,7 +199,57 @@ def build(out):
         "// Written by mods.py.\n#include \"mods.h\"\n#pragma clang diagnostic ignored \"-Wc23-extensions\" // #embed\n" + "".join(declared) +
         "const ModEntry mod_entries[] = {\n" + "".join(entries) + "    {0},\n};\n"
         "__attribute__((used)) const char mod_catalogue[] =\n    " + c_string(MARKER) + "\n    " +
-        c_string(json.dumps(listed)) + ";\n", encoding="utf-8")
+        c_string(json.dumps(listed)) + ";\n"
+        "const ModCall mod_calls[] = {\n" + "".join(f"    {{{c_string(n)}, (void *){n}}},\n" for n in sorted(PODRACE)) +
+        "    {0},\n};\n", encoding="utf-8")
+
+
+# What a packed mod has besides its own code. added.c calls podrace_mod, which gets the functions of mod.h
+# from the Podrace that is running, so that the file also works with later ones.
+PACKED = """#include "mod.h"
+%s
+__declspec(dllexport) const Mod *podrace_mod(void *(*find)(const char *)) {
+    (void)find;
+%s    return &mod;
+}
+"""
+
+
+def compiled(folder, out):
+    """The mod's code as a DLL that Podrace can load."""
+    compile_mod(folder, out)
+    symbol = symbol_of(folder)
+    obj, stub, dll = out / f"{symbol}.o", out / "packed.c", out / "mod.dll"
+    used = {line.removeprefix("_") for line in tool("llvm-nm", "--undefined-only", "--format=just-symbols", obj).split()}
+    calls = sorted(used & PODRACE)
+    stub.write_text(PACKED % (
+        "".join(f'void *at_{n} __asm__("at_{n}");\n'
+                f'__asm__(".globl _{n}\\n_{n}: jmp *at_{n}");\n' for n in calls),
+        "".join(f'    if (!(at_{n} = find("{n}")))\n        return 0;\n' for n in calls)), encoding="utf-8")
+    tool(COMPILER, *FLAGS, f"-Dmod={symbol}", "-I", HERE, "-shared", "-s", "-Wl,--no-insert-timestamp", stub, obj,
+         "-o", dll)
+    return dll.read_bytes()
+
+
+def pack(folder, file):
+    """Writes the mod as one file that the launcher's Mods page takes. Returns its manifest."""
+    manifest = read(folder)
+    pictures = textures(folder)
+    if len(pictures) > PACKED_TEXTURES:
+        raise Wrong(f"a file can hold {PACKED_TEXTURES} textures, and it has {len(pictures)}")
+    pixels = sum(int.from_bytes(size[:4], "big") * int.from_bytes(size[4:], "big")
+                 for size in (p.read_bytes()[16:24] for p in pictures))
+    if pixels > PACKED_PIXELS:
+        raise Wrong(f"a file can hold {PACKED_PIXELS // 1_000_000} million pixels of textures, and it has "
+                    f"{pixels / 1_000_000:.0f} million")
+    contents = {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+    if "mod.c" in contents:
+        with tempfile.TemporaryDirectory() as out:
+            contents["mod.dll"] = compiled(folder, Path(out))
+    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as packed:
+        for name, data in contents.items():
+            packed.writestr(zipfile.ZipInfo(f"{folder.name}/{name}"), data, zipfile.ZIP_DEFLATED)
+    return manifest
 
 
 def checked():

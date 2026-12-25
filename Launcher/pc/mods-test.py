@@ -6,6 +6,7 @@ import os
 import shutil
 import struct
 import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -57,6 +58,7 @@ def manifests(root):
     assert mods.read(make(root, **{"more.h": "\n"}))["hash"] != first["hash"]
 
     wrong("short name", "A_Mod")
+    wrong("Windows can't have", "nul")
     wrong("README.md is missing", **{"README.md": None})
     wrong("needs exactly these", manifest={"licence": "x"})
     wrong("longer than 40", manifest={"name": "x" * 41})
@@ -88,6 +90,34 @@ def together(root):
     os.environ["PODRACE_PC_MOD_FOLDERS"] = ""
 
 
+def packed(root, *args, **files):
+    """What is in the file of a mod."""
+    folder, file = make(root, *args, **files), root / "packed.zip"
+    mods.pack(folder, file)
+    first = file.read_bytes()
+    mods.pack(folder, file)
+    assert file.read_bytes() == first, "packing it twice gives the same file"
+    with zipfile.ZipFile(file) as inside:
+        return {name: inside.read(name) for name in inside.namelist()}
+
+
+def looks_file(root):
+    inside = packed(root, "looks", {"changes_game": False}, **{"mod.c": None, f"textures__{TEXTURE}": png(64, 64)})
+    assert set(inside) == {"looks/mod.json", "looks/README.md", f"looks/textures/{TEXTURE}"}
+    assert inside[f"looks/textures/{TEXTURE}"] == png(64, 64)
+
+    def wrong(expected, count, side):
+        pictures = {f"textures__4x4-{i:016x}.png": png(side, side) for i in range(count)}
+        names = "\n".join(pictures).replace("textures__", "")
+        folder = make(root, "looks", {"changes_game": False}, **{"mod.c": None, "README.md": names, **pictures})
+        mods.read(folder)
+        refused(lambda: mods.pack(folder, root / "no.zip"), expected)
+        assert not (root / "no.zip").exists()
+
+    wrong("4096 textures, and it has 4097", 4097, 4)
+    wrong("67 million pixels", 17, 2048)
+
+
 def code(root):
     out = root / "out"
     out.mkdir()
@@ -96,6 +126,10 @@ def code(root):
         refused(lambda: mods.compile_mod(make(root, **{"mod.c": text + CODE}), out), expected)
 
     mods.compile_mod(make(root), out)
+    inside = packed(root)
+    assert set(inside) == {"a-mod/mod.json", "a-mod/README.md", "a-mod/mod.c", "a-mod/mod.dll"}
+    dll = inside["a-mod/mod.dll"]
+    assert dll.startswith(b"MZ") and b"podrace_mod\0" in dll
     wrong("doesn't compile", "int x\n")
     wrong("outside its memory", "int count; int next(void) { return ++count; }\n")
     wrong("can't use rand", "#include <stdlib.h>\nint any(void) { return rand(); }\n")
@@ -107,6 +141,7 @@ def main():
         root = Path(folder)
         manifests(root)
         together(root)
+        looks_file(root)
         if shutil.which(mods.COMPILER):
             code(root)
             print("mods.py refuses what it should")

@@ -288,7 +288,8 @@ corrections…** loads them from any file, after a warning.
 
 Playback turns on the mods that change the game, and the ones the recording player had for looks. If
 this Podrace lacks one that changes the game, it names it and doesn't start. If it has another build
-of one, it says so and plays.
+of one that ships with Podrace, it says so and plays. One that was added from a file has to be the same
+file. A mod that only changed looks, and changes the game in this Podrace's version, stays off.
 
 A co-op repair also reseeds both random generators, and the ROOM chunk marks it with flag 1. Playback
 follows that flag only if the file has a DESYNC and the seeds are the ones a repair sets at that frame.

@@ -101,6 +101,10 @@ their character, and you can have it on without the other player.
   each, and the room names one that doesn't match.
 - **Looks only:** each player picks their own.
 
+**Add a mod** takes a mod's `.zip` file that you [made](pc-modding.md) or got from another player. Mods that you add
+aren't checked by anyone at Podrace, and one with code could do harm to your PC, so only add files from people you
+trust. In a room you both need the same file of a mod that changes the game.
+
 A mod that doesn't fit your game stops it from starting, and the launcher names it. Replays list the mods
 that were on, for both players, and **Watch** turns on the same ones.
 

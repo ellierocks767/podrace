@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mods.h"
+#include "added.h"
 #include "code.h"
 #include "link.h"
 #include "pad-word.h"
@@ -63,14 +64,18 @@ static BOOL choose(void) {
     if (!size)
         return TRUE;
     for (char *id = strtok(list, ","); id; id = strtok(NULL, ",")) {
-        const ModEntry *entry = find_mod(id);
+        char why[200];
+        BOOL added = strchr(id, '@') != NULL;
+        const ModEntry *entry = added ? added_load(id, why, sizeof(why)) : find_mod(id);
+        if (!entry && added)
+            return refuse("%s", why);
         if (!entry)
             return refuse("This Podrace doesn't have the mod %.60s", id);
         if (entry->mod->made_for != MOD_INTERFACE || entry->mod->memory_size > MOD_MEMORY_MAX)
             return refuse("The mod %s was made for a different version of Podrace", entry->name);
         BOOL twice = FALSE;
         for (unsigned i = 0; i < on_count; ++i)
-            twice |= on[i] == entry;
+            twice |= !strcmp(on[i]->id, entry->id);
         if (twice)
             continue;
         if (on_count == MAX_MODS)
@@ -106,8 +111,10 @@ static BOOL fits(const ModChange *c) {
 }
 
 static const char *name_of(const char *id) {
-    const ModEntry *entry = find_mod(id);
-    return entry ? entry->name : id;
+    for (unsigned i = 0; i < on_count; ++i)
+        if (!strcmp(on[i]->id, id))
+            return on[i]->name;
+    return id;
 }
 
 static BOOL write_change(const ModChange *c) {

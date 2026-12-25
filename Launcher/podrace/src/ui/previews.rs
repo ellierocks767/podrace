@@ -57,6 +57,7 @@ pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
         about: about.into(),
         changes_game,
         hash: "0011223344556677".into(),
+        ..Default::default()
     };
     app.pc_mods = Some(Ok(vec![
         module("baby-menu", "Baby menu", "Lists the developers' LEGO Options menu in the pause menu, and lets you pause during cutscenes.", true),
@@ -65,6 +66,29 @@ pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
     app.replays = Some(replay_list());
     app.pc_replays = Some(pc_replay_list());
     app
+}
+
+/// Two mods from files, next to those that are part of Podrace.
+fn add_mods(app: &mut App) {
+    std::fs::create_dir_all(&app.dirs.data).unwrap();
+    let Some(Ok(mods)) = &mut app.pc_mods else { return };
+    for (id, name, about, changes_game) in [
+        ("moon-gravity", "Moon gravity", "Everyone falls more slowly, so jumps go higher and further.", true),
+        ("test-card", "Test card", "Replaces two of the floors with a checkerboard.", false),
+    ] {
+        mods.push(crate::pc_mods::Mod {
+            id: id.into(),
+            name: name.into(),
+            author: "Another runner".into(),
+            version: "1.0".into(),
+            about: about.into(),
+            changes_game,
+            hash: "8899aabbccddeeff".into(),
+            file: Some(format!("/data/pc-mods/{id}.zip").into()),
+            code: changes_game,
+        });
+    }
+    app.settings.pc_mods = vec!["moon-gravity".into()];
 }
 
 fn replay_list() -> Vec<replays::Replay> {
@@ -167,7 +191,7 @@ pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         _pc_lock: None,
         restart: false,
         starting: false,
-        told_looks: Vec::new(),
+        told_mods: None,
     });
     app.log = vec!["Partner joined the room.".into(), "Partner: gl hf".into()];
 }
@@ -201,6 +225,34 @@ fn render_page_previews() {
             a.page = Page::Mods;
             let baby = a.pc_mod_list()[0].room_mod();
             a.lobby.as_mut().unwrap().room_settings.mods = vec![baby];
+        }),
+        ("mods-adding", |a, _| {
+            add_mods(a);
+            a.page = Page::Mods;
+            let file = a.dirs.data.join("moon-gravity.zip");
+            std::fs::write(&file, crate::pc_mod_files::tests::code_mod("moon-gravity", true)).unwrap();
+            a.adding_pc_mod = Some(crate::pc_mod_files::open(&file, &[]).unwrap());
+        }),
+        ("mods-added", |a, _| {
+            add_mods(a);
+            a.page = Page::Mods;
+            a.notice = Some("Added Test card 1.0. It's off until you turn it on.".into());
+        }),
+        ("mods-removing", |a, mode| {
+            add_mods(a);
+            enter_room(a, mode, 1, true);
+            a.page = Page::Mods;
+            a.lobby.as_mut().unwrap().room_settings.mods = vec![podrace_proto::RoomMod {
+                id: "big-heads".into(),
+                name: "Big heads".into(),
+                version: "0.3".into(),
+                hash: "ffff".into(),
+            }];
+            a.removing_pc_mod = a.pc_mod_list()[2].file.clone();
+            a.broken_pc_mods = vec![crate::pc_mod_files::Broken {
+                path: "/data/pc-mods/old-mod.zip".into(),
+                why: "The .zip is damaged. Get it again.".into(),
+            }];
         }),
         ("replays", |a, _| a.page = Page::Replays),
         ("replays-trust", |a, _| {

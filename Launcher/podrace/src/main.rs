@@ -17,6 +17,7 @@ mod net;
 mod pc;
 mod pc_input;
 mod pc_linux;
+mod pc_mod_files;
 mod pc_mods;
 mod pc_pads;
 mod pc_replays;
@@ -162,8 +163,8 @@ struct Lobby {
     restart: bool,
     /// The host has asked the server to start and it hasn't answered yet.
     starting: bool,
-    /// PC: ids of the mods the partner knows change only what we see.
-    told_looks: Vec<String>,
+    /// PC: what the partner was last told about our mods (`tell_mods`).
+    told_mods: Option<serde_json::Value>,
 }
 
 struct Reconnect {
@@ -506,8 +507,15 @@ struct App {
     saved: Settings,
     codes: Codes,
     page: Page,
-    /// The PC game's mods in this Podrace. None until a page needs them (`load_pc_mods`).
+    /// The PC game's mods in this Podrace and those the player added. None until a page needs them
+    /// (`load_pc_mods`).
     pc_mods: Option<Result<Vec<pc_mods::Mod>, String>>,
+    /// Files among the added mods that can't be used.
+    broken_pc_mods: Vec<pc_mod_files::Broken>,
+    /// A mod's file that the player picked, until they say whether to add it.
+    adding_pc_mod: Option<pc_mod_files::Package>,
+    /// The added mod whose Remove button was clicked, until they say whether to.
+    removing_pc_mod: Option<std::path::PathBuf>,
     /// The code open in the editor.
     code_open: Option<usize>,
     /// Codes being pasted in, while that box is open.
@@ -642,6 +650,9 @@ impl App {
             codes,
             page: Page::Play,
             pc_mods: None,
+            broken_pc_mods: Vec::new(),
+            adding_pc_mod: None,
+            removing_pc_mod: None,
             code_open: None,
             paste: None,
             events_tx,
@@ -914,14 +925,14 @@ impl App {
             return;
         }
         self.load_pc_mods();
-        let mods = self.settings.pc_mods.clone();
-        let used = match self.picked_pc_mods() {
-            Ok(list) => list.iter().map(|m| pc_mods::Used::new(m, &[0])).collect::<Vec<_>>(),
+        let mods = match self.picked_pc_mods() {
+            Ok(mods) => mods,
             Err(why) => {
                 self.error = Some(why);
                 return;
             }
         };
+        let used: Vec<_> = mods.iter().map(|m| pc_mods::Used::new(m, &[0])).collect();
         self.pc_starting = true;
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
@@ -1014,20 +1025,16 @@ impl App {
                 link: Some(podrace_proto::LINK_COMPAT),
                 player_ports: false,
                 room_settings: true,
-                mods: Some(
-                    self.pc_mod_list()
-                        .iter()
-                        .filter(|m| m.changes_game)
-                        .map(|m| m.room_mod().key())
-                        .collect(),
-                ),
+                mods: Some(pc_mods::game_keys(self.pc_mod_list())),
             },
         }
     }
 
     /// Reads the PC game's mods again: someone writing one rebuilds them while Podrace is open.
     fn load_pc_mods(&mut self) {
-        self.pc_mods = Some(pc_mods::all());
+        let (added, broken) = pc_mod_files::list(&self.dirs.data);
+        self.pc_mods = Some(pc_mods::all(added));
+        self.broken_pc_mods = broken;
     }
 
     fn pc_mod_list(&self) -> &[pc_mods::Mod] {
@@ -1066,28 +1073,29 @@ impl App {
         Ok((shared, looks))
     }
 
-    /// Tells the partner which mods change only what we see, once they are here and whenever it
-    /// changes. Both ready up after that, so both replays have the same list.
-    fn tell_looks(&mut self) {
+    /// Tells the partner which mods change only what we see and which others we have, once they are
+    /// here and whenever it changes. Both ready up after that, so both replays have the same list.
+    fn tell_mods(&mut self) {
         let looks: Vec<_> = self
             .picked_pc_mods()
             .unwrap_or_default()
             .into_iter()
             .filter(|m| !m.changes_game)
             .collect();
-        let ids: Vec<String> = looks.iter().map(|m| m.id.clone()).collect();
+        let message = pc_mods::to_message(&looks, self.pc_mod_list());
         let Some(lobby) = &mut self.lobby else { return };
         // An older Podrace would hand the message to its game.
         let knows = lobby.peer.as_ref().is_some_and(|p| p.player.mods.is_some());
-        if lobby.mode != RoomMode::Pc || self.run.is_some() || !knows || lobby.told_looks == ids {
+        let told = lobby.told_mods.as_ref() == Some(&message);
+        if lobby.mode != RoomMode::Pc || self.run.is_some() || !knows || told {
             return;
         }
         if lobby.ready {
             lobby.ready = false;
             lobby.room.send(ClientMsg::Ready { ready: false, swapped: lobby.swapped });
         }
-        lobby.room.send(ClientMsg::Signal { data: pc_mods::to_message(&looks) });
-        lobby.told_looks = ids;
+        lobby.room.send(ClientMsg::Signal { data: message.clone() });
+        lobby.told_mods = Some(message);
     }
 
     fn local_room_settings(&self) -> RoomSettings {
@@ -1282,7 +1290,7 @@ impl App {
             _pc_lock: pc_lock,
             restart: false,
             starting: false,
-            told_looks: Vec::new(),
+            told_mods: None,
         });
     }
 
@@ -1925,6 +1933,8 @@ impl App {
                     if !pc_run {
                         self.sync_host_room_settings();
                     }
+                    // Someone who joined while the game was closing hasn't heard it.
+                    self.tell_mods();
                     if pc_run && self.lobby.as_ref().is_some_and(|l| l.restart) {
                         self.ready_to_restart();
                     }
@@ -1988,14 +1998,14 @@ impl App {
                     ready: false,
                     looks: Vec::new(),
                 });
-                lobby.told_looks.clear();
+                lobby.told_mods = None;
                 if lobby.seat == 0 && lobby.room_settings_sync {
                     lobby.room_settings = local_settings.clone();
                     lobby.room.send(ClientMsg::SetRoomSettings {
                         settings: local_settings,
                     });
                 }
-                self.tell_looks();
+                self.tell_mods();
             }
             ServerMsg::PeerAway => {
                 if let Some(peer) = &lobby.peer {
@@ -2126,9 +2136,11 @@ impl App {
                 }
             }
             ServerMsg::Signal { data } => {
-                if let Some(looks) = pc_mods::from_message(&data) {
+                if let Some(told) = pc_mods::from_message(&data) {
                     if let Some(peer) = &mut lobby.peer {
-                        peer.looks = looks;
+                        peer.looks = told.looks;
+                        // They can add one while in the room.
+                        peer.player.mods = told.have.or(peer.player.mods.take());
                     }
                     return;
                 }
@@ -2451,7 +2463,7 @@ impl App {
         let Some(peer) = &lobby.peer else { return };
         let (mods, used) = match self.room_pc_mods(&peer.player) {
             Ok((shared, looks)) => (
-                shared.iter().chain(&looks).map(|m| m.id.clone()).collect(),
+                shared.iter().chain(&looks).cloned().collect(),
                 pc_mods::used_in_room(&shared, &looks, lobby.seat, &peer.looks),
             ),
             Err(why) => {
@@ -2771,7 +2783,12 @@ impl App {
                 return false;
             }
         };
-        let mods = match pc_mods::for_playback(&opened.mods, opened.meta.seat) {
+        self.load_pc_mods();
+        let all = match &self.pc_mods {
+            Some(Err(why)) => Err(why.clone()),
+            _ => Ok(self.pc_mod_list()),
+        };
+        let mods = match pc_mods::for_playback(all, &opened.mods, opened.meta.seat) {
             Ok((mods, note)) => {
                 self.notice = note;
                 mods

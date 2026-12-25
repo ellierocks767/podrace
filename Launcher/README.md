@@ -552,12 +552,18 @@ that rewrites the game's own code while you play can make the two games drift ap
 
 ## Mods
 
-The PC version has a **Mods** page instead. Its mods come with Podrace, all off at first, and the ones you tick
-run in every game. In a room, the host picks the mods that change the game and both players need the same
+The PC version has a **Mods** page instead. It has the mods that come with Podrace, all off at first, and the ones you
+tick run in every game. In a room, the host picks the mods that change the game and both players need the same
 build of each. Mods that only change how the game looks are each player's own choice. Podrace says which mod
 is missing, doesn't fit the game or clashes with another, and doesn't start the run.
 
-A replay lists the mods that were on for both players, with their versions. **Watch** turns on the same ones.
+**Add a mod** takes a mod's `.zip` file from you or another player, for one that isn't part of Podrace. The launcher
+checks that the file is whole and fits, but nobody has checked what its code does, so it asks before it adds one that
+has code. Podrace keeps the files in `pc-mods` in its data folder, and never sends or downloads any. In a room both
+players need the same file.
+
+A replay lists the mods that were on for both players, with their versions, and says which were added from a file.
+**Watch** turns on the same ones.
 
 Anyone can make one, from a change to one of the game's functions to a new texture. [Making a mod for the PC
 version](../docs/pc-modding.md) goes from the idea to a pull request.

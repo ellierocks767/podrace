@@ -1,8 +1,9 @@
 # Making a mod for the PC version
 
 Podrace's mods for the Japanese 1.0 PC release of LEGO Star Wars are small C programs, or pictures, that ship
-inside Podrace and stay off until a player ticks them. This guide goes from an idea to a pull request. An
-agent can follow it with nothing but this repository and a copy of the game.
+inside Podrace and stay off until a player ticks them. A mod can also be [passed around as a file](#share-it)
+before it's part of Podrace, or without ever being. This guide goes from an idea to a pull request. An agent can
+follow it with nothing but this repository and a copy of the game.
 
 A mod is one folder in [`Launcher/pc/mods`](../Launcher/pc/mods). Its name is the mod's id.
 
@@ -203,8 +204,24 @@ and start Podrace. Your mod is on the **Mods** page.
 PODRACE_PC_RUNNER="$PWD/../target/pc-mods/podrace-pc.exe" podrace
 ```
 
-To play it in a room before it's merged, both players need the same build and a launcher of the same version
-as the code it was built from.
+### Share it
+
+```sh
+python3 modkit.py pack low-ceiling
+```
+
+That makes `low-ceiling-1.0.zip`, which holds your folder and the compiled code. **Add a mod** on the launcher's
+**Mods** page takes it, on Windows and Linux. It starts off, and is marked **Added by you**.
+
+- **In a room, everyone needs the same file** of a mod that changes the game. Send them yours: one that someone
+  else packs can differ, even from the same source. **Folder** on the Mods page opens the folder with the file.
+- A mod's code can do anything on a player's PC that the player can, and Podrace can't check it. The launcher says so
+  before it adds one. Only add files from people you trust. Yours has its source in the file, so people can read it
+  first.
+- Podrace never sends mods to other players or downloads them.
+- Replays list an added mod with its version and the start of its file's SHA-256, and say that it was added from a file.
+- A file works in later versions of Podrace too, until `MOD_INTERFACE` in `mod.h` goes up. Then pack it again.
+- The id of a mod that ships with Podrace is taken. When yours is merged, the one that ships replaces the file.
 
 ## Textures
 
@@ -225,12 +242,15 @@ Then start a mod with `modkit.py new my-floor --from test-card`, take out the ex
 and save them in `textures/` under the names of those they replace, for example `64x64-1faab1576d8b2030.png`. A mod with only pictures has no `mod.c`, and `changes_game` is `false`.
 
 - PNG with 8 bits for each colour. Each side is a power of two up to 2048, and can be larger than the original's.
-- Up to 16 MB for each mod.
+- Up to 16 MB for each mod. In a file to share, also up to 4096 textures with 67 million pixels in all, which is about
+  1,000 of 256 by 256.
 - Transparency works as in the original, so keep it where the original has it.
 - Two mods that replace the same texture can't be on together.
 - The sky boxes' cube maps, and pictures that the game keeps as separate `.bmp` or `.tga` files, can't be replaced.
 - **Put nothing of the game's in the repository**, not even edited. The mod holds only what its author made.
   The README names each texture and says who made the new one and how.
+- To share one, `modkit.py pack` works, and so does any program that makes a `.zip` of the mod's folder. It has to hold
+  the folder itself, with `mod.json` and `textures/` in it. A mod without code gets no warning.
 
 `modkit.py test` fails if none of the runs shows the texture. Name a room that has it with `--rooms`.
 
