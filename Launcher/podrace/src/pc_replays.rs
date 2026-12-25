@@ -960,6 +960,7 @@ mod tests {
             version: "1.0".into(),
             hash: "0123456789abcdef".into(),
             changes_game: true,
+            added: false,
             seats: vec![0, 1],
         }]
     }

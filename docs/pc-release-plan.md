@@ -210,8 +210,8 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
 
 - **Textures are replaced by content**, as Dolphin does. Nearly all the art sits inside packed scenes, so replacing
   files as the game opens them would have meant shipping the game's own files with changes in them.
-- **Every mod is built into `podrace-pc.dll`**, not into a DLL of its own. Nothing extra has to be installed or
-  found, and both players have the same mods when they have the same Podrace.
+- **Every mod that ships is built into `podrace-pc.dll`**, not into a DLL of its own. Nothing extra has to be
+  installed or found, and both players have the same mods when they have the same Podrace.
 
 **Making a mod**
 
@@ -242,6 +242,8 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
   and are named. Nothing is skipped silently.
 - [x] The replay lists every mod that was on, with its version, for both players. The Replays page shows the
   list, and it can be read without the game. Playback turns on the same ones, or says which is missing.
+- [x] Players can add a mod from a file, one they made or got from another player, without waiting for it to be
+  merged. Ellie asked for this on 25 December 2026.
 
 **Rules for mods**
 
@@ -250,8 +252,8 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
   builds every mod, and each one that changes the game passes the sync test before it's merged. CI has no copy
   of the game, so whoever makes the mod runs `modkit.py test` and puts the result in the pull request.
 - [x] **Safe to install.** A code mod can do anything on a player's PC, so Podrace ships only mods whose
-  source was reviewed and merged here. The launcher never downloads or installs someone's DLL. A mod
-  still being written runs from a local build, in solo.
+  source was reviewed and merged here. The launcher never downloads a mod or passes one on. The only others it
+  runs are files that the player picked, after a warning if the file has code.
 - [x] **No game files in the repository.** Art mods hold only what their author made.
 - **Podrace doesn't judge runs.** Moderators on speedrun.com verify them and can see which mods were used, so
   the list in the replay is all that's needed. No mod is blocked or marked as not counting. Ellie ruled this

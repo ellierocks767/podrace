@@ -10,8 +10,9 @@
     modkit.py new ID                   a new mod in mods/ID, from the template
     modkit.py build                    Podrace's runner and hooks with every mod in them
     modkit.py test ID                  build, then play the mod in a test room and check that nothing drifts
+    modkit.py pack ID                  the mod as one file, to add on the launcher's Mods page or give to others
 
-All but find, new and build need your own copy of the Japanese 1.0 PC release. Name its LegoStarwars.exe
+All but find, new, build and pack need your own copy of the Japanese 1.0 PC release. Name its LegoStarwars.exe
 with --game or PODRACE_PC_GAME.
 """
 import argparse
@@ -463,6 +464,21 @@ def test(args):
         sys.exit("The mod isn't ready")
 
 
+def pack(args):
+    with_more()
+    folder = next((f for f in mods.folders() if f.name == args.id), None)
+    if not folder:
+        sys.exit(f"There is no mod {args.id}. There are {', '.join(f.name for f in mods.folders())}")
+    if (folder / "mod.c").is_file():
+        compiler()
+    try:
+        out = args.output or Path(f"{args.id}-{mods.read(folder)['version']}.zip")
+        mods.pack(folder, out)
+    except mods.Wrong as error:
+        sys.exit(f"The mod {args.id}: {error}")
+    print(f"Packed {out.resolve()}. Add it on the Mods page of the launcher. Everyone in a room needs this same file.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -491,6 +507,9 @@ def main():
     made.add_argument("--rooms", metavar="LIST", help="test these rooms of the game too, as in 2-4,8")
     made.add_argument("--shots", metavar="FRAMES", default="1400,1480,3300,3650,4000",
                       help="take pictures at these frames (default: %(default)s)")
+    made = command(pack, "pack a mod into one file for the launcher", False)
+    made.add_argument("id", metavar="ID")
+    made.add_argument("-o", "--output", type=Path, metavar="FILE", help="where to put it (default: ID-VERSION.zip here)")
     args = parser.parse_args()
     args.run(args)
 

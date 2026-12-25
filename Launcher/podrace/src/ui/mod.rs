@@ -117,6 +117,10 @@ impl App {
                 let opened = self.page == Page::Play && before != Page::Play;
                 if self.page == Page::Mods && before != Page::Mods {
                     self.load_pc_mods();
+                    (self.adding_pc_mod, self.removing_pc_mod) = (None, None);
+                }
+                if before == Page::Mods && self.page != Page::Mods {
+                    self.notice = None;
                 }
                 if opened || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
                     self.recheck_pc_install();

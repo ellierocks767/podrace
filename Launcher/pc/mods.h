@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Runs the mods that are turned on: PODRACE_PC_MODS holds their ids, with commas between.
+// Runs the mods that are turned on: PODRACE_PC_MODS holds their ids, with commas between. A mod that the
+// player added from a file is there as id@hash.
 #pragma once
 #include <stdint.h>
 #include <windows.h>
@@ -15,6 +16,13 @@ typedef struct {
     unsigned texture_count;
 } ModEntry;
 extern const ModEntry mod_entries[];
+
+// What a mod can call, which mods.py writes too. It ends with a call without a name.
+typedef struct {
+    const char *name;
+    void *call;
+} ModCall;
+extern const ModCall mod_calls[];
 
 // Last of all the changes to the game. FALSE if it must not run, once the launcher has been told why.
 BOOL mods_install(void);

@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// Rises when a mod written for the one before would no longer work.
+// Rises when a mod written or packed for the one before would no longer work.
 #define MOD_INTERFACE 1
 
 // --- Changes to the game's code ---------------------------------------------------------------------

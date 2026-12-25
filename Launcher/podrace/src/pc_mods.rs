@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The PC game's mods. They are built into `podrace-pc.dll` from `Launcher/pc/mods`, and stay off until
-//! the launcher names them. `Launcher/pc/mods.py` puts the list of them in the DLL.
+//! The PC game's mods. Those that are part of Podrace are built into `podrace-pc.dll` from
+//! `Launcher/pc/mods`, and `Launcher/pc/mods.py` puts the list of them in the DLL. The player can add
+//! others from files (`pc_mod_files`). All stay off until the launcher names them to the game.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use podrace_proto::{PlayerInfo, RoomMod, RoomSettings, MAX_MODS, MAX_MOD_CHARS};
+use podrace_proto::{valid_mod_key, PlayerInfo, RoomMod, RoomSettings, MAX_MODS, MAX_MOD_CHARS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -25,12 +26,22 @@ pub struct Mod {
     pub about: String,
     /// Off for one that only changes how the game looks.
     pub changes_game: bool,
-    /// Of its source, so that two builds with the same version but different code aren't taken for
-    /// the same mod.
+    /// Of its source, or of the file that the player added, so that two builds with the same version
+    /// but different code aren't taken for the same mod.
     pub hash: String,
+    /// The file it came from. None for one that is part of Podrace.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
+    /// It has code. Not known for one that is part of Podrace.
+    #[serde(skip)]
+    pub code: bool,
 }
 
 impl Mod {
+    pub fn added(&self) -> bool {
+        self.file.is_some()
+    }
+
     pub fn room_mod(&self) -> RoomMod {
         RoomMod {
             id: self.id.clone(),
@@ -51,6 +62,8 @@ pub struct Used {
     pub version: String,
     pub hash: String,
     pub changes_game: bool,
+    /// The player added it from a file, so it isn't one that Podrace's authors have looked at.
+    pub added: bool,
     /// Whose game had it on: 0 the host's, 1 the guest's. A solo game is 0.
     pub seats: Vec<u8>,
 }
@@ -64,6 +77,7 @@ impl Used {
             version: module.version.clone(),
             hash: module.hash.clone(),
             changes_game: module.changes_game,
+            added: module.added(),
             seats: seats.to_vec(),
         }
     }
@@ -85,12 +99,21 @@ impl Used {
         format!("{name} {}", self.version).trim_end().to_string()
     }
 
-    /// Its label, and who had it on if that was only one of two players.
+    /// Its label, whether it was one that a player added, and who had it on if that was only one of two
+    /// players.
     pub fn label_in(&self, solo: bool) -> String {
-        match self.seats[..] {
-            [seat] if !solo => format!("{} (Player {})", self.label(), seat.min(1) + 1),
-            _ => self.label(),
+        let mut notes = Vec::new();
+        if self.added {
+            notes.push(format!("added from a file, {}", self.hash));
         }
+        match self.seats[..] {
+            [seat] if !solo => notes.push(format!("Player {}", seat.min(1) + 1)),
+            _ => {}
+        }
+        if notes.is_empty() {
+            return self.label();
+        }
+        format!("{} ({})", self.label(), notes.join(", "))
     }
 }
 
@@ -107,9 +130,20 @@ fn read(dll: &Path) -> Result<Vec<Mod>, String> {
     })
 }
 
-/// Every mod in this Podrace.
-pub fn all() -> Result<Vec<Mod>, String> {
-    read(&pc::find_runner()?.with_extension("dll"))
+/// The mods in this Podrace, then those in `added`. One that has become part of Podrace since it was
+/// added is only listed as that.
+pub fn all(added: Vec<Mod>) -> Result<Vec<Mod>, String> {
+    Ok(join(read(&pc::find_runner()?.with_extension("dll"))?, added))
+}
+
+fn join(mut mods: Vec<Mod>, added: Vec<Mod>) -> Vec<Mod> {
+    let ships = mods.len();
+    for module in added {
+        if !mods[..ships].iter().any(|m| m.id == module.id) {
+            mods.push(module);
+        }
+    }
+    mods
 }
 
 /// The mods in `all` with these ids.
@@ -120,7 +154,7 @@ pub fn pick(all: &[Mod], ids: &[String]) -> Result<Vec<Mod>, String> {
                 .find(|m| m.id == *id)
                 .cloned()
                 .ok_or_else(|| {
-                    format!("This Podrace doesn't have the mod {id}. Turn it off on the Mods page.")
+                    format!("You don't have the mod {id}. Turn it off on the Mods page.")
                 })
         })
         .collect()
@@ -141,13 +175,19 @@ pub fn for_room(
     let mut mods = Vec::new();
     for wanted in wanted {
         let label = format!("{} {}", wanted.name, wanted.version);
-        let other_build = |who: &str| {
-            format!("{who} another build of the mod {label}. Both players need the same one: update Podrace, or the host turns it off.")
-        };
         let Some(here) = all.iter().find(|m| m.id == wanted.id) else {
             return Err(format!(
-                "The host picked the mod {label}, which your Podrace doesn't have. Update Podrace, or ask the host to turn it off."
+                "The host picked the mod {label}, which you don't have. Ask {} for its file and add it on the Mods page. If it's part of Podrace, update Podrace instead.",
+                peer.name
             ));
+        };
+        let other_build = |who: &str| {
+            let fix = if here.added() {
+                "one of you sends their file, and the other adds it on the Mods page"
+            } else {
+                "update Podrace, or the host turns it off"
+            };
+            format!("{who} another build of the mod {label}. Both players need the same one: {fix}.")
         };
         if here.hash != wanted.hash || !here.changes_game {
             return Err(other_build("You have"));
@@ -159,8 +199,13 @@ pub fn for_room(
                 return Err(other_build(&format!("{} has", peer.name)));
             }
             Some(_) => {
+                let fix = if here.added() {
+                    "Send them its file to add on their Mods page"
+                } else {
+                    "They need to update Podrace"
+                };
                 return Err(format!(
-                    "{}'s Podrace doesn't have the mod {label}. They need to update Podrace, or the host turns it off.",
+                    "{} doesn't have the mod {label}. {fix}, or the host turns it off.",
                     peer.name
                 ));
             }
@@ -192,14 +237,34 @@ pub fn used_in_room(shared: &[Mod], mine: &[Mod], seat: u8, theirs: &[Used]) -> 
 }
 
 const MESSAGE: &str = "pc_mods";
+const GAME: &str = "pc_mods_game";
 
-/// Tells the partner which mods change only what this player sees, for the replay.
-pub fn to_message(looks: &[Mod]) -> Value {
-    json!({ MESSAGE: looks.iter().map(|m| Used::new(m, &[])).collect::<Vec<_>>() })
+/// What the partner said about their mods.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Told {
+    /// Those that change only what they see, for the replay.
+    pub looks: Vec<Used>,
+    /// The keys of those they have that change the game, if they have changed since they joined. None
+    /// from a Podrace that couldn't add mods.
+    pub have: Option<Vec<String>>,
+}
+
+/// The keys of the mods in `all` that a room can run.
+pub fn game_keys(all: &[Mod]) -> Vec<String> {
+    all.iter().filter(|m| m.changes_game).map(|m| m.room_mod().key()).collect()
+}
+
+/// Tells the partner which mods change only what this player sees, and which that change the game this
+/// player has now: one can be added while in a room.
+pub fn to_message(looks: &[Mod], all: &[Mod]) -> Value {
+    json!({
+        MESSAGE: looks.iter().map(|m| Used::new(m, &[])).collect::<Vec<_>>(),
+        GAME: game_keys(all),
+    })
 }
 
 /// The partner's `to_message`, if this is one.
-pub fn from_message(data: &Value) -> Option<Vec<Used>> {
+pub fn from_message(data: &Value) -> Option<Told> {
     let list = Vec::<Used>::deserialize(data.get(MESSAGE)?).unwrap_or_default();
     let cut = |text: String| text.chars().take(MAX_MOD_CHARS).collect();
     let mods = list.into_iter().take(MAX_MODS).map(|m| Used {
@@ -209,38 +274,68 @@ pub fn from_message(data: &Value) -> Option<Vec<Used>> {
         version: cut(m.version),
         hash: cut(m.hash),
         changes_game: false,
+        added: m.added,
         seats: Vec::new(),
     });
-    Some(mods.collect())
+    let have = data.get(GAME).and_then(|keys| Vec::<String>::deserialize(keys).ok());
+    Some(Told {
+        looks: mods.collect(),
+        have: have.map(|keys| keys.into_iter().filter(|k| valid_mod_key(k)).take(MAX_MODS).collect()),
+    })
 }
 
 /// What to turn on to play back a replay recorded in `seat`, and what to tell the player about it.
-/// One that changes the game has to be here. One that doesn't can be left out.
-pub fn for_playback(used: &[Used], seat: u8) -> Result<(Vec<String>, Option<String>), String> {
+/// One that changes the game has to be in `all`. One that doesn't can be left out.
+pub fn for_playback(
+    all: Result<&[Mod], String>,
+    used: &[Used],
+    seat: u8,
+) -> Result<(Vec<Mod>, Option<String>), String> {
     let used: Vec<&Used> =
         used.iter().filter(|m| m.changes_game || m.seats.contains(&seat)).collect();
     if used.is_empty() {
         return Ok((Vec::new(), None));
     }
-    match_up(&all()?, &used)
+    match_up(all?, &used)
 }
 
-fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<String>, Option<String>), String> {
-    let mut ids = Vec::new();
+fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
+    let mut mods = Vec::new();
     let mut notes = Vec::new();
     for used in used {
         let label = used.label();
-        match all.iter().find(|m| m.id == used.id) {
+        let added = if used.added { format!(", which a player added from a file ({})", used.hash) } else { String::new() };
+        let here = all.iter().find(|m| m.id == used.id);
+        // Older files don't say which version it was.
+        let other = here.filter(|here| !used.hash.is_empty() && used.hash != here.hash);
+        match here {
+            Some(here) if here.changes_game && !used.changes_game => notes.push(format!(
+                "It used the mod {label}, which only changed how the game looked. Your {} changes the \
+                 game, so the replay plays without it.",
+                here.version
+            )),
+            Some(here) if other.is_some() && used.changes_game && used.added && here.added() => {
+                return Err(format!(
+                    "This replay used the mod {label}{added}, and you have another build of it ({}). To \
+                     watch it, ask for that file and add it on the Mods page.",
+                    here.version
+                ));
+            }
             Some(here) => {
-                ids.push(here.id.clone());
-                // Older files don't say which version it was.
-                if used.changes_game && !used.hash.is_empty() && used.hash != here.hash {
+                mods.push(here.clone());
+                if other.is_some() && used.changes_game {
                     notes.push(format!(
-                        "It used the mod {label}, and this Podrace has another build of it ({}), so \
-                         it may play differently.",
+                        "It used the mod {label}{added}, and you have another build of it ({}), so it \
+                         may play differently.",
                         here.version
                     ));
                 }
+            }
+            None if used.changes_game && used.added => {
+                return Err(format!(
+                    "This replay used the mod {label}{added}. To watch it, ask for that file and add \
+                     it on the Mods page."
+                ));
             }
             None if used.changes_game => {
                 return Err(format!(
@@ -249,12 +344,12 @@ fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<String>, Option<String>)
                 ));
             }
             None => notes.push(format!(
-                "This Podrace doesn't have the mod {label}, so the replay plays without it. It only \
+                "You don't have the mod {label}, so the replay plays without it. It only \
                  changed how the game looked."
             )),
         }
     }
-    Ok((ids, (!notes.is_empty()).then(|| notes.join(" "))))
+    Ok((mods, (!notes.is_empty()).then(|| notes.join(" "))))
 }
 
 #[cfg(test)]
@@ -289,7 +384,7 @@ mod tests {
     fn names_a_mod_it_does_not_have() {
         assert_eq!(pick(&list(), &["caf".into()]).unwrap()[0].id, "caf");
         let why = pick(&list(), &["caf".into(), "gone".into()]).unwrap_err();
-        assert_eq!(why, "This Podrace doesn't have the mod gone. Turn it off on the Mods page.");
+        assert_eq!(why, "You don't have the mod gone. Turn it off on the Mods page.");
     }
 
     fn partner(mods: Option<&[&str]>) -> PlayerInfo {
@@ -310,16 +405,34 @@ mod tests {
 
         for (mods, why) in [
             (&["baby-menu:ffff"][..], "Bea has another build of the mod Baby menu 1.0."),
-            (&["baby-menus:0011"], "Bea's Podrace doesn't have the mod Baby menu 1.0."),
+            (&["baby-menus:0011"], "Bea doesn't have the mod Baby menu 1.0. They need to update"),
         ] {
             let error = for_room(&all, &room, &partner(Some(mods))).unwrap_err();
             assert!(error.starts_with(why), "{error}");
         }
         let error = for_room(&all[1..], &room, &both).unwrap_err();
-        assert!(error.contains("Baby menu 1.0, which your Podrace doesn't have"), "{error}");
+        assert!(error.contains("Baby menu 1.0, which you don't have. Ask Bea"), "{error}");
         let mut other = all.clone();
         other[0].hash = "ffff".into();
         assert!(for_room(&other, &room, &both).unwrap_err().starts_with("You have another build"));
+
+        // One that a player added.
+        other[0].file = Some("baby-menu.zip".into());
+        let error = for_room(&other, &room, &both).unwrap_err();
+        assert!(error.contains("one of you sends their file"), "{error}");
+        let room = RoomSettings { mods: vec![other[0].room_mod()], ..Default::default() };
+        let error = for_room(&other, &room, &partner(Some(&[]))).unwrap_err();
+        assert!(error.contains("Send them its file"), "{error}");
+        assert_eq!(for_room(&other, &room, &partner(Some(&["baby-menu:ffff"]))), Ok(vec![other[0].clone()]));
+    }
+
+    #[test]
+    fn a_mod_that_became_part_of_podrace_takes_over_from_the_added_one() {
+        let all = list();
+        let added = |id: &str| Mod { id: id.into(), file: Some(format!("{id}.zip").into()), ..all[1].clone() };
+        let mods = join(all.clone(), vec![added("caf"), added("moon")]);
+        let ids: Vec<_> = mods.iter().map(|m| (m.id.as_str(), m.added())).collect();
+        assert_eq!(ids, [("baby-menu", false), ("caf", false), ("moon", true)]);
     }
 
     #[test]
@@ -336,7 +449,9 @@ mod tests {
     #[test]
     fn a_room_replay_lists_the_mods_of_both_players() {
         let all = list();
-        let theirs = from_message(&to_message(&all[1..])).unwrap();
+        let told = from_message(&to_message(&all[1..], &all)).unwrap();
+        assert_eq!(told.have, Some(vec!["baby-menu:0011".to_string()]));
+        let theirs = told.looks;
         assert!(from_message(&json!({"ice": 1})).is_none());
         let seats = |used: &[Used]| used.iter().map(|m| m.seats.clone()).collect::<Vec<_>>();
         let used = used_in_room(&all[..1], &[], 0, &theirs);
@@ -347,7 +462,10 @@ mod tests {
         // The partner can't make a mod look like one that changes the game.
         let lie = json!({"pc_mods": [{"id": "x", "changes_game": true, "seats": [0, 1]}]});
         let lie = from_message(&lie).unwrap();
-        assert!(!lie[0].changes_game && lie[0].seats.is_empty());
+        assert!(!lie.looks[0].changes_game && lie.looks[0].seats.is_empty());
+        assert_eq!(lie.have, None);
+        let odd = json!({"pc_mods": [], "pc_mods_game": ["moon:0011", "Not a key"]});
+        assert_eq!(from_message(&odd).unwrap().have, Some(vec!["moon:0011".to_string()]));
     }
 
     #[test]
@@ -357,7 +475,7 @@ mod tests {
         let looks = Used::new(&all[1], &[1]);
         assert_eq!(
             match_up(&all, &[&baby, &looks]),
-            Ok((vec!["baby-menu".into(), "caf".into()], None))
+            Ok((all.clone(), None))
         );
         // From before replays had versions of mods.
         let old = Used::old_baby_menu(true);
@@ -365,19 +483,41 @@ mod tests {
         let guests = Used { version: "1.0".into(), seats: vec![1], ..old.clone() };
         assert_eq!(guests.label_in(false), "Baby menu 1.0 (Player 2)");
         assert_eq!(Used::old_baby_menu(true).label_in(true), "Baby menu");
-        assert_eq!(match_up(&all, &[&old]), Ok((vec!["baby-menu".into()], None)));
+        assert_eq!(match_up(&all, &[&old]), Ok((vec![all[0].clone()], None)));
 
         let other = Used { hash: "ffff".into(), version: "0.9".into(), ..baby.clone() };
-        let (ids, note) = match_up(&all, &[&other]).unwrap();
-        assert_eq!(ids, ["baby-menu"]);
+        let (mods, note) = match_up(&all, &[&other]).unwrap();
+        assert_eq!(mods, all[..1]);
         assert!(note.unwrap().contains("Baby menu 0.9"));
 
         assert!(match_up(&all[1..], &[&baby]).unwrap_err().contains("Baby menu 1.0"));
-        let (ids, note) = match_up(&all[..1], &[&looks]).unwrap();
-        assert!(ids.is_empty());
+        let added = Used { added: true, ..baby.clone() };
+        let error = match_up(&all[1..], &[&added]).unwrap_err();
+        assert!(error.contains("added from a file (0011). To watch it, ask for that file"), "{error}");
+        assert_eq!(added.label_in(true), "Baby menu 1.0 (added from a file, 0011)");
+        assert_eq!(
+            Used { seats: vec![0], ..added }.label_in(false),
+            "Baby menu 1.0 (added from a file, 0011, Player 1)"
+        );
+        // Both have it from a file, so the right one can be added.
+        let mut mine = all[0].clone();
+        mine.file = Some("baby-menu.zip".into());
+        assert_eq!(match_up(&[mine.clone()], &[&Used { added: true, ..baby.clone() }]), Ok((vec![mine.clone()], None)));
+        let error = match_up(&[mine], &[&Used { added: true, ..other.clone() }]).unwrap_err();
+        assert!(error.contains("another build of it (1.0)") && error.contains("ask for that file"), "{error}");
+        // It has become part of Podrace since.
+        assert_eq!(match_up(&all, &[&Used { added: true, ..other }]).unwrap().0, all[..1]);
+        // A later version changes the game, and the one in the replay didn't.
+        let mut later = all[1].clone();
+        (later.changes_game, later.version) = (true, "2.0".into());
+        let (mods, note) = match_up(&[later], &[&looks]).unwrap();
+        assert!(mods.is_empty() && note.unwrap().contains("Your 2.0 changes the game"));
+
+        let (mods, note) = match_up(&all[..1], &[&looks]).unwrap();
+        assert!(mods.is_empty());
         assert!(note.unwrap().contains("Café 1.2"));
 
         // The other player's own choice of looks isn't turned on, so nothing has to be here.
-        assert_eq!(for_playback(&[looks], 0), Ok((Vec::new(), None)));
+        assert_eq!(for_playback(Err("not read".into()), &[looks], 0), Ok((Vec::new(), None)));
     }
 }
