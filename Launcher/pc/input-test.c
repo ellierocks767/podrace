@@ -328,11 +328,46 @@ static void test_key_event(void) {
     assert(UnhookWindowsHookEx(hook));
 }
 
+// Closing the window while the game waits for its partner.
+static void test_asked_to_close(void) {
+    const LPARAM alt = 1 | 1 << 29;
+    HWND window = CreateWindowExW(0, L"STATIC", L"wait", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    MSG msg;
+    assert(window);
+    while (PeekMessageW(&msg, window, 0, 0, PM_REMOVE)) {
+    }
+    assert(!asked_to_close(window));
+
+    // Alt on its own, then Alt+F4 the way Windows queues it: Alt first.
+    PostMessageW(window, WM_SYSKEYDOWN, VK_MENU, alt);
+    assert(!asked_to_close(window));
+    PostMessageW(window, WM_SYSKEYDOWN, VK_MENU, alt);
+    PostMessageW(window, WM_SYSKEYDOWN, VK_F4, alt);
+    assert(asked_to_close(window));
+
+    // The X, after a click on the title bar.
+    PostMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    PostMessageW(window, WM_NCLBUTTONDOWN, HTCLOSE, 0);
+    assert(asked_to_close(window));
+
+    // A minimise waits for the game's own pump; a close from the taskbar behind it counts.
+    PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    assert(!asked_to_close(window) && !asked_to_close(window));
+    assert(PeekMessageW(&msg, window, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_NOREMOVE) && msg.wParam == SC_MINIMIZE);
+    PostMessageW(window, WM_SYSCOMMAND, SC_CLOSE, 0);
+    assert(asked_to_close(window));
+
+    PostMessageW(window, WM_CLOSE, 0, 0);
+    assert(asked_to_close(window));
+    DestroyWindow(window);
+}
+
 int main(void) {
     test_stock_timing();
     test_math();
     test_latch();
     test_key_event();
+    test_asked_to_close();
     // A held chord from the previous game must not retrigger on focus.
     assert(!take_reset(TRUE, FALSE));
     assert(!take_reset(TRUE, TRUE));

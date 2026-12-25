@@ -215,30 +215,46 @@ static DWORD WINAPI local_commands(void *input) {
     return 0;
 }
 
-// The game's own pump doesn't run during a wait, so its X and Alt+F4 would do nothing. Clicks on the
-// rest of the frame stay queued: handling one here would drag the window from inside the wait.
-static BOOL asked_to_close(void) {
-    HWND game = *(HWND *)0x3014d4c;
-    MSG msg;
-    if (!game)
+static BOOL take_message(HWND window, UINT message, MSG *msg) {
+    if (!PeekMessageW(msg, window, message, message, PM_REMOVE))
         return FALSE;
-#define WAITING(message) PeekMessageW(&msg, game, message, message, PM_NOREMOVE)
-    return (WAITING(WM_CLOSE) && msg.message == WM_CLOSE) ||
-           (WAITING(WM_SYSCOMMAND) && msg.message == WM_SYSCOMMAND && (msg.wParam & 0xfff0) == SC_CLOSE) ||
-           (WAITING(WM_SYSKEYDOWN) && msg.message == WM_SYSKEYDOWN && msg.wParam == VK_F4 &&
-            msg.lParam >> 29 & 1) ||
-           (WAITING(WM_NCLBUTTONDOWN) && msg.message == WM_NCLBUTTONDOWN && msg.wParam == HTCLOSE);
-#undef WAITING
+    if (msg->message != WM_QUIT)
+        return TRUE;
+    PostQuitMessage((int)msg->wParam);
+    return FALSE;
+}
+
+// The game's own pump doesn't run during a wait, so its X and Alt+F4 would do nothing. Look at every
+// queued message: Alt's own comes before F4's. Other system keys and clicks on the frame are dropped,
+// as handling one here would drag the window from inside the wait. The rest, such as a minimise,
+// go back for the game's pump.
+static BOOL asked_to_close(HWND game) {
+    MSG msg, later[8];
+    int count = 0;
+    BOOL close = FALSE;
+    if (PeekMessageW(&msg, game, WM_CLOSE, WM_CLOSE, PM_NOREMOVE) && msg.message == WM_CLOSE)
+        return TRUE;
+    while (!close && take_message(game, WM_SYSKEYDOWN, &msg))
+        close = msg.wParam == VK_F4 && msg.lParam >> 29 & 1;
+    while (!close && take_message(game, WM_NCLBUTTONDOWN, &msg))
+        close = msg.wParam == HTCLOSE;
+    while (!close && count < (int)ARRAYSIZE(later) && take_message(game, WM_SYSCOMMAND, &msg)) {
+        close = (msg.wParam & 0xfff0) == SC_CLOSE;
+        later[count++] = msg;
+    }
+    for (int i = 0; !close && i < count; ++i)
+        PostMessageW(game, later[i].message, later[i].wParam, later[i].lParam);
+    return close;
 }
 
 // PeekMessage also tells Windows the window still responds.
 void link_waiting(void) {
     MSG msg;
+    HWND game = *(HWND *)0x3014d4c;
     if (on_wine()) {
         // Initial connection waits precede stats_wait_begin. The next frame
         // clears this hint. A close must work even with no partner to wake us.
         crash_state(WATCH_PARTNER, TRUE);
-        HWND game = *(HWND *)0x3014d4c;
         if (game && PeekMessageW(&msg, game, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {
             if (msg.message == WM_QUIT)
                 PostQuitMessage((int)msg.wParam);
@@ -247,11 +263,10 @@ void link_waiting(void) {
         }
         if (game && !IsWindow(game))
             finish_closed_game("window closed");
-    } else if (asked_to_close()) {
+    } else if (game && asked_to_close(game)) {
         finish_closed_game("window closed");
     }
-    // Let the same WH_GETMESSAGE hook see taps between 100 ms network
-    // polls. Leave system keys (including Alt+F4) to the game's normal pump.
+    // Let the same WH_GETMESSAGE hook see taps between 100 ms network polls.
     while (PeekMessageW(&msg, NULL, WM_KEYDOWN, WM_KEYUP, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             PostQuitMessage((int)msg.wParam);
