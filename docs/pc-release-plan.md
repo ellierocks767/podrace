@@ -262,6 +262,10 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
 **Done when:** someone who hasn't worked on Podrace gives an agent only this repository, and gets a new code
 mod that passes the sync test and plays in a room. Then the same for a texture mod.
 
+**Done on 25 December 2026.** A new agent with only this repository made a stud magnet and new pillars for the
+diner. Both passed `modkit.py test`, and both played in a room between two launchers, added as files, without a
+desync. An agent from the same setup started it, so someone from outside trying the guide is still worth having.
+
 ### 7. Cover all of Episode I (agent and players)
 
 - [x] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.

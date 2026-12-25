@@ -8,4 +8,4 @@ mod and without it, and compare. The guide says how. Change what it writes to su
 
 | Function or data | PC | Confidence | What it does |
 | --- | --- | --- | --- |
-| Player 1's object | `0x78b2b4` | read | A pointer, or null between rooms. Its height is a float at `+0x6c`, and its upward speed one at `+0x78`, which `ApplyGravity` changes. |
+| The first player's object | `0x78b2b4` | read | A pointer to Player 1's, or Player 2's if only they have joined, or null between rooms. Its height is a float at `+0x6c`, and its upward speed one at `+0x78`, which `ApplyGravity` changes. |

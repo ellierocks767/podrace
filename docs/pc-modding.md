@@ -55,6 +55,8 @@ Prefer real code to changed bytes. C that wraps a named function can be read, ch
 python3 modkit.py find gravity          # by part of a name, or by an address of either version
 python3 modkit.py code ApplyGravity     # the function's code
 python3 modkit.py uses ApplyGravity     # what calls it, or reads it if it's data
+python3 modkit.py code 0x4312df --near 8 # a few lines around one place in a long function
+python3 modkit.py data 0x773f68 0x34    # a table or a constant: as numbers, text and addresses
 ```
 
 Each match has a confidence. `confirmed` and `strong` can be relied on for **which** function it is. For
@@ -69,6 +71,21 @@ If nothing has the name you want:
 - Read the function in lsw1-decomp's source, which has GameCube addresses, then find those with `find`.
 - Look at the values Podrace already knows: [`pc-determinism.md`](pc-determinism.md), `Launcher/pc/hooks.c` and
   `Launcher/pc/audit.c`.
+- `uses` finds only fixed addresses. A function that nothing calls is often in a table, or handed to
+  another function: `uses` then says what names it.
+
+These are the ones that most mods start from. All of them have been read in the PC game:
+
+| Data | PC | What it is |
+| --- | --- | --- |
+| The level | `0x7731fc` | A pointer, or null between rooms. The room's number is at `+0x198`. |
+| Players who are in | `0x78b2b4`, `0x78b2b8` | Pointers to the objects of those who have joined, the first of them first. **If only Player 2 has joined, the first one is Player 2's.** Null where there is nobody, and between rooms. |
+| Player 1 and Player 2 | `0x78b294`, `0x78b298` | Always in that order. Each can be there without having joined: bit `0x80` of the object's `+0x204` says who has. Use these when it matters which player it is. |
+| An object | | Position at `+0x68`, three floats with height in the middle. Upward speed at `+0x78`. Hearts at `+0x1071`, and the most it can have at `+0x1070`. |
+| The open menu | `0x77b248` | 0 when there is none. |
+| Paused | `0x78b348` | 0 when it isn't. |
+| Cutscene | `0x32a02e8` | 0 when there is none. |
+| Length of a step | `0x32956a4` | A float, in seconds. |
 
 **A name isn't a signature.** The decomp has the function's name, but its arguments can be guesses. Before you
 wrap one, check these in the PC code:
@@ -101,10 +118,22 @@ Fill in `mod.json`:
 `changes_game` is `false` only if the game plays out exactly the same with the mod on. The test checks that.
 In a room, both players need the same mods that change the game, and each chooses the others alone.
 
+The build checks each folder, and says what is wrong:
+
+- It holds only `.c`, `.h`, `.json` and `.md` files, and PNGs in `textures/`. Keep a script that draws your
+  textures somewhere else.
+- `name` has up to 40 characters, `author` 60 and `about` 200, without quotes, backslashes or line breaks. `version` is
+  like 1.0 or 1.0.2.
+- `mod.c` calls only what is in `mod.h`, and the C functions for memory and text that `CALLS` in
+  [`mods.py`](../Launcher/pc/mods.py) lists. For maths use what the compiler has built in, such as `__builtin_sqrtf`
+  and `__builtin_fabsf`.
+
 [`mod.h`](../Launcher/pc/mod.h) is the whole interface, with a comment on each part. In short:
 
 - **Changes** go in an array. `modkit.py code` prints the finished `MOD_WRAP` line for a function. Podrace checks the
   stock bytes at every place, and names the mod if they don't match or if another mod changes them too.
+  If `code` says that the function takes its arguments off the stack itself, both the hook and the `MOD_ORIGINAL` need
+  `__attribute__((stdcall))`, or `thiscall` if the first argument is in `ecx`.
 - **`step`** runs just before each step of the game, with both players' buttons. There are 60 steps a second. Menus and pauses have
   steps too. Loading screens have none, so frame numbers can skip.
 - **`draw`** runs each time a step is shown, in levels and in the diner. `mod_text` uses the game's font, which lacks
@@ -123,7 +152,7 @@ arrive late, Podrace goes back some steps and runs them again. So the same step 
 result every time, on both PCs:
 
 - Everything the mod remembers goes in its `MOD_KEEP` struct, which Podrace puts back together with the
-  game. The build refuses any other variable.
+  game. The build refuses any other variable. Tables that never change can be `static const`.
 - Don't keep pointers to anything of the mod's own in it.
 - No clocks, files or outside random numbers. Count steps for time. The build refuses calls to anything but
   a few plain C functions, such as `memcpy` and `snprintf`.
@@ -150,7 +179,10 @@ That builds everything and plays the mod in two linked games, about two minutes 
 - For a mod that changes the game, random buttons in rooms 2 and 8. `--rooms` picks other rooms.
 
 A mod that only changes the look is on for Player 2 alone, so the test fails if it changes anything. Name several mods
-to test them together. **Look at the pictures** whose folder it prints. `--shots` picks the frames:
+to test them together.
+
+**Look at the pictures** whose folder it prints. For a mod that only changes the look, Player 1's show the stock
+game. For one that changes the game, `--stock` takes the same pictures without it. `--shots` picks the frames:
 
 | Frame | Shows | Frame | Shows |
 | --- | --- | --- | --- |
@@ -210,7 +242,8 @@ PODRACE_PC_RUNNER="$PWD/../target/pc-mods/podrace-pc.exe" podrace
 python3 modkit.py pack low-ceiling
 ```
 
-That makes `low-ceiling-1.0.zip`, which holds your folder and the compiled code. **Add a mod** on the launcher's
+That makes `Launcher/target/pc-mods/low-ceiling-1.0.zip`, or the file that `-o` names, which holds your folder and
+the compiled code. **Add a mod** on the launcher's
 **Mods** page takes it, on Windows and Linux. It starts off, and is marked **Added by you**.
 
 - **In a room, everyone needs the same file** of a mod that changes the game. Send them yours: one that someone
@@ -236,7 +269,8 @@ That saves the textures from the game's files whose path has `map_e` in it, the 
 such as `Levels/Episode_I/Chapter_01/Negotiations_a`, and characters in `Chars`. `sheets/` shows
 them side by side with their names, and `textures.tsv` says which files have each. `--number` also makes a mod called
 `numbers`, which puts a number on every texture so you can see which is where. Run `modkit.py test numbers`, look at the pictures and find
-the number in `numbers.tsv`.
+the number in `numbers.tsv`. When you have what you need, delete `Launcher/target/pc-mods/more/numbers`: until then
+every build has that mod too.
 
 Then start a mod with `modkit.py new my-floor --from test-card`, take out the example's pictures, draw your own
 and save them in `textures/` under the names of those they replace, for example `64x64-1faab1576d8b2030.png`. A mod with only pictures has no `mod.c`, and `changes_game` is `false`.
