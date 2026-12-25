@@ -146,6 +146,8 @@ struct Lobby {
     /// PC: a player reset the run (Ctrl+Shift+R), so both launchers ready up again once their
     /// game has closed and the host starts the next run.
     restart: bool,
+    /// The host has asked the server to start and it hasn't answered yet.
+    starting: bool,
 }
 
 struct Reconnect {
@@ -377,9 +379,9 @@ fn playback_result(playback: &PcPlayback, code: Option<i32>) -> PlaybackResult {
     } else if !playback.states {
         // An older recording, or one a guest made in a run that was repaired, can need its states.
         Failed(format!(
-            "The PC replay didn't play as recorded. {why} It wasn't recorded on this PC, so Podrace \
-             didn't load the game states saved in it. If you trust who made it, choose Watch with \
-             corrections."
+            "The PC replay didn't play as recorded. {why} Podrace has no record of making this file on \
+             this PC, so it didn't load the game states saved in it. If you trust who made it, choose \
+             Watch with corrections."
         ))
     } else {
         Failed(format!("The PC replay didn't play as recorded. {why}"))
@@ -671,11 +673,35 @@ impl App {
         if pc::WINE {
             self.finish_wine_games();
         }
+        self.leave_on_exit();
         let (Some(update::Status::Ready(ready)), Some(exe)) = (self.update.take(), &self.exe)
         else {
             return;
         };
         let _ = update::apply(&self.install, &ready, exe, false);
+    }
+
+    /// Tells the room server that the run is over, or it holds our seat for a while and the room is
+    /// full if we come back.
+    fn leave_on_exit(&mut self) {
+        let in_run = self.run.as_ref().is_some_and(|run| !run.peer_ended);
+        let Some(lobby) = self.lobby.take().filter(|l| in_run && !l.offline) else {
+            return;
+        };
+        lobby.room.send(ClientMsg::Ended {
+            reason: "closed Podrace".into(),
+        });
+        // The connection sends what's queued, then closes.
+        drop(lobby);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(event) = self
+            .events_rx
+            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+        {
+            if matches!(event, Event::Disconnected(g, _) if g == self.room_generation) {
+                break;
+            }
+        }
     }
 
     // on_exit already requested Stop for linked games and replays. Keep
@@ -1090,6 +1116,7 @@ impl App {
             host_saves: None,
             _pc_lock: pc_lock,
             restart: false,
+            starting: false,
         });
     }
 
@@ -1803,6 +1830,7 @@ impl App {
                 }
             }
             ServerMsg::PeerLeft => {
+                lobby.starting = false;
                 if lobby.seat != 0 {
                     self.leave();
                     self.notice = Some("The host closed the room.".into());
@@ -1815,6 +1843,7 @@ impl App {
                 lobby.swapped = false;
             }
             ServerMsg::PeerReady { ready } => {
+                lobby.starting = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = ready;
                 }
@@ -1825,6 +1854,7 @@ impl App {
                     return;
                 }
                 lobby.swapped = swapped;
+                lobby.starting = false;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -1832,6 +1862,7 @@ impl App {
             }
             ServerMsg::RoomSettings { settings } => {
                 lobby.room_settings = settings;
+                lobby.starting = false;
                 lobby.ready = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
@@ -1845,6 +1876,7 @@ impl App {
             } => {
                 lobby.ready = false;
                 lobby.restart = false;
+                lobby.starting = false;
                 if let Some(peer) = &mut lobby.peer {
                     peer.ready = false;
                 }
@@ -1913,7 +1945,10 @@ impl App {
                     .unwrap_or_default();
                 self.log.push(format!("{name}: {text}"));
             }
-            ServerMsg::Error { message } => self.error = Some(message),
+            ServerMsg::Error { message } => {
+                lobby.starting = false;
+                self.error = Some(message);
+            }
         }
     }
 
@@ -2105,6 +2140,9 @@ impl App {
     /// they go just before Start, over the relay that keeps them in order.
     fn start_room_run(&mut self) {
         let Some(lobby) = &self.lobby else { return };
+        if lobby.starting {
+            return;
+        }
         if lobby.mode == RoomMode::Pc {
             let Some(Ok(install)) = self.pc_install().cloned() else {
                 self.error = Some("Choose your PC game folder first.".into());
@@ -2123,7 +2161,8 @@ impl App {
             });
             lobby.host_saves = Some(saves);
         }
-        let Some(lobby) = &self.lobby else { return };
+        let Some(lobby) = &mut self.lobby else { return };
+        lobby.starting = true;
         lobby.room.send(ClientMsg::Start {
             delay: self.settings.delay,
             swapped: if lobby.mode == RoomMode::Pc { false } else { lobby.swapped },

@@ -143,6 +143,7 @@ fn run(
     // Hosted servers (Cloudflare's among them) drop a connection that stays quiet for long.
     let mut last_ping = Instant::now();
     let mut last_heard = Instant::now();
+    let mut joined = false;
     loop {
         if last_heard.elapsed() >= SILENT_LIMIT {
             return Err("The room server stopped answering.".into());
@@ -173,17 +174,16 @@ fn run(
         match read {
             Ok(Message::Text(text)) => {
                 if let Ok(msg) = serde_json::from_str::<ServerMsg>(&text) {
-                    let error = match &msg {
-                        ServerMsg::Error { message } => Some(message.clone()),
+                    joined |= matches!(msg, ServerMsg::Joined { .. });
+                    // Before we're in, an error is a refusal (room full, no such room). The server
+                    // closes next, which must not replace the reason.
+                    let refusal = match &msg {
+                        ServerMsg::Error { message } if !joined => Some(message.clone()),
                         _ => None,
                     };
                     on_message(msg);
-                    if let Some(error) = error {
-                        // A refusal (room full, no such room) ends the connection.
-                        if ws.can_read() {
-                            continue;
-                        }
-                        return Err(error);
+                    if let Some(refusal) = refusal {
+                        return Err(refusal);
                     }
                 }
             }
@@ -206,7 +206,56 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{server_urls, DEFAULT_SERVER};
+    use super::*;
+
+    /// Why the room server ended a connection.
+    fn refusal(address: &str, room: &str, resume: Option<&str>) -> Option<String> {
+        let (events_tx, events) = std::sync::mpsc::channel();
+        let room = Some(room.to_string());
+        let resume = resume.map(str::to_string);
+        let player = PlayerInfo {
+            name: "Ada".into(),
+            version: "test".into(),
+            game: None,
+            revision: None,
+            codes: None,
+            link: None,
+            player_ports: false,
+            room_settings: false,
+        };
+        let _room = connect(
+            vec![format!("ws://{address}")],
+            room,
+            player,
+            resume,
+            1,
+            events_tx,
+            || {},
+        );
+        loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Disconnected(_, reason) => return reason,
+                _ => continue,
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_reason() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        runtime.spawn(podrace_server::serve(listener));
+
+        let missing = refusal(&address, "KDRT", None).unwrap();
+        assert!(missing.contains("There is no room KDRT"), "{missing}");
+        // main.rs stops trying to reconnect on these words.
+        let gone = refusal(&address, "KDRT", Some("an old token")).unwrap();
+        assert!(gone.contains("no longer holds"), "{gone}");
+        runtime.shutdown_background();
+    }
 
     #[test]
     fn addresses() {

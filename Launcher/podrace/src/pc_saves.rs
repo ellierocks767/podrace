@@ -330,7 +330,12 @@ fn keep_in(
             Ok(()) => {
                 let _ = std::fs::remove_file(host_saves.join(OPTIONS));
             }
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
                 write_file(&host_saves.join(OPTIONS), &options)?;
             }
             Err(err) => return Err(err),

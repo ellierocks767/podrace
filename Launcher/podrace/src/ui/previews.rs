@@ -150,6 +150,7 @@ pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool)
         host_saves: None,
         _pc_lock: None,
         restart: false,
+        starting: false,
     });
     app.log = vec!["Partner joined the room.".into(), "Partner: gl hf".into()];
 }

@@ -660,7 +660,7 @@ pub fn import(src: &Path, root: &Path) -> Result<PathBuf, OpenError> {
         dst = root.join(format!("{stem}-{n}.{EXTENSION}"));
         n += 1;
     }
-    fs::copy(src, &dst)?;
+    copy_whole(src, &dst)?;
     Ok(dst)
 }
 
@@ -672,7 +672,11 @@ pub fn export(src: &Path, dst: &Path) -> io::Result<()> {
             "that's the replay itself. Choose another name or folder",
         ));
     }
-    // Copy beside it first, so a full disk doesn't leave half a file in place of another.
+    copy_whole(src, dst)
+}
+
+/// Copies beside `dst` first, so a full disk doesn't leave half a replay or lose an older one.
+fn copy_whole(src: &Path, dst: &Path) -> io::Result<()> {
     let mut part = dst.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);

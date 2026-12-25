@@ -177,31 +177,34 @@ impl PlaybackFiles {
     }
 }
 
-/// One-time cleanup on upgrading to the v2 single-file `.podrace` format: wipes legacy v1
-/// archives, old replay folders, and `.removed-golds`, leaving any v2 `.podrace` files intact.
+/// One-time cleanup on upgrading to the v2 single-file `.podrace` format: removes the v1 archives,
+/// run folders and `.removed-golds`, and nothing it doesn't know.
 pub fn migrate(root: &Path) {
-    if !root.is_dir() {
-        return;
-    }
     let marker = root.join(MIGRATION_MARKER);
-    if marker.exists() {
+    if marker.exists() || fs::create_dir_all(root).is_err() {
         return;
     }
     if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
-            if path == marker || (path.is_dir() && path.file_name().and_then(|n| n.to_str()) == Some("PC")) {
-                continue;
-            }
-            let keep = path.is_file()
-                && path.extension().and_then(|e| e.to_str()) == Some(EXTENSION)
-                && is_v2(&path).unwrap_or(false);
-            if !keep {
+            if is_v1(&path) {
                 let _ = delete(&path);
             }
         }
     }
     let _ = File::create(marker);
+}
+
+/// A v1 replay (a zip, or a folder with the run's pads) or the old list of removed golds.
+fn is_v1(path: &Path) -> bool {
+    if path.is_dir() {
+        return path.join("run.pads").is_file()
+            || path.file_name().is_some_and(|name| name == ".removed-golds");
+    }
+    let mut magic = [0u8; 4];
+    path.extension().is_some_and(|e| e == EXTENSION)
+        && File::open(path).and_then(|mut file| file.read_exact(&mut magic)).is_ok()
+        && magic == *b"PK\x03\x04"
 }
 
 pub fn root(data: &Path) -> PathBuf {
@@ -722,7 +725,16 @@ mod tests {
         append_fake_frames_chunk(&v2, 0, 120);
         append_footer(&v2, 120);
 
+        // Things the player put there themselves.
+        let friend = root.path().join("from a friend");
+        fs::create_dir_all(&friend).unwrap();
+        fs::write(friend.join("run.podrace"), MAGIC).unwrap();
+        let zip = root.path().join("runs.zip");
+        fs::write(&zip, b"PK\x03\x04").unwrap();
+
         migrate(root.path());
+
+        assert!(friend.is_dir() && zip.is_file());
 
         assert!(!folder.exists());
         assert!(!legacy_zip.exists());
@@ -733,5 +745,10 @@ mod tests {
         let listed = list(root.path());
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].path, v2);
+
+        // A new install is marked at once, so it never runs the cleanup later.
+        let fresh = root.path().join("fresh");
+        migrate(&fresh);
+        assert!(fresh.join(MIGRATION_MARKER).is_file());
     }
 }

@@ -210,7 +210,7 @@ impl App {
                             && lobby.seat == 0
                             && lobby.fast_loads != lobby.room_settings.fast_loads;
                         let can_ready = !fast_loads_changed && lobby.peer.is_some() && peer_problem.is_none();
-                        let both_ready = can_ready && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
+                        let both_ready = can_ready && !lobby.starting && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
                         // Too narrow for Ready, the delay and Start side by side: Start gets a line.
                         let narrow = !spectate && ui.available_width() < 580.0;
                         let mut start = false;
