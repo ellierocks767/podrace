@@ -12,7 +12,7 @@ impl App {
                 page_header(
                     ui,
                     "Gecko codes",
-                    "The codes you turn on run in every GameCube game. In a room, both players run the host's.",
+                    "Codes you turn on run in every game. Rooms use the host's.",
                 );
                 self.banners(ui);
                 let in_gc_run = self

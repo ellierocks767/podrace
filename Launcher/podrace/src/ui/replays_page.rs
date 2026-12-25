@@ -15,7 +15,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("replays", pc)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
                 let subtitle = if pc {
-                    "Watch PC runs with their recorded saves. Your saves stay untouched."
+                    "Watch your saved PC runs. Your game saves stay untouched."
                 } else {
                     "Watch your saved GameCube runs."
                 };
