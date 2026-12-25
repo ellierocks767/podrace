@@ -1,6 +1,6 @@
 # PC release plan
 
-**Goal:** Podrace 1.0, when the list under priority 9 is done. Two players with the Japanese 1.0 PC
+**Goal:** Podrace 1.0, when the list under priority 10 is done. Two players with the Japanese 1.0 PC
 release of *LEGO Star Wars* open a room, link over ordinary home connections, and play Episode I in
 co-op from a new game to the end on Windows. No desync stops the run, neither player feels the link, and
 the replay file is enough to verify the run, now and years from now.
@@ -17,11 +17,12 @@ Updated 24 December 2026, with 0.8.0. Measurements are in [pc-measurements.md](p
 |---|---|
 | **0.8.0** | The first stable release with PC support |
 | **0.8.x** | Fixes for what players report, a first PC session between two homes, and full PC runs |
-| **0.9.0** | Much better replays (priority 5), and the release candidate for 1.0. Only fixes after it |
-| **1.0.0** | The same build once priority 9 holds, with any blockers fixed |
+| **0.9.0** | Much better replays (priority 5) |
+| **0.10.0** | A mod framework and manager for the PC version (priority 6), and the release candidate for 1.0. Only fixes after it |
+| **1.0.0** | The same build once priority 10 holds, with any blockers fixed |
 
 There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
-stable version. Replays come before 1.0 because Ellie asked for it on 24 December.
+stable version. Replays and PC mods come before 1.0 because Ellie asked for them on 24 December.
 
 ## Where we are
 
@@ -47,8 +48,8 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** Replays are the one big feature left. After 0.9.0, only fixes for problems
-  found in testing. A new idea goes under *After 1.0*.
+- **Feature freeze.** Replays and PC mods are the two big features left. After 0.10.0, only fixes for
+  problems found in testing. A new idea goes under *After 1.0*.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
 - **Testers stay on one version.** Every releasable merge to `main` publishes a beta, so name the
@@ -59,7 +60,7 @@ stop 1.0.
 
 ## Priorities
 
-1 to 4, 6 and 7 are what 0.8.x has left. 5 is the work for 0.9.0. 8 and 9 follow it.
+1 to 4, 7 and 8 are what 0.8.x has left. 5 is the work for 0.9.0 and 6 for 0.10.0. 9 and 10 follow them.
 
 ### 1. Prove the current build (agent)
 
@@ -82,7 +83,7 @@ stands.
 [#171](https://github.com/ellierocks767/podrace/issues/171), with the [checklist](pc-windows-check.md).
 Keep it to about 45 minutes, because its job is to find problems while there is time to fix them.
 Don't wait for priority 1 if a partner is free sooner. Ask the Discord for runners with the Japanese
-1.0 PC release, noting their CPU and region, and keep the others for priorities 6 and 8.
+1.0 PC release, noting their CPU and region, and keep the others for priorities 7 and 9.
 
 - [ ] Windows on both sides if possible, otherwise Star on Windows and Surface on Linux. Use two
   separate networks; two machines in one home don't count.
@@ -105,7 +106,7 @@ test has differed" to "we know why it can't". Write the result in `docs/pc-deter
   never read by the game's logic, with the decomp function that shows it. `snapshot.c` picks its
   ranges by hand today, so check each gap between them.
 - [x] Fix what the lists turn up, in as few `LINK_COMPAT` breaks as possible.
-- [ ] Test what the lists don't cover hardest in priority 6: see *What isn't covered* in
+- [ ] Test what the lists don't cover hardest in priority 7: see *What isn't covered* in
   [pc-determinism.md](pc-determinism.md).
 - [ ] Make repair a fallback that can be trusted. Force one in every kind of room, on both seats,
   during cutscenes and next to loads and saves. Loads, saves and cutscenes no longer make it refuse;
@@ -149,7 +150,7 @@ written down in [pc-replay-format.md](pc-replay-format.md).
   the release unless the change was meant to do that.
 
 The file's contents have to be final in 0.9.0. If seeking needs anything new in the file, add it
-before then.
+before then, along with the list of mods that priority 6 needs.
 
 **Done when:** an hour-long co-op replay verifies on Windows and on Wine, on a machine that didn't
 record it, and a damaged or altered file is caught.
@@ -191,7 +192,70 @@ Finding a moment in a run should be quick, and both versions should have the sam
 picture in about two seconds, dragging the timeline feels smooth, and Ellie is happy with the controls.
 Two seconds is a target until the first measurements.
 
-### 6. Cover all of Episode I (agent and players)
+### 6. A mod framework and manager for the PC version (agent, for 0.10.0)
+
+The GameCube version has Gecko codes and Dolphin's texture packs, which anyone can make. The PC version
+has nothing like them. Anyone should be able to point an agent at this repository, describe a mod for the
+Japanese 1.0 PC release, and get one that works, holds up in co-op and can be contributed.
+
+Most of the parts exist. `Launcher/pc/hooks.c` changes the game in memory, never on disk, and `patch()`
+and `redirect()` refuse a place whose original bytes don't match. The baby menu and the graphics effects
+unlock are already mods in all but name. Cantina runs a separate practice mod inside its rollback step
+(`Source/Retail/Practice.cpp`), and that interface can be ported.
+
+**Making a mod**
+
+- [ ] One folder per mod, `Launcher/pc/mods/<name>/`: a manifest (name, author, version, what it does, and
+  whether it changes the game or only how it looks), its source, and its evidence.
+- [ ] **Real code patches come first:** C that replaces or wraps a game function, not a list of bytes to
+  poke. Each one names the function in [lsw1-decomp](https://github.com/ellierocks767/lsw1-decomp), its
+  PC address and how sure the match is (`confirmed`, `strong`, `partial` or `unverified`, from
+  `tools/pc_jp_symbols.py`). Anything below `strong` is read in the PC game first, and the finding goes
+  back to lsw1-decomp.
+- [ ] Changed bytes only where one instruction or value is really all there is to it, and replaced files
+  or textures where the change is only art. Try both ways of replacing textures before choosing: the
+  game's own files as it opens them, or by content, as Dolphin does.
+- [ ] A small, versioned interface: start, one call per game step, both players' inputs, drawing, and the
+  memory the mod keeps. Podrace saves that memory with every rollback state, repair and replay state.
+- [ ] A template, one small example of each kind, and `docs/pc-modding.md`, linked from `AGENTS.md`. The
+  guide takes an agent from finding the function to a pull request, with one command to build and one to
+  test.
+- [ ] Move the baby menu onto it first. If that needs a special case, the interface is wrong.
+
+**Playing with mods**
+
+- [ ] A **Mods** page for the PC version, where **Gecko codes** is for GameCube: a switch for each mod, who
+  made it, what it does, and whether it's for practice.
+- [ ] In a room the host picks the mods that change the game, and both games run the same version of each.
+  A guest who lacks one is told which. Mods that only change the look are each player's own choice.
+- [ ] A mod that doesn't fit the game, or two that change the same place, stop the run before it starts
+  and are named. Nothing is skipped silently.
+- [ ] The replay lists every mod and its version. Playback turns on the same ones, or says which is
+  missing.
+
+**Rules for mods**
+
+- [ ] **Off means stock.** With no mods on, the game runs exactly as it does without the framework.
+- [ ] **Safe in co-op.** No clocks, no randomness from outside the game, no files read during a step. CI
+  builds every mod, and each one that changes the game passes the sync test before it's merged.
+- [ ] **Safe to install.** A code mod can do anything on a player's PC, so Podrace ships only mods whose
+  source was reviewed and merged here. The launcher never downloads or installs someone's DLL. A mod
+  still being written runs from a local build, in solo.
+- [ ] **No game files in the repository.** Art mods hold only what their author made.
+- [ ] **Practice unless Ellie says otherwise.** A mod that changes the game marks the run and its replay as
+  practice.
+
+**Done when:** someone who hasn't worked on Podrace gives an agent only this repository, and gets a new code
+mod that passes the sync test and plays in a room. Then the same for a texture mod.
+
+**For Ellie to confirm:**
+
+- Mods come after replays and before 1.0. If the play tests in priorities 2 and 7 finish first, 1.0 can go
+  out without them and mods become 1.1.
+- Which mods, if any, may be on in a run that counts. Until then, only ones that change nothing but the look
+  could.
+
+### 7. Cover all of Episode I (agent and players)
 
 - [x] Extend `pair.py` to load every Episode I level, move both players and run the sync test there.
   `--rooms` does this for every playable room of the game.
@@ -202,16 +266,16 @@ Two seconds is a target until the first measurements.
 **Done when:** every Episode I level has passed a sync test and a short soak. If a level can't be
 automated, two people have played it through.
 
-### 7. Say why a connection failed (agent)
+### 8. Say why a connection failed (agent)
 
 - [x] Tell the players when their networks can't reach each other directly, and what to try.
 - [ ] Count how many real pairs connect. If a normal home pair can't, a relay becomes a 1.0
   decision for Ellie. Otherwise it stays after 1.0.
 
-### 8. Release candidate (everyone, 0.9.0)
+### 9. Release candidate (everyone, 0.10.0)
 
-- [ ] Promote 0.9.0 to stable once priority 5 is done and the replay format is final. Then freeze `main`
-  except for fixes to blockers.
+- [ ] Promote 0.9.0 to stable once priority 5 is done and the replay format is final.
+- [ ] Promote 0.10.0 once priority 6 is done. Then freeze `main` except for fixes to blockers.
 - [ ] Two or three more pairs from the Discord play it, on different PCs and networks.
 - [ ] One full Episode I co-op run from a new game, on Windows, between two networks.
 - [x] Full GameCube runs by runners, before 0.8.0.
@@ -219,23 +283,23 @@ automated, two people have played it through.
 - [x] [A guide](PC-GUIDE.md) for setup, the firewall prompt, controllers, what differs from stock, and
   how to send logs.
 
-### 9. Decide and release (Ellie)
+### 10. Decide and release (Ellie)
 
 Ship 1.0 only if all of these hold:
 
 - [ ] The full Episode I run finished with no repair, crash or freeze.
 - [ ] At least three pairs connected and played for an hour with nothing unexplained.
 - [ ] At least one of those pairs was Intel against AMD.
-- [ ] Priority 6 has no level left out.
+- [ ] Priority 7 has no level left out.
 - [ ] Priority 3's lists have no unexplained row.
 - [ ] The full run's replay verifies on a third machine, and the file format is final.
 - [ ] No open blocker: a desync, crash, freeze, lost save, or failed connection on normal networks.
 
 Then merge a `chore(release):` commit for 1.0.0, install that beta from its release page, play one
 linked level, and run `Tools/podrace/promote-release.sh`. If the build is bad after promotion,
-promote a fixed 1.0.1; players already on 1.0 won't go back to 0.9 by themselves.
+promote a fixed 1.0.1; players already on 1.0 won't go back to an older release by themselves.
 
-**If a box is empty,** 0.9 stays the stable release and 1.0 waits.
+**If a box is empty,** the release candidate stays the stable release and 1.0 waits.
 
 ## Cut from 1.0
 
@@ -255,10 +319,12 @@ promote a fixed 1.0.1; players already on 1.0 won't go back to 0.9 by themselves
 |---|---|---|
 | A PC room can't be loaded from a replay | The first try in priority 5 fails | Seek inside a room, and play fast and unseen to reach another. Tell Ellie what that costs before going on |
 | Replay work breaks verification | A reference replay stops verifying | Fix it before merging. Proof comes before comfort |
+| Mods hold up 1.0 | The play tests are done and priority 6 isn't | Ship 1.0 without mods if Ellie agrees, and mods as 1.1 |
+| Mods break co-op | A sync test differs only with a mod on | The mod isn't merged. If the interface let it happen, fix that |
 | No partner for PC sessions | No session between two homes by the time priority 5 is done | Post in the Discord; hold 1.0 rather than skip the test |
 | Intel and AMD differ | Repairs or audit differences in session 1 | Drop other work and find the first part that differs |
 | Home networks don't connect | One normal pair fails | Find the cause, then decide on a relay |
-| Late fixes break sync | A co-op change after 0.9.0 | Repeat priority 1 before 1.0 |
+| Late fixes break sync | A co-op change after 0.10.0 | Repeat priority 1 before 1.0 |
 
 ## What a change may do
 
@@ -267,7 +333,7 @@ Podrace PC is for real speedruns, so a change must be felt by runners without ch
 - **Yes:** lower input delay, steadier frames, better presentation, faster recovery from a slow
   frame, less waiting for the partner.
 - **Never:** skip or shorten any part of the game, including fades, cutscenes and loading screens.
-- **Practice only:** anything that changes the game itself, such as the Baby menu.
+- **Practice only:** anything that changes the game itself, such as the Baby menu or a mod (priority 6).
 - **Solo and co-op alike** where possible, so the two don't play differently.
 
 Podrace ships with these differences from the stock game. Ellie ruled on them on 22 December 2026:
@@ -301,7 +367,11 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 ## After 1.0
 
 - Instant room retries, for practice only. Not tried yet.
-- A relay for players whose networks can't connect directly, unless priority 7 brings it forward.
+- A relay for players whose networks can't connect directly, unless priority 8 brings it forward.
+- The GameCube room timer, as a Gecko code. Podrace had one built into the emulator until 0.8.0. Its
+  addresses and rules for each room are in the Git history at `dc0272d6d1`:
+  `Launcher/podrace/src/room_timer.rs`, `Source/Core/Core/Rollback/RamWatch.cpp` and
+  `Source/Core/Core/Orca/Games/Lsw1/Nameplates.cpp`.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors

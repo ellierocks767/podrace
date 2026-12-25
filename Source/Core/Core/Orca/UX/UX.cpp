@@ -133,7 +133,6 @@ void Shutdown()
                    module->Id(), writes.writes, writes.outside);
   }
   SelectModule(nullptr);
-  Lsw1::Clear();
   ShutdownOverlay();
   StopControllerStream();
 }

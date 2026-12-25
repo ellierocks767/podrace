@@ -311,9 +311,7 @@ fn gamecube_settings(ui: &mut egui::Ui, s: &mut Settings) {
             choice(&mut cols[1], "Frame meter", &mut s.perf,
                 [("off".into(), "Off".into()), ("fps".into(), "FPS and frame time".into()), ("detailed".into(), "FPS, frame time and graph".into())],
                 "Top left. Show FPS and the longest frame time in milliseconds, optionally with a two-second graph.");
-            setting_switch(&mut cols[0], "Player names", &mut s.nametags,
-                "Show each name over the character in that player's color. The host chooses for both players in a room.");
-            setting_switch(&mut cols[1], "On-screen messages", &mut s.osd,
+            setting_switch(&mut cols[0], "On-screen messages", &mut s.osd,
                 "Show emulator messages over the game, including connection status.");
         });
     });
@@ -491,13 +489,18 @@ mod tests {
                 assert!(has(label), "missing {label} on PC={pc}");
             }
             assert_eq!(has("Windowed"), pc);
-            for label in ["Player names", "Background input"] {
+            for label in ["On-screen messages", "Background input"] {
                 assert_eq!(has(label), !pc);
             }
             assert_eq!(has("Share shaders"), !pc && crate::shaders::SHARED);
-            for label in
-                ["Hosting port", "Debug logs", "Save replays", "Dual core", "Pause rollback on drop-out"]
-            {
+            for label in [
+                "Hosting port",
+                "Debug logs",
+                "Save replays",
+                "Player names",
+                "Dual core",
+                "Pause rollback on drop-out",
+            ] {
                 assert!(!has(label));
             }
         }

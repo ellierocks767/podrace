@@ -39,7 +39,7 @@ constexpr size_t kMaxStateRawBytes = 256ull << 20;
 // Set to 1 only by choosing New Game on the title menu, cleared once the intro finishes
 // (ellierocks767/autosplitters, lsw1).
 constexpr u32 kLsw1NewGameAddress = 0x80409118;
-// The level-table index being played and the one loading (-1 when none), as room_timer.rs reads.
+// The level-table index being played and the one loading (-1 when none).
 constexpr u32 kLsw1LevelAddress = 0x804093AC;
 constexpr u32 kLsw1PendingLevelAddress = 0x804093B0;
 // Level indices from here up are the Diner and the title screen, not story progress.

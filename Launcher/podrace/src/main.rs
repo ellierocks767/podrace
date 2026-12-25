@@ -5,6 +5,7 @@
 
 mod adapter;
 mod art;
+mod chapters;
 mod codes;
 mod controls;
 mod disc;
@@ -19,7 +20,6 @@ mod pc_pads;
 mod pc_replays;
 mod pc_saves;
 mod replays;
-mod room_timer;
 mod settings;
 mod shaders;
 mod ui;
@@ -950,7 +950,6 @@ impl App {
             fast_loads: self.lobby.as_ref().is_some_and(|lobby| {
                 lobby.seat == 0 && lobby.fast_loads_supported && lobby.fast_loads
             }),
-            room_timer: self.settings.room_timer,
             nametags: self.settings.nametags,
             codes_ini: self.codes.active_ini(),
             code_names: self.codes.active_names(),
@@ -2003,11 +2002,6 @@ impl App {
         } else {
             self.settings.dual_core
         };
-        let room_timer = if synced {
-            lobby.room_settings.room_timer
-        } else {
-            self.settings.room_timer
-        };
         let nametags = if synced {
             lobby.room_settings.nametags
         } else {
@@ -2070,7 +2064,6 @@ impl App {
             pause_rollback_on_dropout,
             dual_core,
             fast_loads,
-            room_timer,
             nametags,
             codes,
             record: record.clone(),

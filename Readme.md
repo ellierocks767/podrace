@@ -39,7 +39,7 @@ way on both.
 
 - Four-letter room codes, with no port forwarding for most home connections.
 - The lobby checks the disc and co-op compatibility before **I'm ready** turns on. The host
-  controls player port swaps, active Gecko codes, the room timer and rollback settings.
+  controls player port swaps, active Gecko codes, player names and rollback settings.
 - Included Gecko codes: Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only
   Barrel (all off at first). You can import your Dolphin controller mappings and codes.
 - Port 1 defaults to the GameCube adapter. The launcher can also
@@ -53,7 +53,6 @@ way on both.
   mid-run resets. You can turn off recording for practice.
 - **Play solo** runs on one machine with no added input delay, saved to Replays like a co-op run.
   A second player can join on the adapter's port 2, or with the keys or gamepad set for Port 2.
-- An optional in-game room timer.
 
 **Updates**
 

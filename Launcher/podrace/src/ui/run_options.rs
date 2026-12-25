@@ -55,11 +55,11 @@ impl App {
 
         option(
             ui,
-            "Room timer",
-            &mut s.room_timer,
-            shared.map(|r| r.room_timer),
-            "Show a timer that pauses during loads.",
-            "Show an in-game timer that freezes during room loads.",
+            "Player names",
+            &mut s.nametags,
+            shared.map(|r| r.nametags),
+            "Show each player's name over their character.",
+            "The game draws each name in that player's color. Replays keep the choice made for the run.",
         );
         let fast_supported = room.is_none_or(|l| synced && l.fast_loads_supported);
         let names = room
@@ -213,7 +213,7 @@ mod tests {
                 out.textures_delta.clear();
                 shape_texts(&out.shapes)
             };
-            let pos = rect(&frame(vec![]), "Room timer").center();
+            let pos = rect(&frame(vec![]), "Player names").center();
             for pressed in [true, false] {
                 frame(vec![
                     egui::Event::PointerMoved(pos),
@@ -225,8 +225,13 @@ mod tests {
                     },
                 ]);
             }
-            assert_eq!(app.settings.room_timer, seat == 0);
-            assert!(!app.lobby.as_ref().unwrap().room_settings.room_timer);
+            // On by default, so only the host's click turns it off.
+            assert_eq!(app.settings.nametags, seat == 1);
+            assert!(app.lobby.as_ref().unwrap().room_settings.nametags);
+            if seat == 0 {
+                app.sync_host_room_settings();
+                assert!(!app.lobby.as_ref().unwrap().room_settings.nametags);
+            }
         }
     }
 
@@ -278,7 +283,7 @@ mod tests {
         for width in [820.0, 1000.0] {
             let solo = render(&mut app, width, false);
             assert!(rect(&solo, "Start").bottom() < rect(&solo, "Fast loads").top());
-            rect(&solo, "Room timer");
+            rect(&solo, "Player names");
             rect(&solo, "Manage");
             assert!(!solo
                 .iter()
@@ -314,7 +319,7 @@ mod tests {
         lobby.room_settings.code_names = vec!["Nocuts Noships 3.9".into()];
         let guest = render(&mut app, 820.0, true);
         for label in [
-            "Room timer",
+            "Player names",
             "Fast loads",
             "Spectator mode",
             "Nocuts Noships 3.9",
@@ -346,6 +351,6 @@ mod tests {
         }
         assert!(!pc
             .iter()
-            .any(|(s, _)| s == "Room timer" || s == "Gecko codes" || s == "Windowed"));
+            .any(|(s, _)| s == "Player names" || s == "Gecko codes" || s == "Windowed"));
     }
 }

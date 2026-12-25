@@ -475,8 +475,6 @@ void OpenRecordAndWatch(Match& match)
     else
       ERROR_LOG_FMT(ROLLBACK, "Link: couldn't open {} to record the run", record);
   }
-  if (const std::string rooms = Orca::GetEnv("ORCA_ROOM_TIMER"); !rooms.empty())
-    match.watch.EnableRoomTimer(Orca::GetEnv("ORCA_LINK_WATCH"), rooms);
   if (const std::string out = Orca::GetEnv("ORCA_LINK_WATCH_OUT"); !out.empty())
     match.watch.Open(Orca::GetEnv("ORCA_LINK_WATCH"), out);
 }

@@ -333,7 +333,6 @@ fn render_ui_previews() {
 
     let mut settings = settings::Settings::default();
     settings.dual_core = true;
-    settings.room_timer = true;
     let img = rasterize_egui(900, 620, |ui| {
         page_body(ui, |ui| {
             network_settings(ui, &mut settings);

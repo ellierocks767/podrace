@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// send the same number can run together whatever their versions, so a release that leaves co-op
 /// as it was keeps playing with the one before it. Bump it with any change to those; the release
 /// workflow checks (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 96;
+pub const LINK_COMPAT: u32 = 97;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -72,8 +72,6 @@ pub struct RoomSettings {
     pub dual_core: bool,
     /// Skip disc timing for this room (off by default).
     pub fast_loads: bool,
-    /// Show the in-game room timer that freezes during room loads (ORCA_ROOM_TIMER).
-    pub room_timer: bool,
     /// Host's active Gecko codes in Dolphin INI format (`[Gecko]...[Gecko_Enabled]...`), or None.
     pub codes_ini: Option<String>,
     /// Names of the host's active Gecko codes (shown in the room UI).
@@ -94,7 +92,6 @@ impl Default for RoomSettings {
             pause_rollback_on_dropout: true,
             dual_core: false,
             fast_loads: false,
-            room_timer: false,
             codes_ini: None,
             code_names: Vec::new(),
             spectator: false,

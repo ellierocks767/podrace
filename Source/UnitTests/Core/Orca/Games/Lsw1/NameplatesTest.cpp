@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // LSW1's nametags (Games/Lsw1/Nameplates.h): the names as the game's font draws them, the block
-// the in-game code reads, written only once the patches free its space and only where it differs,
-// and the FPS HUD's visibility for the room timer.
+// the in-game code reads, written only once the patches free its space and only where it differs.
 
 #include <map>
 #include <string>
@@ -59,39 +58,6 @@ public:
   std::map<u32, u8> bytes;
   int writes = 0;
 };
-
-constexpr u32 kLevel = 0x80409410;
-constexpr u32 kLevelData = 0x80600000;
-constexpr u32 kLevelInfo = 0x80601000;
-constexpr u32 kMenuDepth = 0x80408A24;
-constexpr u32 kMenuStack = 0x803D906C;
-constexpr u32 kCutsceneActive = 0x8040AFAC;
-constexpr u32 kCutsceneHideHud = 0x8040AFE0;
-constexpr u32 kStreamLevel = 0x8040AF64;
-constexpr u32 kStreamHide = 0x8040AF90;
-
-// Menu `id` open at stack depth `depth`; -1 is none.
-void Menu(FakeMemory& memory, u32 depth, s16 id)
-{
-  memory.Put32(kMenuDepth, depth);
-  memory.Fill(kMenuStack, 0x8C0, 0xFF);
-  memory.Write16(kMenuStack + depth * 0xE0 + 0x14, static_cast<u16>(id));
-}
-
-// A level with its HUD on, no menu, no cutscene.
-void Scene(FakeMemory& memory, u32 flags = 0x2)
-{
-  Menu(memory, 0, -1);
-  memory.Put32(kLevel, kLevelData);
-  memory.Fill(kLevelData, 0x1B0);
-  memory.Put32(kLevelData + 0x1A8, kLevelInfo);
-  memory.Fill(kLevelInfo, 8);
-  memory.Put32(kLevelInfo + 4, flags);
-  memory.Put32(kCutsceneActive, 0);
-  memory.Put32(kCutsceneHideHud, 0);
-  memory.Put32(kStreamLevel, 0xFFFFFFFFu);
-  memory.Put32(kStreamHide, 0);
-}
 
 // fn_8010CA18 as the patches leave it, with its free space.
 void Freed(FakeMemory& memory)
@@ -189,43 +155,4 @@ TEST(Lsw1Nameplates, WritesTheBlockAndOnlyWhatChanged)
   EXPECT_EQ(Field(memory, 1), "Bo");
   for (u32 i = 2; i < kNameField; ++i)
     EXPECT_EQ(memory.Read8(kNametagHost + 8 + kNameField + i), 0);
-}
-
-TEST(Lsw1Nameplates, FpsHudHiddenDuringCutscenesAndHudOffLevels)
-{
-  FakeMemory memory;
-  Scene(memory);
-  EXPECT_TRUE(FpsHudVisible(memory));
-
-  memory.Put32(kCutsceneActive, 1);
-  EXPECT_FALSE(FpsHudVisible(memory));
-  memory.Put32(kCutsceneActive, 0);
-
-  memory.Put32(kCutsceneHideHud, 1);
-  EXPECT_FALSE(FpsHudVisible(memory));
-  memory.Put32(kCutsceneHideHud, 0);
-
-  memory.Put32(kStreamLevel, 1);
-  memory.Put32(kStreamHide, 1);
-  EXPECT_FALSE(FpsHudVisible(memory));
-  memory.Put32(kStreamLevel, 0xFFFFFFFFu);
-  memory.Put32(kStreamHide, 0);
-
-  Menu(memory, 0, 0x18);
-  EXPECT_FALSE(FpsHudVisible(memory));
-  Menu(memory, 0, -1);
-
-  memory.Put32(kLevelData + 0x198, 0x7E);
-  EXPECT_FALSE(FpsHudVisible(memory));
-  memory.Put32(kLevelData + 0x198, 1);
-
-  Scene(memory, 0);
-  EXPECT_FALSE(FpsHudVisible(memory));
-  Scene(memory, 0x4002);
-  EXPECT_FALSE(FpsHudVisible(memory));
-
-  Scene(memory);
-  const int before = memory.writes;
-  EXPECT_TRUE(FpsHudVisible(memory));
-  EXPECT_EQ(memory.writes, before);
 }

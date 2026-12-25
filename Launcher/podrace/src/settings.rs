@@ -49,7 +49,6 @@ pub struct Settings {
     pub save_replays: bool,
     /// Save solo GameCube runs too. Unset follows `save_replays`, which used to cover both.
     pub gc_record_solo: Option<bool>,
-    pub room_timer: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
     pub check_updates: bool,
     /// Take beta releases too: every change as soon as it's built, before it's promoted to the
@@ -127,7 +126,6 @@ impl Default for Settings {
             nametags: true,
             save_replays: true,
             gc_record_solo: None,
-            room_timer: false,
             check_updates: true,
             beta_updates: false,
             shader_mode: "async_uber".into(),

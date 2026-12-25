@@ -231,7 +231,7 @@ fn render_page_previews() {
             // Only Player 1's controls set up, though a guest plays with Player 2's.
             a.settings.pc_players[0].controller = Some(1);
             let settings = &mut a.lobby.as_mut().unwrap().room_settings;
-            settings.room_timer = true;
+            settings.nametags = false;
             settings.fast_loads = true;
             settings.baby_menu = true;
             settings.code_names = vec!["Nocuts Noships 3.9".into()];
