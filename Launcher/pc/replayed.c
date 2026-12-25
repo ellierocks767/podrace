@@ -2,6 +2,7 @@
 #include "replayed.h"
 #include "code.h"
 #include "link.h"
+#include "replay.h"
 #include "window.h"
 
 // A replayed frame still runs the game's drawing code, because gameplay reads some of what it
@@ -81,7 +82,13 @@ static void draw_queues(void) {
 
 // The window's messages wait for the next frame that is shown. Each look for one is a trip to
 // the server in Wine, and a lost focus should not land halfway through a replay.
-static int pump(void) { return link_replaying() || ((int (*)(void))0x528870)(); }
+static int pump(void) {
+    if (link_replaying()) {
+        replay_pump_seek();
+        return 1;
+    }
+    return ((int (*)(void))0x528870)();
+}
 
 // Update hands every playing sound its volume and position here, taking DirectSound's lock for
 // each. None of that is in the snapshots, and the next frame that is shown does it again.

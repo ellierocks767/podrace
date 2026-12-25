@@ -217,6 +217,18 @@ static struct {
 } sync_state;
 
 static PaceSchedule pace_sched;
+static double pace_speed = 1.0;
+
+void pacing_set_speed(double speed) {
+    if (speed < 0.25)
+        speed = 0.25;
+    if (speed > 8.0)
+        speed = 8.0;
+    if (pace_speed != speed) {
+        pace_speed = speed;
+        pace_sched.has_deadline = false;
+    }
+}
 static unsigned test_hitch_every;
 static unsigned test_hitch_ms;
 static unsigned test_hitch_frames;
@@ -629,20 +641,23 @@ BOOL pacing_vblank_enabled(HMONITOR monitor, UINT refresh_hz) {
 void pacing_wait(BOOL (*pending)(void)) {
     init_pace_timer();
     step_wake = (PaceWake){0};
+    double step_ms = PACE_STEP_MS / pace_speed;
     double now = pacing_now_ms();
     BOOL behind = pace_sched.has_deadline && now > pace_sched.deadline &&
                   now - pace_sched.deadline <= PACE_CATCHUP_MAX_MS;
     BOOL starting_over = !pace_sched.has_deadline || now - pace_sched.deadline > PACE_CATCHUP_MAX_MS;
     // Behind, a frame has no vblank of its own: it's shown as soon as it's ready.
     double shift = 0.0;
-    if (behind)
+    if (pace_speed != 1.0)
+        sync_state.aimed = FALSE;
+    else if (behind)
         sync_state.aimed = FALSE;
     else if (timer_release)
         shift = steer_release(starting_over ? now : pace_sched.deadline);
     else
-        shift = vsync_steer(starting_over ? now : pace_sched.deadline, PACE_STEP_MS, starting_over);
-    double target = pace_plan_target(&pace_sched, now, PACE_STEP_MS, shift);
-    release_at = target + release_wait;
+        shift = vsync_steer(starting_over ? now : pace_sched.deadline, step_ms, starting_over);
+    double target = pace_plan_target(&pace_sched, now, step_ms, shift);
+    release_at = pace_speed == 1.0 ? target + release_wait : 0.0;
     if (target > now) {
         // A known correction costs several milliseconds before the next Present.
         // Give it a head start without advancing any subsequent deadline.
@@ -657,13 +672,13 @@ void pacing_wait(BOOL (*pending)(void)) {
         if (finish_wait)
             step_wake.deadline_late_ms = fmax(0.0, now - target);
         if (now - pace_sched.deadline > PACE_CATCHUP_MAX_MS) {
-            pace_sched.deadline = now + PACE_STEP_MS;
+            pace_sched.deadline = now + step_ms;
             pace_sched.catching_up = false;
         } else {
             pace_sched.catching_up = (now >= pace_sched.deadline);
         }
     }
-    if (!pace_sched.catching_up)
+    if (!pace_sched.catching_up && pace_speed == 1.0)
         vsync_step_start(now);
 }
 

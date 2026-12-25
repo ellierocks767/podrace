@@ -182,61 +182,87 @@ int wmain(int argc, WCHAR **argv) {
     GetDesktopWindow();
     if (!stock_timing())
         check_dxvk();
-    PROCESS_INFORMATION child;
-    WCHAR command[] = L"LegoStarwars.exe";
-    HANDLE job = CreateJobObjectW(NULL, NULL);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION policy = {0};
-    policy.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job ||
-        !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)) ||
-        !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, inherit, CREATE_SUSPENDED,
-                        NULL, NULL, &startup, &child)) {
-        DWORD error = GetLastError();
-        fprintf(stderr, "PC startup failed (%lu)\n", error);
-        if (error == ERROR_ELEVATION_REQUIRED)
-            fputs("LegoStarwars.exe is set to run as administrator. Turn that off in its Properties > "
-                  "Compatibility.\n", stderr);
-        fflush(stderr);
-        if (job)
-            CloseHandle(job);
-        if (linked) {
-            puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
-            fflush(stdout);
-        }
-        return on_wine() ? WINE_START_FAILED : 1;
-    }
 
+    BOOL replaying = !linked && GetEnvironmentVariableW(L"PODRACE_PC_REPLAY", NULL, 0) > 1;
     DWORD result = 2;
     const char *failure = NULL;
-    watch_open(child.hProcess, child.dwProcessId, child.dwThreadId);
-    if (!AssignProcessToJobObject(job, child.hProcess)) {
-        fprintf(stderr, "Podrace PC: AssignProcessToJobObject failed (%lu)\n", GetLastError());
-        failure = "Could not put the PC game in a job";
-    } else if (!load_hooks(child.hProcess)) {
-        failure = "Could not load podrace-pc.dll. Check security software alerts and reinstall Podrace";
-    } else if (ResumeThread(child.hThread) == (DWORD)-1) {
-        fprintf(stderr, "Podrace PC: ResumeThread failed (%lu)\n", GetLastError());
-        failure = "Could not resume the PC game";
-    }
-    if (failure) {
-        // A missing game import can end the process before the hooks load.
-        DWORD exit_code;
-        if (GetExitCodeProcess(child.hProcess, &exit_code) && exit_code != STILL_ACTIVE)
-            result = exit_code;
-        else
-            TerminateProcess(child.hProcess, result);
-        watch_log("game exited with code %lu (0x%08lX) before it started", result, result);
-    } else {
-        // A cutscene or XInput-only play can look idle to Windows. Keep the
-        // request on the waiting thread so it expires even if the game crashes.
-        BOOL keep_awake = !stock_timing();
-        if (keep_awake) {
-            keep_awake = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) != 0;
-            watch_log("scheduling: display and system idle inhibition %s", keep_awake ? "active" : "refused");
+
+    for (;;) {
+        PROCESS_INFORMATION child;
+        WCHAR command[] = L"LegoStarwars.exe";
+        HANDLE job = CreateJobObjectW(NULL, NULL);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION policy = {0};
+        policy.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!job ||
+            !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &policy, sizeof(policy)) ||
+            !CreateProcessW(L".\\LegoStarwars.exe", command, NULL, NULL, inherit, CREATE_SUSPENDED,
+                            NULL, NULL, &startup, &child)) {
+            DWORD error = GetLastError();
+            fprintf(stderr, "PC startup failed (%lu)\n", error);
+            if (error == ERROR_ELEVATION_REQUIRED)
+                fputs("LegoStarwars.exe is set to run as administrator. Turn that off in its Properties > "
+                      "Compatibility.\n", stderr);
+            fflush(stderr);
+            if (job)
+                CloseHandle(job);
+            if (linked) {
+                puts("lk {\"status\":\"ended\",\"detail\":\"PC startup failed\"}");
+                fflush(stdout);
+            }
+            return on_wine() ? WINE_START_FAILED : 1;
         }
-        result = watch_run();
-        if (keep_awake)
-            SetThreadExecutionState(ES_CONTINUOUS);
+
+        result = 2;
+        failure = NULL;
+        watch_open(child.hProcess, child.dwProcessId, child.dwThreadId);
+        if (!AssignProcessToJobObject(job, child.hProcess)) {
+            fprintf(stderr, "Podrace PC: AssignProcessToJobObject failed (%lu)\n", GetLastError());
+            failure = "Could not put the PC game in a job";
+        } else if (!load_hooks(child.hProcess)) {
+            failure = "Could not load podrace-pc.dll. Check security software alerts and reinstall Podrace";
+        } else if (ResumeThread(child.hThread) == (DWORD)-1) {
+            fprintf(stderr, "Podrace PC: ResumeThread failed (%lu)\n", GetLastError());
+            failure = "Could not resume the PC game";
+        }
+        if (failure) {
+            // A missing game import can end the process before the hooks load.
+            DWORD exit_code;
+            if (GetExitCodeProcess(child.hProcess, &exit_code) && exit_code != STILL_ACTIVE)
+                result = exit_code;
+            else
+                TerminateProcess(child.hProcess, result);
+            watch_log("game exited with code %lu (0x%08lX) before it started", result, result);
+        } else {
+            // A cutscene or XInput-only play can look idle to Windows. Keep the
+            // request on the waiting thread so it expires even if the game crashes.
+            BOOL keep_awake = !stock_timing();
+            if (keep_awake) {
+                keep_awake = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) != 0;
+                watch_log("scheduling: display and system idle inhibition %s", keep_awake ? "active" : "refused");
+            }
+            result = watch_run();
+            if (keep_awake)
+                SetThreadExecutionState(ES_CONTINUOUS);
+        }
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+        CloseHandle(job);
+
+        // Seamless backward cross-room seek: replay.c exits with 0x50000000 | (speed<<25) | (paused<<24) | target.
+        if (replaying && !failure && (result & 0xf0000000u) == 0x50000000u) {
+            DWORD target = result & 0x00ffffffu;
+            DWORD was_paused = (result >> 24) & 1u;
+            DWORD spd = (result >> 25) & 7u;
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%lu", target ? target : 1ul);
+            SetEnvironmentVariableA("PODRACE_PC_REPLAY_FROM", buf);
+            SetEnvironmentVariableA("PODRACE_PC_REPLAY_PAUSED", was_paused ? "1" : "0");
+            snprintf(buf, sizeof(buf), "%lu", spd);
+            SetEnvironmentVariableA("PODRACE_PC_REPLAY_SPEED", buf);
+            SetEnvironmentVariableA("PODRACE_PC_REPLAY_SEEKED", "1");
+            continue;
+        }
+        break;
     }
     if (result == 0xc0000135u)
         failure = "Missing game DLL. Check Bink and 32-bit DirectX or Wine components";
@@ -244,9 +270,6 @@ int wmain(int argc, WCHAR **argv) {
         failure = "Invalid game DLL. Check that Bink and DirectX components are 32-bit";
     if (failure)
         watch_log("%s", failure);
-    CloseHandle(child.hThread);
-    CloseHandle(child.hProcess);
-    CloseHandle(job);
     if (linked) {
         if (result == 3 && !failure) {
             // The DLL already emitted its specific `ended` status line.

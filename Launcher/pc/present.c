@@ -5,6 +5,7 @@
 #include "crash.h"
 #include "effects.h"
 #include "pacing.h"
+#include "replay-ui.h"
 #include "replay.h"
 #include "stats.h"
 #include "stock.h"
@@ -46,6 +47,7 @@ static HRESULT(WINAPI *present_device)(IDirect3DDevice9 *, const RECT *, const R
                                        const RGNDATA *);
 
 static IDirect3DDevice9 *display_device;
+static IDirect3DSurface9 *replay_frozen;
 static DWORD main_thread_id;
 static BOOL dpi_aware;
 
@@ -244,6 +246,11 @@ void present_end_render(void) {
 }
 
 static void release_frame_queries(void) {
+    replay_ui_lost();
+    if (replay_frozen) {
+        replay_frozen->lpVtbl->Release(replay_frozen);
+        replay_frozen = NULL;
+    }
     for (int i = 0; i < 2; ++i) {
         if (frame_done[i]) {
             frame_done[i]->lpVtbl->Release(frame_done[i]);
@@ -661,6 +668,35 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL drew = device != display_device || output_show(device);
+    if (is_main && replay_playing() && drew) {
+        IDirect3DSurface9 *real = real_back_buffer(device);
+        if (real) {
+            D3DSURFACE_DESC desc;
+            if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
+                // In plain windowed mode without `picture`, keep a clean copy of the frame before
+                // drawing the overlay so pause redraws never double-blend.
+                if (!picture) {
+                    if (!replay_frozen)
+                        device->lpVtbl->CreateRenderTarget(device, desc.Width, desc.Height, desc.Format,
+                                                           D3DMULTISAMPLE_NONE, 0, FALSE, &replay_frozen, NULL);
+                    if (replay_frozen)
+                        stock.StretchRect(device, real, NULL, replay_frozen, NULL, D3DTEXF_NONE);
+                }
+                IDirect3DSurface9 *prev_rt = NULL;
+                stock.GetRenderTarget(device, 0, &prev_rt);
+                if (prev_rt != real)
+                    stock.SetRenderTarget(device, 0, real);
+                replay_ui_draw(device, desc.Width, desc.Height);
+                if (prev_rt) {
+                    if (prev_rt != real)
+                        stock.SetRenderTarget(device, 0, prev_rt);
+                    prev_rt->lpVtbl->Release(prev_rt);
+                }
+                clear_known();
+            }
+            real->lpVtbl->Release(real);
+        }
+    }
     if (!is_main && device == display_device)
         crash_other_picture();
     GpuFrame *gpu_frame = is_main ? gpu_end() : NULL;
@@ -1076,10 +1112,42 @@ static HRESULT WINAPI hooked_create(IDirect3D9 *api, UINT adapter, D3DDEVTYPE ty
         vrr = display_vrr(api->lpVtbl->GetAdapterMonitor(api, adapter));
         watch_vblanks(*out, display_window, &real);
         hook_focus();
+        if (replay_playing())
+            replay_ui_attach(display_window);
         log_startup(api, adapter, *out, &real);
     }
     pin_fpu();
     return result;
+}
+
+void present_replay_redraw(void) {
+    if (!replay_playing() || !display_device || GetCurrentThreadId() != main_thread_id)
+        return;
+    IDirect3DSurface9 *real = real_back_buffer(display_device);
+    if (!real)
+        return;
+    D3DSURFACE_DESC desc;
+    if (SUCCEEDED(real->lpVtbl->GetDesc(real, &desc))) {
+        if (picture)
+            output_show(display_device);
+        else if (replay_frozen)
+            stock.StretchRect(display_device, replay_frozen, NULL, real, NULL, D3DTEXF_NONE);
+        IDirect3DSurface9 *prev_rt = NULL;
+        stock.GetRenderTarget(display_device, 0, &prev_rt);
+        if (prev_rt != real)
+            stock.SetRenderTarget(display_device, 0, real);
+        replay_ui_draw(display_device, desc.Width, desc.Height);
+        if (prev_rt) {
+            if (prev_rt != real)
+                stock.SetRenderTarget(display_device, 0, prev_rt);
+            prev_rt->lpVtbl->Release(prev_rt);
+        }
+        clear_known();
+        showing = TRUE;
+        present_device(display_device, NULL, NULL, NULL, NULL);
+        showing = FALSE;
+    }
+    real->lpVtbl->Release(real);
 }
 
 // DXVK draws Direct3D 9 through Vulkan (stock.h says when). It ships beside this DLL under its own name and loads by
