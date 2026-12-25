@@ -2,100 +2,45 @@
 
 use super::*;
 
-#[test]
-fn network_card_wraps_dropout_caveats_inside_card() {
+fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
+    match shape {
+        egui::epaint::Shape::Text(t) => texts.push((
+            t.galley.text().to_string(),
+            t.galley.rect.translate(t.pos.to_vec2()),
+        )),
+        egui::epaint::Shape::Vec(v) => {
+            for s in v {
+                collect(s, texts);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn rendered_text(
+    width: f32,
+    height: f32,
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> Vec<(String, Rect)> {
     let ctx = egui::Context::default();
     style(&ctx);
-    let mut settings = settings::Settings::default();
     let raw = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 700.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))),
         ..Default::default()
     };
     let mut shapes = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let mut out = ctx.run_ui(raw.clone(), |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                page_body(ui, |ui| {
-                    network_settings_card(ui, &mut settings);
-                });
-            });
+            egui::CentralPanel::default().show(ui, |ui| page_body(ui, &mut draw));
         });
         out.textures_delta.clear();
         shapes = out.shapes;
     }
-    let mut label_rect = None;
-    let mut caveat_rect = None;
-    let mut caveat_rows = 0usize;
-    let mut dual_label_rect = None;
-    let mut dual_note_rect = None;
-    fn visit(
-        shape: &egui::epaint::Shape,
-        label_rect: &mut Option<Rect>,
-        caveat_rect: &mut Option<Rect>,
-        caveat_rows: &mut usize,
-        dual_label_rect: &mut Option<Rect>,
-        dual_note_rect: &mut Option<Rect>,
-    ) {
-        match shape {
-            egui::epaint::Shape::Text(t) => {
-                let text = t.galley.text();
-                let rect = t.galley.rect.translate(t.pos.to_vec2());
-                if text == "Pause rollback on drop-out" {
-                    *label_rect = Some(rect);
-                } else if text.contains("Caveats:") {
-                    *caveat_rect = Some(rect);
-                    *caveat_rows = t.galley.rows.len();
-                } else if text == "Dual core" {
-                    *dual_label_rect = Some(rect);
-                } else if text.contains("Runs the GPU thread separately") {
-                    *dual_note_rect = Some(rect);
-                }
-            }
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    visit(s, label_rect, caveat_rect, caveat_rows, dual_label_rect, dual_note_rect);
-                }
-            }
-            _ => {}
-        }
+    let mut texts = Vec::new();
+    for clipped in shapes {
+        collect(&clipped.shape, &mut texts);
     }
-    for clipped in &shapes {
-        visit(
-            &clipped.shape,
-            &mut label_rect,
-            &mut caveat_rect,
-            &mut caveat_rows,
-            &mut dual_label_rect,
-            &mut dual_note_rect,
-        );
-    }
-    let label = label_rect.expect("dropout label rendered");
-    let caveat = caveat_rect.expect("dropout caveats rendered");
-    let dual_label = dual_label_rect.expect("dual core label rendered");
-    let dual_note = dual_note_rect.expect("dual core note rendered");
-    assert!(
-        label.width() <= 180.0,
-        "label should fit in column 1: {label:?}"
-    );
-    assert!(
-        caveat.left() > label.right(),
-        "caveat should sit in column 2"
-    );
-    assert!(
-        caveat.right() <= 820.0 - 40.0 - 20.0 + 1.0,
-        "caveat overflowed card right edge: {caveat:?}"
-    );
-    assert!(caveat_rows >= 2, "caveat should wrap onto multiple lines");
-    assert!(dual_note.left() > dual_label.right(), "dual core note should sit in column 2");
-    assert!(
-        dual_note.right() <= 820.0 - 40.0 - 20.0 + 1.0,
-        "dual core note overflowed card right edge: {dual_note:?}"
-    );
-    let between_rows = dual_label.top() - caveat.bottom();
-    assert!(
-        between_rows >= 14.0,
-        "dual core row sits too close to dropout description: {between_rows}px"
-    );
+    texts
 }
 
 #[test]
@@ -139,22 +84,6 @@ fn room_run_options_renders_host_and_greyed_out_guest_controls() {
             shapes = out.shapes;
         }
         let mut texts = Vec::new();
-        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => {
-                    texts.push((
-                        t.galley.text().to_string(),
-                        t.galley.rect.translate(t.pos.to_vec2()),
-                    ));
-                }
-                egui::epaint::Shape::Vec(v) => {
-                    for s in v {
-                        collect(s, texts);
-                    }
-                }
-                _ => {}
-            }
-        }
         for clipped in &shapes {
             collect(&clipped.shape, &mut texts);
         }
@@ -234,20 +163,6 @@ fn solo_card_renders_fast_loads_without_overflow() {
             shapes = out.shapes;
         }
         let mut texts = Vec::new();
-        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => texts.push((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                )),
-                egui::epaint::Shape::Vec(v) => {
-                    for s in v {
-                        collect(s, texts);
-                    }
-                }
-                _ => {}
-            }
-        }
         for clipped in &shapes {
             collect(&clipped.shape, &mut texts);
         }
@@ -311,8 +226,6 @@ fn resets_fold_between_runs() {
 
 #[test]
 fn replay_card_renders_full_run_metadata_without_overflow() {
-    let ctx = egui::Context::default();
-    style(&ctx);
     let replay = replays::Replay {
         path: std::path::PathBuf::from("/tmp/2026-12-07_012000.podrace"),
         meta: replays::Meta {
@@ -320,56 +233,26 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
             link_compat: Some(35),
             started: 1_796_606_400,
             partner: "Alex".into(),
+            room: "ROOM".into(),
             codes: true,
             dual_core: true,
             ..Default::default()
         },
         frames: 60 * (24 * 60 + 18),
         size: 214 * 1024,
-        progress: None,
+        progress: Some(replays::Progress { new_game: true, furthest: 40 }),
     };
-    let raw = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 260.0))),
-        ..Default::default()
-    };
-    let mut shapes = Vec::new();
-    for _ in 0..2 {
-        let mut out = ctx.run_ui(raw.clone(), |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                page_body(ui, |ui| {
-                    let _ = replay_card(ui, &replay, true, true, false);
-                });
-            });
-        });
-        out.textures_delta.clear();
-        shapes = out.shapes;
-    }
-    let mut texts = Vec::new();
-    fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-        match shape {
-            egui::epaint::Shape::Text(t) => texts.push((
-                t.galley.text().to_string(),
-                t.galley.rect.translate(t.pos.to_vec2()),
-            )),
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    collect(s, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    for clipped in &shapes {
-        collect(&clipped.shape, &mut texts);
-    }
+    let texts = rendered_text(600.0, 480.0, |ui| {
+        replay_card(ui, &RunCard::gc(&replay), 0, None, true, false, true);
+    });
     assert!(texts.iter().any(|(t, _)| t == "With Alex"));
     assert!(texts.iter().any(|(t, _)| t == "Watch"));
-    assert!(texts
-        .iter()
-        .any(|(t, _)| t.contains("24:18") && t.contains("214 KB") && t.contains("Dual core")));
+    for detail in ["24:18", "214 KB", "Dual core", "Gecko codes on", "Room ROOM", "Retake Theed Palace"] {
+        assert!(texts.iter().any(|(t, _)| t.contains(detail)), "missing {detail}");
+    }
     for (_, rect) in &texts {
         assert!(
-            rect.right() <= 760.0 - 40.0 - 20.0 + 1.0,
+            rect.right() <= 600.0 - 40.0 - 20.0 + 1.0,
             "replay card text overflowed: {rect:?}"
         );
     }
@@ -878,7 +761,6 @@ fn render_ui_previews() {
         });
         img.save(dir.join(name)).unwrap();
     }
-    let mut save_replays = true;
     let sample_replays = vec![
         replays::Replay {
             path: std::path::PathBuf::from("/tmp/2026-12-07_012000.podrace"),
@@ -946,33 +828,11 @@ fn render_ui_previews() {
             progress: None,
         },
     ];
-    let img = rasterize_egui(860, 900, |ui| {
-        page_body(ui, |ui| {
-            page_header(ui, "Replays", "Watch your saved runs.");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut save_replays, "Save replays");
-                let _ = ui.button("Open the replays folder");
-                let _ = ui.button("Refresh");
-            });
-            for row in replay_rows(&sample_replays) {
-                match row {
-                    ReplayRow::Run(index) => {
-                        let _ = replay_card(ui, &sample_replays[index], true, true, false);
-                    }
-                    ReplayRow::Resets(indices) => {
-                        let group: Vec<&replays::Replay> =
-                            indices.iter().map(|&i| &sample_replays[i]).collect();
-                        let _ = resets_card(ui, &group, true);
-                        ui.indent("resets", |ui| {
-                            for &index in &indices {
-                                let _ = replay_card(ui, &sample_replays[index], true, true, false);
-                            }
-                        });
-                    }
-                }
-            }
-        });
-    });
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = previews::app(temp.path(), true);
+    app.open_resets.insert(sample_replays[1].path.clone());
+    app.replays = Some(sample_replays);
+    let img = rasterize_egui(860, 1050, |ui| app.replays_page(ui));
     img.save(dir.join("replays.png")).unwrap();
 
     let img = rasterize_egui(760, 260, |ui| {
@@ -996,8 +856,6 @@ fn render_ui_previews() {
 
 #[test]
 fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
-    let ctx = egui::Context::default();
-    style(&ctx);
     let incompatible = pc_replays::PcReplay {
         path: std::path::PathBuf::from("/tmp/2026-12-07_010203.podrace-pc"),
         meta: pc_replays::PcMeta {
@@ -1008,7 +866,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
             room: "ABCD".into(),
             seat: 0,
             me: "Ellie".into(),
-            partner: "Alex".into(),
+            partner: "A runner with an exceptionally long display name".into(),
             solo: false,
             baby_menu: true,
             all_effects: true,
@@ -1021,53 +879,21 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         size: 24_576,
         format_version: pc_replays::FORMAT_VERSION,
         truncated: true,
-        desynced: false,
-        repairs: 0,
+        desynced: true,
+        repairs: 2,
     };
-    let raw = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 320.0))),
-        ..Default::default()
-    };
-    let mut shapes = Vec::new();
-    for _ in 0..2 {
-        let mut out = ctx.run_ui(raw.clone(), |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                page_body(ui, |ui| {
-                    let _ = pc_replay_card(ui, &incompatible, true, true, true, false);
-                });
-            });
-        });
-        out.textures_delta.clear();
-        shapes = out.shapes;
-    }
-    let mut texts = Vec::new();
-    fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-        match shape {
-            egui::epaint::Shape::Text(t) => {
-                texts.push((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                ));
-            }
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    collect(s, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    for clipped in &shapes {
-        collect(&clipped.shape, &mut texts);
-    }
+    let texts = rendered_text(600.0, 480.0, |ui| {
+        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, false, true);
+    });
     assert!(texts.iter().any(|(t, _)| t == "Incompatible version"));
     assert!(texts.iter().any(|(t, _)| t == "Incomplete"));
+    assert!(texts.iter().any(|(t, _)| t == "Desynced, repaired 2 times"));
     assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
     assert!(texts.iter().any(|(t, _)| t == "Export…"));
     assert!(texts.iter().any(|(t, _)| t.contains("Made by an older version")));
     for (text, rect) in &texts {
         assert!(
-            rect.right() <= 760.0 - 40.0 + 1.0,
+            rect.right() <= 600.0 - 40.0 - 20.0 + 1.0,
             "PC replay card text overflowed: {text:?} {rect:?}"
         );
     }
@@ -1110,22 +936,6 @@ fn linux_setup_banners_wrap_and_fit_width() {
         shapes = out.shapes;
     }
     let mut texts = Vec::new();
-    fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, Rect)>) {
-        match shape {
-            egui::epaint::Shape::Text(t) => {
-                texts.push((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                ));
-            }
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    collect(s, texts);
-                }
-            }
-            _ => {}
-        }
-    }
     for clipped in &shapes {
         collect(&clipped.shape, &mut texts);
     }

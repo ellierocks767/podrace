@@ -11,7 +11,7 @@ use podrace_proto::{PlayerInfo, RoomSettings};
 const SIZES: [(u32, u32); 2] = [(1000, 680), (820, 560)];
 
 /// An app over an empty folder of its own, with the slow checks already answered.
-fn app(dir: &std::path::Path, ready: bool) -> App {
+pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
     let dirs = settings::Dirs {
         config: dir.join("config"),
         data: dir.join("data"),
@@ -50,7 +50,7 @@ fn app(dir: &std::path::Path, ready: bool) -> App {
         ));
     }
     app.replays = Some(replay_list());
-    app.pc_replays = Some(Vec::new());
+    app.pc_replays = Some(pc_replay_list());
     app
 }
 
@@ -67,11 +67,40 @@ fn replay_list() -> Vec<replays::Replay> {
                 partner: if i % 2 == 0 { "Partner".into() } else { String::new() },
                 solo: i % 2 == 1,
                 revision: Some(1),
+                fast_loads: i == 0,
+                codes: i == 0,
+                ..Default::default()
+            },
+            frames: if i == 2 { 60 * 73 } else { 60 * 60 * (41 + 7 * i) },
+            size: 3_400_000,
+            progress: Some(replays::Progress { new_game: true, furthest: [114, 44, 2, 39][i as usize] }),
+        })
+        .collect()
+}
+
+fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
+    (0..4u32)
+        .map(|i| pc_replays::PcReplay {
+            path: format!("/replays/{i}.podrace-pc").into(),
+            meta: pc_replays::PcMeta {
+                game: podrace_proto::PC_JP_1_0.into(),
+                version: VERSION.into(),
+                link_compat: Some(podrace_proto::LINK_COMPAT - u32::from(i == 2)),
+                started: 1_790_000_000 - u64::from(i) * 90_000,
+                room: if i == 1 { String::new() } else { "KDRT".into() },
+                me: "Runner".into(),
+                partner: if i == 2 { "A runner with a very long display name".into() } else { "Partner".into() },
+                solo: i == 1,
+                baby_menu: i == 1,
                 ..Default::default()
             },
             frames: 60 * 60 * (41 + 7 * i),
-            size: 3_400_000,
-            progress: None,
+            hashes: 200,
+            size: 1_420_000,
+            format_version: pc_replays::FORMAT_VERSION,
+            truncated: i == 2,
+            desynced: i == 2,
+            repairs: 1,
         })
         .collect()
 }
@@ -139,7 +168,36 @@ fn render_page_previews() {
         ("first-run", |_, _| {}),
         ("codes", |a, _| a.page = Page::Codes),
         ("replays", |a, _| a.page = Page::Replays),
+        ("empty", |a, _| {
+            a.page = Page::Replays;
+            a.settings.save_replays = false;
+            a.replays = Some(Vec::new());
+            a.pc_replays = Some(Vec::new());
+        }),
+        ("playing", |a, _| {
+            a.page = Page::Replays;
+            let run = &a.pc_replays.as_ref().unwrap()[0];
+            a.pc_playback = Some(crate::PcPlayback {
+                game: None,
+                path: run.path.clone(),
+                title: "the PC run with Partner".into(),
+                total_frames: run.frames,
+                stopping: false,
+                status: "playing".into(),
+                detail: format!("51540/{}", run.frames),
+                mismatch: None,
+                corrections: Vec::new(),
+            });
+        }),
         ("settings", |a, _| a.page = Page::Settings),
+        ("advanced", |a, _| {
+            a.page = Page::Settings;
+            a.settings.host_port += 1;
+            a.settings.turn = "relay.example.org:3478".into();
+            a.settings.emulator = Some("/games/Podrace Dolphin/emulator".into());
+            a.settings.perf = "detailed".into();
+            a.settings.link_stats = "full".into();
+        }),
         ("controls", |a, _| a.page = Page::Controls),
         ("room-host", |a, mode| enter_room(a, mode, 0, true)),
         ("room-guest", |a, mode| enter_room(a, mode, 1, true)),
@@ -151,14 +209,15 @@ fn render_page_previews() {
             continue;
         }
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
-            if (name, game) == ("codes", "pc") {
+            if matches!((name, game), ("codes", "pc") | ("playing", "gc")) {
                 continue;
             }
             // The tall one shows what the window scrolls to.
+            let tall = if name == "advanced" { 2100 } else { 1500 };
             for (w, h, size) in SIZES
                 .map(|(w, h)| (w, h, format!("{w}x{h}")))
                 .into_iter()
-                .chain([(1000, 1500, "tall".to_string())])
+                .chain([(if name == "advanced" { 820 } else { 1000 }, tall, "tall".to_string())])
             {
                 jobs.push((name, game, mode, setup, w, h, size));
             }
@@ -176,7 +235,14 @@ fn render_page_previews() {
                 let mut app = app(&dir.join(i.to_string()), *name != "first-run");
                 app.settings.play_pc = *mode == RoomMode::Pc;
                 setup(&mut app, *mode);
-                let img = rasterize_egui(*w, *h, |ui| app.draw(ui));
+                let img = rasterize_egui(*w, *h, |ui| {
+                    if *name == "advanced" {
+                        egui::collapsing_header::CollapsingState::load_with_default_open(
+                            ui.ctx(), advanced_id(app.settings.play_pc), true,
+                        ).store(ui.ctx());
+                    }
+                    app.draw(ui);
+                });
                 img.save(out.join(format!("page_{name}_{game}_{size}.png"))).unwrap();
             });
         }
