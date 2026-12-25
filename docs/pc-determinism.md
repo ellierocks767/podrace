@@ -25,6 +25,7 @@ map in lsw1-decomp (`build/pc_analysis/pc_jp_symbols.tsv`). A list made from the
 | Whether the window is active | `775aa0` | Always active (`keep_active`), because drawing uses random numbers |
 | Addresses | Pointers in the game's own memory | The arena is at `0x20000000` in both |
 | Who can be pushed | 64 flags that `432a80` passes to `4d2e10` and `4d38c0` without filling them in | Set to what the game usually finds there (`push_apart`); see below |
+| Attachment points of some characters | 16 KB of joint matrices that `416a40` leaves on the stack without filling them all in | Cleared before each draw (`clear_joints`). Room 9, Invasion of Naboo's second, has such a character |
 | Resolution, settings, graphics card | Drawing only | `all_effects` draws the same things on both; `--unlike` tests it |
 
 The remaining clocks and sleeps are in the C runtime's start-up, D3DX, the sound thread and the movie
@@ -105,8 +106,8 @@ A repair in real play is a bug. File an issue with both logs, and add the cause 
 
 ## What isn't covered
 
-- Automated runs visit three areas: the diner, *Negotiations* and *Invasion of Naboo*. The lists cover
-  the whole program, but the other levels' own code has had no sync test.
+- `pair.py --rooms` has opened every playable room of all three episodes with random inputs and the sync
+  test, about 25 seconds each. Later parts of a room, such as its boss or its ending, may not have run.
 - The variables were sorted from the disassembly, not from matched decomp source. Functions that
   lsw1-decomp hasn't named were read as machine code.
 - Reads of memory that was never written were not searched for. Both games use the same addresses and

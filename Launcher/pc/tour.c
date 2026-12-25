@@ -4,12 +4,29 @@
 #include "pad-word.h"
 #include "tour.h"
 
-static int mode;
+// As in pair.py. The opening text comes before the first room, and the last is the diner.
+enum { FIRST_ROOM = 3250, ROOM_FRAMES = 1500, LAST_ROOM = 123 };
+static int mode, rooms[128], room_count;
 
 BOOL tour_init(void) {
     const char *text = getenv("PODRACE_PC_TOUR");
     mode = text ? atoi(text) : 0;
-    return mode == 1 || mode == 2;
+    if (mode == 3) {
+        // The rooms to play one after another, as numbers in the game's own list of them.
+        const char *list = getenv("PODRACE_PC_ROOMS");
+        for (char *end; list && *list && room_count < 128; list = *end ? end + 1 : end) {
+            rooms[room_count] = strtol(list, &end, 10);
+            if (end == list || rooms[room_count] < 0 || rooms[room_count] > LAST_ROOM)
+                break;
+            room_count++;
+        }
+    }
+    return mode >= 1 && mode <= 3;
+}
+
+static void open_door(int room) {
+    *(int *)0x772438 = room;
+    *(float *)0x7732d0 = 1;
 }
 
 void tour_step(unsigned frame) {
@@ -24,13 +41,19 @@ void tour_step(unsigned frame) {
 void tour_door(unsigned frame, int late) {
     // Ask the same outer loop as a story door to load the room, with no save-file edits, intro
     // movie or unlock requirement.
+    if (mode == 3) {
+        unsigned since = frame - FIRST_ROOM, next = since / ROOM_FRAMES;
+        if (frame == 1650 && room_count)
+            open_door(rooms[0]);
+        else if (frame > FIRST_ROOM && since % ROOM_FRAMES == 0 && next < (unsigned)room_count)
+            open_door(rooms[next]);
+    }
     if (mode != 1 && mode != 2)
         return;
     unsigned chapter1 = (mode == 2 ? 4800 : 1650) + late, chapter2 = mode == 2 ? 12900 : 3750;
     if (frame != chapter1 && frame != chapter2)
         return;
-    *(int *)0x772438 = frame == chapter1 ? 2 : 8;
-    *(float *)0x7732d0 = 1;
+    open_door(frame == chapter1 ? 2 : 8);
 }
 
 BOOL tour_script(unsigned frame, WORD *mask) {

@@ -333,6 +333,10 @@ characters out of place so that it fails if the game ever reads back a smoothed 
 and again twice while the game recovers.
 `--unlike` runs Player 2 in widescreen with D3DX's plain maths, standing in for a different PC.
 `--soak SEED` plays random inputs across the three areas for `--frames`.
+`--rooms 2-4,8` opens those rooms of the game one after another and plays random inputs in each for 25
+seconds, with `--soak SEED` picking the inputs. The numbers are the game's own, up to 123, and the
+test fails if a room is never seen. Random inputs sometimes walk straight back out of one, so try it
+again by itself before looking for a bug. Add `--synctest 4` to check every step of them.
 `--d3d9 FILE` puts a `d3d9.dll` beside the game, to test another Direct3D.
 To test two machines, run `--seat 0 --relay-listen ADDRESS:PORT` on one and
 `--seat 1 --relay-connect ADDRESS:PORT` on the other, with the same test options on both.
