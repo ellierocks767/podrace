@@ -22,6 +22,7 @@ enum {
     PODP_ROOM = 0x07,
     PODP_SUMMARY = 0x08,
     PODP_EVENT = 0x09,
+    PODP_MODS = 0x0a, // The launcher writes this one, and only it reads it.
     PODP_MAX_CHUNK = 64 << 20,
 };
 

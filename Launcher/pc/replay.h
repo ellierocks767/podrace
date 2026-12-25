@@ -13,9 +13,12 @@ BOOL replay_recording_alone(void);
 BOOL replay_playing(void);
 unsigned replay_current(void); // The step being played, or being recorded outside co-op.
 BOOL replay_fast(void);
+// A line for the launcher. The status "ended" gives the reason a game stops.
+void tell_launcher(const char *status, const char *format, ...);
 void replay_ended(void); // The game is closing. Gives the result if that was the file's last step.
 
-// The words every check of the game's state covers, and their hash.
+// The words every check of the game's state covers, and their hash, which also covers what the mods
+// that change the game keep.
 uint32_t game_state(uint32_t words[STATE_WORDS]);
 extern const uintptr_t replay_seeds[ROOM_SEEDS]; // Where the game keeps its random seeds.
 
@@ -30,7 +33,8 @@ typedef struct {
 void replay_confirm(const ReplayHistory *history); // Once the step at the cursor has been saved.
 void replay_leave(const ReplayHistory *history);   // Before the saved steps are forgotten.
 
-// Cause is what differed: bits 0 to 17 are the words of the game's state (see repair.c).
+// Cause is what differed: bits 0 to 17 are the words of the game's state (see repair.c)
+// and bit 18 is a mod's memory.
 enum { REPLAY_DESYNC = 1, REPLAY_REPAIRED, REPLAY_GAVE_UP };
 void replay_event(unsigned kind, unsigned seat, unsigned mismatch, unsigned at, unsigned through,
                   uint32_t cause);

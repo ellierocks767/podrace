@@ -117,7 +117,12 @@ jobs:
           curl -fsSL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$toolchain.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
           echo "4966284839f53d1f11dfbb73f0c30f8a390e6114355b727d858043c1232b649c  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
-          PATH="$RUNNER_TEMP/$toolchain/bin:$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
+          export PATH="$RUNNER_TEMP/$toolchain/bin:$PATH"
+          Launcher/pc/build.sh "$RUNNER_TEMP/pc"
+          # The test programs also try mods that only exist for them.
+          PODRACE_PC_MOD_FOLDERS="$PWD/Launcher/pc/test-mods" Launcher/pc/build.sh "$RUNNER_TEMP/pc-test"
+          # The tests below are for this machine, so they use its own compiler.
+          export PATH="${PATH#*:}"
           test -s "$RUNNER_TEMP/pc/podrace-pc.exe"
           test -s "$RUNNER_TEMP/pc/podrace-pc.dll"
           Tools/podrace/fetch-dxvk.sh "$RUNNER_TEMP/pc"
@@ -132,11 +137,13 @@ jobs:
           "$RUNNER_TEMP/stats-test"
           cc -O2 -Wall -Wextra -Werror Launcher/pc/replay-test.c -o "$RUNNER_TEMP/replay-test"
           "$RUNNER_TEMP/replay-test"
+          cc -O2 -Wall -Wextra -Werror Launcher/pc/code-test.c -o "$RUNNER_TEMP/code-test"
+          "$RUNNER_TEMP/code-test"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: podrace-pc-tests
-          path: ${{ runner.temp }}/pc/*-test.exe
+          path: ${{ runner.temp }}/pc-test/*-test.exe
           if-no-files-found: error
           retention-days: 1
 

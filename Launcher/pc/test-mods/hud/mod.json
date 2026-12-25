@@ -1,0 +1,7 @@
+{
+  "name": "Test HUD",
+  "author": "Podrace",
+  "version": "1.0",
+  "about": "For the checks: draws text and boxes, and must be able to be on in only one game of a room.",
+  "changes_game": false
+}

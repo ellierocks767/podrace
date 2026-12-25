@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// send the same number can run together whatever their versions, so a release that leaves co-op
 /// as it was keeps playing with the one before it. Bump it with any change to those; the release
 /// workflow checks (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 98;
+pub const LINK_COMPAT: u32 = 99;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -81,8 +81,8 @@ pub struct RoomSettings {
     /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES). The game
     /// draws them from synced memory, so both players need the host's choice.
     pub nametags: bool,
-    /// PC: list the developers' LEGO Options debug menu ("Baby menu") in Extras and allow pausing
-    /// in cutscenes (PODRACE_PC_BABY_MENU), for practice. Both games need the host's choice.
+    /// PC: list the developers' LEGO Options debug menu ("Baby menu") in the pause menu and allow pausing
+    /// in cutscenes (the mod baby-menu), for practice. Both games need the host's choice.
     pub baby_menu: bool,
 }
 

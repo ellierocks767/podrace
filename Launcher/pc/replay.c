@@ -2,6 +2,7 @@
 // Plays a replay back and says whether the game did the same again. Where it didn't, the next state
 // in the file that fits puts it right, so that one difference doesn't cost the rest of the run.
 #include "replay.h"
+#include "mods.h"
 #include "pad-word.h"
 #include "repair.h"
 #include "snapshot.h"
@@ -27,8 +28,7 @@ static void say(const char *format, ...) {
     va_end(args);
 }
 
-// A line for the launcher.
-static void emit_lk(const char *status, const char *format, ...) {
+void tell_launcher(const char *status, const char *format, ...) {
     char detail[320], line[400];
     va_list args;
     va_start(args, format);
@@ -96,7 +96,7 @@ uint32_t game_state(uint32_t words[STATE_WORDS]) {
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < sizeof(state); ++i)
         hash = (hash ^ ((const BYTE *)&state)[i]) * 16777619u; // FNV-1a.
-    return hash;
+    return mods_hash(hash);
 }
 
 // --- The file ------------------------------------------------------------------------------------
@@ -291,7 +291,7 @@ static DWORD WINAPI playback_commands(void *unused) {
             buffer[used] = 0;
             char quote;
             if (sscanf(buffer, "lk { \"stop\" : %c", &quote) == 1 && quote == '"') {
-                emit_lk("ended", "stopped");
+                tell_launcher("ended", "stopped");
                 TerminateProcess(GetCurrentProcess(), 0);
             }
             used = 0;
@@ -304,7 +304,7 @@ static BOOL refuse(HANDLE file, const char *why) {
     if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
     say("%s", why);
-    emit_lk("ended", "%s", why);
+    tell_launcher("ended", "%s", why);
     return FALSE;
 }
 
@@ -357,13 +357,13 @@ static void finish(void) {
                       : "unchecked",
         frame_count, checked, differences, corrections, skipped, note);
     if (apart)
-        emit_lk("ended", "Failed: different from frame %u on (%s)%s", first_apart, first_what, note);
+        tell_launcher("ended", "Failed: different from frame %u on (%s)%s", first_apart, first_what, note);
     else if (corrections)
-        emit_lk("ended", "Played with %u correction%s%s", corrections, corrections == 1 ? "" : "s", note);
+        tell_launcher("ended", "Played with %u correction%s%s", corrections, corrections == 1 ? "" : "s", note);
     else if (!checked)
-        emit_lk("ended", "Played, but the file has nothing to check it with%s", note);
+        tell_launcher("ended", "Played, but the file has nothing to check it with%s", note);
     else
-        emit_lk("ended", "Verified%s", note);
+        tell_launcher("ended", "Verified%s", note);
     TerminateProcess(GetCurrentProcess(), result);
 }
 
@@ -378,7 +378,7 @@ static void differs(uint32_t expected, uint32_t actual, const char *what) {
     ++differences;
     snprintf(first_what, sizeof(first_what), "%s", what);
     say("replay mismatch frame=%u expected=%08x actual=%08x (%s)", frame, expected, actual, what);
-    emit_lk("mismatch", "Different at frame %u (%s)", frame, what);
+    tell_launcher("mismatch", "Different at frame %u (%s)", frame, what);
     if (strict)
         finish();
 }
@@ -400,6 +400,8 @@ static void check(const uint32_t words[STATE_WORDS], uint32_t actual) {
     for (unsigned i = 0; c->words && i < STATE_WORDS; ++i)
         mask |= (uint32_t)(get_u32(c->words + i * 4) != words[i]) << i;
     char what[200] = "no details in this file";
+    if (c->words && !mask && mods_shared_size())
+        snprintf(what, sizeof(what), "mods"); // The hash covers their memory too.
     if (mask)
         repair_cause_text(mask, what, sizeof(what));
     differs(c->hash, actual, what);
@@ -451,7 +453,7 @@ static void use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
             continue;
         ++corrections;
         apart = FALSE;
-        emit_lk("corrected", "Put right at frame %u", frame);
+        tell_launcher("corrected", "Put right at frame %u", frame);
     }
 }
 
@@ -492,7 +494,7 @@ void replay_play_frame(WORD out[2]) {
     begin_room();
     tour_step(frame);
     if (frame == 1 || frame % 60 == 0)
-        emit_lk("playing", "%u/%u", frame, frame_count);
+        tell_launcher("playing", "%u/%u", frame, frame_count);
     out[0] = pads[frame - 1][0];
     out[1] = pads[frame - 1][1];
 }
@@ -517,7 +519,7 @@ static void play_room(void) {
     differs(0, 0, "random seeds as a room is built");
     apart = FALSE; // They were all that differed.
     ++corrections;
-    emit_lk("corrected", "Put right at frame %u", frame);
+    tell_launcher("corrected", "Put right at frame %u", frame);
 }
 
 // --- Public entry points -------------------------------------------------------------------------
