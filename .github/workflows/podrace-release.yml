@@ -152,11 +152,7 @@ jobs:
           persist-credentials: false
       - name: Build the 32-bit game runner and hooks for both packages
         run: |
-          toolchain=llvm-mingw-20261117-msvcrt-ubuntu-22.04-x86_64
-          curl -fsSL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$toolchain.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
-          echo "4966284839f53d1f11dfbb73f0c30f8a390e6114355b727d858043c1232b649c  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
-          tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
-          PATH="$RUNNER_TEMP/$toolchain/bin:$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
+          PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$RUNNER_TEMP"):$PATH" Launcher/pc/build.sh "$RUNNER_TEMP/pc"
           Tools/podrace/fetch-dxvk.sh "$RUNNER_TEMP/pc" # for the Linux package
         env:
           PODRACE_VERSION: ${{ needs.prepare.outputs.version }}

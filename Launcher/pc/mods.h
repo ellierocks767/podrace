@@ -4,12 +4,15 @@
 #include <stdint.h>
 #include <windows.h>
 #include "mod.h"
+#include "textures.h"
 
 // mods.py writes this list from mods/ when it builds them. It ends with an entry without a mod.
 typedef struct {
     const Mod *mod;
     const char *id, *name;
     BOOL changes_game;
+    const ModTexture *textures;
+    unsigned texture_count;
 } ModEntry;
 extern const ModEntry mod_entries[];
 

@@ -2,6 +2,13 @@
 set -euo pipefail
 mkdir -p "${1:?pass the output directory}"
 out=$(cd "$1" && pwd)
+# Folders of mods are named from where this was started.
+folders=
+IFS=: read -ra named <<<"${PODRACE_PC_MOD_FOLDERS:-}"
+for folder in "${named[@]}"; do
+  folders+=":$(cd "$folder" && pwd)"
+done
+export PODRACE_PC_MOD_FOLDERS="${folders#:}"
 cd "$(dirname "$0")"
 ver="${PODRACE_VERSION:-}"
 if [ -z "$ver" ] && [ -f ../Cargo.toml ]; then
@@ -25,7 +32,7 @@ python3 mods.py build "$objects"
   -lxinput9_1_0 -lhid -lsetupapi -lole32 -o "$out/podrace-pc.exe"
 "$cc" -O2 -Wall -Wextra -Werror -shared -DPODRACE_BUILD_VERSION="\"$ver\"" \
   hooks.c link.c audit.c cost.c snapshot.c effects.c pacing.c present.c repair.c replay.c replay-ui.c replay-write.c replayed.c \
-  stats.c smooth.c crash.c devices.c tour.c code.c mods.c -I. "$objects"/catalogue.c "$objects"/*.o \
+  stats.c smooth.c crash.c devices.c tour.c code.c mods.c textures.c shot.c -I. "$objects"/catalogue.c "$objects"/*.o \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -lhid -lsetupapi -lole32 -o "$out/podrace-pc.dll"
 # Not part of a release: the checks run these on Windows.
@@ -33,6 +40,6 @@ python3 mods.py build "$objects"
 "$cc" -O2 -Wall -Wextra -Werror snapshot-test.c audit.c cost.c -o "$out/snapshot-test.exe"
 "$cc" -O2 -Wall -Wextra -Werror input-test.c \
   link.c audit.c cost.c snapshot.c effects.c pacing.c present.c repair.c replay.c replay-ui.c replay-write.c replayed.c \
-  stats.c smooth.c crash.c devices.c tour.c code.c mods.c -I. "$objects"/catalogue.c "$objects"/*.o \
+  stats.c smooth.c crash.c devices.c tour.c code.c mods.c textures.c shot.c -I. "$objects"/catalogue.c "$objects"/*.o \
   -lgdi32 -lws2_32 -liphlpapi -lbcrypt -lwinmm -lxinput9_1_0 \
   -lhid -lsetupapi -lole32 -o "$out/input-test.exe"

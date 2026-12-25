@@ -62,7 +62,7 @@ typedef struct {
 // A function of the game's: MOD_GAME(int, 0x401234, (int, float))(1, 2.0f)
 #define MOD_GAME(RETURN, ADDRESS, ARGUMENTS) ((RETURN(*) ARGUMENTS)(ADDRESS))
 // A value of the game's: MOD_VALUE(uint32_t, 0x7731fc) = 1
-#define MOD_VALUE(TYPE, ADDRESS) (*(volatile TYPE *)(ADDRESS))
+#define MOD_VALUE(TYPE, ADDRESS) (*(TYPE volatile *)(ADDRESS))
 
 // --- While the game runs ----------------------------------------------------------------------------
 

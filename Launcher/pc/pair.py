@@ -22,11 +22,13 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 JP = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e3708ec0db2f0921b"
@@ -232,6 +234,31 @@ def pump_stream(stream, seat, kind, out_queue):
         out_queue.put((seat, kind, None))
 
 
+def write_png(path, bmp):
+    """Turns a picture that shot.c saved, 32 bits a pixel from the top down, into a PNG."""
+    data = bmp.read_bytes()
+    width, height = struct.unpack_from("<ii", data, 18)
+    height, start = -height, struct.unpack_from("<I", data, 10)[0]
+    rgb = bytearray(width * height * 3)
+    for channel in range(3):
+        rgb[channel::3] = data[start + 2 - channel::4]
+    rows = b"".join(b"\0" + rgb[y * width * 3:(y + 1) * width * 3] for y in range(height))
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def keep_shots(args, root):
+    """Whatever became of the run, the pictures taken in it show why."""
+    if not args.shots:
+        return
+    args.shots_to.mkdir(parents=True, exist_ok=True)
+    for bmp in sorted(root.glob("?/shot-*.bmp"), key=lambda p: (p.parent.name, int(p.stem[5:]))):
+        shot = args.shots_to / f"player{int(bmp.parent.name) + 1}-{bmp.stem[5:]}.png"
+        write_png(shot, bmp)
+        print(f"Picture {shot}", flush=True)
+
+
 def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
     folder = root / str(seat)
     folder.mkdir()
@@ -268,6 +295,8 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_WINDOWED="1",
         PODRACE_PC_RESOLUTION="640x480",
     )
+    if args.shots:
+        settings["PODRACE_PC_TEST_SHOTS"] = ",".join(map(str, sorted(args.shots)))
     if args.fullscreen:
         del settings["PODRACE_WINDOWED"], settings["PODRACE_PC_RESOLUTION"]
     if seat and args.guest_mods:
@@ -1199,6 +1228,9 @@ def build_parser():
     parser.add_argument("--play", type=Path, metavar="FILE", help="play a replay to its end instead, unpaced")
     parser.add_argument("--untrusted", action="store_true", help="with --play, don't load the file's game states")
     parser.add_argument("--expect", type=int, default=0, help="the exit code --play must end with")
+    parser.add_argument("--shots", type=lambda text: [int(frame) for frame in text.split(",")], metavar="FRAMES",
+                        help="save a picture of both games at these frames, such as 1400,1590,3300")
+    parser.add_argument("--shots-to", type=Path, default=Path("."), metavar="DIR", help="where --shots puts them")
     return parser
 
 
@@ -1254,16 +1286,19 @@ def main(argv=None):
             old.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         args.prefix = (args.prefix or Path(temp) / "wine").resolve()
-        if args.play:
-            play(args, Path(temp))
-        elif args.connect_test:
-            connect_test(args, Path(temp))
-        elif args.solo:
-            solo(args, Path(temp))
-        elif args.seat is None:
-            pair_local(args, Path(temp))
-        else:
-            pair_remote(args, Path(temp))
+        try:
+            if args.play:
+                play(args, Path(temp))
+            elif args.connect_test:
+                connect_test(args, Path(temp))
+            elif args.solo:
+                solo(args, Path(temp))
+            elif args.seat is None:
+                pair_local(args, Path(temp))
+            else:
+                pair_remote(args, Path(temp))
+        finally:
+            keep_shots(args, Path(temp))
     return 0
 
 

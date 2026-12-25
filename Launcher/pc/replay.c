@@ -691,6 +691,7 @@ static BOOL apply_state_now(const State *s) {
         return FALSE;
     }
     *step_flag = (int)s->head.flag;
+    mods_load(s->head.frame); // The state has only what mods that change the game keep.
     snapshot_save(s->head.frame, *step_flag);
     frame = s->head.frame;
     reset_cursors_to(frame);

@@ -146,6 +146,18 @@ static BOOL change_game(const ModEntry *entry) {
     return TRUE;
 }
 
+static BOOL change_textures(const ModEntry *entry) {
+    for (unsigned i = 0; i < entry->texture_count; ++i) {
+        const char *other = texture_taken(&entry->textures[i]);
+        if (other)
+            return refuse("The mod %s can't be on with %s: both change the texture %s", entry->name, other,
+                          entry->textures[i].name);
+    }
+    if (entry->texture_count && !textures_add(entry->textures, entry->texture_count, entry->name))
+        return refuse("Too many mods are on");
+    return TRUE;
+}
+
 // --- Its memory ---------------------------------------------------------------------------------------
 
 static unsigned rounded(unsigned size) { return (size + 15) & ~15u; }
@@ -296,9 +308,11 @@ BOOL mods_install(void) {
     if (draws && !redirect((BYTE *)0x458915, 0x480760, draw_panel))
         return refuse("The mods can't draw in this game");
     for (unsigned i = 0; i < on_count; ++i)
-        if (!change_game(on[i]))
+        if (!change_game(on[i]) || !change_textures(on[i]))
             return FALSE;
     code_owner(NULL);
+    if (!textures_install())
+        return refuse("The mods can't change the textures in this game");
     if (!make_room())
         return FALSE;
     for (unsigned i = 0; i < on_count; ++i)

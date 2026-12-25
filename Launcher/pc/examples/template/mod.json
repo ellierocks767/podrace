@@ -1,0 +1,7 @@
+{
+  "name": "Your mod",
+  "author": "You",
+  "version": "1.0",
+  "about": "One line for the Mods page on what the player will notice.",
+  "changes_game": true
+}
