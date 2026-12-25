@@ -1,7 +1,12 @@
 //! The Replays page.
 
 use super::*;
+use crate::combined_runs;
 use std::path::{Path, PathBuf};
+
+fn quiet(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(WEAK)).frame(false)
+}
 
 impl App {
     pub(super) fn replays_page(&mut self, ui: &mut egui::Ui) {
@@ -30,6 +35,9 @@ impl App {
                     );
                 }
                 self.now_playing(ui);
+                self.combine_picker_panel(ui);
+                self.suggested_chains(ui);
+                self.combined_runs_list(ui, installed);
                 if let Some(action) = self.replay_list(ui, installed) {
                     self.replay_action(action);
                 }
@@ -40,7 +48,7 @@ impl App {
     fn replay_toolbar(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
         // Two switches and the buttons don't fit on one row in a small window.
-        let stacked = ui.available_width() < if pc { 600.0 } else { 500.0 };
+        let stacked = ui.available_width() < 680.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             let settings = &mut self.settings;
@@ -80,7 +88,13 @@ impl App {
     /// Drawn from the right on a shared row, so the order flips to read the same either way.
     fn replay_buttons(&mut self, ui: &mut egui::Ui, from_right: bool) {
         let pc = self.settings.play_pc;
-        let mut order = [0, 1, 2];
+        let platform = if pc { combined_runs::Platform::Pc } else { combined_runs::Platform::Gc };
+        let replay_count = if pc {
+            self.pc_replays.as_ref().map_or(0, Vec::len)
+        } else {
+            self.replays.as_ref().map_or(0, Vec::len)
+        };
+        let mut order = [0, 1, 2, 3];
         if from_right {
             order.reverse();
         }
@@ -91,18 +105,50 @@ impl App {
                     open_path(&root(&self.dirs.data));
                 }
                 1 if ui.button("Refresh").clicked() => self.refresh_replays(),
-                2 if pc
+                2 if replay_count >= 2
                     && ui
-                        .button("Import…")
-                        .on_hover_text("Add a .podrace-pc file to your replays.")
+                        .button("Combine…")
+                        .on_hover_text("Combine multi-segment save-and-reset replays into one run.")
                         .clicked() =>
                 {
-                    if let Some(src) = rfd::FileDialog::new()
-                        .set_title("Import a PC replay")
-                        .add_filter("Podrace PC replay", &[pc_replays::EXTENSION])
-                        .pick_file()
+                    if self
+                        .combine_picker
+                        .as_ref()
+                        .is_some_and(|p| p.platform == platform)
                     {
-                        self.import_pc_replay(&src);
+                        self.combine_picker = None;
+                    } else {
+                        self.combine_picker = Some(crate::CombinePicker {
+                            platform,
+                            selected: Vec::new(),
+                            title: String::new(),
+                            preview: None,
+                        });
+                    }
+                }
+                3 if ui
+                    .button("Import…")
+                    .on_hover_text(if pc {
+                        "Add a .podrace-pc replay or .podrace-run archive."
+                    } else {
+                        "Add a combined .podrace-run archive."
+                    })
+                    .clicked() =>
+                {
+                    let mut dialog = rfd::FileDialog::new().set_title("Import a replay or combined run");
+                    if pc {
+                        dialog = dialog.add_filter(
+                            "Podrace PC replay or combined run",
+                            &[pc_replays::EXTENSION, combined_runs::EXTENSION],
+                        );
+                    } else {
+                        dialog = dialog.add_filter(
+                            "Podrace combined run",
+                            &[combined_runs::EXTENSION],
+                        );
+                    }
+                    if let Some(src) = dialog.pick_file() {
+                        self.import_any_replay(&src);
                     }
                 }
                 _ => {}
@@ -175,6 +221,7 @@ impl App {
             stop
         });
         if stop {
+            self.combined_playback = None;
             if let Some(playback) = &mut self.playback {
                 playback.stopping = true;
                 playback.game.kill();
@@ -184,17 +231,525 @@ impl App {
         }
     }
 
+    fn suggested_chains(&mut self, ui: &mut egui::Ui) {
+        let pc = self.settings.play_pc;
+        let suggestions: Vec<combined_runs::SuggestedChain> = if pc {
+            self.pc_suggestions.clone()
+        } else {
+            self.gc_suggestions.clone()
+        };
+        let mut to_combine: Option<combined_runs::SuggestedChain> = None;
+        let mut to_dismiss: Option<Vec<String>> = None;
+        for chain in suggestions {
+            if self.dismissed_suggestions.contains(&chain.sha256s) {
+                continue;
+            }
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Save-and-reset run detected")
+                            .strong()
+                            .color(ACCENT),
+                    );
+                    ui.label(RichText::new(format!("·  {}", chain.summary)).color(TEXT));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Combine into run")
+                        .on_hover_text("Bundle these segments into a single .podrace-run archive.")
+                        .clicked()
+                    {
+                        to_combine = Some(chain.clone());
+                    }
+                    if ui.add(quiet("Dismiss")).clicked() {
+                        to_dismiss = Some(chain.sha256s.clone());
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(chain) = to_combine {
+            self.save_combined_run(chain.platform, &chain.paths, Some(&chain.title));
+        }
+        if let Some(hashes) = to_dismiss {
+            self.dismissed_suggestions.insert(hashes);
+        }
+    }
+
+    fn combine_picker_panel(&mut self, ui: &mut egui::Ui) {
+        let pc = self.settings.play_pc;
+        let platform = if pc { combined_runs::Platform::Pc } else { combined_runs::Platform::Gc };
+        let open = self
+            .combine_picker
+            .as_ref()
+            .is_some_and(|p| p.platform == platform);
+        if !open {
+            return;
+        }
+        // Snapshot candidate replays oldest-first so multi-segment selection reads naturally.
+        let mut candidates: Vec<(PathBuf, String, u64)> = if pc {
+            self.pc_replays
+                .iter()
+                .flatten()
+                .map(|r| {
+                    let label = format!(
+                        "{}  ·  {}",
+                        replays::date(r.meta.started),
+                        replays::duration(r.frames)
+                    );
+                    (r.path.clone(), label, r.meta.started)
+                })
+                .collect()
+        } else {
+            self.replays
+                .iter()
+                .flatten()
+                .map(|r| {
+                    let lvl = r
+                        .progress
+                        .and_then(|p| crate::chapters::name(p.furthest))
+                        .map(|n| format!("  ·  {n}"))
+                        .unwrap_or_default();
+                    let label = format!(
+                        "{}  ·  {}{lvl}",
+                        replays::date(r.meta.started),
+                        replays::duration(r.frames)
+                    );
+                    (r.path.clone(), label, r.meta.started)
+                })
+                .collect()
+        };
+        candidates.sort_by_key(|(_, _, started)| *started);
+
+        let mut close = false;
+        let mut save_args: Option<(Vec<PathBuf>, String)> = None;
+        let mut selection_changed = false;
+
+        if let Some(picker) = &mut self.combine_picker {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                heading(ui, "Combine save-and-reset replays");
+                ui.label(
+                    RichText::new(
+                        "Pick segments in order (New Game -> save & reset -> next episode -> Darth Maul).",
+                    )
+                    .small()
+                    .color(WEAK),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Run name:").small().color(WEAK));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut picker.title)
+                            .hint_text("Auto (e.g. Any% Run)")
+                            .desired_width(240.0),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Available replays (click to add/remove):").small().color(WEAK));
+                egui::ScrollArea::vertical()
+                    .id_salt(("combine_candidates", pc))
+                    .max_height(130.0)
+                    .show(ui, |ui| {
+                        for (path, label, _) in &candidates {
+                            let pos = picker.selected.iter().position(|p| p == path);
+                            let prefix = match pos {
+                                Some(i) => format!("[#{}] ", i + 1),
+                                None => "+ ".into(),
+                            };
+                            let text = format!("{prefix}{label}");
+                            let btn = egui::Button::new(
+                                RichText::new(text)
+                                    .small()
+                                    .color(if pos.is_some() { ACCENT } else { TEXT }),
+                            );
+                            if ui.add(btn).clicked() {
+                                if let Some(i) = pos {
+                                    picker.selected.remove(i);
+                                } else {
+                                    picker.selected.push(path.clone());
+                                }
+                                selection_changed = true;
+                            }
+                        }
+                    });
+
+                if !picker.selected.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Selected order ({} segments):", picker.selected.len()))
+                            .small()
+                            .color(WEAK),
+                    );
+                    let len = picker.selected.len();
+                    let mut move_up = None;
+                    let mut move_down = None;
+                    let mut remove_idx = None;
+                    for (i, path) in picker.selected.iter().enumerate() {
+                        let label = candidates
+                            .iter()
+                            .find(|(p, _, _)| p == path)
+                            .map(|(_, l, _)| l.as_str())
+                            .unwrap_or("Replay");
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{}. {label}", i + 1)).small());
+                            if i > 0 && ui.small_button("↑").clicked() {
+                                move_up = Some(i);
+                            }
+                            if i + 1 < len && ui.small_button("↓").clicked() {
+                                move_down = Some(i);
+                            }
+                            if ui.small_button("×").clicked() {
+                                remove_idx = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = move_up {
+                        picker.selected.swap(i - 1, i);
+                        selection_changed = true;
+                    } else if let Some(i) = move_down {
+                        picker.selected.swap(i, i + 1);
+                        selection_changed = true;
+                    } else if let Some(i) = remove_idx {
+                        picker.selected.remove(i);
+                        selection_changed = true;
+                    }
+                }
+
+                if selection_changed {
+                    picker.preview = if picker.selected.len() >= 2 {
+                        Some(
+                            combined_runs::preview_manifest(
+                                platform,
+                                &picker.selected,
+                                Some(&picker.title),
+                            )
+                            .map_err(|e| e.to_string()),
+                        )
+                    } else {
+                        None
+                    };
+                }
+
+                if let Some(preview) = &picker.preview {
+                    ui.add_space(4.0);
+                    match preview {
+                        Ok(manifest) => {
+                            if let Some(ap) = &manifest.any_percent {
+                                let rta = ap
+                                    .rta_secs
+                                    .map(|s| format!(" · RTA {}", replays::duration((s as u32).saturating_mul(replays::FPS))))
+                                    .unwrap_or_default();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Any% (New Game -> Darth Maul): {}{rta}",
+                                        replays::format_split_time(ap.gameplay_frames)
+                                    ))
+                                    .small()
+                                    .color(GOOD),
+                                );
+                            }
+                            for seg in &manifest.segments[1..] {
+                                let color = continuity_color(seg.continuity);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Seg {} -> {}: {} ({})",
+                                        seg.index,
+                                        seg.index + 1,
+                                        seg.continuity.label(),
+                                        seg.continuity_note
+                                    ))
+                                    .small()
+                                    .color(color),
+                                );
+                            }
+                        }
+                        Err(why) => {
+                            ui.label(RichText::new(why).small().color(BAD));
+                        }
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let can_save = picker.selected.len() >= 2
+                        && matches!(picker.preview, Some(Ok(_)));
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save combined run"))
+                        .clicked()
+                    {
+                        save_args = Some((picker.selected.clone(), picker.title.clone()));
+                    }
+                    if ui.add(quiet("Cancel")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+        }
+        if close {
+            self.combine_picker = None;
+        }
+        if let Some((paths, title)) = save_args {
+            self.save_combined_run(platform, &paths, Some(&title));
+        }
+    }
+
+    fn combined_runs_list(&mut self, ui: &mut egui::Ui, installed: bool) {
+        let pc = self.settings.play_pc;
+        let runs: Vec<combined_runs::CombinedRun> = if pc {
+            self.pc_combined.clone()
+        } else {
+            self.gc_combined.clone()
+        };
+        if runs.is_empty() {
+            return;
+        }
+        let watching = self
+            .combined_playback
+            .as_ref()
+            .map(|c| c.run_path.as_path());
+        let blocked = if !installed {
+            Some("Choose your PC game folder on Play first.")
+        } else if self.lobby.is_some() || self.run.is_some() {
+            Some("Leave the room to watch a replay.")
+        } else if self.playback.is_some() || self.pc_playback.is_some() {
+            Some("Stop playback to watch another run.")
+        } else if self.solo.is_some() || (pc && (self.pc_starting || self.pc_game.is_some())) {
+            Some("Close the game to watch a replay.")
+        } else {
+            None
+        };
+
+        let mut watch_full: Option<PathBuf> = None;
+        let mut watch_room: Option<(PathBuf, usize, u32)> = None;
+        let mut export_path: Option<PathBuf> = None;
+        let mut delete_path: Option<PathBuf> = None;
+        let mut folder_path: Option<PathBuf> = None;
+
+        panel(ui, |ui| {
+            for (idx, run) in runs.iter().enumerate() {
+                let m = &run.manifest;
+                let continuity = run.overall_continuity();
+                let is_open = self.open_combined_rooms.as_deref() == Some(run.path.as_path());
+                let can_delete = watching != Some(run.path.as_path());
+                let confirming_delete =
+                    can_delete && self.confirm_delete.as_deref() == Some(run.path.as_path());
+
+                section(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let watch = egui::Button::new("Watch").min_size(Vec2::new(88.0, 32.0));
+                            let resp = ui.add_enabled(blocked.is_none(), watch);
+                            if resp.on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
+                                watch_full = Some(run.path.clone());
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let primary_time = match &m.any_percent {
+                                    Some(ap) => replays::format_split_time(ap.gameplay_frames),
+                                    None => replays::duration(m.total_frames),
+                                };
+                                ui.label(
+                                    RichText::new(primary_time)
+                                        .font(display(23.0))
+                                        .color(if m.any_percent.is_some() { GOOD } else { ACCENT }),
+                                );
+                                ui.separator();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&m.title).font(display(21.0)).color(TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    });
+
+                    let started = m.segments.first().map_or(m.created, |s| s.started);
+                    let mut about = format!(
+                        "{}   ·   {} segments",
+                        replays::date(started),
+                        m.segments.len()
+                    );
+                    if let Some(ap) = &m.any_percent {
+                        about.push_str("   ·   Any% (New Game -> Darth Maul)");
+                        if let Some(rta) = ap.rta_secs {
+                            about.push_str(&format!(
+                                "   ·   RTA {}",
+                                replays::duration((rta as u32).saturating_mul(replays::FPS))
+                            ));
+                        }
+                    }
+                    ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
+
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if confirming_delete {
+                                if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
+                                    delete_path = Some(run.path.clone());
+                                }
+                                if ui.button("Keep").clicked() {
+                                    self.confirm_delete = None;
+                                }
+                            } else if ui.add_enabled(can_delete, quiet("Delete")).clicked() {
+                                self.confirm_delete = Some(run.path.clone());
+                            }
+                            if ui.add(quiet("Folder")).clicked() {
+                                folder_path = Some(run.folder().to_path_buf());
+                            }
+                            if ui
+                                .add(quiet("Export…"))
+                                .on_hover_text("Save this combined .podrace-run archive to share.")
+                                .clicked()
+                            {
+                                export_path = Some(run.path.clone());
+                            }
+                            if ui
+                                .add(quiet(if is_open { "Hide rooms" } else { "Rooms…" }))
+                                .on_hover_text("Inspect segment continuity and every room's time.")
+                                .clicked()
+                            {
+                                if is_open {
+                                    self.open_combined_rooms = None;
+                                } else {
+                                    self.open_combined_rooms = Some(run.path.clone());
+                                }
+                            }
+                            let mut line = egui::text::LayoutJob::default();
+                            let font = FontId::proportional(13.0);
+                            line.append(
+                                continuity.label(),
+                                0.0,
+                                egui::TextFormat::simple(font.clone(), continuity_color(continuity)),
+                            );
+                            line.append("   ·   ", 0.0, egui::TextFormat::simple(font.clone(), WEAK));
+                            line.append(
+                                &replays::format_size(run.size),
+                                0.0,
+                                egui::TextFormat::simple(font, WEAK),
+                            );
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(egui::Label::new(line).truncate());
+                            });
+                        });
+                    });
+
+                    if is_open {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        for seg in &m.segments {
+                            let note = if seg.index == 0 {
+                                format!(
+                                    "Seg 1: {} ({})",
+                                    replays::duration(seg.frames),
+                                    replays::date(seg.started)
+                                )
+                            } else {
+                                format!(
+                                    "Seg {}: {} · {} ({})",
+                                    seg.index + 1,
+                                    replays::duration(seg.frames),
+                                    seg.continuity.label(),
+                                    seg.continuity_note
+                                )
+                            };
+                            ui.label(
+                                RichText::new(note)
+                                    .small()
+                                    .color(if seg.index == 0 { WEAK } else { continuity_color(seg.continuity) }),
+                            );
+                        }
+                        let rooms = run.all_rooms();
+                        if !rooms.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "All rooms ({}) — click any room to watch from there:",
+                                    rooms.len()
+                                ))
+                                .small()
+                                .color(WEAK),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt(("combined_rooms", idx))
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    for r in &rooms {
+                                        let split = replays::format_split_time(r.room.duration_frames());
+                                        let at = replays::duration(r.run_frame);
+                                        let text = format!(
+                                            "S{} · {}  ·  {}  (@ {at})",
+                                            r.segment_index + 1,
+                                            r.room.name,
+                                            split
+                                        );
+                                        if ui
+                                            .add_enabled(
+                                                blocked.is_none(),
+                                                egui::Button::new(RichText::new(text).small()),
+                                            )
+                                            .clicked()
+                                        {
+                                            watch_room = Some((
+                                                run.path.clone(),
+                                                r.segment_index,
+                                                r.room.start_frame,
+                                            ));
+                                        }
+                                    }
+                                });
+                        }
+                    }
+                });
+            }
+        });
+        ui.add_space(8.0);
+
+        if let Some(path) = watch_full {
+            self.play_combined_run(&path, None, 0, false);
+        } else if let Some((path, seg_idx, frame)) = watch_room {
+            self.play_combined_run(&path, Some(seg_idx), frame, false);
+        } else if let Some(src) = export_path {
+            let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("run.podrace-run");
+            if let Some(dst) = rfd::FileDialog::new()
+                .set_title("Export combined run")
+                .set_file_name(name)
+                .add_filter("Podrace combined run", &[combined_runs::EXTENSION])
+                .save_file()
+            {
+                self.export_combined_run(&src, &dst);
+            }
+        } else if let Some(path) = delete_path {
+            if let Err(e) = combined_runs::delete(&path) {
+                self.error = Some(format!("Couldn't delete combined run: {e}"));
+            }
+            self.confirm_delete = None;
+            self.refresh_replays();
+        } else if let Some(dir) = folder_path {
+            open_path(&dir);
+        }
+    }
+
     fn replay_list(&mut self, ui: &mut egui::Ui, installed: bool) -> Option<ReplayAction> {
         let pc = self.settings.play_pc;
         let count =
             if pc { self.pc_replays.as_ref().map(Vec::len) } else { self.replays.as_ref().map(Vec::len) };
+        let has_combined = if pc { !self.pc_combined.is_empty() } else { !self.gc_combined.is_empty() };
         match count {
             None => {
                 ui.spinner();
                 return None;
             }
-            Some(0) => {
+            Some(0) if !has_combined => {
                 empty_replays(ui, &self.settings);
+                return None;
+            }
+            Some(0) => {
                 return None;
             }
             _ => {}
@@ -382,6 +937,16 @@ pub(super) enum ReplayAction {
     Confirm(Option<PathBuf>),
     ConfirmStates(Option<PathBuf>),
     Delete(PathBuf),
+}
+
+fn continuity_color(c: combined_runs::Continuity) -> Color32 {
+    match c {
+        combined_runs::Continuity::Start => WEAK,
+        combined_runs::Continuity::SaveVerified => GOOD,
+        combined_runs::Continuity::MetadataChecked => WEAK,
+        combined_runs::Continuity::Warning => ACCENT,
+        combined_runs::Continuity::Mismatch => BAD,
+    }
 }
 
 pub(super) fn seek_progress(detail: &str) -> Option<(u32, u32, u32)> {
@@ -679,7 +1244,6 @@ pub(super) fn replay_card(
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let quiet = |text: &str| egui::Button::new(RichText::new(text).color(WEAK)).frame(false);
                 if confirming == Some(Confirming::States) {
                     let trust = egui::Button::new(RichText::new("I trust it, watch").color(ACCENT));
                     if ui.add_enabled(blocked.is_none(), trust).clicked() {
@@ -877,11 +1441,21 @@ mod tests {
                 app.replay_list(ui, true);
             });
             let has = |label| texts.iter().any(|(t, _)| t == label);
-            for label in ["Import…", "Export…", "Watch with corrections…"] {
+            for label in ["Export…", "Watch with corrections…"] {
                 assert_eq!(has(label), pc);
             }
-            for label in ["Save co-op runs", "Save solo runs", "Open folder", "Refresh", "Delete it", "Keep", "Watch"] {
-                assert!(has(label), "missing {label}");
+            for label in [
+                "Save co-op runs",
+                "Save solo runs",
+                "Open folder",
+                "Refresh",
+                "Combine…",
+                "Import…",
+                "Delete it",
+                "Keep",
+                "Watch",
+            ] {
+                assert!(has(label), "pc={pc}: missing {label}");
             }
             for (label, rect) in &texts {
                 assert!(rect.right() <= 584.0, "{label} overflowed: {rect:?}");
@@ -965,6 +1539,114 @@ mod tests {
             for (label, rect) in &texts {
                 assert!(rect.right() <= 584.0, "pc={pc}: {label} overflowed: {rect:?}");
             }
+        }
+    }
+
+    #[test]
+    fn combined_run_card_and_suggestion_fit_at_minimum_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = previews::app(dir.path(), true);
+        app.settings.play_pc = true;
+        let run_path = dir.path().join("any-percent_2026-12-25.podrace-run");
+        app.pc_suggestions.push(combined_runs::SuggestedChain {
+            platform: combined_runs::Platform::Pc,
+            paths: vec![PathBuf::from("/replays/0.podrace-pc"), PathBuf::from("/replays/1.podrace-pc")],
+            sha256s: vec!["aaa".into(), "bbb".into()],
+            title: "Any% Run (2 segments)".into(),
+            total_frames: 90000,
+            any_percent: Some(combined_runs::AnyPercentTiming {
+                start_frame: 60,
+                end_frame: 44000,
+                gameplay_frames: 88940,
+                rta_secs: Some(1500),
+            }),
+            overall_continuity: combined_runs::Continuity::SaveVerified,
+            summary: "2 segments · Any% 24:42.33 · Save verified".into(),
+        });
+        app.pc_combined.push(combined_runs::CombinedRun {
+            path: run_path.clone(),
+            size: 2_800_000,
+            manifest: combined_runs::Manifest {
+                format_version: combined_runs::FORMAT_VERSION,
+                platform: combined_runs::Platform::Pc,
+                title: "Any% Run (2 segments)".into(),
+                created: 1_790_000_000,
+                total_frames: 90000,
+                any_percent: Some(combined_runs::AnyPercentTiming {
+                    start_frame: 60,
+                    end_frame: 44000,
+                    gameplay_frames: 88940,
+                    rta_secs: Some(1500),
+                }),
+                segments: vec![
+                    combined_runs::SegmentInfo {
+                        index: 0,
+                        entry: "segments/01.podrace-pc".into(),
+                        original_name: "01.podrace-pc".into(),
+                        sha256: "aaa".into(),
+                        started: 1_790_000_000,
+                        frames: 45000,
+                        size: 1_400_000,
+                        solo: true,
+                        me: "Runner".into(),
+                        partner: String::new(),
+                        version: VERSION.into(),
+                        link_compat: Some(podrace_proto::LINK_COMPAT),
+                        extras: Vec::new(),
+                        rooms: vec![replays::RoomSplit {
+                            start_frame: 120,
+                            end_frame: 900,
+                            level: 0,
+                            kind: replays::RoomKind::Split,
+                            flags: 1,
+                            name: "Negotiations · Room 1".into(),
+                        }],
+                        start_saves: Default::default(),
+                        end_saves: Default::default(),
+                        continuity: combined_runs::Continuity::Start,
+                        continuity_note: "First segment".into(),
+                    },
+                    combined_runs::SegmentInfo {
+                        index: 1,
+                        entry: "segments/02.podrace-pc".into(),
+                        original_name: "02.podrace-pc".into(),
+                        sha256: "bbb".into(),
+                        started: 1_790_000_765,
+                        frames: 45000,
+                        size: 1_400_000,
+                        solo: true,
+                        me: "Runner".into(),
+                        partner: String::new(),
+                        version: VERSION.into(),
+                        link_compat: Some(podrace_proto::LINK_COMPAT),
+                        extras: Vec::new(),
+                        rooms: vec![replays::RoomSplit {
+                            start_frame: 60,
+                            end_frame: 1200,
+                            level: 44,
+                            kind: replays::RoomKind::ChapterEnd,
+                            flags: 1,
+                            name: "Darth Maul · Boss".into(),
+                        }],
+                        start_saves: Default::default(),
+                        end_saves: Default::default(),
+                        continuity: combined_runs::Continuity::SaveVerified,
+                        continuity_note: "Save hash matched (1 slot).".into(),
+                    },
+                ],
+            },
+        });
+        app.open_combined_rooms = Some(run_path);
+        let texts = rendered_text(624.0, 1400.0, |ui| {
+            app.replay_toolbar(ui);
+            app.suggested_chains(ui);
+            app.combined_runs_list(ui, true);
+        });
+        assert!(texts.iter().any(|(t, _)| t == "Save-and-reset run detected"));
+        assert!(texts.iter().any(|(t, _)| t == "Combine into run"));
+        assert!(texts.iter().any(|(t, _)| t.contains("Darth Maul · Boss")));
+        for (label, rect) in &texts {
+            assert!(rect.right() <= 584.0, "combined run UI: {label} overflowed: {rect:?}");
         }
     }
 }

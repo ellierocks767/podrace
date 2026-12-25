@@ -7,6 +7,7 @@ mod adapter;
 mod art;
 mod chapters;
 mod codes;
+mod combined_runs;
 mod controls;
 mod disc;
 mod export;
@@ -51,8 +52,18 @@ pub enum Event {
     GameReplay(game::Kind, std::path::PathBuf),
     GameExited(game::Kind, Option<i32>),
     Update(update::Status),
-    ReplaysListed(u64, Vec<replays::Replay>),
-    PcReplaysListed(u64, Vec<pc_replays::PcReplay>),
+    ReplaysListed(
+        u64,
+        Vec<replays::Replay>,
+        Vec<combined_runs::CombinedRun>,
+        Vec<combined_runs::SuggestedChain>,
+    ),
+    PcReplaysListed(
+        u64,
+        Vec<pc_replays::PcReplay>,
+        Vec<combined_runs::CombinedRun>,
+        Vec<combined_runs::SuggestedChain>,
+    ),
     /// The GameCube adapter's state, read off the UI thread.
     Adapter(adapter::Status),
     /// A change to the adapter's rate finished.
@@ -468,6 +479,26 @@ struct StartFrom {
     time_text: String,
 }
 
+struct CombinePicker {
+    platform: combined_runs::Platform,
+    selected: Vec<std::path::PathBuf>,
+    title: String,
+    preview: Option<Result<combined_runs::Manifest, String>>,
+}
+
+struct CombinedPlayback {
+    run_path: std::path::PathBuf,
+    title: String,
+    platform: combined_runs::Platform,
+    _temp: tempfile::TempDir,
+    segment_paths: Vec<std::path::PathBuf>,
+    current: usize,
+    single_segment: bool,
+    all_verified: bool,
+    continuity_mismatch: bool,
+    trusted: bool,
+}
+
 struct App {
     dirs: Dirs,
     settings: Settings,
@@ -500,14 +531,26 @@ struct App {
     dolphin: Option<std::process::Child>,
     /// The saved replays, newest first, once the Replays page has read them.
     replays: Option<Vec<replays::Replay>>,
+    gc_combined: Vec<combined_runs::CombinedRun>,
+    gc_suggestions: Vec<combined_runs::SuggestedChain>,
     replays_loading: bool,
     replays_generation: u64,
     playback: Option<Playback>,
     /// Saved PC replays, newest first, once the PC Replays tab has read them.
     pc_replays: Option<Vec<pc_replays::PcReplay>>,
+    pc_combined: Vec<combined_runs::CombinedRun>,
+    pc_suggestions: Vec<combined_runs::SuggestedChain>,
     pc_replays_loading: bool,
     pc_replays_generation: u64,
     pc_playback: Option<PcPlayback>,
+    /// Active multi-segment `.podrace-run` playback sequence.
+    combined_playback: Option<CombinedPlayback>,
+    /// Auto-detected save-and-reset chains dismissed by the player this session.
+    dismissed_suggestions: std::collections::HashSet<Vec<String>>,
+    /// Inline combiner panel for manually assembling a `.podrace-run`.
+    combine_picker: Option<CombinePicker>,
+    /// Combined run whose unified Rooms list is expanded.
+    open_combined_rooms: Option<std::path::PathBuf>,
     solo: Option<Solo>,
     /// Skip disc timing for solo runs (off by default, not saved).
     solo_fast_loads: bool,
@@ -618,13 +661,21 @@ impl App {
             notice: None,
             dolphin: None,
             replays: None,
+            gc_combined: Vec::new(),
+            gc_suggestions: Vec::new(),
             replays_loading: false,
             replays_generation: 0,
             playback: None,
             pc_replays: None,
+            pc_combined: Vec::new(),
+            pc_suggestions: Vec::new(),
             pc_replays_loading: false,
             pc_replays_generation: 0,
             pc_playback: None,
+            combined_playback: None,
+            dismissed_suggestions: Default::default(),
+            combine_picker: None,
+            open_combined_rooms: None,
             solo: None,
             solo_fast_loads: false,
             confirm_delete: None,
@@ -1333,7 +1384,14 @@ impl App {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let list = pc_replays::list_all(&data);
-            if events.send(Event::PcReplaysListed(generation, list)).is_ok() {
+            let combined = combined_runs::list(&pc_replays::root(&data), combined_runs::Platform::Pc);
+            let paths: Vec<_> = list.iter().map(|r| r.path.clone()).collect();
+            let suggestions =
+                combined_runs::detect_chains(combined_runs::Platform::Pc, &paths, &combined);
+            if events
+                .send(Event::PcReplaysListed(generation, list, combined, suggestions))
+                .is_ok()
+            {
                 wake();
             }
         });
@@ -1377,7 +1435,14 @@ impl App {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let list = replays::list(&root);
-            if events.send(Event::ReplaysListed(generation, list)).is_ok() {
+            let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
+            let paths: Vec<_> = list.iter().map(|r| r.path.clone()).collect();
+            let suggestions =
+                combined_runs::detect_chains(combined_runs::Platform::Gc, &paths, &combined);
+            if events
+                .send(Event::ReplaysListed(generation, list, combined, suggestions))
+                .is_ok()
+            {
                 wake();
             }
         });
@@ -1564,6 +1629,7 @@ impl App {
                 pc_saves::cleanup(&pc_saves::playback_dir(&self.dirs.data));
                 if let Some(playback) = self.pc_playback.take() {
                     if playback.stopping {
+                        self.combined_playback = None;
                         return;
                     }
                     if pc::WINE
@@ -1571,6 +1637,7 @@ impl App {
                         && code != Some(0)
                         && playback.mismatch.is_none()
                     {
+                        self.combined_playback = None;
                         let log = playback.game.as_ref().map(|game| game.log.clone())
                             .unwrap_or_else(|| self.dirs.data.join("pc-replay.log"));
                         self.error = Some(pc_failure(code, &log));
@@ -1581,8 +1648,12 @@ impl App {
                         .as_ref()
                         .map(|g| g.log.display().to_string())
                         .unwrap_or_else(|| self.dirs.data.join("pc-replay.log").display().to_string());
+                    let result = playback_result(&playback, code);
+                    if self.advance_combined_pc_playback(&result, &log_path) {
+                        return;
+                    }
                     let title = &playback.title;
-                    match playback_result(&playback, code) {
+                    match result {
                         PlaybackResult::Verified => {
                             self.notice = Some(format!(
                                 "Verified: {title} played back exactly as it was recorded."
@@ -1598,10 +1669,12 @@ impl App {
                     }
                 }
             }
-            Event::PcReplaysListed(generation, list) => {
+            Event::PcReplaysListed(generation, list, combined, suggestions) => {
                 self.pc_replays_loading = false;
                 if generation == self.pc_replays_generation {
                     self.pc_replays = Some(list);
+                    self.pc_combined = combined;
+                    self.pc_suggestions = suggestions;
                 }
             }
             Event::Adapter(status) => {
@@ -1649,10 +1722,12 @@ impl App {
                     (_, Err(e)) => self.error = Some(e),
                 }
             }
-            Event::ReplaysListed(generation, list) => {
+            Event::ReplaysListed(generation, list, combined, suggestions) => {
                 self.replays_loading = false;
                 if generation == self.replays_generation {
                     self.replays = Some(list);
+                    self.gc_combined = combined;
+                    self.gc_suggestions = suggestions;
                 }
             }
             Event::GameSignal(_, data) => {
@@ -1721,6 +1796,7 @@ impl App {
             Event::GameExited(game::Kind::Replay, code) => {
                 if let Some(playback) = self.playback.take() {
                     if playback.stopping {
+                        self.combined_playback = None;
                         return;
                     }
                     let reason = if playback.status == "ended" {
@@ -1736,6 +1812,9 @@ impl App {
                         reason.as_str(),
                         "closed" | "stopped" | "end of the replay" | "end of the clip"
                     );
+                    if self.advance_combined_gc_playback(&reason, damaged, &playback.game.log) {
+                        return;
+                    }
                     if damaged {
                         self.error = Some(format!(
                             "The replay stopped: {reason}. Log: {}",
@@ -2555,24 +2634,34 @@ fn compatible_players(
 impl App {
     /// Plays a saved full-run replay from the beginning (or `from_frame`).
     fn play_replay(&mut self, index: usize, title: String, from_frame: u32) {
-        self.error = None;
-        if self.run.is_some() || self.lobby.is_some() {
-            self.error = Some("Leave the room to watch a replay.".into());
-            return;
-        }
-        if self.solo.is_some() {
-            self.error = Some("Close your solo run to watch a replay.".into());
-            return;
-        }
-        if self.playback.is_some() || self.pc_playback.is_some() {
-            return;
-        }
-        let Some(replay) = self
+        let Some(path) = self
             .replays
             .as_ref()
             .and_then(|replays| replays.get(index))
+            .map(|r| r.path.clone())
         else {
             return;
+        };
+        self.combined_playback = None;
+        self.play_gc_file(&path, title, from_frame);
+    }
+
+    fn play_gc_file(&mut self, path: &std::path::Path, title: String, from_frame: u32) -> bool {
+        self.error = None;
+        if self.run.is_some() || self.lobby.is_some() {
+            self.error = Some("Leave the room to watch a replay.".into());
+            return false;
+        }
+        if self.solo.is_some() {
+            self.error = Some("Close your solo run to watch a replay.".into());
+            return false;
+        }
+        if self.playback.is_some() || self.pc_playback.is_some() {
+            return false;
+        }
+        let Some(replay) = replays::load(path) else {
+            self.error = Some("Couldn't open that GameCube replay file.".into());
+            return false;
         };
         let plan = game::ReplayPlan {
             path: replay.path.clone(),
@@ -2588,6 +2677,7 @@ impl App {
             from_frame: from_frame.min(replay.frames.saturating_sub(1)),
         };
         self.start_playback(plan, title);
+        self.playback.is_some()
     }
 
     fn start_playback(&mut self, plan: game::ReplayPlan, title: String) {
@@ -2622,19 +2712,6 @@ impl App {
     /// Plays a saved PC replay from its recorded saves in an isolated playback folder. `trusted`: the
     /// player lets the file's own game states in, though this PC may not have made it.
     fn play_pc_replay(&mut self, index: usize, title: String, trusted: bool, from_frame: u32) {
-        self.error = None;
-        self.notice = None;
-        if self.run.is_some() || self.lobby.is_some() {
-            self.error = Some("Leave the room to watch a replay.".into());
-            return;
-        }
-        if self.solo.is_some() || self.pc_starting || self.pc_game.is_some() {
-            self.error = Some("Close the game first to watch a replay.".into());
-            return;
-        }
-        if self.playback.is_some() || self.pc_playback.is_some() {
-            return;
-        }
         let Some(path) = self
             .pc_replays
             .as_ref()
@@ -2643,30 +2720,54 @@ impl App {
         else {
             return;
         };
+        self.combined_playback = None;
+        self.play_pc_file(&path, title, trusted, from_frame);
+    }
+
+    fn play_pc_file(
+        &mut self,
+        path: &std::path::Path,
+        title: String,
+        trusted: bool,
+        from_frame: u32,
+    ) -> bool {
+        self.error = None;
+        self.notice = None;
+        if self.run.is_some() || self.lobby.is_some() {
+            self.error = Some("Leave the room to watch a replay.".into());
+            return false;
+        }
+        if self.solo.is_some() || self.pc_starting || self.pc_game.is_some() {
+            self.error = Some("Close the game first to watch a replay.".into());
+            return false;
+        }
+        if self.playback.is_some() || self.pc_playback.is_some() {
+            return false;
+        }
         let install = match self.pc_install().cloned() {
             Some(Ok(install)) => install,
             Some(Err(why)) => {
                 self.error = Some(why.to_string());
-                return;
+                return false;
             }
             None => {
                 self.error = Some(
                     "Choose your PC game folder on Play first."
                         .into(),
                 );
-                return;
+                return false;
             }
         };
         let prefix = pc::prefix(&self.dirs.data);
         if let Some(why) = pc::launch_blocker(&prefix, &install, &self.dirs.data.join("pc-replay.log")) {
             self.error = Some(why);
-            return;
+            return false;
         }
-        let opened = match pc_replays::open_for_playback(&path) {
+        let opened = match pc_replays::open_for_playback(path) {
             Ok(data) => data,
             Err(why) => {
                 self.error = Some(why.to_string());
-                return;
+                return false;
             }
         };
         let mods = match pc_mods::for_playback(&opened.mods, opened.meta.seat) {
@@ -2676,7 +2777,7 @@ impl App {
             }
             Err(why) => {
                 self.error = Some(why);
-                return;
+                return false;
             }
         };
         let states = trusted || pc_replays::recorded_here(&self.dirs.data, &opened.path);
@@ -2720,15 +2821,251 @@ impl App {
             let _ = events.send(Event::PcReplayStarted(started));
             wake();
         });
+        true
+    }
+
+    /// Plays a `.podrace-run` archive from segment 0 (playing each segment back-to-back) or jumps
+    /// straight into a chosen segment & frame (e.g. clicking a room in the unified Rooms table).
+    fn play_combined_run(
+        &mut self,
+        run_path: &std::path::Path,
+        segment_index: Option<usize>,
+        from_frame: u32,
+        trusted: bool,
+    ) {
+        self.error = None;
+        self.notice = None;
+        let (manifest, temp, segment_paths) = match combined_runs::extract_for_playback(run_path) {
+            Ok(extracted) => extracted,
+            Err(e) => {
+                self.error = Some(format!("Couldn't open combined run: {e}"));
+                return;
+            }
+        };
+        let start_seg = segment_index.unwrap_or(0);
+        let Some(seg_path) = segment_paths.get(start_seg).cloned() else {
+            self.error = Some("That segment wasn't found in the combined run.".into());
+            return;
+        };
+        let total_segs = segment_paths.len();
+        let single_segment = segment_index.is_some();
+        let continuity_mismatch =
+            combined_runs::overall_continuity(&manifest.segments) == combined_runs::Continuity::Mismatch;
+        let seg_title = format!("{} (Segment {}/{})", manifest.title, start_seg + 1, total_segs);
+        let started = match manifest.platform {
+            combined_runs::Platform::Gc => self.play_gc_file(&seg_path, seg_title, from_frame),
+            combined_runs::Platform::Pc => {
+                self.play_pc_file(&seg_path, seg_title, trusted, from_frame)
+            }
+        };
+        if started {
+            self.combined_playback = Some(CombinedPlayback {
+                run_path: run_path.to_path_buf(),
+                title: manifest.title,
+                platform: manifest.platform,
+                _temp: temp,
+                segment_paths,
+                current: start_seg,
+                single_segment,
+                all_verified: !single_segment && from_frame == 0,
+                continuity_mismatch,
+                trusted,
+            });
+        }
+    }
+
+    fn advance_combined_pc_playback(&mut self, result: &PlaybackResult, log_path: &str) -> bool {
+        let Some(mut cp) = self.combined_playback.take() else {
+            return false;
+        };
+        if cp.platform != combined_runs::Platform::Pc {
+            self.combined_playback = Some(cp);
+            return false;
+        }
+        if cp.single_segment {
+            return false;
+        }
+        match result {
+            PlaybackResult::Verified => {}
+            PlaybackResult::Unclear(_) => {
+                cp.all_verified = false;
+            }
+            PlaybackResult::Closed => {
+                return true;
+            }
+            PlaybackResult::Failed(why) => {
+                self.error = Some(format!(
+                    "{} (Segment {}/{}): {why} Log: {log_path}",
+                    cp.title,
+                    cp.current + 1,
+                    cp.segment_paths.len()
+                ));
+                return true;
+            }
+        }
+        let next = cp.current + 1;
+        if next < cp.segment_paths.len() {
+            let next_path = cp.segment_paths[next].clone();
+            let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
+            cp.current = next;
+            let trusted = cp.trusted;
+            if self.play_pc_file(&next_path, seg_title, trusted, 0) {
+                self.combined_playback = Some(cp);
+            }
+            return true;
+        }
+        let n = cp.segment_paths.len();
+        if cp.all_verified && !cp.continuity_mismatch {
+            self.notice = Some(format!(
+                "Verified: {} ({n} segments) played back cleanly from start to end.",
+                cp.title
+            ));
+        } else if cp.continuity_mismatch {
+            self.error = Some(format!(
+                "Watched {} ({n} segments). Not verified: save continuity had a mismatch between segments.",
+                cp.title
+            ));
+        } else {
+            self.notice = Some(format!(
+                "Finished {} ({n} segments). Not verified end-to-end (seeked or unchecked segment).",
+                cp.title
+            ));
+        }
+        true
+    }
+
+    fn advance_combined_gc_playback(
+        &mut self,
+        reason: &str,
+        damaged: bool,
+        log_path: &std::path::Path,
+    ) -> bool {
+        let Some(mut cp) = self.combined_playback.take() else {
+            return false;
+        };
+        if cp.platform != combined_runs::Platform::Gc {
+            self.combined_playback = Some(cp);
+            return false;
+        }
+        if cp.single_segment {
+            return false;
+        }
+        if damaged {
+            self.error = Some(format!(
+                "{} (Segment {}/{}) stopped: {reason}. Log: {}",
+                cp.title,
+                cp.current + 1,
+                cp.segment_paths.len(),
+                log_path.display()
+            ));
+            return true;
+        }
+        if !matches!(reason, "end of the replay" | "end of the clip") {
+            return true;
+        }
+        let next = cp.current + 1;
+        if next < cp.segment_paths.len() {
+            let next_path = cp.segment_paths[next].clone();
+            let seg_title = format!("{} (Segment {}/{})", cp.title, next + 1, cp.segment_paths.len());
+            cp.current = next;
+            if self.play_gc_file(&next_path, seg_title, 0) {
+                self.combined_playback = Some(cp);
+            }
+            return true;
+        }
+        let n = cp.segment_paths.len();
+        if cp.continuity_mismatch {
+            self.error = Some(format!(
+                "Watched {} ({n} segments). Continuity check flagged a mismatch between segments.",
+                cp.title
+            ));
+        } else {
+            self.notice = Some(format!("Finished watching {} ({n} segments).", cp.title));
+        }
+        true
     }
 
     fn stop_pc_replay(&mut self) {
+        self.combined_playback = None;
         if let Some(playback) = &mut self.pc_playback {
             playback.stopping = true;
             if let Some(game) = &playback.game {
                 game.stop("stopped");
             }
         }
+    }
+
+    fn save_combined_run(
+        &mut self,
+        platform: combined_runs::Platform,
+        paths: &[std::path::PathBuf],
+        title: Option<&str>,
+    ) {
+        self.error = None;
+        let root = match platform {
+            combined_runs::Platform::Gc => replays::root(&self.dirs.data),
+            combined_runs::Platform::Pc => pc_replays::root(&self.dirs.data),
+        };
+        match combined_runs::create(&root, platform, paths, title) {
+            Ok(run) => {
+                let extra = run
+                    .manifest
+                    .any_percent
+                    .as_ref()
+                    .map(|ap| format!(" · Any% {}", replays::format_split_time(ap.gameplay_frames)))
+                    .unwrap_or_default();
+                self.notice = Some(format!(
+                    "Saved combined run \"{}\" ({} segments{extra}).",
+                    run.manifest.title,
+                    run.manifest.segments.len()
+                ));
+                self.combine_picker = None;
+                self.open_combined_rooms = Some(run.path);
+                match platform {
+                    combined_runs::Platform::Gc => {
+                        self.invalidate_replays();
+                        self.load_replays();
+                    }
+                    combined_runs::Platform::Pc => {
+                        self.invalidate_pc_replays();
+                        self.load_pc_replays();
+                    }
+                }
+            }
+            Err(e) => self.error = Some(format!("Couldn't combine replays: {e}")),
+        }
+    }
+
+    fn import_any_replay(&mut self, src: &std::path::Path) {
+        self.error = None;
+        if src.extension().and_then(|e| e.to_str()) == Some(combined_runs::EXTENSION) {
+            match combined_runs::import(
+                src,
+                &replays::root(&self.dirs.data),
+                &pc_replays::root(&self.dirs.data),
+            ) {
+                Ok((run, _dst)) => {
+                    self.notice = Some(format!(
+                        "Imported combined run \"{}\" ({} segments).",
+                        run.manifest.title,
+                        run.manifest.segments.len()
+                    ));
+                    match run.manifest.platform {
+                        combined_runs::Platform::Gc => {
+                            self.invalidate_replays();
+                            self.load_replays();
+                        }
+                        combined_runs::Platform::Pc => {
+                            self.invalidate_pc_replays();
+                            self.load_pc_replays();
+                        }
+                    }
+                }
+                Err(e) => self.error = Some(format!("Couldn't import combined run: {e}")),
+            }
+            return;
+        }
+        self.import_pc_replay(src);
     }
 
     fn import_pc_replay(&mut self, src: &std::path::Path) {
@@ -2754,6 +3091,16 @@ impl App {
                 self.notice = Some(format!("Exported replay to {}.", dst.display()));
             }
             Err(e) => self.error = Some(format!("Couldn't export replay: {e}")),
+        }
+    }
+
+    fn export_combined_run(&mut self, src: &std::path::Path, dst: &std::path::Path) {
+        self.error = None;
+        match combined_runs::export(src, dst) {
+            Ok(()) => {
+                self.notice = Some(format!("Exported combined run to {}.", dst.display()));
+            }
+            Err(e) => self.error = Some(format!("Couldn't export combined run: {e}")),
         }
     }
 }
