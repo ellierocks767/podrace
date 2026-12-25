@@ -9,7 +9,7 @@ the replay file is enough to verify the run, now and years from now.
 belongs in Podrace, what is right for the game and what counts on the leaderboard are her calls.
 Agents bring her facts and a recommendation when something is borderline, and build what she rules.
 
-Updated 24 December 2026, with 0.8.0. Measurements are in [pc-measurements.md](pc-measurements.md).
+Updated 25 December 2026, with 0.8.1. Measurements are in [pc-measurements.md](pc-measurements.md).
 
 ## The way to 1.0
 
@@ -17,12 +17,13 @@ Updated 24 December 2026, with 0.8.0. Measurements are in [pc-measurements.md](p
 |---|---|
 | **0.8.0** | The first stable release with PC support |
 | **0.8.x** | Fixes for what players report, a first PC session between two homes, and full PC runs |
-| **0.9.0** | Much better replays (priority 5) |
-| **0.10.0** | A mod framework and manager for the PC version (priority 6), and the release candidate for 1.0. Only fixes after it |
+| **0.9.0** | Much better replays (priority 5), and a mod framework and manager for the PC version (priority 6). It is also the release candidate for 1.0 |
+| **0.9.x** | Only fixes |
 | **1.0.0** | The same build once priority 10 holds, with any blockers fixed |
 
 There is no date for 1.0. Most of what is left needs real players, and 0.8.0 already gives everyone a
-stable version. Replays and PC mods come before 1.0 because Ellie asked for them on 24 December.
+stable version. Ellie asked for replays and PC mods before 1.0 on 24 December, and for both in 0.9.0 on
+25 December: mods are useful for practice. The two are built at the same time, by different agents.
 
 ## Where we are
 
@@ -48,7 +49,7 @@ stop 1.0.
 
 ## Rules until 1.0
 
-- **Feature freeze.** Replays and PC mods are the two big features left. After 0.10.0, only fixes for
+- **Feature freeze.** Replays and PC mods are the two big features left. After 0.9.0, only fixes for
   problems found in testing. A new idea goes under *After 1.0*.
 - **Few co-op breaks.** A `LINK_COMPAT` bump makes both testers update. Batch them, and never merge
   one while a test session is planned or running.
@@ -60,7 +61,7 @@ stop 1.0.
 
 ## Priorities
 
-1 to 4, 7 and 8 are what 0.8.x has left. 5 is the work for 0.9.0 and 6 for 0.10.0. 9 and 10 follow them.
+1 to 4, 7 and 8 are what 0.8.x has left. 5 and 6 are the work for 0.9.0. 9 and 10 follow them.
 
 ### 1. Prove the current build (agent)
 
@@ -150,7 +151,8 @@ written down in [pc-replay-format.md](pc-replay-format.md).
   the release unless the change was meant to do that.
 
 The file's contents have to be final in 0.9.0. If seeking needs anything new in the file, add it
-before then, along with the list of mods that priority 6 needs.
+before then, along with the list of mods that priority 6 needs. The mods work adds that list. Both kinds of
+work touch the file, so agree on one format change in the pull requests instead of making two.
 
 **Done when:** an hour-long co-op replay verifies on Windows and on Wine, on a machine that didn't
 record it, and a damaged or altered file is caught.
@@ -172,6 +174,8 @@ Finding a moment in a run should be quick, and both versions should have the sam
 - [ ] Keys for all of these, and a controller if it's cheap.
 - [ ] A timeline to drag, with the time under the pointer and marks for levels, loads, pauses and
   desyncs. Jump to the next or previous level.
+- [ ] Every control answers at once: the bar, the picture and the time react in the same frame, even while a
+  seek is still working.
 - [ ] The controls hide by themselves, and never cover the picture while a run plays.
 - [ ] Start from a chosen level or time on the Replays page.
 
@@ -189,10 +193,11 @@ Finding a moment in a run should be quick, and both versions should have the sam
   fine for any file.
 
 **Done when:** in a two-hour GameCube run and an hour-long PC run, a jump to anywhere shows the right
-picture in about two seconds, dragging the timeline feels smooth, and Ellie is happy with the controls.
-Two seconds is a target until the first measurements.
+picture, dragging the timeline feels smooth, and Ellie is happy with the controls. Seeking should feel
+instant if that's possible: aim for a tenth of a second near a saved state and never more than two seconds.
+These are targets until the first measurements. If one can't be met, say what limits it.
 
-### 6. A mod framework and manager for the PC version (agent, for 0.10.0)
+### 6. A mod framework and manager for the PC version (agent, for 0.9.0)
 
 The GameCube version has Gecko codes and Dolphin's texture packs, which anyone can make. The PC version
 has nothing like them. Anyone should be able to point an agent at this repository, describe a mod for the
@@ -225,13 +230,13 @@ unlock are already mods in all but name. Cantina runs a separate practice mod in
 **Playing with mods**
 
 - [ ] A **Mods** page for the PC version, where **Gecko codes** is for GameCube: a switch for each mod, who
-  made it, what it does, and whether it's for practice.
+  made it, and what it does.
 - [ ] In a room the host picks the mods that change the game, and both games run the same version of each.
   A guest who lacks one is told which. Mods that only change the look are each player's own choice.
 - [ ] A mod that doesn't fit the game, or two that change the same place, stop the run before it starts
   and are named. Nothing is skipped silently.
-- [ ] The replay lists every mod and its version. Playback turns on the same ones, or says which is
-  missing.
+- [ ] The replay lists every mod that was on, with its version, for both players. The Replays page shows the
+  list, and it can be read without the game. Playback turns on the same ones, or says which is missing.
 
 **Rules for mods**
 
@@ -242,18 +247,12 @@ unlock are already mods in all but name. Cantina runs a separate practice mod in
   source was reviewed and merged here. The launcher never downloads or installs someone's DLL. A mod
   still being written runs from a local build, in solo.
 - [ ] **No game files in the repository.** Art mods hold only what their author made.
-- [ ] **Practice unless Ellie says otherwise.** A mod that changes the game marks the run and its replay as
-  practice.
+- **Podrace doesn't judge runs.** Moderators on speedrun.com verify them and can see which mods were used, so
+  the list in the replay is all that's needed. No mod is blocked or marked as not counting. Ellie ruled this
+  on 25 December 2026.
 
 **Done when:** someone who hasn't worked on Podrace gives an agent only this repository, and gets a new code
 mod that passes the sync test and plays in a room. Then the same for a texture mod.
-
-**For Ellie to confirm:**
-
-- Mods come after replays and before 1.0. If the play tests in priorities 2 and 7 finish first, 1.0 can go
-  out without them and mods become 1.1.
-- Which mods, if any, may be on in a run that counts. Until then, only ones that change nothing but the look
-  could.
 
 ### 7. Cover all of Episode I (agent and players)
 
@@ -272,10 +271,10 @@ automated, two people have played it through.
 - [ ] Count how many real pairs connect. If a normal home pair can't, a relay becomes a 1.0
   decision for Ellie. Otherwise it stays after 1.0.
 
-### 9. Release candidate (everyone, 0.10.0)
+### 9. Release candidate (everyone, 0.9.x)
 
-- [ ] Promote 0.9.0 to stable once priority 5 is done and the replay format is final.
-- [ ] Promote 0.10.0 once priority 6 is done. Then freeze `main` except for fixes to blockers.
+- [ ] Promote 0.9.0 to stable once priorities 5 and 6 are done and the replay format is final. Then freeze
+  `main` except for fixes to blockers.
 - [ ] Two or three more pairs from the Discord play it, on different PCs and networks.
 - [ ] One full Episode I co-op run from a new game, on Windows, between two networks.
 - [x] Full GameCube runs by runners, before 0.8.0.
@@ -319,12 +318,12 @@ promote a fixed 1.0.1; players already on 1.0 won't go back to an older release 
 |---|---|---|
 | A PC room can't be loaded from a replay | The first try in priority 5 fails | Seek inside a room, and play fast and unseen to reach another. Tell Ellie what that costs before going on |
 | Replay work breaks verification | A reference replay stops verifying | Fix it before merging. Proof comes before comfort |
-| Mods hold up 1.0 | The play tests are done and priority 6 isn't | Ship 1.0 without mods if Ellie agrees, and mods as 1.1 |
+| Mods hold up 1.0 | The play tests are done and priority 6 isn't | Ask Ellie whether to ship 1.0 without mods, and mods as 1.1 |
 | Mods break co-op | A sync test differs only with a mod on | The mod isn't merged. If the interface let it happen, fix that |
 | No partner for PC sessions | No session between two homes by the time priority 5 is done | Post in the Discord; hold 1.0 rather than skip the test |
 | Intel and AMD differ | Repairs or audit differences in session 1 | Drop other work and find the first part that differs |
 | Home networks don't connect | One normal pair fails | Find the cause, then decide on a relay |
-| Late fixes break sync | A co-op change after 0.10.0 | Repeat priority 1 before 1.0 |
+| Late fixes break sync | A co-op change after 0.9.0 | Repeat priority 1 before 1.0 |
 
 ## What a change may do
 
@@ -333,7 +332,8 @@ Podrace PC is for real speedruns, so a change must be felt by runners without ch
 - **Yes:** lower input delay, steadier frames, better presentation, faster recovery from a slow
   frame, less waiting for the partner.
 - **Never:** skip or shorten any part of the game, including fades, cutscenes and loading screens.
-- **Practice only:** anything that changes the game itself, such as the Baby menu or a mod (priority 6).
+- **Only as a mod (priority 6):** anything that changes the game itself, such as the Baby menu. Off unless a
+  player turns it on, and listed in the replay.
 - **Solo and co-op alike** where possible, so the two don't play differently.
 
 Podrace ships with these differences from the stock game. Ellie ruled on them on 22 December 2026:
