@@ -509,7 +509,7 @@ impl<'a> RunCard<'a> {
             frames: replay.frames,
             size: replay.size,
             version: &m.version,
-            level: replay.progress.and_then(|p| crate::room_timer::chapter_name(p.furthest)),
+            level: replay.progress.and_then(|p| crate::chapters::name(p.furthest)),
             badges,
             pc: false,
             playable: true,

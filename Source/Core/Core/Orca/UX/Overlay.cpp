@@ -20,7 +20,6 @@
 
 #include "Common/HookableEvent.h"
 #include "Core/Core.h"
-#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/UX/Kit.h"
 #include "Core/Orca/UX/OrbCombo.h"
 #include "Core/Orca/UX/QueueApp.h"
@@ -1309,13 +1308,6 @@ void DrawDim()
 void Draw()
 {
   DrawScene();
-  // The room timer follows the in-game HUD.
-  if (Kit::DemoMode() != 1)
-  {
-    ImVec2 pic, pic_size;
-    PictureRect(&pic, &pic_size);
-    Lsw1::DrawRoomTimer(ImGui::GetForegroundDrawList(), pic.x, pic.y, pic_size.x, pic_size.y);
-  }
   DrawDim();
   Rollback::LinkReplay::DrawControls();
 }

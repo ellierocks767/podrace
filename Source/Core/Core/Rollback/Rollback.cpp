@@ -1124,9 +1124,6 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
   VideoCommon_SetSkipRender((IsResimulating() && !LinkReplay::ShowSeekPreview()) ||
                             Orca::TestSkipRender());
   s_frame_shown = !IsResimulating();
-  // LSW1 co-op names for the overlay, read from the frame about to be shown. Read only.
-  if (s_frame_shown)
-    Orca::UX::Lsw1::Sample(guard);
   // The app's activity lines read this machine's controllers before a frame that runs for the
   // first time in real time. Host-only: nothing it does reaches emulation.
   if (Orca::SessionActive())

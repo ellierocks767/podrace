@@ -74,7 +74,6 @@ fn sanitize_room_settings(settings: RoomSettings) -> RoomSettings {
         pause_rollback_on_dropout: settings.pause_rollback_on_dropout,
         dual_core: settings.dual_core,
         fast_loads: settings.fast_loads,
-        room_timer: settings.room_timer,
         codes_ini,
         code_names,
         spectator: settings.spectator,

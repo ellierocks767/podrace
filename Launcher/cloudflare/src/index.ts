@@ -47,6 +47,7 @@ interface RoomSettings {
   pause_rollback_on_dropout: boolean;
   dual_core: boolean;
   fast_loads: boolean;
+  /** Only launchers up to 0.8.0 send and read this. */
   room_timer: boolean;
   codes_ini: string | null;
   code_names: string[];

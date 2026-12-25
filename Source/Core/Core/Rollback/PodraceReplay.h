@@ -80,8 +80,8 @@ struct Loaded
   std::string error;
 };
 
-// LSW1's current level-table index and pending (loading) level, as the launcher's room timer
-// reads them (room_timer.rs WATCH_SPEC).
+// LSW1's current level-table index and pending (loading) level. The launcher names the chapter a
+// replay reached from them (chapters.rs).
 struct Lsw1Progress
 {
   s32 level = -1;

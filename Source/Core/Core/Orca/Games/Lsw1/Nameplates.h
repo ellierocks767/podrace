@@ -5,13 +5,10 @@
 
 #include <array>
 #include <cstddef>
-#include <optional>
 #include <string>
 #include <string_view>
 
 #include "Common/CommonTypes.h"
-
-struct ImDrawList;
 
 namespace Core
 {
@@ -68,24 +65,4 @@ bool WriteNametagHost(GuestMemory& memory, const Names& names, bool enabled);
 // At each frame boundary, first runs and re-runs, after the game patches: the launcher's names
 // and switch (ORCA_NAME_P1/P2, ORCA_NAMEPLATES=off) for LSW1, nothing for other games.
 void WriteNametags(const Core::CPUThreadGuard& guard);
-
-// Whether the game's own bottom-right FPS HUD (fn_800D8038) would draw on this frame:
-// level has HUD on, not HUD-off, not in a cutscene, and not in menu 0x18.
-bool FpsHudVisible(GuestMemory& memory);
-
-// At each shown frame boundary (CPU thread): the FPS HUD's visibility, for the room timer. Clear
-// drops everything.
-void Sample(const Core::CPUThreadGuard& guard);
-void Clear();
-// Host-side room timer text (e.g. "0:15.700"), shown at the in-game FPS HUD spot while
-// FpsHudVisible is true. Cleared with std::nullopt or Clear().
-void SetRoomTimer(std::optional<std::string> text);
-std::optional<std::string> CurrentRoomTimer();
-
-// `x,y,w,h` is the presented picture in output pixels.
-void DrawRoomTimer(ImDrawList* dl, float x, float y, float w, float h);
-// The timer's font (Podrace Menu), registered with the on-screen ImGui atlas before its first
-// frame and cleared on shutdown.
-void LoadFont();
-void ClearFont();
 }  // namespace Orca::UX::Lsw1
