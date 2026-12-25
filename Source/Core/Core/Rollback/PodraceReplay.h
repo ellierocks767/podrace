@@ -48,6 +48,10 @@ class System;
 //     0x08 MARKERS:  one or more 12-byte timeline markers (u32 frame + u8 kind + u8 flags +
 //                  u16 reserved + s32 value) for level changes, loads, pauses and desyncs.
 //                  Optional; older readers skip it.
+//     0x09 ROOMS:    one or more variable-length room-split records (u32 start_frame +
+//                  u32 end_frame + s32 level + u8 kind + u8 flags + u8 name_len + u8 reserved +
+//                  char name[name_len]) for per-room times, New Game start, Continue and Run End.
+//                  Optional; older readers skip it.
 //
 // Compression and file I/O run on a single worker thread so recording and run splits never stall
 // emulation. Each FRAMES chunk is self-contained and flushed once per second so even an abrupt
@@ -66,11 +70,21 @@ constexpr u8 kTagState = 0x05;
 constexpr u8 kTagDiscState = 0x06;
 constexpr u8 kTagProgress = 0x07;
 constexpr u8 kTagMarkers = 0x08;
+constexpr u8 kTagRooms = 0x09;
 
 constexpr u8 kMarkerLevel = 1;
 constexpr u8 kMarkerLoad = 2;
 constexpr u8 kMarkerPause = 3;
 constexpr u8 kMarkerDesync = 4;
+
+constexpr u8 kRoomSplit = 1;
+constexpr u8 kRoomChapterEnd = 2;
+constexpr u8 kRoomNewGame = 3;
+constexpr u8 kRoomRunEnd = 4;
+constexpr u8 kRoomContinue = 5;
+
+constexpr u8 kRoomFlagAnyPercent = 1;
+constexpr u8 kRoomFlagMaulEnd = 2;
 
 struct Marker
 {
@@ -78,6 +92,16 @@ struct Marker
   u8 kind = 0;
   u8 flags = 0;
   s32 value = 0;
+};
+
+struct RoomSplit
+{
+  u32 start_frame = 0;
+  u32 end_frame = 0;
+  s32 level = -1;
+  u8 kind = kRoomSplit;
+  u8 flags = 0;
+  std::string name;
 };
 
 // Flush a self-contained compressed block once per second (60 frames).
@@ -94,22 +118,52 @@ struct Loaded
   std::vector<Loopback::RecordedFrame> frames;
   std::optional<Rollback::MachineImage> initial_state;
   std::vector<Marker> markers;
+  std::vector<RoomSplit> rooms;
   // Why a starting state couldn't be loaded (e.g. it needs the disc), for the player.
   std::string error;
 };
 
-// LSW1's current level-table index, pending (loading) level, and pause flag. The launcher names
-// the chapter a replay reached from them (chapters.rs) and the replay player marks them on the
-// timeline.
+// LSW1's current level-table index, pending (loading) level, pause flag and room-split signals
+// matching ellierocks767/autosplitters (lsw1).
 struct Lsw1Progress
 {
   s32 level = -1;
   s32 pending = -1;
   bool paused = false;
+  s32 save_slot = -1;
+  u32 free_play = 0;
+  bool status_skip = false;
+  u32 scene_playing = 0;
+  u32 scene = 0;
+  bool scene_music = false;
+  std::string door;
 };
 std::optional<Lsw1Progress> ReadLsw1Progress(Core::System& system);
 // Human-readable name for an LSW1 level index (story chapter, hub, title, ending, credits).
 const char* Lsw1LevelName(s32 level);
+
+// Tracks per-room splits, New Game start, Continue and Darth Maul / Vader / ANH run end across
+// LSW1 frames using the exact autosplitters/lsw1 rules plus fallback on other level loads.
+class Lsw1RoomTracker
+{
+public:
+  void Reset();
+  void Update(u32 frame, const Lsw1Progress& cur, std::vector<RoomSplit>* out);
+  void Finish(u32 frame, std::vector<RoomSplit>* out);
+
+private:
+  bool m_has_prev = false;
+  Lsw1Progress m_prev;
+  u64 m_taken = 0;
+  u8 m_laps = 0;
+  std::optional<s32> m_chapter_ended;
+  bool m_run_ended = false;
+  bool m_active = false;
+  u32 m_active_start = 0;
+  s32 m_active_level = -1;
+  u8 m_active_flags = 0;
+  std::string m_active_name;
+};
 
 // Reads LSW1's New Game flag (0x80409118, matching ellierocks767/autosplitters) when playing
 // GL5E4F; returns std::nullopt for other games or before MEM1 is available.
@@ -185,6 +239,7 @@ private:
       Split,
       Progress,
       Markers,
+      Rooms,
       Close,
     };
     Kind kind = Kind::Frames;
@@ -192,6 +247,7 @@ private:
     SplitOp split;
     std::vector<u8> progress;
     std::vector<Marker> markers;
+    std::vector<RoomSplit> rooms;
   };
 
   void EnqueueBlock();
@@ -203,6 +259,7 @@ private:
   void StartDiscIndex();
   void EnqueueProgress();
   void EnqueueMarkers();
+  void EnqueueRooms();
   bool FinishFile(File::IOFile& file, const std::string& path, int total_frames);
   std::string NextSplitPath(u64 started_unix) const;
 
@@ -226,11 +283,13 @@ private:
   s32 m_furthest_level = -1;
   bool m_starts_at_new_game = false;
 
-  // Timeline markers accumulated for the current file.
+  // Timeline markers and per-room splits accumulated for the current file.
   s32 m_marker_last_level = -1;
   bool m_marker_loading = false;
   bool m_marker_paused = false;
   std::vector<Marker> m_pending_markers;
+  Lsw1RoomTracker m_room_tracker;
+  std::vector<RoomSplit> m_pending_rooms;
 
   // The disc index for DISC_STATE chunks, built off-thread once the booted disc is known.
   std::shared_future<std::shared_ptr<const DiscRefs::Index>> m_disc_index;

@@ -165,8 +165,9 @@ static Check *checks;
 static State *states;
 static const uint8_t **rooms;
 static ReplayMarker *markers;
-static uint32_t frame_count, check_count, state_count, room_count, marker_count;
-static uint32_t pads_room, checks_room, states_room, rooms_room, markers_room;
+static ReplayRoom *room_splits;
+static uint32_t frame_count, check_count, state_count, room_count, marker_count, room_split_count;
+static uint32_t pads_room, checks_room, states_room, rooms_room, markers_room, room_splits_room;
 static uint32_t desyncs[MAX_DESYNCS][DESYNC_WORDS];
 static unsigned desync_count;
 static char note[200];
@@ -284,6 +285,26 @@ static int load_chunks(PodpReader *r) {
             if (!grow(&rooms, &rooms_room, room_count + 1, sizeof(*rooms)))
                 return STOPS_EARLY;
             rooms[room_count++] = c.data;
+        } else if (c.tag == PODP_ROOMS) {
+            for (uint32_t off = 0; off + 16 <= c.size;) {
+                uint8_t nlen = c.data[off + 14];
+                if (off + 16 + nlen > c.size)
+                    break;
+                if (!grow(&room_splits, &room_splits_room, room_split_count + 1, sizeof(*room_splits)))
+                    break;
+                ReplayRoom *rr = &room_splits[room_split_count++];
+                memset(rr, 0, sizeof(*rr));
+                rr->start_frame = get_u32(c.data + off);
+                rr->end_frame = get_u32(c.data + off + 4);
+                rr->level = (int32_t)get_u32(c.data + off + 8);
+                rr->kind = c.data[off + 12];
+                rr->flags = c.data[off + 13];
+                uint8_t copy = nlen < 63 ? nlen : 63;
+                if (copy)
+                    memcpy(rr->name, c.data + off + 16, copy);
+                rr->name[copy] = '\0';
+                off += 16 + nlen;
+            }
         } else if (podp_state(&c, &head)) {
             if (!grow(&states, &states_room, state_count + 1, sizeof(*states)))
                 return STOPS_EARLY;
@@ -950,6 +971,8 @@ void replay_ui_snapshot(ReplayUiState *out) {
     out->speed_index = (int)InterlockedCompareExchange(&speed_idx, 0, 0);
     out->markers = markers;
     out->marker_count = marker_count;
+    out->rooms = room_splits;
+    out->room_count = room_split_count;
 }
 
 void replay_toggle_pause(void) {

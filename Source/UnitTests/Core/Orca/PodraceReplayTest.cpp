@@ -488,6 +488,76 @@ TEST(PodraceReplayTest, WritesAndLoadsTimelineMarkers)
   EXPECT_EQ(loaded.markers[3].kind, Rollback::PodraceReplay::kMarkerPause);
 }
 
+TEST(PodraceReplayTest, WritesAndLoadsRoomSplitsAndAnyPercentBounds)
+{
+  TempDir tmp;
+  const fs::path path = tmp.path / "rooms.podrace";
+  WriteLauncherHeader(path, R"({"started":1796688000,"solo":true})", "");
+
+  Rollback::PodraceReplay::Writer writer;
+  ASSERT_TRUE(writer.Open(path.string()));
+  for (int f = 0; f < 300; ++f)
+  {
+    Rollback::PodraceReplay::Lsw1Progress prog;
+    if (f < 20)
+    {
+      prog.level = 124;
+      prog.pending = (f >= 10) ? 123 : -1;
+      prog.save_slot = -1;
+    }
+    else if (f < 40)
+    {
+      prog.level = 123;
+      prog.pending = -1;
+    }
+    else if (f < 140)
+    {
+      prog.level = 0;  // Negotiations Room 1 -> Hangar at f=90 -> chapter end at f=130
+      prog.pending = (f >= 130) ? 6 : -1;
+      if (f >= 90)
+        prog.door = "door_to_hangar";
+    }
+    else
+    {
+      prog.level = 44;  // Darth Maul -> Boss at f=180 -> outro at f=250
+      prog.pending = -1;
+      if (f >= 180)
+        prog.door = "door_8";
+      if (f >= 250)
+      {
+        prog.scene_playing = 1;
+        prog.scene = 0x80500000;
+        prog.scene_music = true;
+      }
+    }
+    writer.NoteProgress(prog);
+    ASSERT_TRUE(writer.WriteFrame(f, MakePads(f), 0));
+  }
+  ASSERT_TRUE(writer.Close());
+
+  const auto loaded = Rollback::PodraceReplay::Load(path.string());
+  EXPECT_EQ(loaded.frames.size(), 300u);
+  ASSERT_GE(loaded.rooms.size(), 5u);
+
+  EXPECT_EQ(loaded.rooms[0].kind, Rollback::PodraceReplay::kRoomNewGame);
+  EXPECT_EQ(loaded.rooms[0].start_frame, 10u);
+
+  EXPECT_EQ(loaded.rooms[1].kind, Rollback::PodraceReplay::kRoomSplit);
+  EXPECT_EQ(loaded.rooms[1].start_frame, 40u);
+  EXPECT_EQ(loaded.rooms[1].end_frame, 90u);
+  EXPECT_EQ(loaded.rooms[1].name, "Negotiations · Room 1");
+
+  EXPECT_EQ(loaded.rooms[2].kind, Rollback::PodraceReplay::kRoomChapterEnd);
+  EXPECT_EQ(loaded.rooms[2].start_frame, 90u);
+  EXPECT_EQ(loaded.rooms[2].end_frame, 130u);
+  EXPECT_EQ(loaded.rooms[2].name, "Negotiations · Hangar");
+
+  const auto& last = loaded.rooms.back();
+  EXPECT_EQ(last.kind, Rollback::PodraceReplay::kRoomRunEnd);
+  EXPECT_EQ(last.start_frame, 250u);
+  EXPECT_TRUE((last.flags & Rollback::PodraceReplay::kRoomFlagMaulEnd) != 0);
+}
+
 TEST(PodraceReplayTest, ReplayCacheKeyframesDeltasDiskReloadAndStepRing)
 {
   TempDir tmp;

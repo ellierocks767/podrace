@@ -6,8 +6,10 @@
 #include "replay-format.h"
 #include "replay.h"
 #include "snapshot.h"
+#include "splits.h"
 #include "tour.h"
 
+#include <bcrypt.h>
 #include <stdatomic.h>
 #include <stdio.h>
 
@@ -188,6 +190,106 @@ static void push(uint32_t frame, const WORD pad[2], uint32_t hash, const uint32_
 
 static unsigned state_from, state_at, repaired_at; // The last one's base and frame.
 static double state_ms;                            // The longest one took.
+static SplitTracker room_splits;
+
+static void sample_splits(uint32_t frame) {
+    SplitSample s;
+    memset(&s, 0, sizeof(s));
+    s.status = *(const uint8_t *)0x79a845;
+    s.start = *(const uint8_t *)0x799390;
+    s.title = *(const uint8_t *)0x77b248;
+    s.cutscene = *(const uint8_t *)0x78b30c;
+    s.currscene = *(const uint8_t *)0x772434;
+    s.level = -1;
+    memcpy(s.door, (const char *)0x7993a0, 16);
+    s.door[16] = '\0';
+    const BYTE *world = *(const BYTE *const *)0x7731fc;
+    if (world) {
+        s.level = *(const int32_t *)(world + 0x198);
+        memcpy(s.levelpath, (const char *)world, 64);
+        s.levelpath[64] = '\0';
+    }
+    splits_step(&room_splits, frame, &s);
+}
+
+static BOOL sha256_file_hex(const WCHAR *path, char hex[65]) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return FALSE;
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    BYTE digest[32];
+    BOOL ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 &&
+              BCryptCreateHash(alg, &hash, NULL, 0, NULL, 0, 0) == 0;
+    BYTE buf[4096];
+    DWORD got = 0;
+    uint64_t total = 0;
+    while (ok && ReadFile(f, buf, sizeof(buf), &got, NULL) && got > 0) {
+        total += got;
+        ok = BCryptHashData(hash, buf, got, 0) == 0;
+    }
+    CloseHandle(f);
+    ok = ok && total > 0 && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
+    if (hash)
+        BCryptDestroyHash(hash);
+    if (alg)
+        BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok)
+        return FALSE;
+    static const char digits[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        hex[i * 2] = digits[digest[i] >> 4];
+        hex[i * 2 + 1] = digits[digest[i] & 15];
+    }
+    hex[64] = '\0';
+    return TRUE;
+}
+
+static void post_end_saves(void) {
+    char *json = malloc(4096);
+    if (!json)
+        return;
+    size_t used = (size_t)snprintf(json, 4096, "{\"slots\":{");
+    BOOL first = TRUE;
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW(L"lsw_*", &fd);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
+            const WCHAR *slot = fd.cFileName;
+            // Match lsw_<digits> only (1 or 2 digits, matching pc_saves.rs).
+            if (wcsncmp(slot, L"lsw_", 4) != 0 && wcsncmp(slot, L"LSW_", 4) != 0)
+                continue;
+            const WCHAR *d = slot + 4;
+            if (!d[0] || d[0] < L'0' || d[0] > L'9' || (d[1] && (d[1] < L'0' || d[1] > L'9' || d[2])))
+                continue;
+            const WCHAR *files[2] = {L"LSW.BIN", L"CODE.BIN"};
+            for (int i = 0; i < 2; ++i) {
+                WCHAR full[64];
+                _snwprintf(full, 64, L"%ls\\%ls", slot, files[i]);
+                char hex[65];
+                if (!sha256_file_hex(full, hex))
+                    continue;
+                char key[32];
+                snprintf(key, sizeof(key), "lsw_%ls/%ls", d, files[i]);
+                if (used + 128 < 4096) {
+                    used += (size_t)snprintf(json + used, 4096 - used, "%s\"%s\":\"%s\"",
+                                             first ? "" : ",", key, hex);
+                    first = FALSE;
+                }
+            }
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    if (first) {
+        free(json);
+        return;
+    }
+    used += (size_t)snprintf(json + used, 4096 - used, "}}");
+    post(PODP_END_SAVES, (uint8_t *)json, (uint32_t)used);
+}
 
 static BOOL keep_state(const ReplayHistory *h, uint32_t reason) {
     unsigned frame = h->confirmed < h->cursor ? h->confirmed : h->cursor, i = frame % h->length;
@@ -228,6 +330,8 @@ void replay_confirm(const ReplayHistory *h) {
         unsigned i = ++last % h->length;
         push(last, h->used[i], h->hashes[i], h->states[i], h->times[i]);
     }
+    if (limit)
+        sample_splits(limit);
     keep_state(h, STATE_PLAY);
 }
 
@@ -401,6 +505,7 @@ BOOL replay_record(const WCHAR *path, BOOL by_itself) {
         return FALSE;
     }
     SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+    splits_init(&room_splits);
     hook_exit_process();
     active = TRUE;
     if (alone)
@@ -418,6 +523,13 @@ void replay_close(void) {
         WaitForSingleObject(thread, 2000);
         return;
     }
+    splits_finish(&room_splits, last);
+    uint8_t *room_data = NULL;
+    uint32_t room_size = splits_encode(&room_splits, &room_data);
+    if (room_size && room_data)
+        post(PODP_ROOMS, room_data, room_size);
+    splits_free(&room_splits);
+    post_end_saves();
     atomic_store(&stopping, 1);
     SetEvent(wake);
     WaitForSingleObject(thread, 2000);
