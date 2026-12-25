@@ -28,3 +28,19 @@ pub fn name(level: i32) -> Option<&'static str> {
         .find(|&&(first, last, _)| (first..=last).contains(&level))
         .map(|&(_, _, name)| name)
 }
+
+/// Human-readable label for any game level index, including hubs, title, endings and credits.
+pub fn level_label(level: i32) -> Option<&'static str> {
+    if let Some(chapter) = name(level) {
+        return Some(chapter);
+    }
+    match level {
+        51 => Some("Episode I Ending"),
+        84 | 85 => Some("Episode II Ending"),
+        116..=118 => Some("Episode III Ending"),
+        123 => Some("Dexter's Diner"),
+        124 => Some("Title"),
+        125 => Some("Credits"),
+        _ => None,
+    }
+}

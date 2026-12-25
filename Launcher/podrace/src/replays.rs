@@ -36,6 +36,32 @@ const TAG_FOOTER: u8 = 0x04;
 const TAG_STATE: u8 = 0x05;
 const TAG_DISC_STATE: u8 = 0x06;
 const TAG_PROGRESS: u8 = 0x07;
+/// Optional timeline markers (12-byte little-endian records: u32 frame, u8 kind, u8 flags,
+/// u16 reserved, i32 value). Skipped by older Podrace versions.
+pub const TAG_MARKERS: u8 = 0x08;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarkerKind {
+    Level,
+    Load,
+    Pause,
+    Desync,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub frame: u32,
+    pub kind: MarkerKind,
+    /// Level index for `Level` markers, or `-1` otherwise.
+    pub level: i32,
+    pub label: String,
+}
+
+pub fn format_level(level: i32) -> String {
+    crate::chapters::level_label(level)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Level {level}"))
+}
 
 /// The level of Negotiations' status screen: a file that never reaches it is a reset.
 const FIRST_LEVEL_CLEARED: i32 = 6;
@@ -392,6 +418,83 @@ pub fn load(path: &Path) -> Option<Replay> {
     })
 }
 
+/// Reads optional timeline markers (`TAG_MARKERS`) from a `.podrace` replay without decoding
+/// frame chunks. Older replays without marker chunks return an empty list.
+pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < HEADER_SIZE {
+        return Ok(Vec::new());
+    }
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)?;
+    if !known_version(&header) {
+        return Ok(Vec::new());
+    }
+    let mut pos = HEADER_SIZE;
+    let mut markers = Vec::new();
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        if tag == TAG_MARKERS {
+            let mut body = vec![0u8; len as usize];
+            if file.read_exact(&mut body).is_err() {
+                break;
+            }
+            for rec in body.chunks_exact(12) {
+                let frame = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+                let kind_byte = rec[4];
+                let flags = rec[5];
+                let value = i32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]);
+                let marker = match kind_byte {
+                    1 => Marker {
+                        frame,
+                        kind: MarkerKind::Level,
+                        level: value,
+                        label: format_level(value),
+                    },
+                    2 if flags & 1 != 0 => Marker {
+                        frame,
+                        kind: MarkerKind::Load,
+                        level: -1,
+                        label: "Load".into(),
+                    },
+                    3 if flags & 1 != 0 => Marker {
+                        frame,
+                        kind: MarkerKind::Pause,
+                        level: -1,
+                        label: "Paused".into(),
+                    },
+                    4 => Marker {
+                        frame,
+                        kind: MarkerKind::Desync,
+                        level: -1,
+                        label: "Desync".into(),
+                    },
+                    _ => continue,
+                };
+                markers.push(marker);
+            }
+            pos += len;
+        } else {
+            pos += len;
+            if file.seek(SeekFrom::Start(pos)).is_err() {
+                break;
+            }
+        }
+    }
+    markers.sort_by_key(|m| (m.frame, m.kind));
+    Ok(markers)
+}
+
 /// Every replay saved, newest first.
 pub fn list(root: &Path) -> Vec<Replay> {
     let Ok(entries) = fs::read_dir(root) else {
@@ -683,6 +786,38 @@ mod tests {
         assert!(!load(&path).unwrap().is_reset());
         append_progress(&path, false, 0);
         assert!(!load(&path).unwrap().is_reset());
+    }
+
+    #[test]
+    fn reads_optional_marker_chunks_and_skips_them_when_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &Meta { started: 1, ..Default::default() }, None).unwrap();
+        append_fake_frames_chunk(&path, 0, 120);
+        append_footer(&path, 120);
+        assert!(timeline(&path).unwrap().is_empty());
+
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut payload = Vec::new();
+        let mut push = |frame: u32, kind: u8, flags: u8, value: i32| {
+            payload.extend_from_slice(&frame.to_le_bytes());
+            payload.push(kind);
+            payload.push(flags);
+            payload.extend_from_slice(&0u16.to_le_bytes());
+            payload.extend_from_slice(&value.to_le_bytes());
+        };
+        push(60, 1, 0, 123);
+        push(120, 2, 1, 0);
+        push(180, 1, 0, 2);
+        push(240, 3, 1, 0);
+        push(260, 3, 0, 0); // unpause: not a marker start
+        write_chunk(&mut file, TAG_MARKERS, &payload).unwrap();
+
+        let markers = timeline(&path).unwrap();
+        assert_eq!(markers.len(), 4);
+        assert_eq!((markers[0].frame, markers[0].kind, markers[0].level, markers[0].label.as_str()), (60, MarkerKind::Level, 123, "Dexter's Diner"));
+        assert_eq!((markers[1].frame, markers[1].kind), (120, MarkerKind::Load));
+        assert_eq!((markers[2].frame, markers[2].kind, markers[2].level, markers[2].label.as_str()), (180, MarkerKind::Level, 2, "Negotiations"));
+        assert_eq!((markers[3].frame, markers[3].kind), (240, MarkerKind::Pause));
     }
 
     #[test]

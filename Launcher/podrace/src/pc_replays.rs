@@ -37,7 +37,18 @@ pub const TAG_SAVES: u8 = 0x02;
 pub const TAG_FRAMES: u8 = 0x03;
 pub const TAG_FOOTER: u8 = 0x04;
 pub const TAG_DESYNC: u8 = 0x05;
+pub const TAG_SUMMARY: u8 = 0x08;
+pub const TAG_EVENT: u8 = 0x09;
+const DESYNC_FOUND: u32 = 1;
 const DESYNC_REPAIRED: u32 = 2;
+const DESYNC_GAVE_UP: u32 = 3;
+const EVENT_LOAD: u32 = 1;
+const SUMMARY_BYTES: usize = 80;
+
+/// The first `LINK_COMPAT` whose PC replays play the same in this version. Raising `LINK_COMPAT`
+/// for a GameCube-only change does not invalidate PC recordings; raise this only when PC
+/// simulation changes.
+pub const FIRST_PLAYABLE_COMPAT: u32 = 94;
 
 fn readable(format_version: u16) -> bool {
     (1..=FORMAT_VERSION).contains(&format_version)
@@ -200,7 +211,9 @@ impl PcReplay {
         {
             return Compatibility::UnsupportedGame(self.meta.exe_sha256.clone());
         }
-        if self.meta.link_compat != Some(podrace_proto::LINK_COMPAT) {
+        if !self.meta.link_compat.is_some_and(|c| {
+            (FIRST_PLAYABLE_COMPAT..=podrace_proto::LINK_COMPAT).contains(&c)
+        }) {
             return Compatibility::DifferentVersion {
                 recorded_version: self.meta.version.clone(),
                 recorded_compat: self.meta.link_compat,
@@ -356,9 +369,9 @@ impl Reader {
     }
 
     /// The next chunk's tag, length and payload, or None at the end of the file or where it's cut
-    /// short or damaged. Without `check`, skips the checksum and reads only META and the start of
-    /// the others, enough to list a file.
-    fn next(&mut self, check: bool) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
+    /// short or damaged. Without `check`, skips the checksum and reads only `full_tags` in full and
+    /// the start of the others.
+    fn next_with(&mut self, check: bool, full_tags: &[u8]) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
         const START: u64 = 12;
         if self.left < CHUNK_HEADER_SIZE {
             return Ok(None);
@@ -373,7 +386,7 @@ impl Reader {
             return Ok(None);
         }
         self.left -= len + sum_size;
-        let want = if check || tag == TAG_META { len } else { len.min(START) };
+        let want = if check || full_tags.contains(&tag) { len } else { len.min(START) };
         let mut payload = vec![0u8; want as usize];
         self.file.read_exact(&mut payload)?;
         if check && sum_size != 0 {
@@ -390,6 +403,10 @@ impl Reader {
             self.file.seek_relative((len - want + sum_size) as i64)?;
         }
         Ok(Some((tag, len as usize, payload)))
+    }
+
+    fn next(&mut self, check: bool) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
+        self.next_with(check, &[TAG_META])
     }
 
     /// Reads the file through. `check` reads every byte and stops at the first damage; without it
@@ -619,6 +636,114 @@ fn list(root: &Path) -> Vec<PcReplay> {
         (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
     replays
+}
+
+/// Extracts timeline markers (levels, loads, pauses and desyncs) from a `.podrace-pc` file
+/// without launching the game or reading saved states.
+pub fn timeline(path: &Path) -> Result<Vec<replays::Marker>, OpenError> {
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
+    }
+    let mut markers = Vec::new();
+    let mut last_level: Option<u32> = None;
+    let mut last_paused = false;
+    while let Some((tag, len, payload)) =
+        reader.next_with(false, &[TAG_SUMMARY, TAG_EVENT, TAG_DESYNC])?
+    {
+        match tag {
+            TAG_SUMMARY => {
+                for entry in payload.chunks_exact(SUMMARY_BYTES) {
+                    let frame = word(entry, 0);
+                    let level = word(entry, 8);
+                    let paused = word(entry, 20) != 0;
+                    if level != u32::MAX && last_level != Some(level) {
+                        last_level = Some(level);
+                        markers.push(replays::Marker {
+                            frame,
+                            kind: replays::MarkerKind::Level,
+                            level: level as i32,
+                            label: replays::format_level(level as i32),
+                        });
+                    }
+                    if paused && !last_paused {
+                        markers.push(replays::Marker {
+                            frame,
+                            kind: replays::MarkerKind::Pause,
+                            level: -1,
+                            label: "Paused".into(),
+                        });
+                    }
+                    last_paused = paused;
+                }
+            }
+            TAG_EVENT if len >= 12 => {
+                let kind = word(&payload, 0);
+                let frame = word(&payload, 4);
+                if kind == EVENT_LOAD {
+                    markers.push(replays::Marker {
+                        frame,
+                        kind: replays::MarkerKind::Load,
+                        level: -1,
+                        label: "Load".into(),
+                    });
+                }
+            }
+            TAG_DESYNC if len >= 24 => {
+                let kind = word(&payload, 0);
+                let first = word(&payload, 8);
+                match kind {
+                    DESYNC_FOUND => {
+                        if !markers
+                            .iter()
+                            .any(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
+                        {
+                            markers.push(replays::Marker {
+                                frame: first,
+                                kind: replays::MarkerKind::Desync,
+                                level: -1,
+                                label: "Desync".into(),
+                            });
+                        }
+                    }
+                    DESYNC_REPAIRED => {
+                        if let Some(existing) = markers
+                            .iter_mut()
+                            .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
+                        {
+                            existing.label = "Desync (repaired)".into();
+                        } else {
+                            markers.push(replays::Marker {
+                                frame: first,
+                                kind: replays::MarkerKind::Desync,
+                                level: -1,
+                                label: "Desync (repaired)".into(),
+                            });
+                        }
+                    }
+                    DESYNC_GAVE_UP => {
+                        if let Some(existing) = markers
+                            .iter_mut()
+                            .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
+                        {
+                            existing.label = "Desync (gave up)".into();
+                        } else {
+                            markers.push(replays::Marker {
+                                frame: first,
+                                kind: replays::MarkerKind::Desync,
+                                level: -1,
+                                label: "Desync (gave up)".into(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    markers.sort_by_key(|m| (m.frame, m.kind));
+    Ok(markers)
 }
 
 /// Opens a PC replay for playback, checking every byte. A damaged file opens up to the damage.
@@ -1047,7 +1172,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut old_meta = sample_meta();
         old_meta.version = "0.7.10".into();
-        old_meta.link_compat = Some(podrace_proto::LINK_COMPAT - 1);
+        old_meta.link_compat = Some(FIRST_PLAYABLE_COMPAT - 1);
         let path = create(root.path(), &old_meta, &sample_saves()).unwrap();
         append_frames_chunk(&path, 1, &vec![(0, 0); 60], &[(1, 1)]);
         append_footer(&path, 60, 1);
@@ -1060,6 +1185,65 @@ mod tests {
             "{msg}"
         );
         assert!(replay.can_play());
+
+        // Recordings from FIRST_PLAYABLE_COMPAT up to current LINK_COMPAT stay compatible even when
+        // LINK_COMPAT rises for GameCube-only changes (e.g. 0.8.0 link 96 in 0.8.1 link 97).
+        let mut compat_meta = sample_meta();
+        compat_meta.version = "0.8.0".into();
+        compat_meta.link_compat = Some(FIRST_PLAYABLE_COMPAT);
+        let compat_path = create(root.path(), &compat_meta, &sample_saves()).unwrap();
+        append_frames_chunk(&compat_path, 1, &vec![(0, 0); 60], &[(1, 1)]);
+        append_footer(&compat_path, 60, 1);
+        assert_eq!(load(&compat_path).unwrap().compatibility(), Compatibility::Compatible);
+
+        // Recordings from a newer Podrace still warn.
+        let mut newer_meta = sample_meta();
+        newer_meta.version = "9.9.9".into();
+        newer_meta.link_compat = Some(podrace_proto::LINK_COMPAT + 1);
+        let newer_path = create(root.path(), &newer_meta, &sample_saves()).unwrap();
+        append_frames_chunk(&newer_path, 1, &vec![(0, 0); 60], &[(1, 1)]);
+        append_footer(&newer_path, 60, 1);
+        let newer = load(&newer_path).unwrap();
+        assert!(!newer.compatibility().is_compatible());
+        assert!(newer.compatibility().message().unwrap().contains("newer version"));
+    }
+
+    #[test]
+    fn extracts_timeline_markers_from_summary_event_and_desync_chunks() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), &sample_meta(), &sample_saves()).unwrap();
+        append_frames_chunk(&path, 1, &vec![(0, 0); 120], &[(1, 1)]);
+
+        let summary_entry = |frame: u32, level: u32, paused: u32| {
+            let mut words = [0u32; 20];
+            words[0] = frame;
+            words[2] = level;
+            words[5] = paused;
+            words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<u8>>()
+        };
+        let mut summary = Vec::new();
+        summary.extend_from_slice(&summary_entry(1, 123, 0));
+        summary.extend_from_slice(&summary_entry(30, 123, 1));
+        summary.extend_from_slice(&summary_entry(60, 123, 1)); // still paused: no duplicate
+        summary.extend_from_slice(&summary_entry(90, 2, 0));
+        append(&path, TAG_SUMMARY, &summary);
+
+        let load_event: Vec<u8> = [EVENT_LOAD, 80, 1300].into_iter().flat_map(u32::to_le_bytes).collect();
+        append(&path, TAG_EVENT, &load_event);
+
+        let found: Vec<u8> = [DESYNC_FOUND, 0, 100, 100, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
+        let repaired: Vec<u8> = [DESYNC_REPAIRED, 0, 100, 105, 110, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+        append(&path, TAG_DESYNC, &found);
+        append(&path, TAG_DESYNC, &repaired);
+        append_footer(&path, 120, 1);
+
+        let markers = timeline(&path).unwrap();
+        assert_eq!(markers.len(), 5);
+        assert_eq!((markers[0].frame, markers[0].kind, markers[0].label.as_str()), (1, replays::MarkerKind::Level, "Dexter's Diner"));
+        assert_eq!((markers[1].frame, markers[1].kind), (30, replays::MarkerKind::Pause));
+        assert_eq!((markers[2].frame, markers[2].kind), (80, replays::MarkerKind::Load));
+        assert_eq!((markers[3].frame, markers[3].kind, markers[3].label.as_str()), (90, replays::MarkerKind::Level, "Negotiations"));
+        assert_eq!((markers[4].frame, markers[4].kind, markers[4].label.as_str()), (100, replays::MarkerKind::Desync, "Desync (repaired)"));
     }
 
     #[test]
