@@ -518,7 +518,7 @@ pub struct LinkPlan {
     pub baby_menu: bool,
     /// Settings::pc_show_ping: this player's own choice.
     pub show_ping: bool,
-    /// The `.podrace-pc` file to record this run in, when "Save replays" is on.
+    /// The `.podrace-pc` file to record this run in, when saving that kind of run is on.
     pub record: Option<PathBuf>,
 }
 

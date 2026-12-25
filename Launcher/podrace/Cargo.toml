@@ -22,6 +22,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 sha2 = "0.10"
 tempfile = "3"
+nod = "1.4.4"
 
 [target.'cfg(windows)'.dependencies]
 # The adapter's hidusbf setup (src/adapter.rs).

@@ -308,115 +308,17 @@ fn render_page_previews() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Hero banner and sidebar stress preview (with badges, update button, disabled switch in a room,
-/// and unchecked/checked controls) at both 1000x680 and 820x560.
+/// The sidebar in a room, with a badge, an update button and the game switch off.
 #[test]
 #[ignore]
-fn render_hero_previews() {
+fn render_sidebar_previews() {
     let out = std::env::var("PODRACE_UI_SNAPSHOT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("podrace-ui-preview"));
     std::fs::create_dir_all(&out).unwrap();
-    let dir = std::env::temp_dir().join(format!("podrace-ui-hero-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("podrace-ui-sidebar-{}", std::process::id()));
 
     for (w, h) in SIZES {
-        // 1. Hero preview with badges, update button, and sample cards below.
-        let mut a = app(&dir.join(format!("hero-{w}")), true);
-        a.codes.add(vec![
-            Code {
-                name: "Nocuts Noships".into(),
-                lines: "04123456 00000063".into(),
-                enabled: true,
-                ..Code::default()
-            },
-            Code {
-                name: "Baby Menu".into(),
-                lines: "04123458 00000063".into(),
-                enabled: true,
-                ..Code::default()
-            },
-        ]);
-        a.update = Some(update::Status::Ready(update::Ready {
-            version: "0.8.1".into(),
-            staged: std::path::PathBuf::from("/tmp/stage"),
-            in_place: true,
-            silent: false,
-        }));
-        let mut opt_on = true;
-        let mut opt_off = false;
-        let mut toggle_on = true;
-        let mut toggle_off = false;
-        let img = rasterize_egui(w, h, |ui| {
-            let nav = egui::Panel::left("nav")
-                .exact_size(212.0)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin {
-                    left: 14,
-                    right: 14,
-                    top: 14,
-                    bottom: 12,
-                }))
-                .show(ui, |ui| {
-                    backdrop::paint_sidebar_bg(
-                        ui.painter(),
-                        ui.max_rect().expand2(Vec2::new(14.0, 14.0)),
-                    );
-                    a.sidebar(ui);
-                });
-            let edge = nav.response.rect;
-            ui.painter()
-                .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(BG))
-                .show(ui, |ui| {
-                    backdrop::paint_canvas_bg(ui.painter(), ui.max_rect());
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            page_body(ui, |ui| {
-                                backdrop::hero(
-                                    ui,
-                                    "Play GameCube",
-                                    "Co-op rollback and solo speedruns for LEGO Star Wars.",
-                                    |ui| {
-                                        pill(ui, "Disc ready · rev 1", GOOD);
-                                        pill(ui, "2 codes active", ACCENT);
-                                        let _ = ui.small_button("Controls");
-                                    },
-                                );
-                                banner_fixed(
-                                    ui,
-                                    "Example notice banner with its left accent bar and crisp contrast.",
-                                    ACCENT,
-                                );
-                                card(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    heading(ui, "Controls check");
-                                    ui.horizontal_wrapped(|ui| {
-                                        let _ = ui.add_sized([150.0, 42.0], big_button("Open a room", true));
-                                        let _ = ui.add_sized([110.0, 42.0], big_button("Play solo", false));
-                                        let _ = ui.button("Secondary");
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.checkbox(&mut opt_on, "Checked option");
-                                        ui.checkbox(&mut opt_off, "Unchecked option");
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        toggle(ui, &mut toggle_on);
-                                        ui.label(RichText::new("Toggle on").color(WEAK));
-                                        ui.add_space(10.0);
-                                        toggle(ui, &mut toggle_off);
-                                        ui.label(RichText::new("Toggle off").color(WEAK));
-                                    });
-                                });
-                            });
-                        });
-                });
-        });
-        img.save(out.join(format!("page_hero_{w}x{h}.png"))).unwrap();
-
-        // 2. Room state with update button + disabled switch + in-room badge at 820x560 and 1000x680.
         let mut r = app(&dir.join(format!("room-{w}")), true);
         r.codes.add(vec![
             Code {

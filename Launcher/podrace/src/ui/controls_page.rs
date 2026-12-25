@@ -124,7 +124,12 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    page_header(ui, "Controls", "Controllers, keys and hotkeys for the PC game.");
+                    page_header(
+                        ui,
+                        "Controls",
+                        "Controllers, keys and hotkeys for the PC game.",
+                        [Face::QuiGon, Face::ObiWan],
+                    );
                     self.banners(ui);
                     if busy {
                         banner_fixed(ui, "Close the game to change its controls.", ACCENT);
@@ -148,7 +153,12 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    page_header(ui, "Controls", "Controllers, keys and hotkeys for the GameCube game.");
+                    page_header(
+                        ui,
+                        "Controls",
+                        "Controllers, keys and hotkeys for the GameCube game.",
+                        [Face::QuiGon, Face::ObiWan],
+                    );
                     self.banners(ui);
                     self.controllers_section(ui);
                     // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.
@@ -195,7 +205,7 @@ impl App {
                                              what it has here, and port 1 always keeps its keys.";
                         if let Some(dir) = controls::dolphin_config_dirs().into_iter().next() {
                             if ui
-                                .button("Copy my Dolphin controls")
+                                .button("Import my Dolphin controls")
                                 .on_hover_text(format!("{KEEPS}\n{}", dir.display()))
                                 .clicked()
                             {
@@ -203,7 +213,7 @@ impl App {
                             }
                         }
                         if ui
-                            .button("Copy from another Dolphin…")
+                            .button("Import from another Dolphin…")
                             .on_hover_text(format!(
                                 "{KEEPS}\nPick the GCPadNew.ini in that Dolphin's Config folder, such as a \
                                  portable Dolphin's User/Config."
@@ -392,12 +402,12 @@ pub(super) enum AdapterAction {
     Credits,
 }
 
-/// The rate the adapter runs at, as a pill: gold when overclocked.
-pub(super) fn rate_pill(ui: &mut egui::Ui, hz: Option<u32>) {
+/// The rate the adapter runs at, gold when overclocked.
+pub(super) fn rate_text(ui: &mut egui::Ui, hz: Option<u32>) {
     match hz {
-        Some(hz) if hz > adapter::STOCK_HZ => pill(ui, &format!("{hz} Hz"), ACCENT),
-        Some(hz) => pill(ui, &format!("{hz} Hz"), WEAK),
-        None => pill(ui, "Not plugged in", WEAK),
+        Some(hz) if hz > adapter::STOCK_HZ => status_text(ui, &format!("{hz} Hz"), ACCENT),
+        Some(hz) => status_text(ui, &format!("{hz} Hz"), WEAK),
+        None => status_text(ui, "Not plugged in", WEAK),
     }
 }
 
@@ -405,7 +415,7 @@ pub(super) fn rate_pill(ui: &mut egui::Ui, hz: Option<u32>) {
 pub(super) fn adapter_heading(ui: &mut egui::Ui, hz: Option<u32>) {
     ui.horizontal(|ui| {
         heading(ui, "GameCube adapter");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| rate_pill(ui, hz));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| rate_text(ui, hz));
     });
 }
 
@@ -417,6 +427,7 @@ pub(super) fn segments(
     selected: Option<usize>,
     width: f32,
     enabled: bool,
+    tint: Option<[Color32; 2]>,
 ) -> Option<usize> {
     let cell = Vec2::new(width, 34.0);
     let (rect, _) = ui.allocate_exact_size(
@@ -425,8 +436,7 @@ pub(super) fn segments(
     );
     let enabled = enabled && ui.is_enabled();
     let p = ui.painter();
-    p.rect_filled(rect, 8, WELL);
-    p.rect_stroke(rect, 8, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+    p.rect_filled(rect, ROUND, WELL);
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + Vec2::new(cell.x * i as f32, 0.0), cell);
@@ -437,13 +447,13 @@ pub(super) fn segments(
         let inner = r.shrink(3.0);
         let p = ui.painter();
         if on {
-            let (fill, edge) = segment_on(enabled);
-            p.rect(inner, 6, fill, edge, egui::StrokeKind::Inside);
+            let fill = tint.map_or(segment_fill(enabled), |t| BG.lerp_to_gamma(t[i.min(1)], 0.4));
+            p.rect_filled(inner, ROUND, fill);
         } else if response.hovered() && enabled {
-            p.rect_filled(inner, 6, HOVER);
+            p.rect_filled(inner, ROUND, RAISED);
         }
         if response.has_focus() {
-            p.rect_stroke(inner, 6, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
+            p.rect_stroke(inner, ROUND, Stroke::new(1.0, TEXT), egui::StrokeKind::Inside);
         }
         let color = match (on, enabled) {
             (true, true) => TEXT,
@@ -465,7 +475,7 @@ pub(super) fn segments(
 pub(super) fn rate_picker(ui: &mut egui::Ui, value: &mut u32, enabled: bool) -> bool {
     let labels = adapter::RATES.map(|hz| format!("{hz} Hz"));
     let on = adapter::RATES.iter().position(|hz| hz == value);
-    let clicked = segments(ui, "adapter-rate", &labels, on, 92.0, enabled);
+    let clicked = segments(ui, "adapter-rate", &labels, on, 92.0, enabled, None);
     if let Some(i) = clicked {
         *value = adapter::RATES[i];
     }
@@ -477,7 +487,7 @@ fn controllers_heading(ui: &mut egui::Ui, labels: [&str; 2], selected: usize) ->
     ui.horizontal(|ui| {
         heading(ui, "Controllers");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            segments(ui, "player", &labels.map(String::from), Some(selected), 96.0, true)
+            segments(ui, "player", &labels.map(String::from), Some(selected), 96.0, true, Some(SEAT))
         })
         .inner
     })
@@ -490,8 +500,7 @@ fn state_line(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(12.0, 19.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 6.0, color.gamma_multiply(0.18));
-        ui.painter().circle_filled(rect.center(), 3.5, color);
+        ui.painter().circle_filled(rect.center(), 4.0, color);
         ui.add(egui::Label::new(RichText::new(text).color(TEXT)).wrap())
     })
     .inner
@@ -597,6 +606,15 @@ pub(super) fn adapter_linux(ui: &mut egui::Ui, linux: &adapter::Linux) -> Option
                 .map(|ms| format!(", set to {} Hz", adapter::hz(ms)))
                 .unwrap_or_default();
             ui.label(format!("gcadapter_oc is loaded{rate}"));
+        } else if linux.installed == adapter::Installed::OtherKernel {
+            dot(ui, ACCENT);
+            ui.label("gcadapter_oc isn't installed for the running kernel. If you just updated, restart your PC. If not, reinstall it.");
+            if ui.link("Get gcadapter-oc-kmod").clicked() {
+                action = Some(AdapterAction::Open(adapter::KMOD_URL));
+            }
+        } else if linux.installed == adapter::Installed::Yes {
+            dot(ui, ACCENT);
+            ui.label("gcadapter_oc is installed but not loaded. Restart your PC to load it.");
         } else {
             ui.label(RichText::new("gcadapter_oc isn't loaded. It makes the adapter faster on Linux.").color(WEAK));
             if ui.link("Get gcadapter-oc-kmod").clicked() {
@@ -709,7 +727,7 @@ pub(super) fn adapter_windows(
             };
             if ui
                 .add_enabled(can_change, egui::Button::new(label))
-                .on_hover_text("Downloads Slippi’s WinUSB installer for the GameCube adapter. Windows may ask for administrator permission.")
+                .on_hover_text("Downloads Slippi's WinUSB installer for the GameCube adapter. Windows may ask for administrator permission.")
                 .on_disabled_hover_text("Close the game before installing WinUSB.")
                 .clicked()
             {
@@ -917,10 +935,10 @@ fn pc_device(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcControl
     ui.horizontal_wrapped(|ui| {
         let mut device = |value: Option<u8>, text: String, lit: bool, color| {
             let chosen = player.controller == value;
-            let text = RichText::new(text).color(if chosen { INK } else { color });
+            let text = RichText::new(text).color(if chosen { TEXT } else { color });
             let mut button = egui::Button::new(text).min_size(Vec2::new(0.0, 32.0));
             if chosen {
-                button = button.fill(ACCENT);
+                button = button.fill(HOVER).stroke(Stroke::new(1.5, TEXT));
             }
             if lit {
                 button = button.stroke(Stroke::new(2.0, GOOD));
@@ -1122,7 +1140,7 @@ pub(super) fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<Port
             RichText::new(if port == 1 {
                 "You play with these, in a room or solo."
             } else {
-                "A second player at this computer, in solo games."
+                "A second player at this computer, in solo games or when you host in spectator mode."
             })
             .color(WEAK),
         );
@@ -1132,25 +1150,18 @@ pub(super) fn controllers_card(ui: &mut egui::Ui, view: PortView) -> Option<Port
                 ui,
                 GOOD,
                 &format!(
-                    "GameCube adapter found. A controller in its port {port} plays with nothing to set up. With \
-                     none there, the keys and gamepad below play."
-                ),
+                    "GameCube adapter connected. A controller in port {port} overrides the bindings below."),
             ),
-            AdapterSeen::Missing => state_line(
-                ui,
-                WEAK,
-                &format!(
-                    "No GameCube adapter found, so the keys and gamepad below play. Plug one in and a \
-                     controller in its port {port} plays instead."
-                ),
+            AdapterSeen::Missing => ui.label(
+                RichText::new(format!(
+                    "No GameCube adapter detected. Plug one in to use port {port} on it, or set bindings below."
+                ))
+                .color(WEAK),
             ),
-            AdapterSeen::Unknown => state_line(
-                ui,
-                WEAK,
-                &format!(
-                    "A GameCube controller in an adapter's port {port} plays with nothing to set up. Without \
-                     one, the keys and gamepad below play."
-                ),
+            AdapterSeen::Unknown => ui.label(
+                RichText::new(format!(
+                    "A controller in adapter port {port} overrides the bindings below."))
+                .color(WEAK),
             ),
         };
         if view.adapter == AdapterSeen::Found {
@@ -1218,23 +1229,19 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
     ui.add_space(4.0);
     // Four groups to a row when they fit, else two, so a row never holds one alone.
     let room = ui.available_width();
-    let per_row = if room >= 4.0 * GROUP + 3.0 * GAP {
-        4
-    } else if room >= 2.0 * GROUP + GAP {
-        2
-    } else {
-        1
-    };
+    let per_row = if room >= 4.0 * GROUP + 3.0 * GAP { 4 } else { 2 };
+    let group_width = ((room - GAP) / 2.0).min(GROUP);
+    let button = (group_width - 56.0) / 2.0;
     for row in ["Buttons", "Control stick", "C-stick", "D-pad"].chunks(per_row) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(GAP, 14.0);
             for &group in row {
                 ui.vertical(|ui| {
-                    ui.set_width(GROUP);
+                    ui.set_width(group_width);
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     ui.horizontal(|ui| {
                         let name = if group == "Control stick" { "Stick" } else { group };
-                        for (text, width) in [(name, 44.0), ("Key", 106.0), ("Gamepad", 106.0)] {
+                        for (text, width) in [(name, 44.0), ("Key", button), ("Gamepad", button)] {
                             cell(ui, text, width, 14.0, 12.0, WEAK);
                         }
                     });
@@ -1248,7 +1255,7 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
                                 (false, true) => "None",
                                 _ => &keys,
                             };
-                            let response = bind_button(ui, text, 106.0, listening, false);
+                            let response = bind_button(ui, text, button, listening, false);
                             if response.clicked() {
                                 *action = Some(PortAction::Bind(input.key));
                                 // Leave Enter and Space to the binding, not this button.
@@ -1268,7 +1275,7 @@ fn port_bindings(ui: &mut egui::Ui, view: &PortView, action: &mut Option<PortAct
                                 RichText::new(buttons.join(" / ")).size(14.0).color(TEXT)
                             };
                             let (response, _) = egui::containers::menu::MenuButton::from_button(
-                                egui::Button::new(text).min_size(Vec2::new(106.0, 28.0)),
+                                egui::Button::new(text).min_size(Vec2::new(button, 28.0)).truncate(),
                             )
                             .ui(ui, |ui| {
                                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -1348,7 +1355,7 @@ pub(super) fn keycap(ui: &mut egui::Ui, key: &str) {
     egui::Frame::new()
         .fill(RAISED)
         .stroke(Stroke::new(1.0, EDGE_HOVER))
-        .corner_radius(5)
+        .corner_radius(ROUND)
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(key).size(14.0).color(TEXT));

@@ -12,7 +12,8 @@ impl App {
                 page_header(
                     ui,
                     "Gecko codes",
-                    "The codes you turn on run in every GameCube game. In a room, both players run the host's.",
+                    "Codes you turn on run in every game. Rooms use the host's.",
+                    [Face::Maul, Face::Sidious],
                 );
                 self.banners(ui);
                 let in_gc_run = self
@@ -65,7 +66,7 @@ impl App {
             ui.set_min_height(34.0);
             let on = self.codes.active().len();
             if !self.codes.list.is_empty() {
-                let color = if on > 0 { ACCENT } else { WEAK };
+                let color = if on > 0 { TEXT } else { WEAK };
                 ui.label(RichText::new(format!("{on} of {} on", self.codes.list.len())).color(color));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -222,8 +223,7 @@ impl App {
 /// (or Done) was clicked.
 fn code_row(ui: &mut egui::Ui, code: &mut Code, broken: bool, editing: bool) -> bool {
     ui.horizontal(|ui| {
-        toggle(ui, &mut code.enabled);
-        ui.add_space(4.0);
+        ui.checkbox(&mut code.enabled, "");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let clicked = ui.button(if editing { "Done" } else { "Edit" }).clicked();
             ui.with_layout(Layout::top_down(Align::Min), |ui| {

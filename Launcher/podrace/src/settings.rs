@@ -45,8 +45,10 @@ pub struct Settings {
     pub osd: bool,
     /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES).
     pub nametags: bool,
-    /// Save each run to watch again (replays.rs).
+    /// Save each co-op run, of either game, to watch again (replays.rs).
     pub save_replays: bool,
+    /// Save solo GameCube runs too. Unset follows `save_replays`, which used to cover both.
+    pub gc_record_solo: Option<bool>,
     pub room_timer: bool,
     /// Look for a newer release when Podrace opens, and install it (update.rs).
     pub check_updates: bool,
@@ -77,8 +79,8 @@ pub struct Settings {
     /// The PC game's Baby menu for practice: solo, and as the host's room setting
     /// (RoomSettings::baby_menu).
     pub pc_baby_menu: bool,
-    /// Save solo PC runs as replays. Off by default: level music and the opening movies don't play
-    /// while recording.
+    /// Save solo PC runs as replays. Off by default: the opening movies don't play while
+    /// recording.
     pub pc_record_solo: bool,
     /// In a linked PC run, the game's FPS readout shows the round trip to the partner instead
     /// (PODRACE_PC_SHOW_PING). Each player's own choice.
@@ -124,6 +126,7 @@ impl Default for Settings {
             osd: true,
             nametags: true,
             save_replays: true,
+            gc_record_solo: None,
             room_timer: false,
             check_updates: true,
             beta_updates: false,
@@ -222,6 +225,10 @@ impl Settings {
         self
     }
 
+    pub fn gc_records_solo(&self) -> bool {
+        self.gc_record_solo.unwrap_or(self.save_replays)
+    }
+
     pub fn pc_display(&self) -> crate::pc::Display {
         crate::pc::Display {
             windowed: self.pc_windowed,
@@ -293,6 +300,17 @@ mod tests {
             let chosen = Settings { pc_vsync: choice, ..Settings::default() };
             let text = serde_json::to_string(&chosen).unwrap();
             assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().pc_vsync, choice);
+        }
+    }
+
+    #[test]
+    fn gamecube_solo_recording_keeps_the_old_shared_choice() {
+        for old in [true, false] {
+            let text = format!(r#"{{"save_replays":{old}}}"#);
+            let mut s: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(s.gc_records_solo(), old);
+            s.gc_record_solo = Some(!old);
+            assert_eq!((s.save_replays, s.gc_records_solo()), (old, !old));
         }
     }
 

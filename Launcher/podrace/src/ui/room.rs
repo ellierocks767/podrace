@@ -33,10 +33,12 @@ impl App {
             page_body(ui, |ui| {
                 let lobby = self.lobby.as_ref().unwrap();
                 let narrow = ui.available_width() < 680.0;
-                ui.horizontal(|ui| {
+                band(ui, if narrow { 46.0 } else { 58.0 }, |ui| {
                     if let Some(code) = &lobby.code {
                         let height = if narrow { 46.0 } else { 58.0 };
-                        ui.add_sized([75.0, height], egui::Label::new(RichText::new("Room code").color(WEAK)));
+                        if !narrow {
+                            ui.add_sized([75.0, height], egui::Label::new(RichText::new("Room code").color(WEAK)));
+                        }
                         game_text(ui, code, height, 6.0, ACCENT);
                         if ui.button("Copy").on_hover_text("Copy the code to send it to your partner.").clicked() {
                             ui.ctx().copy_text(code.clone());
@@ -48,18 +50,15 @@ impl App {
                         ui.label(RichText::new("Reaching the room server…").color(TEXT));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(!in_run, egui::Button::new("Leave the room"))
+                        if ui.add_enabled(!in_run, egui::Button::new("Leave room"))
                             .on_disabled_hover_text("Stop the game first.").clicked() {
                             leave = true;
                         }
-                        if !narrow && swap_available(lobby, in_run, spectate) {
+                        if swap_available(lobby, in_run, spectate) {
                             swap_ports(ui, lobby, &mut send);
                         }
                     });
                 });
-                if narrow && swap_available(lobby, in_run, spectate) {
-                    swap_ports(ui, lobby, &mut send);
-                }
                 self.banners(ui);
                 if let Some(problem) = &peer_problem {
                     banner_fixed(ui, problem, BAD);
@@ -157,10 +156,10 @@ impl App {
                             "connecting" => (ACCENT, "Connecting to your partner…".to_string()),
                             // The spectate host plays on without its watcher.
                             "linking" | "playing" if run.spectate && lobby.seat == 0 && run.watcher_left => {
-                                (GOOD, "Playing! Your watcher left.".to_string())
+                                (GOOD, "Playing. Your watcher left.".to_string())
                             }
                             "linking" if run.spectate && lobby.seat == 0 && run.playing => {
-                                (ACCENT, "Playing! Lost the link to your watcher.".to_string())
+                                (ACCENT, "Playing. Lost the link to your watcher.".to_string())
                             }
                             "linking" if run.playing => (BAD, "Lost the link, reconnecting…".to_string()),
                             "linking" => (ACCENT, "Finding a path to your partner…".to_string()),
@@ -169,16 +168,16 @@ impl App {
                                 format!("{} Waiting for your partner's game…", describe_path(&run.detail)),
                             ),
                             "playing" if run.spectate && lobby.seat != 0 && run.path.is_empty() => {
-                                (GOOD, "Watching!".to_string())
+                                (GOOD, "Watching".to_string())
                             }
                             "playing" if run.spectate && lobby.seat != 0 => {
-                                (GOOD, format!("Watching! {}", describe_path(&run.path)))
+                                (GOOD, format!("Watching. {}", describe_path(&run.path)))
                             }
                             "playing" if run.path.is_empty() && !run.detail.is_empty() => {
-                                (GOOD, format!("Playing! {}", run.detail))
+                                (GOOD, format!("Playing. {}", run.detail))
                             }
-                            "playing" if run.path.is_empty() => (GOOD, "Playing!".to_string()),
-                            "playing" => (GOOD, format!("Playing! {}", describe_path(&run.path))),
+                            "playing" if run.path.is_empty() => (GOOD, "Playing".to_string()),
+                            "playing" => (GOOD, format!("Playing. {}", describe_path(&run.path))),
                             "ended" if run.detail.is_empty() => (BAD, "Run over.".to_string()),
                             "ended" => (BAD, format!("Run over: {}", run.detail)),
                             other => (ACCENT, other.to_string()),
@@ -217,7 +216,7 @@ impl App {
                         let mut start = false;
                         ui.horizontal(|ui| {
                             let ready_button = if lobby.ready {
-                                big_button("Ready!", false)
+                                big_button("Ready", false)
                                     .fill(GOOD.gamma_multiply(0.16))
                                     .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.7)))
                             } else {
@@ -226,7 +225,7 @@ impl App {
                             if ui
                                 .add_enabled_ui(can_ready, |ui| ui.add_sized([160.0, 44.0], ready_button))
                                 .inner
-                                .on_hover_text(if lobby.ready { "Click to take it back." } else { "" })
+                                .on_hover_text(if lobby.ready { "Click to unready." } else { "" })
                                 .clicked()
                             {
                                 lobby.ready = !lobby.ready;
@@ -299,10 +298,10 @@ impl App {
                         if is_pc {
                             ui.separator();
                             self.room_display(ui);
+                            play::restart_tip(ui, true);
                         }
                     });
-                }
-                if is_pc {
+                } else if is_pc {
                     play::restart_tip(ui, true);
                 }
                 let lobby = self.lobby.as_mut().unwrap();
@@ -312,7 +311,7 @@ impl App {
                     heading(ui, "Room chat");
                     egui::Frame::new()
                         .fill(WELL)
-                        .corner_radius(6)
+                        .corner_radius(ROUND)
                         .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -374,12 +373,12 @@ impl App {
         let size = match s.pc_resolution {
             Some((w, h)) => format!("{w} × {h}"),
             None if host => "game default".into(),
-            None => "host’s default".into(),
+            None => "host's default".into(),
         };
         let mode = if s.pc_windowed { "windowed" } else { "fullscreen" };
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Your display: {size}, {mode}."))
-                .on_hover_text("If you leave resolution on the game default, the guest starts with the host’s saved resolution.");
+                .on_hover_text("If you leave resolution on the game default, the guest starts with the host's saved resolution.");
             if ui.link("Change").clicked() {
                 self.page = Page::Settings;
             }
@@ -394,8 +393,7 @@ impl App {
 fn room_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(10)
+        .corner_radius(ROUND)
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -410,7 +408,7 @@ fn swap_available(lobby: &crate::Lobby, in_run: bool, spectate: bool) -> bool {
 fn swap_ports(ui: &mut egui::Ui, lobby: &crate::Lobby, send: &mut Vec<ClientMsg>) {
     let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
     if ui
-        .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
+        .add_enabled(peer_supports_ports, egui::Button::new("Swap ports"))
         .on_hover_text("Swap Player 1 and Player 2. Both players will need to ready up again.")
         .on_disabled_hover_text(if lobby.peer.is_none() {
             "Available once your partner joins."
@@ -437,6 +435,9 @@ enum Ports {
     Watching,
 }
 
+/// Who the first level gives each player.
+const PLAYERS: [Face; 2] = [Face::QuiGon, Face::ObiWan];
+
 fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
     let p = ui.painter();
@@ -446,7 +447,11 @@ fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     let digit = |color: Color32| if taken { color } else { FAINT };
     match ports {
         Ports::One(port) => {
-            let color = SEAT[usize::from(port.min(1))];
+            let seat = usize::from(port.min(1));
+            let color = SEAT[seat];
+            if taken && face(ui, center, 58.0, PLAYERS[seat], color) {
+                return;
+            }
             p.circle_filled(center, 28.0, fill(color));
             p.circle_stroke(center, 27.0, Stroke::new(2.0, ring(color)));
             let galley = art::menu_layout(p, &(port + 1).to_string(), 40.0, 0.0);
@@ -454,6 +459,10 @@ fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
         }
         Ports::Both => {
             // Each half of the ring in its port's colour, a digit in each.
+            let at = [center - Vec2::new(11.0, 8.0), center + Vec2::new(11.0, 8.0)];
+            if taken && (0..2).all(|i| face(ui, at[i], 38.0, PLAYERS[i], SEAT[i])) {
+                return;
+            }
             let (left, right) = (SEAT[0], SEAT[1]);
             p.circle_filled(center, 28.0, fill(left));
             let half = |from: f32, color: Color32| {
@@ -515,14 +524,15 @@ fn player_card(
                 ui.spacing_mut().interact_size.y = 22.0;
                 ui.label(
                     RichText::new(format!(
-                        "{}{}{}",
-                        if seat == 0 { "Host" } else { "Guest" },
-                        if you { " · You" } else { "" },
+                        "{}, {}{}",
                         match ports {
-                            Ports::Both => " · Player 1 and 2",
-                            Ports::Watching => " · Watching",
-                            Ports::One(_) => "",
-                        }
+                            Ports::Both => "Players 1 and 2",
+                            Ports::Watching => "Watching",
+                            Ports::One(0) => "Player 1",
+                            Ports::One(_) => "Player 2",
+                        },
+                        if seat == 0 { "host" } else { "guest" },
+                        if you { " (you)" } else { "" },
                     ))
                     .small()
                     .color(WEAK),
@@ -553,7 +563,7 @@ fn player_card(
 fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(10)
+        .corner_radius(ROUND)
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

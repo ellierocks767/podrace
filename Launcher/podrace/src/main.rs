@@ -10,6 +10,7 @@ mod controls;
 mod disc;
 mod export;
 mod game;
+mod game_art;
 mod net;
 mod pc;
 mod pc_input;
@@ -331,9 +332,9 @@ fn playback_result(playback: &PcPlayback, code: Option<i32>) -> PlaybackResult {
             }
             (None, Some(0)) => Closed,
             (None, Some(code)) => {
-                Failed(format!("The PC replay stopped: the game stopped (code {code})."))
+                Failed(format!("The PC replay ended unexpectedly (code {code})."))
             }
-            (None, None) => Failed("The PC replay stopped: the game crashed.".into()),
+            (None, None) => Failed("The PC replay crashed.".into()),
         };
     }
     let (result, notes) = playback
@@ -748,11 +749,11 @@ impl App {
                     self.error = Some(pc_failure(code, &log));
                 } else if !status.success() {
                     let why = match code {
-                        Some(code) => format!("the game stopped (code {code})"),
-                        None => "the game crashed".to_string(),
+                        Some(code) => format!("ended unexpectedly (code {code})"),
+                        None => "crashed".to_string(),
                     };
                     self.error = Some(format!(
-                        "The PC game stopped: {why}. Log: {}",
+                        "The PC game {why}. Log: {}",
                         log.display()
                     ));
                 }
@@ -1501,13 +1502,13 @@ impl App {
                         Some(0) => {}
                         Some(code) => {
                             self.error = Some(format!(
-                                "The solo run stopped: the emulator stopped (code {code}). Log: {}",
+                                "The solo run ended unexpectedly (code {code}). Log: {}",
                                 solo.game.log.display()
                             ))
                         }
                         None => {
                             self.error = Some(format!(
-                                "The solo run stopped: the emulator crashed. Log: {}",
+                                "The solo run crashed. Log: {}",
                                 solo.game.log.display()
                             ))
                         }
@@ -2420,7 +2421,7 @@ impl App {
             }
             None => {
                 self.error = Some(
-                    "Choose your PC game folder on the Play → GGPO tab before watching PC replays."
+                    "Choose your PC game folder on Play first."
                         .into(),
                 );
                 return;
@@ -2564,7 +2565,7 @@ impl App {
                 return;
             }
         };
-        let record = if self.settings.save_replays {
+        let record = if self.settings.gc_records_solo() {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
                 link_compat: Some(podrace_proto::LINK_COMPAT),

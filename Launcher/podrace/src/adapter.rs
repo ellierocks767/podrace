@@ -36,8 +36,20 @@ pub struct Linux {
     pub adapters: Vec<LinuxAdapter>,
     /// The gcadapter_oc module is loaded.
     pub module: bool,
+    /// Whether it's installed, when it isn't loaded.
+    pub installed: Installed,
     /// Its `rate` parameter (an interval in milliseconds).
     pub module_interval: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Installed {
+    #[default]
+    No,
+    /// For the running kernel.
+    Yes,
+    /// Only for other kernels: after a kernel update, until the restart.
+    OtherKernel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,7 +295,7 @@ pub fn version_info(image: &[u8]) -> Option<DriverFile> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{Linux, LinuxAdapter};
+    use super::{Installed, Linux, LinuxAdapter};
     use std::path::Path;
 
     pub fn status() -> Linux {
@@ -291,10 +303,33 @@ mod linux {
         Linux {
             adapters: adapters(Path::new("/sys/bus/usb/devices")),
             module: module.exists(),
+            installed: installed(
+                Path::new("/lib/modules"),
+                std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim(),
+            ),
             module_interval: std::fs::read_to_string(module.join("parameters/rate"))
                 .ok()
                 .and_then(|r| r.trim().parse().ok()),
         }
+    }
+
+    /// Looks where DKMS and packages put modules built outside the kernel.
+    pub fn installed(modules: &Path, running: &str) -> Installed {
+        let has = |kernel: &Path| {
+            ["updates/dkms", "updates", "extra"].iter().any(|dir| {
+                std::fs::read_dir(kernel.join(dir)).is_ok_and(|files| {
+                    files.flatten().any(|f| {
+                        f.file_name().to_string_lossy().starts_with("gcadapter_oc.ko")
+                    })
+                })
+            })
+        };
+        if !running.is_empty() && has(&modules.join(running)) {
+            return Installed::Yes;
+        }
+        let other = std::fs::read_dir(modules)
+            .is_ok_and(|kernels| kernels.flatten().any(|k| has(&k.path())));
+        if other { Installed::OtherKernel } else { Installed::No }
     }
 
     pub fn adapters(devices: &Path) -> Vec<LinuxAdapter> {
@@ -961,6 +996,21 @@ mod tests {
             assert_eq!(Change::parse(&change.args()), Some(change));
         }
         assert_eq!(Change::parse(&["rate".into(), "x".into()]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_module_built_only_for_another_kernel_needs_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let find = || linux::installed(dir.path(), "7.3.9-1");
+        std::fs::create_dir_all(dir.path().join("7.3.9-1/updates/dkms")).unwrap();
+        assert_eq!(find(), Installed::No);
+        for (kernel, now) in [("7.4.0-2", Installed::OtherKernel), ("7.3.9-1", Installed::Yes)] {
+            let at = dir.path().join(kernel).join("updates/dkms");
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("gcadapter_oc.ko.zst"), "").unwrap();
+            assert_eq!(find(), now);
+        }
     }
 
     #[cfg(target_os = "linux")]

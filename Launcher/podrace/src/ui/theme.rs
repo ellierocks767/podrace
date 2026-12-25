@@ -6,29 +6,25 @@ use super::*;
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0xc2, 0x2e);
 pub const GOOD: Color32 = Color32::from_rgb(0x5c, 0xd1, 0x72);
 pub const BAD: Color32 = Color32::from_rgb(0xff, 0x6b, 0x5e);
-/// Warm solar-orange flare paired with `ACCENT` in backdrops and horizons.
-pub(super) const FLARE: Color32 = Color32::from_rgb(0xff, 0x7a, 0x1a);
-pub(super) const FLARE_DEEP: Color32 = Color32::from_rgb(0xb8, 0x3c, 0x0c);
-pub(super) const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xff, 0xe0, 0x82);
-/// Deep space canvas.
-pub(super) const BG: Color32 = Color32::from_rgb(0x0a, 0x0b, 0x10);
-pub(super) const SIDEBAR: Color32 = Color32::from_rgb(0x07, 0x08, 0x0c);
-/// Quiet elevated cards over the space canvas.
-pub(super) const SURFACE: Color32 = Color32::from_rgb(0x13, 0x15, 0x1d);
+/// The page behind everything: plain dark grey, like the emulator and OBS beside it.
+pub(super) const BG: Color32 = Color32::from_rgb(0x16, 0x16, 0x17);
+pub(super) const SIDEBAR: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x10);
+/// Panels on the page.
+pub(super) const SURFACE: Color32 = Color32::from_rgb(0x20, 0x20, 0x22);
 /// Buttons and interactive surfaces on a card.
-pub(super) const RAISED: Color32 = Color32::from_rgb(0x1d, 0x21, 0x2d);
-pub(super) const HOVER: Color32 = Color32::from_rgb(0x27, 0x2c, 0x3c);
+pub(super) const RAISED: Color32 = Color32::from_rgb(0x2f, 0x2f, 0x32);
+pub(super) const HOVER: Color32 = Color32::from_rgb(0x3b, 0x3b, 0x3f);
 /// Recessed wells: text inputs, segmented tracks, slider rails.
-pub(super) const WELL: Color32 = Color32::from_rgb(0x09, 0x0a, 0x0f);
-/// Card outlines and quiet hairlines.
-pub(super) const EDGE: Color32 = Color32::from_rgb(0x24, 0x28, 0x36);
+pub(super) const WELL: Color32 = Color32::from_rgb(0x11, 0x11, 0x12);
+/// Lines between rows.
+pub(super) const EDGE: Color32 = Color32::from_rgb(0x33, 0x33, 0x36);
 /// Control borders at rest (high enough contrast for unchecked checkboxes and inputs).
-pub(super) const EDGE_CTRL: Color32 = Color32::from_rgb(0x4a, 0x51, 0x69);
-pub(super) const EDGE_HOVER: Color32 = Color32::from_rgb(0x70, 0x79, 0x99);
-pub(super) const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
-pub(super) const SUBTEXT: Color32 = Color32::from_rgb(0xc6, 0xc9, 0xd4);
-pub(super) const WEAK: Color32 = Color32::from_rgb(0x9a, 0x9e, 0xab);
-pub(super) const FAINT: Color32 = Color32::from_rgb(0x63, 0x67, 0x76);
+pub(super) const EDGE_CTRL: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x61);
+pub(super) const EDGE_HOVER: Color32 = Color32::from_rgb(0x85, 0x85, 0x8b);
+pub(super) const TEXT: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xf2);
+pub(super) const SUBTEXT: Color32 = Color32::from_rgb(0xcb, 0xcb, 0xce);
+pub(super) const WEAK: Color32 = Color32::from_rgb(0xa3, 0xa3, 0xa8);
+pub(super) const FAINT: Color32 = Color32::from_rgb(0x72, 0x72, 0x77);
 /// Text on a gold fill.
 pub(super) const INK: Color32 = Color32::from_rgb(0x19, 0x11, 0x00);
 /// The game's player colors: P1 blue, P2 green.
@@ -36,6 +32,9 @@ pub(super) const SEAT: [Color32; 2] = [
     Color32::from_rgb(0x4b, 0x8d, 0xff),
     Color32::from_rgb(0x45, 0xd1, 0x58),
 ];
+
+/// How far every corner is rounded.
+pub(super) const ROUND: u8 = 3;
 
 /// The heading font, Barlow Condensed Bold.
 pub(super) fn display(size: f32) -> FontId {
@@ -62,8 +61,8 @@ pub fn style(ctx: &egui::Context) {
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(ROUND);
+    v.menu_corner_radius = CornerRadius::same(ROUND);
     v.window_shadow = egui::epaint::Shadow::NONE;
     v.popup_shadow = egui::epaint::Shadow {
         offset: [0, 8],
@@ -79,7 +78,7 @@ pub fn style(ctx: &egui::Context) {
         &mut w.active,
         &mut w.open,
     ] {
-        state.corner_radius = CornerRadius::same(6);
+        state.corner_radius = CornerRadius::same(ROUND);
         state.expansion = 0.0;
     }
     w.noninteractive.bg_fill = SURFACE;
@@ -89,7 +88,7 @@ pub fn style(ctx: &egui::Context) {
 
     // `bg_fill` paints checkboxes and slider rails; `weak_bg_fill` paints buttons and combos.
     // Keep `bg_stroke` clearly visible against `SURFACE` so unchecked checkboxes stand out.
-    w.inactive.bg_fill = Color32::from_rgb(0x1f, 0x24, 0x33);
+    w.inactive.bg_fill = Color32::from_rgb(0x16, 0x16, 0x17);
     w.inactive.weak_bg_fill = RAISED;
     w.inactive.fg_stroke = Stroke::new(1.6, TEXT);
     w.inactive.bg_stroke = Stroke::new(1.0, EDGE_CTRL);
@@ -100,8 +99,8 @@ pub fn style(ctx: &egui::Context) {
     w.hovered.bg_stroke = Stroke::new(1.0, EDGE_HOVER);
 
     // Active also renders keyboard focus on built-in widgets, so keep the gold border crisp.
-    w.active.bg_fill = Color32::from_rgb(0x2d, 0x33, 0x46);
-    w.active.weak_bg_fill = Color32::from_rgb(0x2d, 0x33, 0x46);
+    w.active.bg_fill = Color32::from_rgb(0x43, 0x43, 0x47);
+    w.active.weak_bg_fill = Color32::from_rgb(0x43, 0x43, 0x47);
     w.active.fg_stroke = Stroke::new(2.0, TEXT);
     w.active.bg_stroke = Stroke::new(1.5, ACCENT);
 

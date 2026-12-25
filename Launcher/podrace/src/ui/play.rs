@@ -60,12 +60,14 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    let subtitle = if pc {
-                        "LEGO Star Wars: The Video Game  ·  PC, Japanese 1.0"
+                    let copy = if pc { "PC, Japanese 1.0" } else { "GameCube, USA" };
+                    // The logo already names the game.
+                    let subtitle = if crate::game_art::get(ui.ctx()).is_some() {
+                        copy.to_owned()
                     } else {
-                        "LEGO Star Wars: The Video Game  ·  GameCube, USA"
+                        format!("LEGO Star Wars: The Video Game  ·  {copy}")
                     };
-                    hero(ui, "Play", subtitle, |_| {});
+                    logo_band(ui, "Play", &subtitle);
                     self.banners(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {
@@ -82,7 +84,6 @@ impl App {
                     self.solo_card(ui, mode, solo);
                     if !setup_first {
                         ui.horizontal(|ui| {
-                            dot(ui, GOOD);
                             ui.label(RichText::new("Your setup").strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.link("Change").clicked() {
@@ -134,7 +135,8 @@ impl App {
                 heading(ui, "Host a room");
                 if !self.host_here {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button("More", |ui| {
+                        let more = egui::Button::new(RichText::new("More…").color(WEAK)).frame(false);
+                        egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| {
                             host_here(ui, &mut self.host_here, self.settings.host_port);
                         });
                     });
@@ -169,7 +171,7 @@ impl App {
                 heading(ui, "Join a room");
             });
             ui.label(
-                RichText::new(blocked.unwrap_or("Enter your partner’s room code.")).color(WEAK),
+                RichText::new(blocked.unwrap_or("Enter your partner's room code.")).color(WEAK),
             );
             ui.horizontal(|ui| {
                 let width = ui.available_width() - 90.0;
@@ -318,7 +320,7 @@ impl App {
                     game.status = if matches!(why, pc::InstallError::Unsupported(_)) {
                         "Not the Japanese release".into()
                     } else {
-                        "Can’t use this folder".into()
+                        "Can't use this folder".into()
                     };
                     game.error = Some(why.to_string());
                     game.hint = "Check your game folder.";
@@ -332,7 +334,7 @@ impl App {
                         Ok(path) => path,
                         Err(why) => {
                             game.error = Some(why);
-                            game.hint = "Check your PC installation.";
+                            game.hint = "Podrace PC files are missing.";
                             return game;
                         }
                     };
@@ -345,7 +347,7 @@ impl App {
                     {
                         game.hint = "Check your Wine setup.";
                         if report.is_none_or(|r| r.blocker.is_none()) {
-                            game.error = Some("The game is inside Podrace’s Wine prefix. Choose a separate folder or set PODRACE_WINEPREFIX.".into());
+                            game.error = Some("The game is inside Podrace's Wine prefix. Choose a separate folder or set PODRACE_WINEPREFIX.".into());
                         }
                         return game;
                     }
@@ -355,12 +357,12 @@ impl App {
             match &self.disc_id {
                 None if self.settings.disc.is_none() => return game,
                 None => {
-                    game.status = "Can’t read this disc".into();
+                    game.status = "Can't read this disc".into();
                     game.hint = "Choose a readable disc image.";
                     return game;
                 }
                 Some(id) if id.game != disc::LSW1 => {
-                    game.status = format!("{} isn’t LSW1 (USA)", id.game);
+                    game.status = format!("{} isn't LSW1 (USA)", id.game);
                     game.hint = "Choose the USA disc image.";
                     return game;
                 }
@@ -397,7 +399,7 @@ impl App {
                     }
                 } else {
                     ui.label(
-                        RichText::new("Start here. A name is optional for solo runs.").color(WEAK),
+                        RichText::new("A name is optional for solo runs.").color(WEAK),
                     );
                 }
             });
@@ -442,6 +444,7 @@ impl App {
                         }
                         if let Some(dir) = dialog.pick_folder() {
                             self.settings.pc_game = Some(dir);
+                            crate::game_art::reload(ui.ctx());
                         }
                     } else if let Some(path) = rfd::FileDialog::new()
                         .add_filter("GameCube disc", &["iso", "gcm", "rvz", "wia", "ciso"])
@@ -449,6 +452,7 @@ impl App {
                     {
                         self.disc_id = disc::read_id(&path);
                         self.settings.disc = Some(path);
+                        crate::game_art::reload(ui.ctx());
                     }
                 }
                 let text = if game.path.is_empty() {
@@ -460,15 +464,16 @@ impl App {
                 } else {
                     &game.path
                 };
-                ui.add(egui::Label::new(RichText::new(text).color(WEAK)).truncate())
-                    .on_hover_text(text);
-            });
-            if !game.status.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.add_space(94.0);
-                    pill(ui, &game.status, if game.file_ok { GOOD } else { BAD });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !game.status.is_empty() {
+                        status_text(ui, &game.status, if game.file_ok { GOOD } else { BAD });
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(WEAK)).truncate())
+                            .on_hover_text(text);
+                    });
                 });
-            }
+            });
             if let Some(why) = &game.error {
                 ui.add(egui::Label::new(RichText::new(why).color(BAD)).wrap());
             }
@@ -522,7 +527,7 @@ fn host_here(ui: &mut egui::Ui, enabled: &mut bool, port: u16) {
 
 pub(super) fn restart_tip(ui: &mut egui::Ui, room: bool) {
     let tip = if room {
-        "Ctrl+Shift+R restarts the game for both of you, from the host’s saves."
+        "Ctrl+Shift+R restarts the game for both of you, from the host's saves."
     } else {
         "Ctrl+Shift+R restarts the game."
     };

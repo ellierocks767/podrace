@@ -392,7 +392,7 @@ its whole image on every 300th confirmed frame, for `pc/image-diff.py` to compar
 3. Choose who hosts the room (see [Connecting](#connecting)).
 4. One player clicks **Open a room** and sends the four-letter room code. The other enters the
    code and clicks **Join**.
-5. The host can click **Swap player ports** to switch who plays as Player 1 and Player 2, and can
+5. The host can click **Swap ports** to switch who plays as Player 1 and Player 2, and can
    change shared room settings for both players. Changing them clears both Ready buttons.
    **Fast loads** defaults to off in every new room, which uses Wii disc timing for the GameCube
    disc. The host can turn it on to skip emulated disc delays, and the game's wait for a screen
@@ -521,7 +521,7 @@ with the round trip.
 The **Gecko codes** page keeps your codes. Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie,
 Nocuts Noships 3.9 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
 (`$Name`, then the code lines), import a Dolphin game INI, or use **Import** to pick up the codes your Dolphin install
-already has for the game. Turn a code on or off with its switch. The codes that are on run in every
+already has for the game. Tick a code to turn it on. The codes that are on run in every
 game Podrace starts. Podrace never touches your own Dolphin's codes.
 
 In a room with shared settings support, the host's enabled codes apply automatically to both players
@@ -544,8 +544,8 @@ one file per run.
 **Watch** opens the replay in a window with **Pause**, **Stop** and a seekable timeline. Leave your
 room before watching, and use the same game disc revision as the recording.
 
-Turn off **Save replays** on the Replays page before starting a practice run. The PC version has separate
-switches there for co-op and solo runs.
+The Replays page has **Save co-op runs** and **Save solo runs** switches for both games. Turn off the one
+you don't want before a practice run.
 
 On Play or in a room, **Room timer** shows the current room time in the bottom right of the in-game HUD (hidden during
 cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter,
@@ -594,7 +594,8 @@ Driver setup requires internet access and can prompt for administrator permissio
 
 On Linux, overclock with the [gcadapter-oc-kmod](https://github.com/HannesMann/gcadapter-oc-kmod)
 kernel module; the card shows the rate the kernel polls the adapter at and whether the module is
-loaded.
+loaded. If the module is installed but not for the running kernel, the card says so: restart after a
+kernel update, or reinstall the module.
 
 Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
 `~/.config/podrace` on Linux. The emulator's folder, with controller mappings, logs and the shader
@@ -651,6 +652,11 @@ GPL-2.0-or-later. Podrace's emulator is built on [YG Dolphin](https://github.com
 (Orca), a rollback fork of the [Dolphin](https://dolphin-emu.org) emulator. Podrace is an
 unofficial fan project, not affiliated with YouGame, the Dolphin team, LEGO, Lucasfilm or
 Nintendo.
+
+The launcher's game logo and character portraits belong to LEGO and Lucasfilm. Podrace ships neither: it
+reads them from your own disc image or PC install each time it opens (`podrace/src/game_art.rs`), and
+shows plain stars when it can't. Disc images are read with [nod](https://github.com/encounter/nod)
+(MIT or Apache-2.0).
 
 The launcher headings and the room timer use [Podrace Menu](../assets/fonts/README.md), a
 scalable version of the game's menu lettering. The original letterforms belong to LEGO and

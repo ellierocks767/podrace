@@ -8,6 +8,7 @@ use podrace_proto::{normalize_code, ClientMsg};
 
 use crate::art;
 use crate::codes::{self, Code};
+use crate::game_art::Face;
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
     adapter, controls, describe_path, disc, game, open_path, open_url, pc, pc_linux, pc_replays,
@@ -31,7 +32,7 @@ mod previews;
 #[cfg(test)]
 mod tests;
 
-use backdrop::hero;
+use backdrop::{band, face, logo_band};
 #[cfg(test)]
 use controls_page::*;
 #[cfg(test)]
@@ -51,6 +52,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let games = (self.settings.pc_game.clone(), self.settings.disc.clone());
+        crate::game_art::update(ui.ctx(), games);
         self.draw(ui);
         if self.settings != self.saved {
             self.settings.save(&self.dirs);
@@ -92,7 +95,7 @@ impl App {
         if self.settings.play_pc && self.page == Page::Codes {
             self.page = Page::Play;
         }
-        let nav = egui::Panel::left("nav")
+        egui::Panel::left("nav")
             .exact_size(212.0)
             .resizable(false)
             .show_separator_line(false)
@@ -103,17 +106,12 @@ impl App {
                 bottom: 12,
             }))
             .show(ui, |ui| {
-                backdrop::paint_sidebar_bg(ui.painter(), ui.max_rect().expand2(Vec2::new(14.0, 14.0)));
                 self.sidebar(ui);
             });
-        let edge = nav.response.rect;
-        ui.painter()
-            .vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0, EDGE));
         self.pc_controls_shown = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| {
-                backdrop::paint_canvas_bg(ui.painter(), ui.max_rect());
                 match self.page {
                     Page::Play => self.play_page(ui),
                     Page::Codes => self.codes_page(ui),
