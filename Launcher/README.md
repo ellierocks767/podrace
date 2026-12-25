@@ -544,8 +544,8 @@ one file per run.
 **Watch** opens the replay in a window with **Pause**, **Stop** and a seekable timeline. Leave your
 room before watching, and use the same game disc revision as the recording.
 
-Turn off **Save replays** on the Replays page before starting a practice run. The PC version has separate
-switches there for co-op and solo runs.
+The Replays page has **Save co-op runs** and **Save solo runs** switches for both games. Turn off the one
+you don't want before a practice run.
 
 On Play or in a room, **Room timer** shows the current room time in the bottom right of the in-game HUD (hidden during
 cutscenes). In New Game runs it measures the same split-to-split intervals as the autosplitter,
@@ -594,7 +594,8 @@ Driver setup requires internet access and can prompt for administrator permissio
 
 On Linux, overclock with the [gcadapter-oc-kmod](https://github.com/HannesMann/gcadapter-oc-kmod)
 kernel module; the card shows the rate the kernel polls the adapter at and whether the module is
-loaded.
+loaded. After a kernel update the card asks for a restart if the module is only installed for the new
+kernel.
 
 Changes apply from the next run. Settings and codes live in `%APPDATA%\Podrace\config` on Windows and
 `~/.config/podrace` on Linux. The emulator's folder, with controller mappings, logs and the shader

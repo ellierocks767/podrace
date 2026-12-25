@@ -22,6 +22,7 @@ mod play;
 mod replays_page;
 mod room;
 mod run_options;
+mod scene;
 mod settings_page;
 mod shell;
 mod theme;
@@ -113,7 +114,6 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| {
-                backdrop::paint_canvas_bg(ui.painter(), ui.max_rect());
                 match self.page {
                     Page::Play => self.play_page(ui),
                     Page::Codes => self.codes_page(ui),

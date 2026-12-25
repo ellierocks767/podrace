@@ -370,7 +370,6 @@ fn render_hero_previews() {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(BG))
                 .show(ui, |ui| {
-                    backdrop::paint_canvas_bg(ui.painter(), ui.max_rect());
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {

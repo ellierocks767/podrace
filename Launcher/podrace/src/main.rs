@@ -2564,7 +2564,7 @@ impl App {
                 return;
             }
         };
-        let record = if self.settings.save_replays {
+        let record = if self.settings.gc_records_solo() {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
                 link_compat: Some(podrace_proto::LINK_COMPAT),

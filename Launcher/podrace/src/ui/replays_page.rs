@@ -40,22 +40,26 @@ impl App {
     fn replay_toolbar(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
         ui.spacing_mut().item_spacing.y = 10.0;
-        // Two switches and three buttons don't fit on one row in a small window.
-        let stacked = pc && ui.available_width() < 600.0;
+        // Two switches and the buttons don't fit on one row in a small window.
+        let stacked = ui.available_width() < 600.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            let label = if pc { "Save co-op runs" } else { "Save replays" };
+            let settings = &mut self.settings;
+            // Until it's picked, GameCube solo follows the one switch that used to cover both.
+            let gc_solo = settings.gc_record_solo.get_or_insert(settings.save_replays);
             setting_switch(
                 ui,
-                label,
-                &mut self.settings.save_replays,
-                "Save GameCube runs and PC co-op runs. Both games use this switch.",
+                "Save co-op runs",
+                &mut settings.save_replays,
+                "Save co-op runs as replays, in both games.",
             );
+            ui.add_space(4.0);
             if pc {
-                ui.add_space(4.0);
                 ui.add_enabled_ui(!self.pc_starting && self.pc_game.is_none(), |ui| {
-                    record_solo_checkbox(ui, &mut self.settings.pc_record_solo);
+                    record_solo_checkbox(ui, &mut settings.pc_record_solo);
                 });
+            } else {
+                setting_switch(ui, "Save solo runs", gc_solo, "Save GameCube solo runs as replays.");
             }
             if !stacked {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.replay_buttons(ui, true));
@@ -298,16 +302,16 @@ pub(super) fn record_solo_checkbox(ui: &mut egui::Ui, on: &mut bool) {
 }
 
 fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
-    let note = match (s.play_pc, s.save_replays, s.pc_record_solo) {
-        (false, true, _) | (true, true, true) => "Finish a run and it shows up here.",
-        (false, false, _) => "Turn on Save replays to keep your next run.",
-        (true, true, false) => {
+    let solo = if s.play_pc { s.pc_record_solo } else { s.gc_records_solo() };
+    let note = match (s.save_replays, solo) {
+        (true, true) => "Finish a run and it shows up here.",
+        (true, false) => {
             "Finish a co-op run and it shows up here. Turn on Save solo runs to keep those too."
         }
-        (true, false, true) => {
+        (false, true) => {
             "Finish a solo run and it shows up here. Turn on Save co-op runs to keep those too."
         }
-        (true, false, false) => "Turn on saving for co-op or solo to keep your next run.",
+        (false, false) => "Turn on saving for co-op or solo to keep your next run.",
     };
     card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -664,11 +668,10 @@ mod tests {
                 app.replay_list(ui, true);
             });
             let has = |label| texts.iter().any(|(t, _)| t == label);
-            assert_eq!(has("Save replays"), !pc);
-            for label in ["Save co-op runs", "Save solo runs", "Import…", "Export…"] {
+            for label in ["Import…", "Export…"] {
                 assert_eq!(has(label), pc);
             }
-            for label in ["Open folder", "Refresh", "Delete it", "Keep", "Watch"] {
+            for label in ["Save co-op runs", "Save solo runs", "Open folder", "Refresh", "Delete it", "Keep", "Watch"] {
                 assert!(has(label), "missing {label}");
             }
             for (label, rect) in &texts {

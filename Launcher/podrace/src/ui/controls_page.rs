@@ -597,6 +597,12 @@ pub(super) fn adapter_linux(ui: &mut egui::Ui, linux: &adapter::Linux) -> Option
                 .map(|ms| format!(", set to {} Hz", adapter::hz(ms)))
                 .unwrap_or_default();
             ui.label(format!("gcadapter_oc is loaded{rate}"));
+        } else if linux.installed == adapter::Installed::OtherKernel {
+            dot(ui, ACCENT);
+            ui.label("gcadapter_oc is installed for another kernel. Restart your PC to load it.");
+        } else if linux.installed == adapter::Installed::Yes {
+            dot(ui, ACCENT);
+            ui.label("gcadapter_oc is installed but not loaded. Unplug the adapter and plug it back in.");
         } else {
             ui.label(RichText::new("gcadapter_oc isn't loaded. It makes the adapter faster on Linux.").color(WEAK));
             if ui.link("Get gcadapter-oc-kmod").clicked() {

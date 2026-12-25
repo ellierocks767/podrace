@@ -32,7 +32,7 @@ pub struct LinkPlan {
     pub nametags: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
-    /// The replay file to save the run in (replays.rs), with "Save replays" on.
+    /// The replay file to save the run in (replays.rs), when saving that kind of run is on.
     pub record: Option<PathBuf>,
     /// Spectator mode (ORCA_LINK_SPECTATE): seat 0 plays ports 1 and 2, seat 1 watches.
     pub spectate: bool,
