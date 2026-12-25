@@ -31,6 +31,7 @@ CALLS = {
     "strcat", "strchr", "strrchr", "strstr", "snprintf", "__mingw_vsnprintf", "__mingw_snprintf",
     "_vsnprintf", "vsnprintf", "__chkstk_ms", "_alloca", "__divdi3", "__moddi3", "__udivdi3", "__umoddi3",
 }
+PODRACE = {"mod_text", "mod_text_width", "mod_box", "mod_drawn_at", "mod_player_name", "mod_log"}
 # A replaced texture: the size and hash of the game's own, which "modkit.py textures" names.
 TEXTURE = re.compile(r"[1-9]\d*x[1-9]\d*-[0-9a-f]{16}")
 TEXTURES_MAX = 16 << 20
@@ -146,7 +147,7 @@ def compile_mod(folder, out):
                         f"({parts[0]} isn't empty)")
     for line in tool("llvm-nm", "--undefined-only", "--format=just-symbols", obj).split():
         name = line.removeprefix("_")
-        if name not in CALLS and name not in ("mod_text", "mod_box", "mod_log"):
+        if name not in CALLS and name not in PODRACE:
             raise Wrong(f"a mod can't use {name}")
 
 

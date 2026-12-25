@@ -42,6 +42,9 @@ GAME_SHA256 = "e224197c7ca58891d8bc0f3da6a3d29ed9ff213f9b8ef52e3708ec0db2f0921b"
 # --- The game's code --------------------------------------------------------------------------------
 
 
+GAMECUBE = 0x80000000  # Where that version's addresses start.
+
+
 def known():
     """The functions and data that lsw1-decomp has matched, by PC address."""
     rows = {}
@@ -131,9 +134,11 @@ def find(args):
     wanted = args.what.lower()
     rows = known()
     if re.fullmatch(r"0x[0-9a-f]+", wanted):
-        # By either version's address. The last one before it, if none is there.
+        # By either version's address. For one in this version, the last one before it if none is there.
         number = int(wanted, 16)
-        found = [a for a, row in rows.items() if number in (a, row[2])] or [max((a for a in rows if a <= number), default=None)]
+        found = [a for a, row in rows.items() if number in (a, row[2])]
+        if not found and number < GAMECUBE:
+            found = [max((a for a in rows if a <= number), default=None)]
         found = [a for a in found if a is not None]
     else:
         found = [a for a, row in rows.items() if wanted in row[1].lower()]

@@ -2496,6 +2496,7 @@ impl App {
             me: lobby.id.clone(),
             peer: peer.id.clone(),
             delay,
+            names: game::seat_names(lobby.seat, &self.settings.name, &peer.player.name),
             mods,
             show_ping: self.settings.pc_show_ping,
             record: record.clone(),
@@ -2783,6 +2784,7 @@ impl App {
         let states = trusted || pc_replays::recorded_here(&self.dirs.data, &opened.path);
         let plan = pc::ReplayPlan {
             path: opened.path.clone(),
+            names: game::seat_names(opened.meta.seat, &opened.meta.me, &opened.meta.partner),
             mods,
             states,
             from_frame: from_frame.min(opened.frames),

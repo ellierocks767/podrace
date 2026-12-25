@@ -541,6 +541,8 @@ pub struct LinkPlan {
     pub me: String,
     pub peer: String,
     pub delay: u8,
+    /// What a mod can call the players, Player 1 first (game::seat_names).
+    pub names: [String; 2],
     /// Ids of the mods to turn on (crate::pc_mods).
     pub mods: Vec<String>,
     /// Settings::pc_show_ping: this player's own choice.
@@ -553,6 +555,8 @@ pub struct LinkPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayPlan {
     pub path: PathBuf,
+    /// As in LinkPlan, from when it was recorded.
+    pub names: [String; 2],
     /// Ids of the mods to turn on (crate::pc_mods).
     pub mods: Vec<String>,
     /// Let the game load the states saved in the file. They write to its memory, so only for a file
@@ -628,13 +632,15 @@ fn wait_for_stop(child: &Mutex<Child>) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 10] = [
+const LINK_VARS: [&str; 12] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
     "PODRACE_PC_ME",
     "PODRACE_PC_PEER",
     "PODRACE_PC_DELAY",
+    "PODRACE_PC_NAME_P1",
+    "PODRACE_PC_NAME_P2",
     "PODRACE_PC_SHOW_PING",
     "PODRACE_PC_RECORD",
     "PODRACE_PC_REPLAY",
@@ -862,6 +868,11 @@ fn configure_env(
         if var.to_str().is_some_and(test_only) {
             command.env_remove(var);
         }
+    }
+    if let Some(names) = link.map(|p| &p.names).or(replay.map(|p| &p.names)) {
+        command
+            .env("PODRACE_PC_NAME_P1", &names[0])
+            .env("PODRACE_PC_NAME_P2", &names[1]);
     }
     if let Some(plan) = link {
         command
@@ -1333,11 +1344,11 @@ mod tests {
             &fake_runner,
             format!(
                 "#!/bin/sh\n\
-                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s MODS=%s PING=%s\\n' \\\n\
+                 printf 'LINK=%s SEAT=%s RUN=%s ME=%s PEER=%s DELAY=%s WIN=%s RES=%s IN=%s MODS=%s PING=%s NAMES=%s,%s\\n' \\\n\
                    \"$PODRACE_PC_LINK\" \"$PODRACE_PC_SEAT\" \"$PODRACE_PC_RUN\" \\\n\
                    \"$PODRACE_PC_ME\" \"$PODRACE_PC_PEER\" \"$PODRACE_PC_DELAY\" \\\n\
                    \"$PODRACE_WINDOWED\" \"$PODRACE_PC_RESOLUTION\" \"$PODRACE_PC_INPUT\" \\\n\
-                   \"$PODRACE_PC_MODS\" \"$PODRACE_PC_SHOW_PING\"\n\
+                   \"$PODRACE_PC_MODS\" \"$PODRACE_PC_SHOW_PING\" \"$PODRACE_PC_NAME_P1\" \"$PODRACE_PC_NAME_P2\"\n\
                  printf 'lk {{\"status\":\"connecting\",\"detail\":\"udp\"}}\\n'\n\
                  printf 'lk {{\"signal\":{{\"addr\":\"198.51.100.1:5000\",\"secret\":\"top-secret\"}}}}\\n'\n\
                  printf 'lk {{\"status\":\"playing\"}}\\n'\n\
@@ -1359,6 +1370,7 @@ mod tests {
             me: "me-1111".into(),
             peer: "peer-2222".into(),
             delay: 3,
+            names: ["Ada".into(), "Bo".into()],
             mods: vec!["baby-menu".into(), "other".into()],
             show_ping: true,
             record: None,
@@ -1418,7 +1430,7 @@ mod tests {
         let expected_in = players.map(crate::pc_input::Player::encode).concat();
         assert!(
             log_text.contains(&format!(
-                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} MODS=baby-menu,other PING=1\n"
+                "LINK=1 SEAT=1 RUN=run-42 ME=me-1111 PEER=peer-2222 DELAY=3 WIN=1 RES=1024x768 IN={expected_in} MODS=baby-menu,other PING=1 NAMES=Ada,Bo\n"
             )),
             "unexpected log:\n{log_text}"
         );
@@ -1481,6 +1493,7 @@ mod tests {
         let mut command = Command::new("podrace-pc.exe");
         let mut plan = ReplayPlan {
             path: PathBuf::from("/tmp/example.podrace-pc"),
+            names: ["Ada".into(), "Bo".into()],
             mods: vec!["baby-menu".into(), "other".into()],
             states: false,
             from_frame: 0,
@@ -1503,6 +1516,8 @@ mod tests {
             env(&command, "PODRACE_PC_MODS"),
             Some(Some("baby-menu,other".into()))
         );
+        assert_eq!(env(&command, "PODRACE_PC_NAME_P1"), Some(Some("Ada".into())));
+        assert_eq!(env(&command, "PODRACE_PC_NAME_P2"), Some(Some("Bo".into())));
         assert_eq!(env(&command, "PODRACE_PC_INPUT"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_LINK"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
@@ -1780,6 +1795,7 @@ mod tests {
         };
         let plan = ReplayPlan {
             path: PathBuf::from("run.podrace-pc"),
+            names: Default::default(),
             mods: Vec::new(),
             states: false,
             from_frame: 0,

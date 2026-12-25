@@ -37,7 +37,7 @@ Take the first one that fits.
 
 | What you want | Use | Example |
 | --- | --- | --- |
-| Show something, or react to buttons | `step`, `draw`, the mod's own memory | [practice-hud](../Launcher/pc/examples/practice-hud) |
+| Show something, or react to buttons | `step`, `draw`, the mod's own memory | [practice-hud](../Launcher/pc/examples/practice-hud), [nametags](../Launcher/pc/mods/nametags) |
 | Change what one of the game's functions does | `MOD_WRAP`, or `MOD_CALL` for a single caller | [moon-gravity](../Launcher/pc/examples/moon-gravity) |
 | Turn on or off something the game already has | `MOD_BYTES`, when one instruction or value is all there is to it | [endless-hearts](../Launcher/pc/examples/endless-hearts) |
 | Change how something looks | Pictures in `textures/` | [test-card](../Launcher/pc/examples/test-card) |
@@ -108,6 +108,10 @@ In a room, both players need the same mods that change the game, and each choose
   steps too. Loading screens have none, so frame numbers can skip.
 - **`draw`** runs each time a step is shown, in levels and in the diner. `mod_text` uses the game's font, which lacks
   some characters: é shows as `?`, and a `~` before a digit is a colour code. The screen is always 640 by 480.
+  To draw at a character, project its place in the world as [nametags](../Launcher/pc/mods/nametags) does, after
+  `mod_drawn_at`, so it doesn't shake in a room.
+- **`mod_player_name`** gives the players' names in a room or a replay, and P1 and P2 without one. To see names in a
+  test, set `PODRACE_PC_NAME_P1` and `PODRACE_PC_NAME_P2`.
 - **Memory** is one struct, named with `MOD_KEEP`. It starts out zeroed.
 - **`MOD_VALUE` and `MOD_GAME`** read or write a value of the game's, and call one of its functions.
 
@@ -152,7 +156,7 @@ to test them together. **Look at the pictures** whose folder it prints. `--shots
 | 900 | The title menu | 2000 | The opening crawl |
 | 1400 | The diner | 3300 | *Negotiations* |
 | 1480 | Walking in the diner | 3650 | Later in *Negotiations* |
-| 1570 | The pause menu | 4000 | *Invasion of Naboo* |
+| 3475 | The pause menu | 4000 | *Invasion of Naboo* |
 
 If your mod matters somewhere else, name that room. The game numbers them:
 

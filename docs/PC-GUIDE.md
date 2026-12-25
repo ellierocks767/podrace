@@ -94,7 +94,8 @@ Levels, cutscenes and gameplay are the original game's. Podrace changes how it r
 ## Mods
 
 The **Mods** page lists the mods that come with Podrace, all off at first. Tick one to have it on in every
-game. **Baby menu**, the developers' debug menu, is there for practice.
+game. **Baby menu**, the developers' debug menu, is there for practice. **Nametags** puts each player's name over
+their character, and you can have it on without the other player.
 
 - **Changes the game:** in a room the host picks these for both of you. You both need the same build of
   each, and the room names one that doesn't match.

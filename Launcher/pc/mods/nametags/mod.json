@@ -1,0 +1,7 @@
+{
+  "name": "Nametags",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Shows each player's name over their character, in a room and in its replay.",
+  "changes_game": false
+}

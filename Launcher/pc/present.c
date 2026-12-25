@@ -672,7 +672,7 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     BOOL drew = device != display_device || output_show(device);
     IDirect3DSurface9 *shown = NULL;
     if (is_main && cfg_shots && SUCCEEDED(stock_back_buffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &shown))) {
-        shot_take(device, shown, link_current());
+        shot_take(device, shown, replay_playing() ? replay_current() : link_current());
         shown->lpVtbl->Release(shown);
     }
     if (is_main && replay_playing() && drew) {
