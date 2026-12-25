@@ -124,7 +124,12 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    page_header(ui, "Controls", "Controllers, keys and hotkeys for the PC game.");
+                    page_header(
+                        ui,
+                        "Controls",
+                        "Controllers, keys and hotkeys for the PC game.",
+                        [Face::QuiGon, Face::ObiWan],
+                    );
                     self.banners(ui);
                     if busy {
                         banner_fixed(ui, "Close the game to change its controls.", ACCENT);
@@ -148,7 +153,12 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    page_header(ui, "Controls", "Controllers, keys and hotkeys for the GameCube game.");
+                    page_header(
+                        ui,
+                        "Controls",
+                        "Controllers, keys and hotkeys for the GameCube game.",
+                        [Face::QuiGon, Face::ObiWan],
+                    );
                     self.banners(ui);
                     self.controllers_section(ui);
                     // Dolphin writes alternatives as "R|SDL/0/*:Back": a key, or a gamepad's button.

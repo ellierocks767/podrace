@@ -33,8 +33,8 @@ pub(super) fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// A page's title in the game's font, and what the page is for, styled to match the hero.
-pub(super) fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    backdrop::slim_header(ui, title, subtitle);
+pub(super) fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str, players: [Face; 2]) {
+    backdrop::slim_header(ui, title, subtitle, players);
 }
 
 pub(super) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {

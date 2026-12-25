@@ -19,7 +19,7 @@ impl App {
                 } else {
                     "Watch your saved GameCube runs."
                 };
-                page_header(ui, "Replays", subtitle);
+                page_header(ui, "Replays", subtitle, [Face::R2D2, Face::C3PO]);
                 self.banners(ui);
                 self.replay_toolbar(ui);
                 if !installed {

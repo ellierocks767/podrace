@@ -60,12 +60,14 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 page_body(ui, |ui| {
-                    let subtitle = if pc {
-                        "LEGO Star Wars: The Video Game  ·  PC, Japanese 1.0"
+                    let copy = if pc { "PC, Japanese 1.0" } else { "GameCube, USA" };
+                    // The logo already names the game.
+                    let subtitle = if crate::game_art::get(ui.ctx()).is_some() {
+                        copy.to_owned()
                     } else {
-                        "LEGO Star Wars: The Video Game  ·  GameCube, USA"
+                        format!("LEGO Star Wars: The Video Game  ·  {copy}")
                     };
-                    hero(ui, "Play", subtitle, |_| {});
+                    hero(ui, "Play", &subtitle, |_| {});
                     self.banners(ui);
                     if let Some(report) = report.as_ref().filter(|r| pc::WINE && r.ready) {
                         if linux_setup_banners(ui, report) {

@@ -13,7 +13,12 @@ impl App {
         let pc = self.settings.play_pc;
         egui::ScrollArea::vertical().id_salt(("settings", pc)).auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
-                page_header(ui, "Settings", "Changes apply from the next run.");
+                page_header(
+                    ui,
+                    "Settings",
+                    "Changes apply from the next run.",
+                    [Face::Anakin, Face::JarJar],
+                );
                 self.banners(ui);
                 if pc {
                     self.pc_display_card(ui);

@@ -1,10 +1,13 @@
-//! The banner on Play, the slim header on every other page, and the sidebar's glow.
+//! The banner on Play, the slim header on every other page, and the sidebar's glow. Both banners are
+//! a plain starfield with the game's own art on it (game_art.rs).
 
 use eframe::egui::epaint::{Mesh, Shape, Vertex, WHITE_UV};
 
 use super::*;
+use crate::game_art::{self, Face};
 
-/// A page-wide hero band with the scene (scene.rs) behind the Podrace Menu title and a bottom-aligned slot for small controls/links.
+/// A page-wide band with the title at the left, a slot for small controls below it, and the game's
+/// logo at the right.
 pub(super) fn hero(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {
     let width = ui.available_width();
     let compact = width < 600.0;
@@ -14,6 +17,9 @@ pub(super) fn hero(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnO
     let pad_bot = if compact { 12.0 } else { 14.0 };
     let title_size = if compact { 36.0 } else { 44.0 };
     let radius = 12;
+    let game = game_art::get(ui.ctx());
+    let logo_h = if compact { 52.0 } else { 80.0 };
+    let logo = Vec2::new(logo_h * LOGO_ASPECT, logo_h);
 
     let bg_idx = ui.painter().add(Shape::Noop);
     let inner = ui.scope(|ui| {
@@ -33,12 +39,8 @@ pub(super) fn hero(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnO
                     game_text(ui, title, title_size, 0.0, TEXT);
                     if !subtitle.is_empty() {
                         ui.add_space(-5.0);
-                        // Keep subtitle comfortably inside the darker left/mid region when wide.
-                        let sub_w = if width > 660.0 {
-                            (width * 0.62).max(360.0)
-                        } else {
-                            ui.available_width()
-                        };
+                        let art_w = if game.is_some() { logo.x + pad_x } else { 0.0 };
+                        let sub_w = ui.available_width() - art_w;
                         ui.allocate_ui_with_layout(
                             Vec2::new(sub_w, 0.0),
                             Layout::top_down(Align::Min),
@@ -64,15 +66,18 @@ pub(super) fn hero(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnO
     });
 
     let rect = inner.response.rect;
-    // The whole scene from its right end, so a narrow window loses only empty sky.
-    let scale = rect.height() / scene::H;
-    let window = Vec2::new(rect.width() / scale, scene::H);
-    ui.painter().set(bg_idx, scene_shapes(ui.ctx(), rect, radius, window, scene::H, 255));
+    ui.painter().set(bg_idx, starfield(rect, radius));
+    if let Some(game) = game {
+        let center = Pos2::new(rect.right() - pad_x - logo.x / 2.0, rect.center().y);
+        let at = Rect::from_center_size(center, logo);
+        ui.painter().image(game.logo.id(), at, LOGO_UV, Color32::WHITE);
+    }
     ui.add_space(4.0);
 }
 
-/// A slim header strip derived from the hero so every page belongs to the same family.
-pub(super) fn slim_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+/// The hero's slim sibling for every other page, with two of the game's characters at the right in
+/// the player rings its status bar draws them in.
+pub(super) fn slim_header(ui: &mut egui::Ui, title: &str, subtitle: &str, players: [Face; 2]) {
     let width = ui.available_width();
     let compact = width < 600.0;
     let target_h = if compact { 68.0 } else { 78.0 };
@@ -81,6 +86,9 @@ pub(super) fn slim_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     let pad_bot = if compact { 12.0 } else { 13.0 };
     let title_size = if compact { 32.0 } else { 38.0 };
     let radius = 10;
+    let game = game_art::get(ui.ctx());
+    let ring = if compact { 44.0 } else { 54.0 };
+    let gap = 10.0;
 
     let bg_idx = ui.painter().add(Shape::Noop);
     let inner = ui.scope(|ui| {
@@ -100,13 +108,20 @@ pub(super) fn slim_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
                     game_text(ui, title, title_size, 0.0, TEXT);
                     if !subtitle.is_empty() {
                         ui.add_space(-5.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(subtitle)
-                                    .size(if compact { 13.5 } else { 14.5 })
-                                    .color(SUBTEXT),
-                            )
-                            .wrap(),
+                        let art_w = if game.is_some() { ring * 2.0 + gap + pad_x } else { 0.0 };
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width() - art_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(subtitle)
+                                            .size(if compact { 13.5 } else { 14.5 })
+                                            .color(SUBTEXT),
+                                    )
+                                    .wrap(),
+                                );
+                            },
                         );
                     }
                 });
@@ -114,9 +129,17 @@ pub(super) fn slim_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     });
 
     let rect = inner.response.rect;
-    // The same place as Play's banner, cropped to the horizon and quieter.
-    let window = rect.size();
-    ui.painter().set(bg_idx, scene_shapes(ui.ctx(), rect, radius, window, scene::H - 8.0, 200));
+    ui.painter().set(bg_idx, starfield(rect, radius));
+    if let Some(game) = game {
+        for (i, face) in players.into_iter().enumerate() {
+            let from_right = pad_x + ring / 2.0 + (1 - i) as f32 * (ring + gap);
+            let center = Pos2::new(rect.right() - from_right, rect.center().y);
+            ui.painter().circle_filled(center, ring / 2.0, SEAT[i].gamma_multiply(0.22));
+            let at = Rect::from_center_size(center, Vec2::splat(ring - 5.0));
+            ui.painter().image(game.face(face), at, FULL_UV, Color32::WHITE);
+            ui.painter().circle_stroke(center, ring / 2.0 - 1.0, Stroke::new(2.5, SEAT[i]));
+        }
+    }
     ui.add_space(6.0);
 }
 
@@ -140,28 +163,45 @@ pub(super) fn paint_sidebar_bg(painter: &egui::Painter, rect: Rect) {
     p.add(Shape::mesh(mesh));
 }
 
-/// Paints the part of the scene that ends at its right edge and at `bottom`, `window` points large.
-fn scene_shapes(
-    ctx: &egui::Context,
-    rect: Rect,
-    radius: u8,
-    window: Vec2,
-    bottom: f32,
-    light: u8,
-) -> Shape {
-    let fit = (scene::W / window.x).min(bottom / window.y).min(1.0);
-    let window = window * fit;
-    let uv = Rect::from_min_max(
-        Pos2::new(1.0 - window.x / scene::W, (bottom - window.y) / scene::H),
-        Pos2::new(1.0, bottom / scene::H),
-    );
+/// The logo's place in its texture, which is squashed sideways to fit a power of two.
+const LOGO_UV: Rect = Rect {
+    min: Pos2::new(0.024, 0.045),
+    max: Pos2::new(0.968, 0.915),
+};
+const LOGO_ASPECT: f32 = 2.63;
+const FULL_UV: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+
+/// A plain night sky: the same stars wherever the banner is and however wide.
+fn starfield(rect: Rect, radius: u8) -> Shape {
+    const CELL: f32 = 26.0;
     let corners = CornerRadius::same(radius);
-    Shape::Vec(vec![
-        egui::epaint::RectShape::filled(rect, corners, Color32::from_gray(light))
-            .with_texture(scene::texture(ctx), uv)
-            .into(),
-        Shape::rect_stroke(rect, corners, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside),
-    ])
+    let mut shapes = vec![Shape::rect_filled(rect, corners, Color32::from_rgb(5, 6, 11))];
+    let (cols, rows) = ((rect.width() / CELL) as i32, (rect.height() / CELL) as i32);
+    for (x, y) in (0..=rows).flat_map(|y| (0..=cols).map(move |x| (x, y))) {
+        let n = |k: i32| hash(x * 8 + k, y);
+        let at = rect.min + Vec2::new(x as f32 + n(0), y as f32 + n(1)) * CELL;
+        // Many faint, few bright.
+        let bright = n(2).powi(4);
+        let light = Color32::from_white_alpha((38.0 + 190.0 * bright) as u8);
+        if rect.shrink(4.0).contains(at) {
+            shapes.push(Shape::circle_filled(at, 0.55 + 0.45 * bright, light));
+        }
+    }
+    shapes.push(Shape::rect_stroke(
+        rect,
+        corners,
+        Stroke::new(1.0, EDGE),
+        egui::StrokeKind::Inside,
+    ));
+    Shape::Vec(shapes)
+}
+
+/// A fixed random number for a pair, 0 to 1.
+fn hash(x: i32, y: i32) -> f32 {
+    let mut n = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
+    n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+    n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
+    (n ^ (n >> 15)) as f32 / u32::MAX as f32
 }
 
 fn add_radial_glow(

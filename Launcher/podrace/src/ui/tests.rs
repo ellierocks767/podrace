@@ -124,6 +124,8 @@ pub(super) fn rasterize_egui(
 
     let ctx = egui::Context::default();
     style(&ctx);
+    let path = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    crate::game_art::load_now(&ctx, (path("PODRACE_ART_PC"), path("PODRACE_ART_DISC")));
     let raw = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(
             Pos2::ZERO,

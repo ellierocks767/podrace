@@ -8,6 +8,7 @@ use podrace_proto::{normalize_code, ClientMsg};
 
 use crate::art;
 use crate::codes::{self, Code};
+use crate::game_art::Face;
 use crate::settings::{self, DEFAULT_SERVER};
 use crate::{
     adapter, controls, describe_path, disc, game, open_path, open_url, pc, pc_linux, pc_replays,
@@ -22,7 +23,6 @@ mod play;
 mod replays_page;
 mod room;
 mod run_options;
-mod scene;
 mod settings_page;
 mod shell;
 mod theme;
@@ -52,6 +52,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let games = (self.settings.pc_game.clone(), self.settings.disc.clone());
+        crate::game_art::update(ui.ctx(), games);
         self.draw(ui);
         if self.settings != self.saved {
             self.settings.save(&self.dirs);

@@ -13,6 +13,7 @@ impl App {
                     ui,
                     "Gecko codes",
                     "Codes you turn on run in every game. Rooms use the host's.",
+                    [Face::Maul, Face::Sidious],
                 );
                 self.banners(ui);
                 let in_gc_run = self

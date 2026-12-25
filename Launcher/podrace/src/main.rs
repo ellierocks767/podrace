@@ -10,6 +10,7 @@ mod controls;
 mod disc;
 mod export;
 mod game;
+mod game_art;
 mod net;
 mod pc;
 mod pc_input;
