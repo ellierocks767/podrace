@@ -5,7 +5,6 @@ use super::*;
 impl App {
     pub(super) fn lobby_view(&mut self, ui: &mut egui::Ui) {
         let mut leave = false;
-        let mut open_codes = false;
         let is_pc = self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc);
         let options_before = self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads));
         let mut send = Vec::new();
@@ -23,100 +22,49 @@ impl App {
         });
         let in_run = self.run.is_some();
         let my_codes = self.codes.hash();
-        let (code, my_seat) = {
-            let lobby = self.lobby.as_ref().unwrap();
-            (lobby.code.clone(), lobby.seat)
-        };
+        let synced_settings = self.uses_synced_room_settings();
+        let lobby = self.lobby.as_ref().unwrap();
+        let spectate = !is_pc && self.run.as_ref().map_or(
+            synced_settings && lobby.room_settings.spectator, |run| run.spectate);
+        let watcher_left = self.run.as_ref().is_some_and(|run| run.watcher_left);
+        let swapped = !is_pc && !spectate && self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             tab_body(ui, |ui| {
-                // The room code, and the way out.
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        match &code {
-                            None => {
-                                ui.label(RichText::new("Connecting").color(ACCENT));
-                                ui.label(RichText::new("Reaching the room server…").size(24.0).color(TEXT));
-                            }
-                            Some(code) => {
-                                ui.label(
-                                    RichText::new(match (is_pc, my_seat == 0) {
-                                        (true, true) => "Your PC room code",
-                                        (true, false) => "PC room",
-                                        (false, true) => "Your room code",
-                                        (false, false) => "Room",
-                                    })
-                                    .color(WEAK),
-                                );
-                                ui.add_space(-6.0);
-                                ui.horizontal(|ui| {
-                                    game_text(ui, code, 88.0, 10.0, ACCENT);
-                                    ui.add_space(6.0);
-                                    if ui
-                                        .button("Copy")
-                                        .on_hover_text("Copy the code to send it to your partner.")
-                                        .clicked()
-                                    {
-                                        ui.ctx().copy_text(code.clone());
-                                        self.notice = Some(format!("Copied {code}."));
-                                    }
-                                });
-                            }
+                let lobby = self.lobby.as_ref().unwrap();
+                let narrow = ui.available_width() < 680.0;
+                ui.horizontal(|ui| {
+                    if let Some(code) = &lobby.code {
+                        let height = if narrow { 46.0 } else { 58.0 };
+                        ui.add_sized([75.0, height], egui::Label::new(RichText::new("Room code").color(WEAK)));
+                        game_text(ui, code, height, 6.0, ACCENT);
+                        if ui.button("Copy").on_hover_text("Copy the code to send it to your partner.").clicked() {
+                            ui.ctx().copy_text(code.clone());
+                            self.notice = Some(format!("Copied {code}."));
                         }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if ui
-                            .add_enabled(!in_run, egui::Button::new("Leave the room"))
-                            .on_disabled_hover_text("Stop the game first.")
-                            .clicked()
-                        {
+                    } else {
+                        ui.spinner();
+                        ui.label(RichText::new("Connecting").color(ACCENT));
+                        ui.label(RichText::new("Reaching the room server…").color(TEXT));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!in_run, egui::Button::new("Leave the room"))
+                            .on_disabled_hover_text("Stop the game first.").clicked() {
                             leave = true;
+                        }
+                        if !narrow && swap_available(lobby, in_run, spectate) {
+                            swap_ports(ui, lobby, &mut send);
                         }
                     });
                 });
-                ui.add_space(8.0);
-
-                self.banners(ui);
-                if !in_run {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.settings.save_replays, "Save replays")
-                            .on_hover_text("Save each run as a single replay file.");
-                    });
+                if narrow && swap_available(lobby, in_run, spectate) {
+                    swap_ports(ui, lobby, &mut send);
                 }
+                self.banners(ui);
                 if let Some(problem) = &peer_problem {
                     banner_fixed(ui, problem, BAD);
                 }
-                let synced_settings = self.uses_synced_room_settings();
                 let lobby = self.lobby.as_mut().unwrap();
-                // Spectator mode: the host plays ports 1 and 2 and the guest watches, so the ports
-                // don't swap.
-                let spectate = !is_pc
-                    && self
-                        .run
-                        .as_ref()
-                        .map_or(synced_settings && lobby.room_settings.spectator, |run| run.spectate);
-                let watcher_left = self.run.as_ref().is_some_and(|run| run.watcher_left);
-                let swapped =
-                    !is_pc && !spectate && self.run.as_ref().map_or(lobby.swapped, |run| run.swapped);
-
-                if !in_run && !is_pc && lobby.player_ports && lobby.seat == 0 && !spectate {
-                    let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
-                    if ui
-                        .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
-                        .on_hover_text("Swap Player 1 and Player 2. Both players will need to ready up again.")
-                        .on_disabled_hover_text(if lobby.peer.is_none() {
-                            "Available once your partner joins."
-                        } else {
-                            "Your partner needs a newer version of Podrace."
-                        })
-                        .clicked()
-                    {
-                        send.push(ClientMsg::SetPlayerPorts { swapped: !lobby.swapped });
-                    }
-                }
-
                 // Draw in controller port order, with each player's room role on their card.
                 let synced_codes_badge = if synced_settings {
                     let n = lobby.room_settings.code_names.len();
@@ -179,7 +127,7 @@ impl App {
                     ),
                 };
                 // Side by side when both cards fit, else one above the other.
-                if ui.available_width() < 640.0 {
+                if ui.available_width() < 520.0 {
                     for (i, seat) in seats.into_iter().enumerate() {
                         draw(ui, i, seat);
                     }
@@ -192,8 +140,7 @@ impl App {
                 }
 
                 // What happens next.
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                room_card(ui, |ui| {
                     if let Some(run) = &mut self.run {
                         let (color, text) = match run.status.as_str() {
                             "starting" => (ACCENT, "Starting the game…".to_string()),
@@ -260,66 +207,13 @@ impl App {
                             }
                         }
                     } else {
-                        if !is_pc {
-                            if lobby.seat == 0 || !synced_settings {
-                                let manage_codes = room_run_options(
-                                    ui,
-                                    (lobby.seat == 0 && synced_settings).then_some(&mut lobby.spectator),
-                                    &mut self.settings.pause_rollback_on_dropout,
-                                    &mut self.settings.dual_core,
-                                    &mut self.settings.room_timer,
-                                    (lobby.seat == 0 && lobby.fast_loads_supported && synced_settings)
-                                        .then_some(&mut lobby.fast_loads),
-                                    true,
-                                    synced_settings,
-                                    if synced_settings {
-                                        Some(lobby.room_settings.code_names.as_slice())
-                                    } else {
-                                        None
-                                    },
-                                );
-                                if manage_codes {
-                                    open_codes = true;
-                                }
-                            } else {
-                                let mut pause = lobby.room_settings.pause_rollback_on_dropout;
-                                let mut dual = lobby.room_settings.dual_core;
-                                let mut room_timer = lobby.room_settings.room_timer;
-                                let mut fast_loads = lobby.room_settings.fast_loads;
-                                let mut spectator = lobby.room_settings.spectator;
-                                room_run_options(
-                                    ui,
-                                    Some(&mut spectator),
-                                    &mut pause,
-                                    &mut dual,
-                                    &mut room_timer,
-                                    lobby.fast_loads_supported.then_some(&mut fast_loads),
-                                    false,
-                                    true,
-                                    Some(lobby.room_settings.code_names.as_slice()),
-                                );
-                            }
-                            ui.add_space(8.0);
-                        } else {
-                            // The partner's launcher has to carry the host's choice to its game.
-                            let synced = lobby.room_settings_sync
-                                && lobby.peer.as_ref().is_none_or(|peer| peer.player.room_settings);
-                            pc_room_options(
-                                ui,
-                                &mut self.settings,
-                                lobby.seat == 0,
-                                synced,
-                                lobby.room_settings.baby_menu,
-                            );
-                            ui.add_space(8.0);
-                        }
                         let fast_loads_changed = !is_pc
                             && lobby.seat == 0
                             && lobby.fast_loads != lobby.room_settings.fast_loads;
                         let can_ready = !fast_loads_changed && lobby.peer.is_some() && peer_problem.is_none();
-                        let both_ready = !fast_loads_changed && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
+                        let both_ready = can_ready && lobby.ready && lobby.peer.as_ref().is_some_and(|p| p.ready);
                         // Too narrow for Ready, the delay and Start side by side: Start gets a line.
-                        let narrow = ui.available_width() < 580.0;
+                        let narrow = !spectate && ui.available_width() < 580.0;
                         let mut start = false;
                         ui.horizontal(|ui| {
                             let ready_button = if lobby.ready {
@@ -327,7 +221,7 @@ impl App {
                                     .fill(GOOD.gamma_multiply(0.16))
                                     .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.7)))
                             } else {
-                                big_button("I'm ready", false)
+                                big_button("I'm ready", can_ready)
                             };
                             if ui
                                 .add_enabled_ui(can_ready, |ui| ui.add_sized([160.0, 44.0], ready_button))
@@ -370,7 +264,7 @@ impl App {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         start |= ui
                                             .add_enabled_ui(both_ready, |ui| {
-                                                ui.add_sized([180.0, 44.0], big_button("Start the run", true))
+                                                ui.add_sized([180.0, 44.0], big_button("Start the run", lobby.ready))
                                             })
                                             .inner
                                             .clicked();
@@ -389,7 +283,7 @@ impl App {
                             ui.add_space(2.0);
                             start |= ui
                                 .add_enabled_ui(both_ready, |ui| {
-                                    ui.add_sized([ui.available_width(), 44.0], big_button("Start the run", true))
+                                    ui.add_sized([ui.available_width(), 44.0], big_button("Start the run", lobby.ready))
                                 })
                                 .inner
                                 .clicked();
@@ -398,9 +292,22 @@ impl App {
                     }
                 });
 
+                if !in_run {
+                    room_card(ui, |ui| {
+                        self.run_options(ui);
+                        if is_pc {
+                            ui.separator();
+                            self.room_display(ui);
+                        }
+                    });
+                }
+                if is_pc {
+                    play::restart_tip(ui);
+                }
+                let lobby = self.lobby.as_mut().unwrap();
                 // Chat and what happened.
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                room_card(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     heading(ui, "Room chat");
                     egui::Frame::new()
                         .fill(WELL)
@@ -455,104 +362,72 @@ impl App {
         if leave {
             self.leave();
         }
-        if open_codes {
-            self.page = Page::Codes;
-        }
         if self.lobby.as_ref().map(|lobby| (lobby.spectator, lobby.fast_loads)) != options_before {
             self.sync_host_room_settings();
         }
     }
+
+    fn room_display(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.settings;
+        let host = self.lobby.as_ref().is_some_and(|l| l.seat == 0);
+        let size = match s.pc_resolution {
+            Some((w, h)) => format!("{w} × {h}"),
+            None if host => "game default".into(),
+            None => "host’s default".into(),
+        };
+        let mode = if s.pc_windowed { "windowed" } else { "fullscreen" };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Your display: {size}, {mode}."))
+                .on_hover_text("If you leave resolution on the game default, the guest starts with the host’s saved resolution.");
+            if ui.link("Change").clicked() {
+                self.page = Page::Settings;
+            }
+            ui.label(RichText::new("Your partner picks their own.").small().color(WEAK));
+        });
+        ui.checkbox(&mut s.pc_show_ping, "Show ping").on_hover_text(
+            "Show the round trip to your partner in place of the frame counter at the bottom right of your game.",
+        );
+    }
+}
+
+fn room_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(Layout::top_down(Align::Min), add);
+        });
+}
+
+fn swap_available(lobby: &crate::Lobby, in_run: bool, spectate: bool) -> bool {
+    !in_run && lobby.mode == RoomMode::GameCube && lobby.player_ports && lobby.seat == 0 && !spectate
+}
+
+fn swap_ports(ui: &mut egui::Ui, lobby: &crate::Lobby, send: &mut Vec<ClientMsg>) {
+    let peer_supports_ports = lobby.peer.as_ref().is_some_and(|p| p.player.player_ports);
+    if ui
+        .add_enabled(peer_supports_ports, egui::Button::new("Swap player ports"))
+        .on_hover_text("Swap Player 1 and Player 2. Both players will need to ready up again.")
+        .on_disabled_hover_text(if lobby.peer.is_none() {
+            "Available once your partner joins."
+        } else {
+            "Your partner needs a newer version of Podrace."
+        })
+        .clicked()
+    {
+        send.push(ClientMsg::SetPlayerPorts { swapped: !lobby.swapped });
+    }
 }
 
 /// A lobby seat: seat number, name, ready, codes.
-pub(super) type Seat = (u8, String, bool, Option<String>);
+type Seat = (u8, String, bool, Option<String>);
 
-/// Shared room settings shown in the room action card. When `synced`, only the host can change
-/// them (guest sees them greyed out with the host's live values) and the host's Gecko codes apply
-/// automatically to both players. Returns true if the host clicked "Manage" on Gecko codes.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn room_run_options(
-    ui: &mut egui::Ui,
-    spectator: Option<&mut bool>,
-    pause_rollback_on_dropout: &mut bool,
-    dual_core: &mut bool,
-    room_timer: &mut bool,
-    fast_loads: Option<&mut bool>,
-    editable: bool,
-    synced: bool,
-    host_codes: Option<&[String]>,
-) -> bool {
-    let mut manage_codes = false;
-    if !synced {
-        ui.label(RichText::new("Match these settings with your partner.").color(WEAK));
-    }
-    let spectating = spectator.as_deref().copied().unwrap_or(false);
-    if let Some(spectator) = spectator {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled(editable, egui::Checkbox::new(spectator, "Spectator mode"))
-                .on_hover_text(
-                    "The host plays Player 1 and Player 2 (port 2 from a GameCube adapter) and the \
-                     guest watches, a few frames behind, with no rollback.",
-                );
-            ui.label(RichText::new("The host plays both slots while the guest watches.").color(WEAK));
-        });
-    }
-    ui.horizontal_wrapped(|ui| {
-        ui.add_enabled(
-            editable && !spectating,
-            egui::Checkbox::new(pause_rollback_on_dropout, "Pause rollback on drop-out"),
-        );
-        let description = if spectating {
-            "Spectator mode has no rollback."
-        } else {
-            "Pauses rollback after a player drops out for 3 seconds."
-        };
-        ui.label(RichText::new(description).color(WEAK));
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.add_enabled(
-            editable,
-            egui::Checkbox::new(dual_core, "Dual core (experimental)"),
-        );
-        ui.label(RichText::new("Runs graphics emulation on a separate thread.").color(WEAK));
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.add_enabled(editable, egui::Checkbox::new(room_timer, "Room timer"));
-        ui.label(RichText::new("Shows an in-game timer that pauses during loads.").color(WEAK));
-    });
-    if let Some(fast_loads) = fast_loads {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled(editable, egui::Checkbox::new(fast_loads, "Fast loads"))
-                .on_hover_text("Unlocks load times for NoCuts runs that allow it.");
-            ui.label(
-                RichText::new("Turns off Emulate Disc Speed and the wait after each file loads")
-                    .color(WEAK),
-            );
-        });
-    }
-    if let Some(names) = host_codes {
-        ui.horizontal_wrapped(|ui| {
-            let summary = if names.is_empty() {
-                "Gecko codes: None".to_string()
-            } else {
-                format!("Gecko codes: {}", names.join(", "))
-            };
-            ui.label(RichText::new(summary).color(if editable { TEXT } else { WEAK }));
-            if editable {
-                if ui.link("Manage").clicked() {
-                    manage_codes = true;
-                }
-            }
-        });
-    }
-    manage_codes
-}
-
-/// A seat's number in the game's font on a disc of its player color, as the game marks P1 and P2;
-/// dimmed for an empty seat.
 /// The controller ports a room card's player plays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Ports {
+enum Ports {
     /// One port, from 0.
     One(u8),
     /// Spectator mode's host: ports 1 and 2.
@@ -561,7 +436,7 @@ pub(super) enum Ports {
     Watching,
 }
 
-pub(super) fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
+fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
     let p = ui.painter();
     let center = rect.center();
@@ -620,7 +495,7 @@ pub(super) fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn player_card(
+fn player_card(
     ui: &mut egui::Ui,
     ports: Ports,
     seat: u8,
@@ -630,13 +505,13 @@ pub(super) fn player_card(
     codes: Option<&str>,
     show_codes: bool,
 ) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
+    room_card(ui, |ui| {
         ui.horizontal(|ui| {
             seat_badge(ui, ports, true);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 22.0;
                 ui.label(
                     RichText::new(format!(
                         "{}{}{}",
@@ -654,9 +529,9 @@ pub(super) fn player_card(
                 ui.add(
                     egui::Label::new(RichText::new(name).font(display(28.0)).color(TEXT))
                         .truncate(),
-                );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                ).on_hover_text(name);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let (text, ok) = status;
                     dot(ui, if ok { GOOD } else { FAINT });
                     ui.label(RichText::new(text).color(if ok { GOOD } else { WEAK }));
@@ -666,7 +541,7 @@ pub(super) fn player_card(
                             Some("1") => "1 code".to_string(),
                             Some(n) => format!("{n} codes"),
                         };
-                        ui.label(RichText::new(format!("·  {codes}")).color(WEAK));
+                        ui.label(RichText::new(format!("·  {codes}")).small().color(WEAK));
                     }
                 });
             });
@@ -674,11 +549,11 @@ pub(super) fn player_card(
     });
 }
 
-pub(super) fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
+fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10)
-        .inner_margin(Margin::same(20))
+        .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -686,6 +561,7 @@ pub(super) fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().interact_size.y = 22.0;
                     ui.label(
                         RichText::new(if seat == 0 { "Host" } else { "Guest" })
                             .small()
@@ -697,7 +573,7 @@ pub(super) fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
                         ui.add(egui::Spinner::new().size(14.0).color(WEAK));
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Waiting for your partner…").color(WEAK),
+                                RichText::new("Waiting for partner…").small().color(WEAK),
                             )
                             .wrap(),
                         );

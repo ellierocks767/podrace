@@ -11,7 +11,7 @@ use podrace_proto::{PlayerInfo, RoomSettings};
 const SIZES: [(u32, u32); 2] = [(1000, 680), (820, 560)];
 
 /// An app over an empty folder of its own, with the slow checks already answered.
-fn app(dir: &std::path::Path, ready: bool) -> App {
+pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
     let dirs = settings::Dirs {
         config: dir.join("config"),
         data: dir.join("data"),
@@ -89,7 +89,7 @@ fn player(name: &str) -> PlayerInfo {
     }
 }
 
-fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool) {
+pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool) {
     let (tx, _) = std::sync::mpsc::channel();
     let mut them = player("Partner");
     if mode == RoomMode::Pc {
@@ -135,7 +135,7 @@ fn render_page_previews() {
     let only = std::env::var("PODRACE_UI_PAGE").ok();
     let dir = std::env::temp_dir().join(format!("podrace-ui-pages-{}", std::process::id()));
     let shots: &[(&str, fn(&mut App, RoomMode))] = &[
-        ("play", |_, _| {}),
+        ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
         ("first-run", |_, _| {}),
         ("codes", |a, _| {
             a.page = Page::Codes;
@@ -159,8 +159,46 @@ fn render_page_previews() {
             }));
         }),
         ("room-host", |a, mode| enter_room(a, mode, 0, true)),
-        ("room-guest", |a, mode| enter_room(a, mode, 1, true)),
-        ("room-alone", |a, mode| enter_room(a, mode, 0, false)),
+        ("room-guest", |a, mode| {
+            enter_room(a, mode, 1, true);
+            let settings = &mut a.lobby.as_mut().unwrap().room_settings;
+            settings.room_timer = true;
+            settings.fast_loads = true;
+            settings.baby_menu = true;
+            settings.code_names = vec!["Nocuts Noships 3.9".into()];
+        }),
+        ("room-ready", |a, mode| {
+            enter_room(a, mode, 0, true);
+            let lobby = a.lobby.as_mut().unwrap();
+            lobby.ready = true;
+            lobby.code = Some("WWWW".into());
+            lobby.peer.as_mut().unwrap().player.name = "A really long name here!".into();
+            a.settings.delay = 6;
+            a.settings.pc_resolution = Some((1920, 1080));
+        }),
+        ("room-playing", |a, mode| {
+            enter_room(a, mode, 0, true);
+            let lobby = a.lobby.as_mut().unwrap();
+            lobby.offline = true;
+            a.run = Some(crate::Run {
+                generation: 1, mode, game: None, swapped: false, spectate: false,
+                status: "connecting".into(), detail: String::new(), stopping: false,
+                stop_reason: None, playing: true, desync: None,
+                repairs: vec!["frame 1200".into()], peer_ended: false,
+                watcher_left: false, path: String::new(), replay: None,
+            });
+        }),
+        ("room-spectate", |a, mode| {
+            enter_room(a, mode, 0, true);
+            let lobby = a.lobby.as_mut().unwrap();
+            lobby.spectator = true;
+            lobby.room_settings.spectator = true;
+            lobby.room_settings.code_names = vec!["Nocuts Noships 3.9".into(), "Baby Menu".into()];
+        }),
+        ("room-alone", |a, mode| {
+            enter_room(a, mode, 0, false);
+            a.log.clear();
+        }),
     ];
     let mut jobs = Vec::new();
     for &(name, setup) in shots {
@@ -168,7 +206,7 @@ fn render_page_previews() {
             continue;
         }
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
-            if name.starts_with("codes") && game == "pc" {
+            if game == "pc" && (name.starts_with("codes") || name == "room-spectate") {
                 continue;
             }
             // The tall one shows what the window scrolls to.
