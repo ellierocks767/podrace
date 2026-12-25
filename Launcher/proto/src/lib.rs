@@ -29,6 +29,12 @@ pub const MAX_CODES_INI: usize = 48 * 1024;
 pub const MAX_CODE_NAMES: usize = 64;
 pub const MAX_CODE_NAME_CHARS: usize = 80;
 
+/// Most PC mods a player or a room lists, and the longest text in one's entry.
+pub const MAX_MODS: usize = 64;
+pub const MAX_MOD_CHARS: usize = 80;
+/// Longest `RoomMod::key`, as the room servers pass it on.
+pub const MAX_MOD_KEY: usize = 64;
+
 /// Room codes: four letters from an alphabet without look-alikes.
 pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
 pub const CODE_LEN: usize = 4;
@@ -60,6 +66,35 @@ pub struct PlayerInfo {
     pub player_ports: bool,
     #[serde(default)]
     pub room_settings: bool,
+    /// PC: every mod this player's Podrace has that changes the game (`RoomMod::key`), on or not, so
+    /// a room can say which one is missing. None from launchers before 0.9.0, and through a room
+    /// server that drops it.
+    #[serde(default)]
+    pub mods: Option<Vec<String>>,
+}
+
+/// A PC mod the host picked for the room.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomMod {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Of its source: two builds that say the same version can still differ.
+    pub hash: String,
+}
+
+impl RoomMod {
+    /// Names this build of the mod in `PlayerInfo::mods`.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.id, self.hash)
+    }
+}
+
+/// A `RoomMod::key` a room server passes on.
+pub fn valid_mod_key(key: &str) -> bool {
+    (1..=MAX_MOD_KEY).contains(&key.len())
+        && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-:".contains(&b))
 }
 
 /// Host-controlled settings shared by both players in a room.
@@ -81,9 +116,11 @@ pub struct RoomSettings {
     /// The players' names over their characters in LEGO Star Wars (ORCA_NAMEPLATES). The game
     /// draws them from synced memory, so both players need the host's choice.
     pub nametags: bool,
-    /// PC: list the developers' LEGO Options debug menu ("Baby menu") in the pause menu and allow pausing
-    /// in cutscenes (the mod baby-menu), for practice. Both games need the host's choice.
+    /// PC: the mod baby-menu is on. `mods` lists it too: this is for launchers and room servers
+    /// before 0.9.0, which know no other mod.
     pub baby_menu: bool,
+    /// PC: the mods that change the game, as the host picked them. Both games run them.
+    pub mods: Vec<RoomMod>,
 }
 
 impl Default for RoomSettings {
@@ -97,6 +134,7 @@ impl Default for RoomSettings {
             spectator: false,
             nametags: true,
             baby_menu: false,
+            mods: Vec::new(),
         }
     }
 }
@@ -273,6 +311,7 @@ mod tests {
             link,
             player_ports: false,
             room_settings: false,
+            mods: None,
         };
         // Releases with one LINK_COMPAT play together; another number doesn't.
         assert!(player("0.1.5", Some(1)).same_co_op(&player("0.1.6", Some(1))));
@@ -288,6 +327,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.link, None);
+        assert_eq!(old.mods, None);
+    }
+
+    #[test]
+    fn room_mods() {
+        let module = RoomMod { id: "baby-menu".into(), hash: "0011223344556677".into(), ..Default::default() };
+        assert_eq!(module.key(), "baby-menu:0011223344556677");
+        assert!(valid_mod_key(&module.key()));
+        for bad in ["", "Baby", "caf\u{e9}:00", &"a".repeat(MAX_MOD_KEY + 1)] {
+            assert!(!valid_mod_key(bad), "{bad}");
+        }
+        // A host from before the list still has its Baby menu.
+        let old: RoomSettings = serde_json::from_str(r#"{"baby_menu":true}"#).unwrap();
+        assert!(old.baby_menu && old.mods.is_empty());
     }
 
     #[test]
@@ -301,6 +354,7 @@ mod tests {
             link: Some(LINK_COMPAT),
             player_ports: false,
             room_settings: false,
+            mods: None,
         };
         let gc = player(Some("GL5E4F"));
         let gc_pal = player(Some("GL5P4F"));

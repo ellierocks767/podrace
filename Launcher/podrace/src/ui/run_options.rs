@@ -20,7 +20,7 @@ impl App {
         if room.is_some() {
             let note = if !synced {
                 if pc {
-                    "Baby menu needs a newer version of Podrace."
+                    "Mods need a newer version of Podrace."
                 } else {
                     "Match these settings with your partner."
                 }
@@ -35,24 +35,15 @@ impl App {
             });
         }
 
-        let s = &mut self.settings;
         if pc {
-            let supported = room.is_none() || synced;
-            option(
-                ui,
-                "Baby menu",
-                &mut s.pc_baby_menu,
-                if supported {
-                    shared.map(|r| r.baby_menu)
-                } else {
-                    Some(false)
-                },
-                "Debug menu and pausable cutscenes.",
-                "For practice. Adds the developers' Baby Menu to the pause menu and lets you pause cutscenes.",
-            );
+            let on = self.mods_on();
+            if picked_row(ui, "Mods", &on, true) {
+                self.page = Page::Mods;
+            }
             return;
         }
 
+        let s = &mut self.settings;
         option(
             ui,
             "Player names",
@@ -86,27 +77,9 @@ impl App {
                 "Port 2 uses the controller in adapter port 2, or your port 2 bindings. The guest watches a few frames behind, without rollback.");
             watching = host_spectator.unwrap_or(lobby.spectator);
         }
-        ui.horizontal(|ui| {
-            ui.scope(|ui| {
-                ui.set_width(COLUMN);
-                ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-                ui.label("Gecko codes");
-            });
-            let summary = if names.is_empty() {
-                "None on".into()
-            } else {
-                names.join(", ")
-            };
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !guest && ui.link("Manage").clicked() {
-                    self.page = Page::Codes;
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&summary).color(WEAK)).truncate())
-                        .on_hover_text(summary);
-                });
-            });
-        });
+        if picked_row(ui, "Gecko codes", &names, !guest) {
+            self.page = Page::Codes;
+        }
         egui::CollapsingHeader::new("Advanced")
             .id_salt(("run_options", self.lobby.is_some()))
             .show(ui, |ui| {
@@ -129,6 +102,28 @@ impl App {
 }
 
 const COLUMN: f32 = 206.0;
+
+/// The names of what's on, and a link to the page where they are picked. True when it was clicked.
+fn picked_row(ui: &mut egui::Ui, label: &str, names: &[String], manage: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.scope(|ui| {
+            ui.set_width(COLUMN);
+            ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+            ui.label(label);
+        });
+        let summary = if names.is_empty() { "None on".into() } else { names.join(", ") };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let clicked = manage && ui.link("Manage").clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(&summary).color(WEAK)).truncate())
+                    .on_hover_text(summary);
+            });
+            clicked
+        })
+        .inner
+    })
+    .inner
+}
 
 /// A host value is read-only and must never overwrite the guest's own preferences.
 fn option(
@@ -346,7 +341,7 @@ mod tests {
 
         previews::enter_room(&mut app, RoomMode::Pc, 1, true);
         let pc = render(&mut app, 820.0, false);
-        for label in ["Baby menu", "Show ping", "Change"] {
+        for label in ["Mods", "None on", "Manage", "Show ping", "Change"] {
             rect(&pc, label);
         }
         assert!(!pc

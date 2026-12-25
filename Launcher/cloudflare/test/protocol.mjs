@@ -14,6 +14,7 @@ const player = (name, player_ports = false, room_settings = false) => ({
   revision: 0,
   codes: "1:0123456789abcdef",
   link: 1,
+  mods: ["baby-menu:0123456789abcdef"],
 });
 
 class Client {
@@ -95,7 +96,7 @@ const tests = {
       t: "peer",
       seat: 1,
       id: bj.id,
-      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, codes: null, link: null, player_ports: false, room_settings: false },
+      player: { name: "x".repeat(24), version: "0.1.0", game: null, revision: null, codes: null, link: null, player_ports: false, room_settings: false, mods: null },
     });
 
     b.send({ t: "start", delay: 2 });
@@ -237,6 +238,7 @@ const tests = {
       spectator: true,
       nametags: false,
       baby_menu: true,
+      mods: [{ id: "baby-menu", name: "Baby menu", version: "1.0", hash: "0123456789abcdef" }],
     };
     host.send({ t: "set_room_settings", settings: initial });
     assert.deepEqual(await host.next(), { t: "room_settings", settings: initial });
@@ -260,8 +262,8 @@ const tests = {
     assert.equal((await guest.next()).t, "peer_ready");
     guest.send({ t: "ready", ready: true });
     assert.equal((await host.next()).t, "peer_ready");
-    // An older launcher leaves out spectator, nametags and the Baby menu: spectator and the
-    // Baby menu come back off, names on.
+    // An older launcher leaves out spectator, nametags, the Baby menu and mods: they come back
+    // off, except names.
     const updated = {
       pause_rollback_on_dropout: false,
       dual_core: false,
@@ -270,7 +272,7 @@ const tests = {
       code_names: [],
     };
     host.send({ t: "set_room_settings", settings: updated });
-    const echoed = { ...updated, spectator: false, fast_loads: false, nametags: true, baby_menu: false };
+    const echoed = { ...updated, spectator: false, fast_loads: false, nametags: true, baby_menu: false, mods: [] };
     assert.deepEqual(await host.next(), { t: "room_settings", settings: echoed });
     assert.deepEqual(await guest.next(), { t: "room_settings", settings: echoed });
     host.send({ t: "start", delay: 0 });

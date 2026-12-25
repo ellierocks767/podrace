@@ -121,6 +121,8 @@ pub struct Replay {
     pub size: u64,
     /// How far the run got, if the emulator recorded it (Podrace 0.5.9 and later).
     pub progress: Option<Progress>,
+    /// The Gecko codes that were on, by name.
+    pub code_names: Vec<String>,
 }
 
 /// The last PROGRESS chunk in a replay.
@@ -409,12 +411,15 @@ pub fn load(path: &Path) -> Option<Replay> {
         return None;
     }
     let (meta, frames, size, progress) = load_v2(path)?;
+    let codes = if meta.codes { read_v2_codes(path).ok().flatten() } else { None };
+    let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
         meta,
         frames,
         size,
         progress,
+        code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
     })
 }
 
@@ -700,7 +705,8 @@ mod tests {
     fn creates_loads_and_opens_v2_single_file_replay() {
         let root = tempfile::tempdir().unwrap();
         let codes = root.path().join("active.ini");
-        fs::write(&codes, "[Gecko]\n$Test\n").unwrap();
+        let ini = "[Gecko]\n$Test [A]\n04000000 00000001\n$Off\n[Gecko_Enabled]\n$Test\n";
+        fs::write(&codes, ini).unwrap();
         let meta = Meta {
             version: "0.5.0".into(),
             link_compat: Some(35),
@@ -730,6 +736,7 @@ mod tests {
         assert_eq!(loaded[0].path, path);
         assert_eq!(loaded[0].frames, 120);
         assert!(loaded[0].size > 0);
+        assert_eq!(loaded[0].code_names, ["Test"]);
         assert_eq!(loaded[0].meta.link_compat, Some(35));
         assert!(loaded[0].warning().unwrap().contains("Podrace 0.5.0"));
         loaded[0].meta.link_compat = Some(podrace_proto::LINK_COMPAT);
@@ -742,7 +749,7 @@ mod tests {
         // v2 passes the single .podrace file directly without copying frames.
         assert_eq!(files.pads, path);
         let extracted_codes = files.codes.as_ref().unwrap().clone();
-        assert_eq!(fs::read_to_string(&extracted_codes).unwrap(), "[Gecko]\n$Test\n");
+        assert_eq!(fs::read_to_string(&extracted_codes).unwrap(), ini);
         drop(files);
         assert!(!extracted_codes.exists());
     }

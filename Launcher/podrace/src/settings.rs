@@ -75,8 +75,11 @@ pub struct Settings {
     /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
     pub pc_game: Option<PathBuf>,
     pub pc_windowed: bool,
-    /// The PC game's Baby menu for practice: solo, and as the host's room setting
-    /// (RoomSettings::baby_menu).
+    /// Ids of the PC game's mods that are on (pc_mods.rs), also ones this Podrace doesn't have. In a
+    /// room the host's decide what changes the game.
+    pub pc_mods: Vec<String>,
+    /// The Baby menu, from before `pc_mods`: `load` moves it there.
+    #[serde(skip_serializing)]
     pub pc_baby_menu: bool,
     /// Save solo PC runs as replays. Off by default: the opening movies don't play while
     /// recording.
@@ -138,6 +141,7 @@ impl Default for Settings {
             debug_logs: false,
             pc_game: None,
             pc_windowed: false,
+            pc_mods: Vec::new(),
             pc_baby_menu: false,
             pc_record_solo: false,
             pc_show_ping: true,
@@ -217,6 +221,7 @@ impl Settings {
             })
             .unwrap_or_default()
             .with_offered_resolution()
+            .with_baby_menu_as_a_mod()
     }
 
     /// The saved settings. One this version can't read goes back to its default and leaves the
@@ -241,6 +246,14 @@ impl Settings {
     /// Older launchers offered sizes the game doesn't have.
     fn with_offered_resolution(mut self) -> Self {
         self.pc_resolution = self.pc_resolution.map(crate::pc::nearest_resolution);
+        self
+    }
+
+    fn with_baby_menu_as_a_mod(mut self) -> Self {
+        let id = crate::pc_mods::BABY_MENU;
+        if std::mem::take(&mut self.pc_baby_menu) && !self.pc_mods.iter().any(|m| m == id) {
+            self.pc_mods.push(id.into());
+        }
         self
     }
 
@@ -316,6 +329,24 @@ mod tests {
         // Deleting the settings still resets them.
         std::fs::remove_file(dir.path().join("settings.json")).unwrap();
         assert_eq!(Settings::load(&dirs).pc_game, None);
+    }
+
+    #[test]
+    fn the_baby_menu_becomes_a_mod_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            user: dir.path().to_path_buf(),
+        };
+        let old = r#"{"name":"Ada","pc_baby_menu":true}"#;
+        std::fs::write(dir.path().join("settings.json"), old).unwrap();
+        std::fs::write(dir.path().join("settings.copy.json"), old).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert_eq!(settings.pc_mods, ["baby-menu"]);
+        settings.pc_mods.clear();
+        settings.save(&dirs);
+        assert_eq!(Settings::load(&dirs), settings, "turned off, it stays off");
     }
 
     #[test]

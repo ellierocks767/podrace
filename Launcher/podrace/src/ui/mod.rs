@@ -18,6 +18,7 @@ use crate::{
 mod backdrop;
 mod codes_page;
 mod controls_page;
+mod mods_page;
 mod pc_display;
 mod play;
 mod replays_page;
@@ -91,9 +92,14 @@ impl App {
         if let Some(lobby) = &self.lobby {
             self.settings.play_pc = lobby.mode == RoomMode::Pc;
         }
-        // Gecko codes are GameCube only.
-        if self.settings.play_pc && self.page == Page::Codes {
-            self.page = Page::Play;
+        // Gecko codes are for the GameCube game and mods for the PC game.
+        self.page = match self.page {
+            Page::Codes if self.settings.play_pc => Page::Mods,
+            Page::Mods if !self.settings.play_pc => Page::Codes,
+            page => page,
+        };
+        if self.settings.play_pc && self.pc_mods.is_none() {
+            self.load_pc_mods();
         }
         egui::Panel::left("nav")
             .exact_size(212.0)
@@ -109,6 +115,9 @@ impl App {
                 let before = self.page;
                 self.sidebar(ui);
                 let opened = self.page == Page::Play && before != Page::Play;
+                if self.page == Page::Mods && before != Page::Mods {
+                    self.load_pc_mods();
+                }
                 if opened || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
                     self.recheck_pc_install();
                 }
@@ -120,6 +129,7 @@ impl App {
                 match self.page {
                     Page::Play => self.play_page(ui),
                     Page::Codes => self.codes_page(ui),
+                    Page::Mods => self.mods_page(ui),
                     Page::Replays => self.replays_page(ui),
                     Page::Settings => self.settings_page(ui),
                     Page::Controls => self.controls_page(ui),

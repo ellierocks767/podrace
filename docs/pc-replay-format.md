@@ -241,7 +241,7 @@ when there were none. Unknown fields are ignored.
 | `name`, `author`, `version` | As its author wrote them |
 | `hash` | The start of a SHA-256 of its source. Two mods with the same version and different hashes are different |
 | `changes_game` | False for one that only changes how the game looks |
-| `seats` | Whose game had it on: 0 the host's, 1 the guest's. `[0]` for a solo run |
+| `seats` | Whose game had it on: 0 the host's, 1 the guest's. `[0]` for a solo run. A mod that changes the game is always on for both |
 
 A file from before 0.9 has no MODS chunk. The only mod then was the baby menu, and META says whether
 that was on.
