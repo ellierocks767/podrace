@@ -44,7 +44,7 @@ impl App {
                 ).clicked() {
                     self.export_logs();
                 }
-                if !self.settings.play_pc {
+                if !self.settings.play_pc && crate::shaders::SHARED {
                     let s = &mut self.settings;
                     let mut on = s.share_shaders == Some(true);
                     if setting_switch(&mut cols[1], "Share shaders", &mut on,
@@ -74,7 +74,7 @@ impl App {
                         status_text(ui, &format!("{changed} changed"), WEAK);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let note = if pc { "Port and relays" } else { "Graphics, network and emulator" };
+                        let note = if pc { "Network port" } else { "Graphics, network and emulator" };
                         ui.label(RichText::new(note).small().color(WEAK));
                     });
                 });
@@ -107,6 +107,9 @@ impl App {
         let guest = self.lobby.as_ref().is_some_and(|l| l.seat != 0);
         section(ui, |ui| {
             heading(ui, "Display");
+            if running {
+                banner_fixed(ui, "Close the game or replay to change these.", ACCENT);
+            }
             ui.add_enabled_ui(!running, |ui| {
                 pc_display_options(
                     ui,
@@ -372,14 +375,13 @@ pub(super) fn updates_section(ui: &mut egui::Ui, s: &mut Settings, install: &upd
 
 fn advanced_changes(s: &Settings) -> usize {
     let d = Settings::default();
-    let shared = [
-        s.host_port != d.host_port,
+    let shared = [s.host_port != d.host_port];
+    // The PC version connects by itself, without these servers.
+    let gc = [
         s.stun != d.stun,
         s.turn != d.turn,
         s.turn_user != d.turn_user,
         s.turn_pass != d.turn_pass,
-    ];
-    let gc = [
         s.shader_mode != d.shader_mode,
         s.gpu_texture_decoding != d.gpu_texture_decoding,
         s.cpu_cull != d.cpu_cull,
@@ -432,6 +434,9 @@ fn advanced_network(ui: &mut egui::Ui, s: &mut Settings) {
             ui.add(egui::DragValue::new(&mut s.host_port).range(1024..=65535))
                 .on_hover_text("The port for rooms hosted on this computer.");
         });
+        if s.play_pc {
+            return;
+        }
         for (label, value, help, password) in [
             ("STUN server", &mut s.stun, "The server that helps your partner reach you directly.", false),
             (
@@ -466,6 +471,8 @@ mod tests {
         s.turn_pass = "example".into();
         assert_eq!(advanced_changes(&s), 3);
         s.play_pc = true;
+        assert_eq!(advanced_changes(&s), 0);
+        s.host_port += 1;
         assert_eq!(advanced_changes(&s), 1);
     }
 
@@ -484,9 +491,10 @@ mod tests {
                 assert!(has(label), "missing {label} on PC={pc}");
             }
             assert_eq!(has("Windowed"), pc);
-            for label in ["Player names", "Background input", "Share shaders"] {
+            for label in ["Player names", "Background input"] {
                 assert_eq!(has(label), !pc);
             }
+            assert_eq!(has("Share shaders"), !pc && crate::shaders::SHARED);
             for label in
                 ["Hosting port", "Debug logs", "Save replays", "Dual core", "Pause rollback on drop-out"]
             {

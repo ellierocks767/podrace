@@ -185,7 +185,7 @@ impl std::fmt::Display for InstallError {
 }
 
 /// Lower-case SHA-256 of a file.
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -527,6 +527,9 @@ pub struct LinkPlan {
 pub struct ReplayPlan {
     pub path: PathBuf,
     pub baby_menu: bool,
+    /// Let the game load the states saved in the file. They write to its memory, so only for a file
+    /// the player trusts.
+    pub states: bool,
 }
 
 /// Both use the same command pipe, bounded log and exit handling.
@@ -595,7 +598,7 @@ fn wait_for_stop(child: &Mutex<Child>) {
     let _ = child.wait();
 }
 
-const LINK_VARS: [&str; 9] = [
+const LINK_VARS: [&str; 10] = [
     "PODRACE_PC_LINK",
     "PODRACE_PC_SEAT",
     "PODRACE_PC_RUN",
@@ -605,7 +608,22 @@ const LINK_VARS: [&str; 9] = [
     "PODRACE_PC_SHOW_PING",
     "PODRACE_PC_RECORD",
     "PODRACE_PC_REPLAY",
+    "PODRACE_PC_REPLAY_STATES",
 ];
+
+/// Switches that only `Launcher/pc/pair.py` uses, for scripted runs and faults made on purpose. One
+/// left set on a player's PC must not reach their game.
+fn test_only(var: &str) -> bool {
+    var.starts_with("PODRACE_PC_TEST_")
+        || matches!(
+            var,
+            "PODRACE_PC_SCRIPT"
+                | "PODRACE_PC_TOUR"
+                | "PODRACE_PC_ROOMS"
+                | "PODRACE_PC_ROOM_FRAMES"
+                | "PODRACE_PC_SYNCTEST"
+        )
+}
 
 fn env_path(path: &Path, wine: bool) -> OsString {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -691,13 +709,34 @@ fn ensure_prefix(prefix: &Path, log: &Path) -> Result<(), String> {
     })?;
     let mut command = wine_command(Path::new("wineboot"), prefix);
     command.arg("--init");
-    init_wine(command, log)?;
+    init_wine(command, log, WINEBOOT_LIMIT).inspect_err(|_| {
+        // A prefix the player named may be running something else.
+        if std::env::var_os("PODRACE_WINEPREFIX").is_none_or(|v| v.is_empty()) {
+            stop_wine(prefix);
+        }
+    })?;
     std::fs::write(prefix.join(".podrace-ready"), b"").map_err(|e| {
         launch_error(log, format!("Couldn't finish setting up Wine in {}: {e}", prefix.display()))
     })
 }
 
-fn init_wine(mut command: Command, log: &Path) -> Result<(), String> {
+/// A first setup takes seconds, or a minute or two on a slow disk. Past this it's stuck.
+const WINEBOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// Ends whatever a failed setup left running in Podrace's prefix, so the next try starts fresh.
+fn stop_wine(prefix: &Path) {
+    let beside = Path::new(&wine_program()).with_file_name("wineserver");
+    let server = if beside.is_file() { beside } else { "wineserver".into() };
+    let _ = Command::new(server)
+        .arg("-k")
+        .env("WINEPREFIX", prefix)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn init_wine(mut command: Command, log: &Path, limit: Duration) -> Result<(), String> {
     let mut file = BoundedLog::create(log)
         .map_err(|e| format!("Couldn't write {}: {e}", log.display()))?;
     file.write_line("[Podrace] wineboot --init");
@@ -712,7 +751,23 @@ fn init_wine(mut command: Command, log: &Path) -> Result<(), String> {
     // and buffer an unlimited amount of diagnostics in the meantime.
     let stdout = drain_pipe(boot.stdout.take().unwrap(), file.clone());
     let stderr = drain_pipe(boot.stderr.take().unwrap(), file.clone());
-    let status = boot.wait().map_err(|e| launch_error(log, format!("Couldn't wait for Wine: {e}")))?;
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match boot.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = boot.kill();
+                let _ = boot.wait();
+                finish_log(&file, None);
+                return Err(format!(
+                    "Wine took too long to set up the PC game, so Podrace stopped it. Try again. Log: {}",
+                    log.display()
+                ));
+            }
+            Err(e) => return Err(launch_error(log, format!("Couldn't wait for Wine: {e}"))),
+        }
+    };
     drain_until_exit(&[stdout, stderr]);
     finish_log(&file, Some(&status));
     if !status.success() {
@@ -773,6 +828,11 @@ fn configure_env(
     for var in LINK_VARS {
         command.env_remove(var);
     }
+    for (var, _) in std::env::vars_os() {
+        if var.to_str().is_some_and(test_only) {
+            command.env_remove(var);
+        }
+    }
     if let Some(plan) = link {
         command
             .env("PODRACE_PC_LINK", "1")
@@ -789,6 +849,9 @@ fn configure_env(
         }
     } else if let Some(plan) = replay {
         command.env("PODRACE_PC_REPLAY", env_path(&plan.path, wine));
+        if plan.states {
+            command.env("PODRACE_PC_REPLAY_STATES", "1");
+        }
     }
 }
 
@@ -1206,6 +1269,8 @@ mod tests {
         for var in LINK_VARS {
             assert_eq!(env(&command, var), Some(None), "{var} should be cleared for solo");
         }
+        assert!(test_only("PODRACE_PC_TEST_DESYNC") && test_only("PODRACE_PC_SCRIPT"));
+        assert!(!test_only("PODRACE_PC_STOCK") && !test_only("PODRACE_PC_REFRESH"));
         configure_env(&mut command, false, Display::default(), Some(players), false, None, None);
         assert_eq!(env(&command, "PODRACE_PC_BABY_MENU"), Some(None));
     }
@@ -1370,19 +1435,15 @@ mod tests {
     #[test]
     fn replay_env_sets_podrace_pc_replay_clears_link_and_input_and_maps_wine_paths() {
         let mut command = Command::new("podrace-pc.exe");
-        let plan = ReplayPlan {
+        let mut plan = ReplayPlan {
             path: PathBuf::from("/tmp/example.podrace-pc"),
             baby_menu: true,
+            states: false,
         };
-        configure_env(
-            &mut command,
-            true,
-            WINDOWED_768P,
-            None,
-            plan.baby_menu,
-            None,
-            Some(&plan),
-        );
+        let configure = |command: &mut Command, plan: &ReplayPlan| {
+            configure_env(command, true, WINDOWED_768P, None, plan.baby_menu, None, Some(plan));
+        };
+        configure(&mut command, &plan);
         let env = |command: &Command, key: &str| {
             command
                 .get_envs()
@@ -1397,6 +1458,10 @@ mod tests {
         assert_eq!(env(&command, "PODRACE_PC_INPUT"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_LINK"), Some(None));
         assert_eq!(env(&command, "PODRACE_PC_RECORD"), Some(None));
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(None));
+        plan.states = true;
+        configure(&mut command, &plan);
+        assert_eq!(env(&command, "PODRACE_PC_REPLAY_STATES"), Some(Some("1".into())));
     }
 
     #[cfg(unix)]
@@ -1472,10 +1537,16 @@ mod tests {
         let log = dir.path().join("pc-game.log");
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "echo missing-component >&2; exit 1"]);
-        let why = init_wine(command, &log).unwrap_err();
+        let why = init_wine(command, &log, WINEBOOT_LIMIT).unwrap_err();
         assert!(why.contains(log.to_str().unwrap()));
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("missing-component") && text.contains("exited with code 1"));
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo stuck >&2; exec sleep 30"]);
+        let started = Instant::now();
+        let why = init_wine(command, &log, Duration::from_millis(300)).unwrap_err();
+        assert!(why.contains("too long") && why.contains(log.to_str().unwrap()));
+        assert!(started.elapsed() < Duration::from_secs(10));
         let prefix = dir.path().join("not-a-folder");
         std::fs::write(&prefix, "").unwrap();
         let why = ensure_prefix(&prefix, &log).unwrap_err();

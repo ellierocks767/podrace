@@ -99,6 +99,7 @@ impl App {
             "Leave the room to switch games.",
         ) {
             self.confirm_delete = None;
+            self.confirm_states = None;
         }
     }
 

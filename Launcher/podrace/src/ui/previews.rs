@@ -101,6 +101,7 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
             truncated: i == 2,
             desynced: i == 2,
             repairs: 1,
+            own: i < 2,
         })
         .collect()
 }
@@ -174,6 +175,12 @@ fn render_page_previews() {
         }),
         ("codes-empty", |a, _| a.page = Page::Codes),
         ("replays", |a, _| a.page = Page::Replays),
+        ("replays-trust", |a, _| {
+            a.page = Page::Replays;
+            let runs = a.pc_replays.as_mut().unwrap();
+            runs[0].own = false;
+            a.confirm_states = Some(runs[0].path.clone());
+        }),
         ("empty", |a, _| {
             a.page = Page::Replays;
             a.settings.save_replays = false;
@@ -184,6 +191,7 @@ fn render_page_previews() {
             a.page = Page::Replays;
             let run = &a.pc_replays.as_ref().unwrap()[0];
             a.pc_playback = Some(crate::PcPlayback {
+                states: true,
                 game: None,
                 path: run.path.clone(),
                 title: "the PC run with Partner".into(),
@@ -219,6 +227,8 @@ fn render_page_previews() {
         ("room-host", |a, mode| enter_room(a, mode, 0, true)),
         ("room-guest", |a, mode| {
             enter_room(a, mode, 1, true);
+            // Only Player 1's controls set up, though a guest plays with Player 2's.
+            a.settings.pc_players[0].controller = Some(1);
             let settings = &mut a.lobby.as_mut().unwrap().room_settings;
             settings.room_timer = true;
             settings.fast_loads = true;

@@ -19,6 +19,7 @@ impl App {
             self.pc_pads = None;
             self.pc_binding = None;
         } else if !linux_blocker
+            && !self.adapter_applying
             && self.pc_pads.is_none()
             && pc::prefix_ready(&pc::prefix(&self.dirs.data))
         {
@@ -91,6 +92,7 @@ impl App {
                 *player.codes_mut() = *default.codes();
                 self.pc_binding = None;
             }
+            Some(PcControl::Look) if self.adapter_applying => {}
             Some(PcControl::Look) => self.look_for_pads(),
             None => {}
         }

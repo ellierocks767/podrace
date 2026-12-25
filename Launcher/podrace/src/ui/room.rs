@@ -386,6 +386,33 @@ impl App {
             }
             ui.label(RichText::new("Your partner picks their own.").small().color(WEAK));
         });
+        // Each seat has its own controls, and a guest who only set up Player 1's finds their
+        // controller does nothing.
+        let port = usize::from(!host);
+        let players = s.pc_players;
+        let missed = !host
+            && players[1] == crate::pc_input::defaults(1)
+            && players[0] != crate::pc_input::defaults(0);
+        ui.horizontal_wrapped(|ui| {
+            let (kind, n) = crate::pc_input::device(players[port].controller);
+            use crate::pc_input::Kind;
+            let device = match kind {
+                Kind::Keyboard => "keyboard".to_owned(),
+                Kind::Xbox => format!("Xbox controller {n}"),
+                Kind::GameCube => format!("GameCube port {n}"),
+                Kind::PlayStation => format!("PlayStation controller {n}"),
+            };
+            let text = format!("You play with your Player {} controls: {device}.", port + 1);
+            ui.label(RichText::new(text).color(if missed { ACCENT } else { TEXT }));
+            if ui.link("Change controls").clicked() {
+                self.page = Page::Controls;
+                self.controls_port = port as u8 + 1;
+            }
+        });
+        if missed {
+            let why = "You've only changed Player 1's, which play when you host or play solo.";
+            ui.add(egui::Label::new(RichText::new(why).small().color(WEAK)).wrap());
+        }
         ui.checkbox(&mut s.pc_show_ping, "Show ping").on_hover_text(
             "Show the round trip to your partner in place of the frame counter at the bottom right of your game.",
         );

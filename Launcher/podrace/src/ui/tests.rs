@@ -99,10 +99,10 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
         progress: Some(replays::Progress { new_game: true, furthest: 40 }),
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::gc(&replay), 0, None, true, false);
+        replay_card(ui, &RunCard::gc(&replay), 0, None, true, None);
     });
     assert!(texts.iter().any(|(t, _)| t == "With Alex"));
-    assert!(texts.iter().any(|(t, _)| t == "Watch"));
+    assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
     for detail in ["24:18", "214 KB", "Dual core", "Gecko codes", "Room ROOM", "Retake Theed Palace"] {
         assert!(texts.iter().any(|(t, _)| t.contains(detail)), "missing {detail}");
     }
@@ -655,15 +655,18 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
         truncated: true,
         desynced: true,
         repairs: 2,
+        own: false,
     };
     let texts = rendered_text(600.0, 480.0, |ui| {
-        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, false);
+        replay_card(ui, &RunCard::pc(&incompatible), 0, None, true, None);
     });
     assert!(texts.iter().any(|(t, _)| t.contains("Incompatible version")));
     assert!(texts.iter().any(|(t, _)| t.contains("Incomplete")));
     assert!(texts.iter().any(|(t, _)| t.contains("Desynced, repaired 2 times")));
     assert!(texts.iter().any(|(t, _)| t == "Watch anyway"));
     assert!(texts.iter().any(|(t, _)| t == "Export…"));
+    assert!(texts.iter().any(|(t, _)| t == "Watch with corrections…"));
+    assert!(texts.iter().any(|(t, _)| t.starts_with("Ellie with A runner")));
     assert!(texts.iter().any(|(t, _)| t.contains("Made by an older version")));
     for (text, rect) in &texts {
         assert!(

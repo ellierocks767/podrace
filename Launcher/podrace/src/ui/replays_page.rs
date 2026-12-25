@@ -218,7 +218,13 @@ impl App {
         let mut action = None;
         let mut show = |ui: &mut egui::Ui, index, run: RunCard<'_>| {
             let can_delete = watching != Some(run.path);
-            let confirming = can_delete && self.confirm_delete.as_deref() == Some(run.path);
+            let confirming = if can_delete && self.confirm_delete.as_deref() == Some(run.path) {
+                Some(Confirming::Delete)
+            } else if self.confirm_states.as_deref() == Some(run.path) {
+                Some(Confirming::States)
+            } else {
+                None
+            };
             if let Some(clicked) = replay_card(ui, &run, index, blocked, can_delete, confirming) {
                 action = Some(clicked);
             }
@@ -257,10 +263,20 @@ impl App {
     fn replay_action(&mut self, action: ReplayAction) {
         let pc = self.settings.play_pc;
         match action {
-            ReplayAction::Watch(index, title) if pc => self.play_pc_replay(index, title),
-            ReplayAction::Watch(index, title) => self.play_replay(index, title),
+            ReplayAction::Watch(index, title, trusted) if pc => {
+                self.confirm_states = None;
+                self.play_pc_replay(index, title, trusted);
+            }
+            ReplayAction::Watch(index, title, _) => self.play_replay(index, title),
             ReplayAction::Folder(path) => open_path(&path),
-            ReplayAction::Confirm(path) => self.confirm_delete = path,
+            ReplayAction::Confirm(path) => {
+                self.confirm_delete = path;
+                self.confirm_states = None;
+            }
+            ReplayAction::ConfirmStates(path) => {
+                self.confirm_states = path;
+                self.confirm_delete = None;
+            }
             ReplayAction::Delete(path) => {
                 let result = if pc { pc_replays::delete(&path) } else { replays::delete(&path) };
                 if let Err(e) = result {
@@ -315,11 +331,19 @@ fn empty_replays(ui: &mut egui::Ui, s: &settings::Settings) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Confirming {
+    Delete,
+    States,
+}
+
 pub(super) enum ReplayAction {
-    Watch(usize, String),
+    /// The run, what to call it, and whether to load the game states saved in the file.
+    Watch(usize, String, bool),
     Folder(PathBuf),
     Export(PathBuf),
     Confirm(Option<PathBuf>),
+    ConfirmStates(Option<PathBuf>),
     Delete(PathBuf),
 }
 
@@ -443,6 +467,8 @@ pub(super) fn pc_playback_status(playback: &crate::PcPlayback) -> String {
 pub(super) struct RunCard<'a> {
     path: &'a Path,
     folder: &'a Path,
+    /// Who recorded it, if that may not be this player.
+    by: Option<&'a str>,
     partner: Option<&'a str>,
     room: &'a str,
     started: u64,
@@ -454,6 +480,8 @@ pub(super) struct RunCard<'a> {
     pc: bool,
     playable: bool,
     warning: Option<String>,
+    /// The file has game states that Podrace won't load without asking.
+    asks: bool,
 }
 
 impl<'a> RunCard<'a> {
@@ -474,6 +502,7 @@ impl<'a> RunCard<'a> {
         Self {
             path: &replay.path,
             folder: replay.folder(),
+            by: None,
             partner: (!m.solo).then_some(&m.partner),
             room: &m.room,
             started: m.started,
@@ -484,7 +513,8 @@ impl<'a> RunCard<'a> {
             badges,
             pc: false,
             playable: true,
-            warning: None,
+            warning: replay.warning(),
+            asks: false,
         }
     }
 
@@ -512,6 +542,7 @@ impl<'a> RunCard<'a> {
         Self {
             path: &replay.path,
             folder: replay.folder(),
+            by: (!replay.own && !m.me.is_empty()).then_some(&m.me),
             partner: (!m.solo).then_some(&m.partner),
             room: &m.room,
             started: m.started,
@@ -523,6 +554,7 @@ impl<'a> RunCard<'a> {
             pc: true,
             playable: replay.can_play(),
             warning: compat.message(),
+            asks: !replay.own && replay.can_play(),
         }
     }
 }
@@ -533,11 +565,25 @@ pub(super) fn replay_card(
     index: usize,
     blocked: Option<&str>,
     can_delete: bool,
-    confirming: bool,
+    confirming: Option<Confirming>,
 ) -> Option<ReplayAction> {
     let mut action = None;
     let partner = run.partner.map(|name| if name.is_empty() { "your partner" } else { name });
-    let who = partner.map_or_else(|| "Solo".into(), |p| format!("With {p}"));
+    let who = match (run.by, partner) {
+        (None, None) => "Solo".into(),
+        (None, Some(p)) => format!("With {p}"),
+        (Some(me), None) => format!("Solo by {me}"),
+        (Some(me), Some(p)) => format!("{me} with {p}"),
+    };
+    let title = || match (run.pc, run.by, partner) {
+        (false, _, None) => "your GameCube solo run".into(),
+        (false, _, Some(p)) => format!("the GameCube run with {p}"),
+        (true, by, partner) => {
+            let whose = by.map_or("your".into(), |me| format!("{me}'s"));
+            let run_with = partner.map_or("solo run".into(), |p| format!("run with {p}"));
+            format!("{whose} PC {run_with} ({})", replays::date(run.started))
+        }
+    };
     section(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
@@ -551,12 +597,7 @@ pub(super) fn replay_card(
                     blocked.unwrap_or_default()
                 };
                 if response.on_disabled_hover_text(reason).clicked() {
-                    let game = if run.pc { "PC " } else { "GameCube " };
-                    let title = match partner {
-                        Some(p) => format!("the {game}run with {p}"),
-                        None => format!("your {game}solo run"),
-                    };
-                    action = Some(ReplayAction::Watch(index, title));
+                    action = Some(ReplayAction::Watch(index, title(), false));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(replays::duration(run.frames)).font(display(23.0)).color(ACCENT));
@@ -576,13 +617,36 @@ pub(super) fn replay_card(
         if let Some(warning) = &run.warning {
             ui.add(egui::Label::new(RichText::new(warning).small().color(BAD)).wrap());
         }
+        if confirming == Some(Confirming::States) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "This loads the game states saved in the file wherever it plays differently. \
+                         A file made to do harm could take over your PC that way, so only do this if \
+                         you trust whoever made it.",
+                    )
+                    .color(ACCENT),
+                )
+                .wrap(),
+            );
+        }
         // Small buttons, so a short line: `horizontal` takes its height from here.
         ui.spacing_mut().interact_size.y = 24.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let quiet = |text: &str| egui::Button::new(RichText::new(text).color(WEAK)).frame(false);
-                if confirming {
+                if confirming == Some(Confirming::States) {
+                    let trust = egui::Button::new(RichText::new("I trust it, watch").color(ACCENT));
+                    if ui.add_enabled(blocked.is_none(), trust).clicked() {
+                        action = Some(ReplayAction::Watch(index, title(), true));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = Some(ReplayAction::ConfirmStates(None));
+                    }
+                    return;
+                }
+                if confirming == Some(Confirming::Delete) {
                     if ui.button(RichText::new("Delete it").color(BAD)).clicked() {
                         action = Some(ReplayAction::Delete(run.path.to_owned()));
                     }
@@ -602,6 +666,14 @@ pub(super) fn replay_card(
                         .clicked()
                 {
                     action = Some(ReplayAction::Export(run.path.to_owned()));
+                }
+                if run.asks
+                    && ui
+                        .add_enabled(blocked.is_none(), quiet("Watch with corrections…"))
+                        .on_hover_text("Put the game back to the recording wherever it plays differently.")
+                        .clicked()
+                {
+                    action = Some(ReplayAction::ConfirmStates(Some(run.path.to_owned())));
                 }
                 let mut info = run.badges.clone();
                 if run.size > 0 {
@@ -648,7 +720,7 @@ mod tests {
                 app.replay_list(ui, true);
             });
             let has = |label| texts.iter().any(|(t, _)| t == label);
-            for label in ["Import…", "Export…"] {
+            for label in ["Import…", "Export…", "Watch with corrections…"] {
                 assert_eq!(has(label), pc);
             }
             for label in ["Save co-op runs", "Save solo runs", "Open folder", "Refresh", "Delete it", "Keep", "Watch"] {

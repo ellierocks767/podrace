@@ -28,9 +28,16 @@ pub enum Distro {
     Debian,
     Ubuntu,
     Fedora,
+    /// Fedora with a read-only system (Bazzite, Silverblue, Kinoite), where dnf can't install.
+    FedoraAtomic,
     SteamOS,
     Other,
 }
+
+/// How to play with Proton's Wine where the system has none.
+const PROTON: &str = "In Steam, install Proton 11.0 or Proton - Experimental (Library, Tools), then \
+    start Podrace with PODRACE_WINE set to its files/bin/wine, such as \
+    ~/.local/share/Steam/steamapps/common/Proton 11.0/files/bin/wine.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElfClass {
@@ -140,8 +147,16 @@ pub fn parse_os_release(text: &str) -> Distro {
 
 pub fn detect_distro() -> Distro {
     std::fs::read_to_string("/etc/os-release")
-        .map(|s| parse_os_release(&s))
+        .map(|s| on_ostree(parse_os_release(&s), Path::new("/run/ostree-booted").exists()))
         .unwrap_or(Distro::Other)
+}
+
+fn on_ostree(distro: Distro, ostree: bool) -> Distro {
+    if ostree && distro == Distro::Fedora {
+        Distro::FedoraAtomic
+    } else {
+        distro
+    }
 }
 
 /// Parses `wine --version` output (such as `wine-11.23` or `wine-9.0 (Ubuntu 9.0~repack-4build3)`).
@@ -221,10 +236,12 @@ pub fn prefix_holds_install(prefix: &Path, install_root: &Path) -> bool {
 
 fn wine_missing_message(program: &OsStr, custom: bool, distro: Distro) -> String {
     if custom {
-        return format!(
-            "PODRACE_WINE ({}) couldn't be run. Check the path, or unset it to use system Wine.",
-            Path::new(program).display()
-        );
+        let fix = if distro == Distro::SteamOS {
+            PROTON
+        } else {
+            "Check the path, or unset it to use system Wine."
+        };
+        return format!("PODRACE_WINE ({}) couldn't be run. {fix}", Path::new(program).display());
     }
     let hint = match distro {
         Distro::Arch => "Install wine (sudo pacman -S wine), or set PODRACE_WINE to its path.",
@@ -238,9 +255,16 @@ fn wine_missing_message(program: &OsStr, custom: bool, distro: Distro) -> String
              WineHQ for Wine 10.1+ and DXVK)."
         }
         Distro::Fedora => "Install Wine: sudo dnf install wine.",
+        Distro::FedoraAtomic => {
+            return format!(
+                "Wine isn't installed. On Linux Podrace starts the PC game through Wine. {PROTON} \
+                 Or run rpm-ostree install wine and restart the computer."
+            )
+        }
         Distro::SteamOS => {
-            "SteamOS has no system Wine. Set PODRACE_WINE to Proton's wine binary (for example, \
-             ~/.local/share/Steam/steamapps/common/Proton 10.0/files/bin/wine)."
+            return format!(
+                "SteamOS has no Wine of its own, and Podrace starts the PC game through Wine. {PROTON}"
+            )
         }
         Distro::Other => {
             "Install Wine 10.1 or newer with 32-bit support, or set PODRACE_WINE to its path."
@@ -251,7 +275,9 @@ fn wine_missing_message(program: &OsStr, custom: bool, distro: Distro) -> String
 
 fn wine_old_message(version: (u32, u32), custom: bool, distro: Distro) -> String {
     let (major, minor) = version;
-    let upgrade = if custom {
+    let upgrade = if distro == Distro::SteamOS {
+        PROTON
+    } else if custom {
         "Point PODRACE_WINE at Wine 10.1 or newer, or unset it to use system Wine."
     } else {
         match distro {
@@ -265,9 +291,7 @@ fn wine_old_message(version: (u32, u32), custom: bool, distro: Distro) -> String
             Distro::Fedora => {
                 "Update Wine (sudo dnf upgrade wine) or point PODRACE_WINE at Wine 10.1+."
             }
-            Distro::SteamOS => {
-                "Point PODRACE_WINE at Proton 10 or Proton Experimental (files/bin/wine) for DXVK."
-            }
+            Distro::FedoraAtomic | Distro::SteamOS => PROTON,
             Distro::Other => "Upgrade to Wine 10.1 or newer (or set PODRACE_WINE) for DXVK.",
         }
     };
@@ -291,7 +315,7 @@ fn wine_no_32bit_message(distro: Distro) -> String {
             "Run: sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine32."
         }
         Distro::Fedora => "Run: sudo dnf install wine.",
-        Distro::SteamOS => "Point PODRACE_WINE at a Proton build that includes 32-bit Wine.",
+        Distro::FedoraAtomic | Distro::SteamOS => PROTON,
         Distro::Other => "Install your distribution's 32-bit Wine package (such as wine32).",
     };
     format!(
@@ -341,6 +365,14 @@ fn vulkan_missing_message(status: VulkanStatus, bits: ElfClass, distro: Distro) 
         (Distro::Fedora, ElfClass::Bit32) => {
             "Install vulkan-loader.i686 with mesa-vulkan-drivers.i686 (AMD/Intel) or \
              xorg-x11-drv-nvidia-libs.i686 (NVIDIA, from RPM Fusion)."
+        }
+        (Distro::FedoraAtomic, ElfClass::Bit32) => {
+            "Run rpm-ostree install vulkan-loader.i686 mesa-vulkan-drivers.i686 (AMD/Intel) and \
+             restart the computer. For NVIDIA, use an image that includes its drivers."
+        }
+        (Distro::FedoraAtomic, ElfClass::Bit64) => {
+            "Update the system (rpm-ostree upgrade) and restart. For NVIDIA, use an image that \
+             includes its drivers."
         }
         (Distro::Fedora, ElfClass::Bit64) => {
             "Install vulkan-loader with mesa-vulkan-drivers (AMD/Intel) or \
@@ -1035,6 +1067,7 @@ pub fn browse_start_dir(current: Option<&Path>, found: &[PathBuf]) -> Option<Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use sha2::{Digest, Sha256};
 
     fn fake_elf(class: u8, machine: u16) -> [u8; 20] {
@@ -1219,8 +1252,27 @@ mod tests {
             .contains("libvulkan1:i386"));
         assert!(vulkan_missing_message(VulkanStatus::NoDriver, ElfClass::Bit32, Distro::Fedora)
             .contains("vulkan-loader.i686"));
-        assert!(wine_missing_message(OsStr::new("wine"), false, Distro::SteamOS)
-            .contains("PODRACE_WINE"));
+        // SteamOS has no system Wine, so nothing may send people back to it.
+        for text in [
+            wine_missing_message(OsStr::new("wine"), false, Distro::SteamOS),
+            wine_missing_message(OsStr::new("/gone/wine"), true, Distro::SteamOS),
+            wine_old_message((9, 0), true, Distro::SteamOS),
+            wine_no_32bit_message(Distro::SteamOS),
+        ] {
+            assert!(text.contains("PODRACE_WINE") && text.contains("Proton 11.0"), "{text}");
+            assert!(!text.contains("unset"), "{text}");
+        }
+        let atomic = on_ostree(parse_os_release("ID=bazzite\nID_LIKE=fedora"), true);
+        assert_eq!(atomic, Distro::FedoraAtomic);
+        assert_eq!(on_ostree(Distro::Fedora, false), Distro::Fedora);
+        for text in [
+            wine_missing_message(OsStr::new("wine"), false, atomic),
+            wine_old_message((9, 0), false, atomic),
+            wine_no_32bit_message(atomic),
+            vulkan_missing_message(VulkanStatus::NoDriver, ElfClass::Bit32, atomic),
+        ] {
+            assert!(!text.contains("dnf"), "{text}");
+        }
         assert!(wine_no_32bit_message(Distro::Debian).contains("wine32"));
     }
 

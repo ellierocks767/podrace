@@ -4,8 +4,8 @@
 //! game from a folder of its own (`run_dir`) holding a copy of the executable, the install's data
 //! linked in and those saves.
 //!
-//! The host's story slots live in `<data>/pc-host-saves`, apart from solo play, seeded from the
-//! install the first time. Its options (`SWLEGO.BIN`: graphics effects, sound) come from the
+//! The host's story slots live in `<data>/pc-host-saves`, apart from solo play, seeded the first
+//! time from what the game reads in solo play. Its options (`SWLEGO.BIN`: graphics effects, sound) come from the
 //! install each run and go back to it afterwards, so a setting changed in either place carries.
 
 use std::collections::BTreeMap;
@@ -16,6 +16,8 @@ use crate::pc::Install;
 /// The options file, in the game's folder.
 pub const OPTIONS: &str = "SWLEGO.BIN";
 const OPTIONS_SIZE: usize = 512;
+/// In the host's folder once its slots were looked for everywhere solo play keeps them.
+const SEEDED: &str = ".seeded";
 /// The files in each slot folder (`lsw_0`) and their sizes.
 const SLOT_FILES: [(&str, usize); 2] = [("LSW.BIN", 532), ("CODE.BIN", 4)];
 /// More slot folders than the game makes; a message with more is refused.
@@ -137,8 +139,15 @@ fn virtual_path(local: &Path, install: &Path) -> Option<PathBuf> {
 /// Writes through a temporary file, so a crash never leaves half a save.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension("tmp");
-    std::fs::write(&temp, bytes)?;
-    if let Err(err) = std::fs::rename(&temp, path) {
+    let write = || {
+        let mut file = std::fs::File::create(&temp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        // On the disk before it takes the old save's place, or a power cut can leave it empty.
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    };
+    if let Err(err) = write() {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
     }
@@ -254,22 +263,40 @@ pub fn mark_host(dir: &Path) -> std::io::Result<()> {
 
 /// The saves the host's run starts from: its co-op story slots and the install's options.
 pub fn host(data: &Path, install: &Path) -> std::io::Result<Saves> {
+    host_from(data, install, virtual_store(install).as_deref())
+}
+
+fn host_from(data: &Path, install: &Path, virtual_dir: Option<&Path>) -> std::io::Result<Saves> {
     recover(data)?; // Retry a failed write-back before another Start in the same room.
     let dir = host_dir(data);
+    let virtual_saves = virtual_dir.map(read).transpose()?.unwrap_or_default();
     if !dir.try_exists()? {
         // The folder itself marks seeding complete. Never publish a partial copy.
         let mut slots = read(install)?;
+        slots.extend(virtual_saves.clone());
         slots.remove(OPTIONS);
         std::fs::create_dir_all(data)?;
         let seed = tempfile::tempdir_in(data)?;
         write(seed.path(), &slots)?;
+        std::fs::write(seed.path().join(SEEDED), b"")?;
         std::fs::rename(seed.path(), &dir)?;
+    } else if !dir.join(SEEDED).exists() {
+        // Betas before 0.8.0 seeded from the install alone, so they missed Windows' own copies.
+        // Once only, so a slot deleted in co-op stays deleted.
+        if slots(&read(&dir)?) == 0 {
+            let mut slots = virtual_saves.clone();
+            slots.remove(OPTIONS);
+            write(&dir, &slots)?;
+        }
+        std::fs::write(dir.join(SEEDED), b"")?;
     }
     let mut saves = read(&dir)?;
     // Keep a fallback copy of SWLEGO.BIN in pc-host-saves only when the install folder isn't
     // writable (such as Program Files (x86)). Otherwise the install's copy stays authoritative.
     if !saves.contains_key(OPTIONS) {
-        if let Some(path) = crate::pc::entry(install, OPTIONS) {
+        if let Some(options) = virtual_saves.get(OPTIONS) {
+            saves.insert(OPTIONS.into(), options.clone());
+        } else if let Some(path) = crate::pc::entry(install, OPTIONS) {
             add(&mut saves, OPTIONS.into(), &path)?;
         }
     }
@@ -278,6 +305,15 @@ pub fn host(data: &Path, install: &Path) -> std::io::Result<Saves> {
 
 /// After the host's run: its story slots back to the co-op saves, its options to the install.
 pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> {
+    keep_in(run_dir, data, install, virtual_store(install).as_deref())
+}
+
+fn keep_in(
+    run_dir: &Path,
+    data: &Path,
+    install: &Path,
+    virtual_dir: Option<&Path>,
+) -> std::io::Result<()> {
     let mut saves = read(run_dir)?;
     let options = saves.remove(OPTIONS);
     let host_saves = host_dir(data);
@@ -285,7 +321,11 @@ pub fn keep(run_dir: &Path, data: &Path, install: &Path) -> std::io::Result<()> 
     // never drops the host's co-op progress.
     write(&host_saves, &saves)?;
     if let Some(options) = options {
-        let path = crate::pc::entry(install, OPTIONS).unwrap_or_else(|| install.join(OPTIONS));
+        // Where solo play reads them: Windows' own copy comes before the install's.
+        let path = virtual_dir
+            .and_then(|dir| crate::pc::entry(dir, OPTIONS))
+            .or_else(|| crate::pc::entry(install, OPTIONS))
+            .unwrap_or_else(|| install.join(OPTIONS));
         match write_file(&path, &options) {
             Ok(()) => {
                 let _ = std::fs::remove_file(host_saves.join(OPTIONS));
@@ -853,6 +893,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_host_uses_the_copies_windows_keeps_for_a_game_in_program_files() {
+        let install = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let from = |data: &Path| host_from(data, install.path(), Some(store.path())).unwrap();
+        // The install has the options it shipped with, Windows' copy what solo play last wrote.
+        std::fs::write(install.path().join(OPTIONS), vec![1; OPTIONS_SIZE]).unwrap();
+        write(store.path(), &sample()).unwrap();
+        assert_eq!(from(data.path()), sample());
+
+        // Options changed in the room go back to the copy the game reads.
+        let run = tempfile::tempdir().unwrap();
+        let mut changed = sample();
+        changed.insert(OPTIONS.into(), vec![5; OPTIONS_SIZE]);
+        write(run.path(), &changed).unwrap();
+        mark_host(run.path()).unwrap();
+        keep_in(run.path(), data.path(), install.path(), Some(store.path())).unwrap();
+        assert_eq!(std::fs::read(store.path().join(OPTIONS)).unwrap(), vec![5; OPTIONS_SIZE]);
+        assert_eq!(std::fs::read(install.path().join(OPTIONS)).unwrap(), vec![1; OPTIONS_SIZE]);
+        assert_eq!(from(data.path()), changed);
+
+        // An earlier beta looked in the install alone and left no slots: they come over once.
+        let old = tempfile::tempdir().unwrap();
+        std::fs::create_dir(host_dir(old.path())).unwrap();
+        assert_eq!(from(old.path()), changed);
+        for name in changed.keys().filter(|name| *name != OPTIONS) {
+            std::fs::remove_file(host_dir(old.path()).join(name)).unwrap();
+        }
+        assert_eq!(slots(&from(old.path())), 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn keep_preserves_story_slots_and_options_when_install_dir_is_read_only() {
         use std::os::unix::fs::PermissionsExt;
 

@@ -45,6 +45,11 @@ fn known_version(header: &[u8; 8]) -> bool {
         && matches!(u16::from_le_bytes([header[4], header[5]]), V2_VERSION | V3_VERSION)
 }
 
+/// The first `LINK_COMPAT` whose GameCube replays play the same in this version. The patches every
+/// run loads changed then, so older recordings go their own way within seconds.
+/// Raise it when a change to the emulator, the patches or the codes does that again.
+pub const FIRST_PLAYABLE_COMPAT: u32 = 65;
+
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
 
@@ -106,6 +111,21 @@ impl Replay {
     pub fn is_reset(&self) -> bool {
         self.progress
             .is_some_and(|p| p.new_game && p.furthest < FIRST_LEVEL_CLEARED)
+    }
+
+    /// Why this recording won't play the way it was played, if it's from before the last change.
+    pub fn warning(&self) -> Option<String> {
+        if self.meta.link_compat.is_some_and(|c| c >= FIRST_PLAYABLE_COMPAT) {
+            return None;
+        }
+        let from = match self.meta.version.as_str() {
+            "" => "an older Podrace".into(),
+            version => format!("Podrace {version}"),
+        };
+        Some(format!(
+            "Recorded with {from}, before a change to the game's patches. It stops matching within \
+             seconds here, so watch it in that version."
+        ))
     }
 
     pub fn folder(&self) -> &Path {
@@ -561,12 +581,16 @@ mod tests {
         finish(&path).unwrap();
         assert!(path.is_file());
 
-        let loaded = list(root.path());
+        let mut loaded = list(root.path());
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].path, path);
         assert_eq!(loaded[0].frames, 120);
         assert!(loaded[0].size > 0);
         assert_eq!(loaded[0].meta.link_compat, Some(35));
+        assert!(loaded[0].warning().unwrap().contains("Podrace 0.5.0"));
+        loaded[0].meta.link_compat = Some(podrace_proto::LINK_COMPAT);
+        assert_eq!(loaded[0].warning(), None);
+        loaded[0].meta.link_compat = Some(35);
         assert!(loaded[0].meta.fast_loads);
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 

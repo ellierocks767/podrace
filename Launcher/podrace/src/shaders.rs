@@ -44,9 +44,13 @@ const EFB_COPIES: Kind = Kind {
     format: "1:5",
     valid_record: |_| true,
 };
+/// Whether this platform has shaders to share, so whether to ask about it (see `KINDS`).
+pub const SHARED: bool = !cfg!(windows);
+
 /// The caches shared on this platform. MSVC pads the bitfields in a pipeline record (636 bytes, not
-/// 566) under the same header, so a Windows cache read as `PIPELINES` is cut into garbage. Until the
-/// emulator writes one layout everywhere, Windows leaves its pipeline cache to the game.
+/// 566) under the same header, so a Windows cache read as `PIPELINES` is cut into garbage. Its EFB
+/// copy records are 8 bytes, not 5, and say so, so they never match either. Until the emulator writes
+/// one layout everywhere, Windows shares nothing.
 #[cfg(not(windows))]
 const KINDS: &[&Kind] = &[&PIPELINES, &EFB_COPIES];
 #[cfg(windows)]
@@ -291,7 +295,7 @@ pub fn share(data: &Path, user: &Path, sys: Option<&Path>) {
 
 /// Whether this player has a shader cache worth asking to share.
 pub fn has_cache(user: &Path) -> bool {
-    user.join("Cache").join(PIPELINES.file()).is_file()
+    SHARED && user.join("Cache").join(PIPELINES.file()).is_file()
 }
 
 /// The emulator's Sys folder, where the shipped seed is.

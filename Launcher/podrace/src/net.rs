@@ -9,6 +9,7 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error, Message, WebSocket};
 
+use crate::settings::DEFAULT_SERVER;
 use crate::Event;
 
 const PING_EVERY: Duration = Duration::from_secs(10);
@@ -30,7 +31,8 @@ impl Room {
 /// - a full `ws://` or `wss://` URL as it is (`http(s)://` read as `ws(s)://`);
 /// - `host:port`, an IP address, `localhost` or a one-word LAN name: `ws://`, on port 47800 by default;
 /// - a domain name: `wss://name` (a hosted server such as the Cloudflare Worker), then
-///   `ws://name:47800` (a launcher or podrace-server reached by name, say over Tailscale).
+///   `ws://name:47800` (a launcher or podrace-server reached by name, say over Tailscale), except
+///   Podrace's own server, which is always encrypted.
 pub fn server_urls(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches('/');
     if text.starts_with("ws://") || text.starts_with("wss://") {
@@ -57,6 +59,8 @@ pub fn server_urls(text: &str) -> Vec<String> {
         || !text.contains('.');
     if local {
         vec![format!("ws://{text}:{port}")]
+    } else if text.eq_ignore_ascii_case(DEFAULT_SERVER) {
+        vec![format!("wss://{text}")]
     } else {
         vec![format!("wss://{text}"), format!("ws://{text}:{port}")]
     }
@@ -202,7 +206,7 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::server_urls;
+    use super::{server_urls, DEFAULT_SERVER};
 
     #[test]
     fn addresses() {
@@ -218,6 +222,7 @@ mod tests {
                 "ws://podrace.x.workers.dev:47800"
             ]
         );
+        assert_eq!(server_urls(DEFAULT_SERVER), [format!("wss://{DEFAULT_SERVER}")]);
         assert_eq!(server_urls("203.0.113.5"), ["ws://203.0.113.5:47800"]);
         assert_eq!(server_urls("203.0.113.5:9000"), ["ws://203.0.113.5:9000"]);
         assert_eq!(server_urls("star"), ["ws://star:47800"]);
