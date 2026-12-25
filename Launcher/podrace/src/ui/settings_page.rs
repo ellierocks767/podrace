@@ -133,6 +133,7 @@ impl App {
             || self.solo.is_some()
             || self.playback.is_some()
             || self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::GameCube && l.ready);
+        ui.add_space(GROUP_GAP);
         heading(ui, "Emulator");
         let mut launch = false;
         let s = &mut self.settings;
@@ -391,6 +392,8 @@ fn advanced_changes(s: &Settings) -> usize {
 
 const FORM_LABEL: f32 = 180.0;
 const FORM_GAP: f32 = 16.0;
+/// Extra room above each group in Advanced, so its heading belongs to the rows below.
+const GROUP_GAP: f32 = 8.0;
 
 fn form(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id).num_columns(2).min_col_width(FORM_LABEL).spacing([FORM_GAP, 10.0]).show(ui, add);
@@ -421,6 +424,7 @@ fn advanced_graphics(ui: &mut egui::Ui, s: &mut Settings) {
 }
 
 fn advanced_network(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.add_space(GROUP_GAP);
     heading(ui, "Connection");
     let width = ui.available_width() - FORM_LABEL - FORM_GAP;
     form(ui, "connection", |ui| {

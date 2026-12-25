@@ -23,13 +23,27 @@ pub(super) fn page_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
             left: 40,
             right: 40,
             top: backdrop::PAGE_TOP as i8,
-            bottom: 32,
+            bottom: 24,
         })
         .show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(1040.0));
-            ui.spacing_mut().item_spacing.y = 12.0;
+            ui.spacing_mut().item_spacing.y = PANEL_GAP;
             add(ui);
         });
+}
+
+/// Two panels side by side, as far apart as stacked ones.
+pub(super) fn panel_columns(ui: &mut egui::Ui, add: impl FnOnce(&mut [egui::Ui])) {
+    ui.scope(|ui| {
+        let inside = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = PANEL_GAP;
+        ui.columns(2, |cols| {
+            for col in cols.iter_mut() {
+                col.spacing_mut().item_spacing.x = inside;
+            }
+            add(cols);
+        });
+    });
 }
 
 /// A page's title in the game's font, and what the page is for.
@@ -40,8 +54,8 @@ pub(super) fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str, player
 pub(super) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(SURFACE)
-        .corner_radius(ROUND)
-        .inner_margin(Margin::symmetric(18, 16))
+        .corner_radius(ROUND_PANEL)
+        .inner_margin(PANEL_PAD)
         // Left-aligned, not the justified layout of ui.columns, which spreads wrapped text out.
         .show(ui, |ui| {
             ui.with_layout(Layout::top_down(Align::Min), add).inner
@@ -51,7 +65,7 @@ pub(super) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
 
 /// One panel of `section`s, each ruled off from the one above.
 pub(super) fn panel(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(SURFACE).corner_radius(ROUND).show(ui, |ui| {
+    egui::Frame::new().fill(SURFACE).corner_radius(ROUND_PANEL).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
@@ -60,7 +74,7 @@ pub(super) fn panel(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 pub(super) fn section<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let first = ui.min_rect().height() < 1.0;
-    let shown = egui::Frame::new().inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+    let shown = egui::Frame::new().inner_margin(PANEL_PAD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 12.0;
         ui.with_layout(Layout::top_down(Align::Min), add).inner
@@ -202,7 +216,7 @@ pub(super) fn linux_setup_banners(ui: &mut egui::Ui, report: &pc_linux::SetupRep
                 recheck = true;
             }
         });
-        }
+    }
     if !report.warnings.is_empty() {
         banner_frame(ACCENT).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -217,7 +231,7 @@ pub(super) fn linux_setup_banners(ui: &mut egui::Ui, report: &pc_linux::SetupRep
                 recheck = true;
             }
         });
-        }
+    }
     recheck
 }
 
@@ -347,9 +361,9 @@ pub(super) fn segmented_switch(
         let hovered = enabled && resp.hovered();
 
         if selected {
-            p.rect_filled(seg_rect, ROUND, segment_fill(enabled));
+            p.rect_filled(seg_rect, ROUND_SEGMENT, segment_fill(enabled));
         } else if hovered {
-            p.rect_filled(seg_rect, ROUND, SURFACE);
+            p.rect_filled(seg_rect, ROUND_SEGMENT, SURFACE);
         }
 
         let label_color = if selected {
@@ -367,7 +381,7 @@ pub(super) fn segmented_switch(
             label_color,
         );
         if enabled && resp.has_focus() {
-            paint_focus_ring(ui, seg_rect, ROUND);
+            paint_focus_ring(ui, seg_rect, ROUND_SEGMENT);
         }
         let resp = if enabled {
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -390,7 +404,8 @@ pub(super) fn dot(ui: &mut egui::Ui, color: Color32) {
 pub(super) fn status_line(ui: &mut egui::Ui, ok: bool, text: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
+        // The dot's left edge lines up with the text above and below it.
+        ui.add_space(8.0);
         dot(ui, if ok { GOOD } else { ACCENT });
         ui.add(egui::Label::new(RichText::new(text).small().color(WEAK)).truncate());
     });

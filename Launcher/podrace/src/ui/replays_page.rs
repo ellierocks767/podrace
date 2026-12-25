@@ -39,7 +39,6 @@ impl App {
 
     fn replay_toolbar(&mut self, ui: &mut egui::Ui) {
         let pc = self.settings.play_pc;
-        ui.spacing_mut().item_spacing.y = 10.0;
         // Two switches and the buttons don't fit on one row in a small window.
         let stacked = ui.available_width() < if pc { 600.0 } else { 500.0 };
         ui.horizontal(|ui| {
@@ -66,7 +65,7 @@ impl App {
             }
         });
         if pc {
-            ui.add_space(-6.0);
+            ui.add_space(-8.0);
             ui.label(
                 RichText::new("The opening movies are skipped while recording solo runs.")
                     .small()
@@ -577,9 +576,10 @@ pub(super) fn replay_card(
         if let Some(warning) = &run.warning {
             ui.add(egui::Label::new(RichText::new(warning).small().color(BAD)).wrap());
         }
+        // Small buttons, so a short line: `horizontal` takes its height from here.
+        ui.spacing_mut().interact_size.y = 24.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
-            ui.spacing_mut().interact_size.y = 24.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let quiet = |text: &str| egui::Button::new(RichText::new(text).color(WEAK)).frame(false);
                 if confirming {

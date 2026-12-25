@@ -131,7 +131,7 @@ impl App {
                         draw(ui, i, seat);
                     }
                 } else {
-                    ui.columns(2, |cols| {
+                    panel_columns(ui, |cols| {
                         for ((i, seat), ui) in seats.into_iter().enumerate().zip(cols) {
                             draw(ui, i, seat);
                         }
@@ -307,7 +307,7 @@ impl App {
                 let lobby = self.lobby.as_mut().unwrap();
                 // Chat and what happened.
                 room_card(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     heading(ui, "Room chat");
                     egui::Frame::new()
                         .fill(WELL)
@@ -335,6 +335,8 @@ impl App {
                             egui::TextEdit::singleline(&mut lobby.chat)
                                 .hint_text("Say something")
                                 .margin(Margin::symmetric(10, 7))
+                                .min_size(Vec2::new(0.0, 34.0))
+                                .align(Align2::LEFT_CENTER)
                                 .desired_width(ui.available_width() - 90.0),
                         );
                         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -391,14 +393,10 @@ impl App {
 }
 
 fn room_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(SURFACE)
-        .corner_radius(ROUND)
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.with_layout(Layout::top_down(Align::Min), add);
-        });
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
 }
 
 fn swap_available(lobby: &crate::Lobby, in_run: bool, spectate: bool) -> bool {
@@ -563,8 +561,8 @@ fn player_card(
 fn empty_seat_card(ui: &mut egui::Ui, ports: Ports, seat: u8) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(ROUND)
-        .inner_margin(Margin::symmetric(16, 12))
+        .corner_radius(ROUND_PANEL)
+        .inner_margin(PANEL_PAD)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {

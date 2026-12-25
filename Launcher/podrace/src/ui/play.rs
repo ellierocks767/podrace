@@ -77,7 +77,7 @@ impl App {
                     if setup_first {
                         self.setup_card(ui, &game, report.as_ref(), complete, edit_id);
                     }
-                    ui.columns(2, |cols| {
+                    panel_columns(ui, |cols| {
                         self.host_card(&mut cols[0], mode, room);
                         self.join_card(&mut cols[1], mode, room);
                     });
