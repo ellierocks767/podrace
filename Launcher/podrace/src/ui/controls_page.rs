@@ -101,6 +101,32 @@ impl App {
     }
 
     pub(super) fn controls_page(&mut self, ui: &mut egui::Ui) {
+        if self.settings.play_pc {
+            self.pc_controls_page(ui);
+        } else {
+            self.gc_controls_page(ui);
+        }
+    }
+
+    pub(super) fn pc_controls_page(&mut self, ui: &mut egui::Ui) {
+        let busy = self.pc_starting
+            || self.pc_running(ui.ctx())
+            || self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
+        let report = self.linux_report().filter(|_| pc::WINE);
+        let blocker = report.as_ref().is_some_and(|r| r.blocker.is_some());
+        let gc_adapter = report.as_ref().is_some_and(|r| r.gamecube_adapter);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                page_body(ui, |ui| {
+                    page_header(ui, "Controls", "Each player's controller or keyboard for the PC game.");
+                    self.banners(ui);
+                    ui.add_enabled_ui(!busy, |ui| self.pc_controls(ui, busy, blocker, gc_adapter));
+                });
+            });
+    }
+
+    pub(super) fn gc_controls_page(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {

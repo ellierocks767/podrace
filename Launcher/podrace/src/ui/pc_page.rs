@@ -3,14 +3,8 @@
 use super::*;
 
 impl App {
-    pub(super) fn pc_page(&mut self, ui: &mut egui::Ui) {
-        if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
-            self.lobby_view(ui);
-            return;
-        }
-        let running = self.pc_running(ui.ctx());
-        let starting = self.pc_starting;
-        let checked = self.pc_install().cloned();
+    /// What Linux needs for the PC game: checked once, and again when `pc_linux` is cleared.
+    pub(super) fn linux_report(&mut self) -> Option<pc_linux::SetupReport> {
         if pc::WINE && self.pc_linux.is_none() {
             self.pc_linux = Some(pc_linux::Monitor::start(
                 self.dirs.data.clone(),
@@ -18,12 +12,14 @@ impl App {
                 self.wake.clone(),
             ));
         }
-        let linux_report = self.pc_linux.as_ref().map(|m| m.report());
-        let in_gc_room = self
-            .lobby
-            .as_ref()
-            .is_some_and(|l| l.mode == RoomMode::GameCube);
-        let mut go_play = false;
+        self.pc_linux.as_ref().map(|m| m.report())
+    }
+
+    pub(super) fn pc_page(&mut self, ui: &mut egui::Ui) {
+        let running = self.pc_running(ui.ctx());
+        let starting = self.pc_starting;
+        let checked = self.pc_install().cloned();
+        let linux_report = self.linux_report();
         let mut go_settings = false;
         let mut start = false;
         let mut recheck_linux = false;
@@ -42,24 +38,6 @@ impl App {
                         if linux_setup_banners(ui, report) {
                             recheck_linux = true;
                         }
-                    }
-                    if in_gc_room {
-                        banner_frame(ACCENT).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(
-                                        "You're currently in a GameCube room. Leave it before starting a PC room.",
-                                    )
-                                    .color(TEXT),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Go to GameCube room").clicked() {
-                                        go_play = true;
-                                    }
-                                });
-                            });
-                        });
                     }
                     ui.columns(2, |cols| {
                         self.host_card(&mut cols[0], RoomMode::Pc);
@@ -187,7 +165,7 @@ impl App {
                             };
                             start = ui
                                 .add_enabled(
-                                    ready && !starting && !running && !in_gc_room,
+                                    ready && !starting && !running,
                                     big_button(label, true).min_size(Vec2::new(180.0, 42.0)),
                                 )
                                 .clicked();
@@ -220,28 +198,13 @@ impl App {
                             );
                         }
                     });
-                    let busy = starting || running;
-                    let linux_blocker =
-                        pc::WINE && linux_report.as_ref().is_some_and(|r| r.blocker.is_some());
-                    let linux_gc_adapter =
-                        pc::WINE && linux_report.as_ref().is_some_and(|r| r.gamecube_adapter);
-                    ui.add_enabled_ui(!busy, |ui| {
-                        self.pc_controls(ui, busy, linux_blocker, linux_gc_adapter)
-                    });
                 });
             });
         if recheck_linux {
-            self.pc_linux = Some(pc_linux::Monitor::start(
-                self.dirs.data.clone(),
-                self.settings.pc_game.is_none(),
-                self.wake.clone(),
-            ));
+            self.pc_linux = None;
         }
         if start {
             self.start_pc();
-        }
-        if go_play {
-            self.settings.play_pc = false;
         }
         if go_settings {
             self.page = Page::Settings;

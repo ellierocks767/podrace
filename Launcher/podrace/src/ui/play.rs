@@ -4,73 +4,21 @@ use super::*;
 
 impl App {
     pub(super) fn play_page(&mut self, ui: &mut egui::Ui) {
-        let room = self.lobby.as_ref().map(|l| l.mode);
-        egui::Frame::new()
-            .inner_margin(Margin {
-                left: 40,
-                right: 40,
-                top: 22,
-                bottom: 0,
-            })
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(1040.0));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (pc, label, hover) in [
-                        (false, "YG Dolphin", "The GameCube release, played through Podrace Dolphin."),
-                        (true, "GGPO", "The Japanese PC release, linked with GGPO rollback."),
-                    ] {
-                        let mode = if pc { RoomMode::Pc } else { RoomMode::GameCube };
-                        let badge = (room == Some(mode)).then_some("in room");
-                        if tab_item(ui, label, self.settings.play_pc == pc, badge)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
-                            self.settings.play_pc = pc;
-                        }
-                    }
-                });
-                let tabs = ui.min_rect();
-                ui.painter().hline(
-                    tabs.left()..=tabs.left() + ui.max_rect().width(),
-                    tabs.bottom() + 0.5,
-                    Stroke::new(1.0, EDGE),
-                );
-            });
-        if self.settings.play_pc {
-            self.pc_page(ui);
-        } else if room == Some(RoomMode::GameCube) {
+        if self.lobby.is_some() {
             self.lobby_view(ui);
+        } else if self.settings.play_pc {
+            self.pc_page(ui);
         } else {
             self.home_view(ui);
         }
     }
 
     pub(super) fn home_view(&mut self, ui: &mut egui::Ui) {
-        let mut go_pc = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 tab_body(ui, |ui| {
                     self.banners(ui);
-                    if self.lobby.as_ref().is_some_and(|l| l.mode == RoomMode::Pc) {
-                        banner_frame(ACCENT).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(
-                                        "You're currently in a PC room. Leave it before starting a GameCube room.",
-                                    )
-                                    .color(TEXT),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Go to PC room").clicked() {
-                                        go_pc = true;
-                                    }
-                                });
-                            });
-                        });
-                    }
                     ui.columns(2, |cols| {
                         self.host_card(&mut cols[0], RoomMode::GameCube);
                         self.join_card(&mut cols[1], RoomMode::GameCube);
@@ -81,9 +29,6 @@ impl App {
                     self.setup_card(ui);
                 });
             });
-        if go_pc {
-            self.settings.play_pc = true;
-        }
     }
 
     pub(super) fn host_card(&mut self, ui: &mut egui::Ui, mode: RoomMode) {

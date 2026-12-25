@@ -25,6 +25,8 @@ mod shell;
 mod theme;
 mod widgets;
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use controls_page::*;
@@ -47,6 +49,47 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+        if self.settings != self.saved {
+            self.settings.save(&self.dirs);
+            self.saved = self.settings.clone();
+            self.sync_host_room_settings();
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.settings.save(&self.dirs);
+        self.codes.save(&self.dirs);
+        if let Some(run) = &mut self.run {
+            run.stop("the other player closed Podrace");
+        }
+        if let Some(playback) = &self.playback {
+            playback.game.kill();
+        }
+        if let Some(playback) = &mut self.pc_playback {
+            playback.stopping = true;
+            if let Some(game) = &playback.game {
+                game.stop("closed");
+            }
+        }
+        if let Some(solo) = &self.solo {
+            solo.game.kill();
+        }
+        self.update_on_exit();
+    }
+}
+
+impl App {
+    /// The whole window: the sidebar, then the open page for the picked game.
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        // A room is for one game, so the pages stay on it until you leave.
+        if let Some(lobby) = &self.lobby {
+            self.settings.play_pc = lobby.mode == RoomMode::Pc;
+        }
+        // Gecko codes are GameCube only.
+        if self.settings.play_pc && self.page == Page::Codes {
+            self.page = Page::Play;
+        }
         let nav = egui::Panel::left("nav")
             .exact_size(212.0)
             .resizable(false)
@@ -75,31 +118,5 @@ impl eframe::App for App {
             self.pc_pads = None;
             self.pc_binding = None;
         }
-        if self.settings != self.saved {
-            self.settings.save(&self.dirs);
-            self.saved = self.settings.clone();
-            self.sync_host_room_settings();
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.settings.save(&self.dirs);
-        self.codes.save(&self.dirs);
-        if let Some(run) = &mut self.run {
-            run.stop("the other player closed Podrace");
-        }
-        if let Some(playback) = &self.playback {
-            playback.game.kill();
-        }
-        if let Some(playback) = &mut self.pc_playback {
-            playback.stopping = true;
-            if let Some(game) = &playback.game {
-                game.stop("closed");
-            }
-        }
-        if let Some(solo) = &self.solo {
-            solo.game.kill();
-        }
-        self.update_on_exit();
     }
 }

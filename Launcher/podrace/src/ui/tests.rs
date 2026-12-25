@@ -375,7 +375,7 @@ fn replay_card_renders_full_run_metadata_without_overflow() {
     }
 }
 
-fn rasterize_egui(
+pub(super) fn rasterize_egui(
     width: u32,
     height: u32,
     mut draw: impl FnMut(&mut egui::Ui),

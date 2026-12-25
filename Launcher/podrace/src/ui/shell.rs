@@ -8,7 +8,9 @@ impl App {
             ui.add_space(10.0);
             game_text(ui, "Podrace", 46.0, 0.0, ACCENT);
         });
-        ui.add_space(22.0);
+        ui.add_space(14.0);
+        self.game_switch(ui);
+        ui.add_space(14.0);
         let active = self.codes.active().len();
         let play = if self.pc_starting || self.pc_game.is_some() || self.run.is_some() {
             Some("playing".to_string())
@@ -34,6 +36,9 @@ impl App {
         ];
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, label, badge) in pages {
+            if page == Page::Codes && self.settings.play_pc {
+                continue;
+            }
             if nav_item(ui, label, self.page == page, badge.as_deref()).clicked() {
                 self.page = page;
             }
@@ -64,14 +69,41 @@ impl App {
                 None => (true, "Not in a room".to_string()),
             };
             status_line(ui, room_ok, &room_text);
-            let (disc_ok, disc_text) = match &self.disc_id {
-                Some(id) if id.game == disc::LSW1 => {
-                    (true, format!("Disc ready, rev {}", id.revision))
-                }
-                Some(_) => (false, "Wrong disc".to_string()),
-                None => (false, "No disc chosen".to_string()),
-            };
+            let (disc_ok, disc_text) = self.game_status();
             status_line(ui, disc_ok, &disc_text);
+        });
+    }
+
+    /// Whether the picked game's files are ready, in a few words.
+    pub(super) fn game_status(&mut self) -> (bool, String) {
+        if self.settings.play_pc {
+            return match self.pc_install() {
+                Some(Ok(_)) => (true, "PC game ready".into()),
+                Some(Err(_)) => (false, "Can't use this PC game".into()),
+                None => (false, "No PC game chosen".into()),
+            };
+        }
+        match &self.disc_id {
+            Some(id) if id.game == disc::LSW1 => (true, format!("Disc ready, rev {}", id.revision)),
+            Some(_) => (false, "Wrong disc".into()),
+            None => (false, "No disc chosen".into()),
+        }
+    }
+
+    /// Which game every page is about. A room holds it to the room's game.
+    pub(super) fn game_switch(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(self.lobby.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                for (pc, label) in [(false, "GameCube"), (true, "PC")] {
+                    if tab_item(ui, label, self.settings.play_pc == pc, None)
+                        .on_disabled_hover_text("Leave the room to switch games.")
+                        .clicked()
+                    {
+                        self.settings.play_pc = pc;
+                        self.confirm_delete = None;
+                    }
+                }
+            });
         });
     }
 

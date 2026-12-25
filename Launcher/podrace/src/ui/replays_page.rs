@@ -4,50 +4,7 @@ use super::*;
 
 impl App {
     pub(super) fn replays_page(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new()
-            .inner_margin(Margin {
-                left: 40,
-                right: 40,
-                top: 22,
-                bottom: 0,
-            })
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(1040.0));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (pc, label, hover, playing) in [
-                        (
-                            false,
-                            "YG Dolphin",
-                            "Saved runs from the GameCube release, played through Podrace Dolphin.",
-                            self.playback.is_some(),
-                        ),
-                        (
-                            true,
-                            "GGPO (PC)",
-                            "Saved runs from the Japanese PC release.",
-                            self.pc_playback.is_some(),
-                        ),
-                    ] {
-                        let badge = playing.then_some("playing");
-                        if tab_item(ui, label, self.settings.replays_pc == pc, badge)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
-                            self.settings.replays_pc = pc;
-                            self.confirm_delete = None;
-                        }
-                    }
-                });
-                let tabs = ui.min_rect();
-                ui.painter().hline(
-                    tabs.left()..=tabs.left() + ui.max_rect().width(),
-                    tabs.bottom() + 0.5,
-                    Stroke::new(1.0, EDGE),
-                );
-            });
-        ui.add_space(-22.0);
-        if self.settings.replays_pc {
+        if self.settings.play_pc {
             self.pc_replays_view(ui);
         } else {
             self.gc_replays_view(ui);
