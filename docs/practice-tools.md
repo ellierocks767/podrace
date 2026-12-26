@@ -57,4 +57,6 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 - PC shows the game's own five buttons by a letter, since players choose their own keys: Jump, Attack,
   Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and Start, L, R
   and Z.
-- It shows what the game got that frame and changes nothing.
+- It shows what the game got that frame and changes nothing about how it plays.
+- On GameCube, the game's hints at the bottom of the screen are hidden while it is on, as they cover the
+  same place.

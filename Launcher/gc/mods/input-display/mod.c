@@ -7,12 +7,13 @@ typedef struct {
 } State;
 MOD_KEEP(State, state);
 
-// The HUD's portraits are 72 from the sides and 61 from the top. Player 2 mirrors Player 1.
-static const float STICK_X = 72, START_X = 114, BUTTONS_X = 164, RESTING_Y = 419;
-// The game writes its hints across the same place. While one shows, everything moves clear of the tallest,
-// which has three lines. room-timer moves by the same amount.
-static const float HINT_LIFT = 80;
-#define HINT MOD_VALUE(uint32_t, 0x80409570) // The hint being shown, or null. It stays set until faded out.
+// The HUD's portraits are 72 from the sides and 61 from the top.
+static const float STICK_X = 72, CENTRE_Y = 419;
+// The stick's ring, pause and the nearest button are as far apart as A is from B, X and Y, edge to edge.
+static const float START_X = 114.75f;
+// The buttons reach further left of A than right, so the gaps match only if the two A's aren't mirrored.
+static const float A_X[2] = {175.25f, 468.5f};
+static const float SHOULDER_Y = 419 - 48.5f;
 static const float RING = 0.16f; // The size of a portrait's ring.
 static const float TRAVEL = 13;
 static const uint32_t REST = MOD_RGB(140, 140, 140), HELD = MOD_RGB(255, 255, 255);
@@ -31,11 +32,11 @@ static void icon(int index, float x, float y, float size, float away) {
     MOD_GAME(int, 0x800272a0, (const void *, const float *, float))(object, place, 1);
 }
 
-// Centred on both axes. A held one is bright and a little larger.
-static void key(float x, float y, float size, const char *text, uint32_t rest, int held) {
+// A held one is bright and a little larger, about its middle: MIDDLE is how far down that is at size 1.
+static void key(float x, float y, float size, float middle, const char *text, uint32_t rest, int held) {
     if (held)
         size *= 1.25f;
-    mod_text(x, y - 27 * size, size, held ? HELD : rest, MOD_ALIGN_CENTRE, text);
+    mod_text(x, y - middle * size, size, held ? HELD : rest, MOD_ALIGN_CENTRE, text);
 }
 
 static uint32_t grey(float level, float opacity) {
@@ -74,10 +75,11 @@ static void round(float x, float y, float radius, float extra, float top, float 
     }
     MOD_GAME(void, 0x80037864, (void))();
     begin();
-    for (int i = 0; i <= 2 * STEPS; ++i) {
-        int half = i <= STEPS ? i : 2 * STEPS - i;
+    for (int i = 0; i <= 2 * STEPS + 1; ++i) { // One more joins the top.
+        int half = i <= STEPS ? i : i <= 2 * STEPS ? 2 * STEPS - i : 0;
         float down = half < 6 ? -SINE[6 - half] : SINE[half - 6];
-        float across = i <= STEPS ? SINE[half] : -SINE[half], middle = i <= STEPS ? x + extra : x - extra;
+        int right = i <= STEPS || i > 2 * STEPS;
+        float across = right ? SINE[half] : -SINE[half], middle = right ? x + extra : x - extra;
         float level = top + (bottom - top) * (1 + down) / 2;
         corner(middle + across * inner, y + down * inner, grey(level, opacity));
         corner(middle + across * outer, y + down * outer, grey(level, 0));
@@ -95,7 +97,7 @@ static void button(float x, float y, float radius, float extra, int held) {
 
 static void shoulder(float x, float y, const char *text, int held) {
     button(x, y, 5.5f, 6, held);
-    key(x, y, 0.26f, text, REST, held);
+    key(x, y, 0.26f, 29, text, REST, held);
 }
 
 // Whether the game keeps this picture as the still behind the pause menu. Its ring shows for the whole pause,
@@ -104,9 +106,9 @@ static void shoulder(float x, float y, const char *text, int held) {
 
 static void controller(int player) {
     const ModPad *pad = &state->pads[player];
-    float side = player ? -1 : 1, centre = HINT ? RESTING_Y - HINT_LIFT : RESTING_Y;
-    float stick = 320 + side * (STICK_X - 320);
-    icon(player ? 200 : 201, stick, centre, RING, 1.001f);
+    float stick = player ? 640 - STICK_X : STICK_X, centre = CENTRE_Y;
+    // The ring is drawn a little up and towards the middle of the screen from where it is put.
+    icon(player ? 200 : 201, player ? stick + 0.75f : stick - 0.75f, centre + 1, RING, 1.001f);
     if (KEPT_AS_STILL)
         return;
     round(stick, centre, 19.5f, 0, 0, 0, 0.35f);
@@ -117,21 +119,24 @@ static void controller(int player) {
     round(x, y, 7, 0, tilted ? 150 : 80, tilted ? 240 : 150, 1);
     round(x, y, 5.5f, 0, tilted ? 235 : 150, tilted ? 205 : 125, 1);
 
-    float start = 320 + side * (START_X - 320);
+    float start = player ? 640 - START_X : START_X;
     button(start, centre, 8, 0, pad->buttons & MOD_PAUSE);
     uint32_t bars = pad->buttons & MOD_PAUSE ? MOD_RGB(20, 20, 20) : MOD_RGB(190, 190, 190);
     mod_box(start - 3.5f, centre - 4, 2.5f, 8, bars, 1);
     mod_box(start + 1, centre - 4, 2.5f, 8, bars, 1);
 
-    float buttons = 320 + side * (BUTTONS_X - 320);
-    key(buttons, centre + 4, 0.7f, MOD_GLYPH_A, REST, pad->buttons & MOD_JUMP);
-    key(buttons - 24, centre + 14, 0.5f, MOD_GLYPH_B, REST_RED, pad->buttons & MOD_ATTACK);
-    key(buttons + 25, centre, 0.55f, MOD_GLYPH_X, REST, pad->buttons & MOD_SPECIAL);
-    key(buttons - 5, centre - 23, 0.55f, MOD_GLYPH_Y, REST, pad->buttons & MOD_TAG);
-    shoulder(stick, centre - 38, "L", pad->buttons & MOD_L);
-    shoulder(buttons - 5, centre - 45, "Z", pad->buttons & MOD_Z);
-    shoulder(buttons + 25, centre - 38, "R", pad->buttons & MOD_R);
+    float a = A_X[player], y_of_a = centre + 5;
+    key(a, y_of_a, 0.7f, 32, MOD_GLYPH_A, REST, pad->buttons & MOD_JUMP);
+    key(a - 31.5f, y_of_a + 13, 0.5f, 32, MOD_GLYPH_B, REST_RED, pad->buttons & MOD_ATTACK);
+    key(a + 29.5f, y_of_a - 7, 0.55f, 32, MOD_GLYPH_X, REST, pad->buttons & MOD_SPECIAL);
+    key(a - 15.25f, y_of_a - 25.75f, 0.55f, 32, MOD_GLYPH_Y, REST, pad->buttons & MOD_TAG);
+    shoulder(stick, SHOULDER_Y, "L", pad->buttons & MOD_L);
+    shoulder(a - 19.5f, SHOULDER_Y, "Z", pad->buttons & MOD_Z);
+    shoulder(a + 16, SHOULDER_Y, "R", pad->buttons & MOD_R);
 }
+
+// The hint keeps its state, time and sounds, as the game sees to those elsewhere.
+static void no_hint(void) {}
 
 static void step(const ModStep *now) {
     memcpy(state->pads, now->pads, sizeof(state->pads));
@@ -150,4 +155,7 @@ static void draw(void) {
     }
 }
 
-const Mod mod = {.made_for = MOD_INTERFACE, MOD_MEMORY(state), .step = step, .draw = draw};
+// The game writes its hints across the display.
+static const ModChange changes[] = {MOD_CALL(0x800d85c4, 0x800d8b70, no_hint)};
+
+const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step, .draw = draw};
