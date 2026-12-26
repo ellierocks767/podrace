@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import inspect_game
 import mods
 from game import Game, OUT
 
@@ -42,7 +43,14 @@ def build(ids, game):
 
 
 def run(args):
+    if args.command == "find":
+        return inspect_game.find(args.what)
     game = Game(args.game) if args.game else None
+    if args.command in ("text", "uses", "data", "code"):
+        if not game:
+            raise ValueError("Name your disc or main.dol with --game or PODRACE_GC_GAME")
+        extra = {"data": [getattr(args, "size", None)], "code": [getattr(args, "near", None)]}
+        return getattr(inspect_game, args.command)(game, args.what, *extra.get(args.command, []))
     if args.command == "build":
         build(args.ids, game)
         return
@@ -78,6 +86,15 @@ def main():
         made.add_argument("--game", default=os.getenv("PODRACE_GC_GAME"), help="disc or main.dol for stock checks")
         return made
 
+    commands.add_parser("find", help="find a function or data by name or address").add_argument("what")
+    command("text", "find text in the program").add_argument("what", metavar="WORDS")
+    command("uses", "show what uses a function or data").add_argument("what", metavar="ADDRESS")
+    made = command("code", "show a function's code and the line that wraps it")
+    made.add_argument("what", metavar="ADDRESS")
+    made.add_argument("--near", type=int, metavar="LINES", help="only this many lines on each side")
+    made = command("data", "show the numbers and addresses in a table or a constant")
+    made.add_argument("what", metavar="ADDRESS")
+    made.add_argument("size", type=lambda n: int(n, 0), nargs="?", default=64, metavar="BYTES")
     command("build", "build one or more mods, or every mod").add_argument("ids", nargs="*", metavar="ID")
     made = command("pack", "pack a mod into one file for the launcher")
     made.add_argument("id", nargs="?", metavar="ID")
