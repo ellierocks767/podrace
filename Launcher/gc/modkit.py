@@ -3,12 +3,14 @@
 """Make a mod for LEGO Star Wars on GameCube (GL5E4F). See docs/gc-modding.md."""
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import inspect_game
 import mods
+import play
 from game import Game, OUT
 
 
@@ -42,7 +44,21 @@ def build(ids, game):
     return result
 
 
+def new(name, example):
+    mods.check_id(name)
+    examples = mods.HERE / "examples"
+    if example not in {d.name for d in examples.iterdir() if d.is_dir()}:
+        raise ValueError(f"No example {example}. See {examples}")
+    path = mods.MODS / name
+    if path.exists():
+        raise ValueError(f"{path} already exists. Choose another id.")
+    shutil.copytree(examples / example, path)
+    print(f"Created {path}. Edit mod.json, mod.c and README.md, then run modkit.py build {name}.")
+
+
 def run(args):
+    if args.command == "new":
+        return new(args.id, args.example)
     if args.command == "find":
         return inspect_game.find(args.what)
     game = Game(args.game) if args.game else None
@@ -51,6 +67,8 @@ def run(args):
             raise ValueError("Name your disc or main.dol with --game or PODRACE_GC_GAME")
         extra = {"data": [getattr(args, "size", None)], "code": [getattr(args, "near", None)]}
         return getattr(inspect_game, args.command)(game, args.what, *extra.get(args.command, []))
+    if args.command == "test":
+        return play.test(args, game, build(args.ids, game))
     if args.command == "build":
         build(args.ids, game)
         return
@@ -86,6 +104,9 @@ def main():
         made.add_argument("--game", default=os.getenv("PODRACE_GC_GAME"), help="disc or main.dol for stock checks")
         return made
 
+    made = commands.add_parser("new", help="start a mod in mods/ID")
+    made.add_argument("id", metavar="ID")
+    made.add_argument("--from", dest="example", choices=["template", "practice-hud", "moon-gravity"], default="template")
     commands.add_parser("find", help="find a function or data by name or address").add_argument("what")
     command("text", "find text in the program").add_argument("what", metavar="WORDS")
     command("uses", "show what uses a function or data").add_argument("what", metavar="ADDRESS")
@@ -95,6 +116,7 @@ def main():
     made = command("data", "show the numbers and addresses in a table or a constant")
     made.add_argument("what", metavar="ADDRESS")
     made.add_argument("size", type=lambda n: int(n, 0), nargs="?", default=64, metavar="BYTES")
+    play.options(command("test", "play a mod solo and in a two-player room and check sync"))
     command("build", "build one or more mods, or every mod").add_argument("ids", nargs="*", metavar="ID")
     made = command("pack", "pack a mod into one file for the launcher")
     made.add_argument("id", nargs="?", metavar="ID")
@@ -103,7 +125,7 @@ def main():
     command("check", "build all mods and compare with the shipped files")
     try:
         run(parser.parse_args())
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
 
 
