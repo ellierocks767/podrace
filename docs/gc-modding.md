@@ -167,10 +167,13 @@ The build checks each folder and explains what is wrong:
   Start (with `MOD_L`, `MOD_R` and `MOD_Z` for the triggers and Z).
 - **`draw`** runs after the game draws its HUD, on a 640 by 480 virtual screen from the top-left corner.
   `mod_text` uses the game's font (UTF-8; characters missing from the font show as `?`, and `~` before a
-  digit changes colour). To draw the coloured GameCube button prompts inside `mod_text`, use `"\xC3\xBD"`
-  for A, `"\xC3\xBB"` for B, `"\xC3\xBE"` for X and `"\xC3\xBF"` for Y. `mod_box` draws a flat translucent
+  digit changes colour). It also has the game's coloured button prompts: `MOD_GLYPH_A`, `MOD_GLYPH_B`,
+  `MOD_GLYPH_X` and `MOD_GLYPH_Y`. Use those, and copy no game art into a mod. `mod_box` draws a flat translucent
   rectangle. `mod_text_width` measures text in that 640-wide coordinate space. `draw` must not change game
   state.
+  As a pause starts, the game keeps one picture as the menu's backdrop, and `0x80407f5c` is nonzero while
+  it draws that one. Return from `draw` then if your mod shows something that moves or counts, or the old
+  picture shows through behind it.
 - **`mod_player_name`** returns the players' room names (0 for Player 1, 1 for Player 2), or `"P1"` and
   `"P2"` without names.
 - **`mod_log`** writes a line to Podrace's rollback log (`GameCube mod: ...`). Lines written during a

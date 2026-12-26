@@ -117,6 +117,7 @@ jobs:
         run: |
           python3 mods-test.py
           python3 modkit.py check
+          python3 runtime/build.py --check
 
   pc:
     needs: [compat]

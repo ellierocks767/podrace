@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Regenerate Podrace's GameCube runtime with python -m pip install ziglang==0.14.1."""
+"""Build Podrace's GameCube runtime with the same compiler as the mods, or --check the one in Data."""
 import argparse
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from compiler import compiler  # noqa: E402
+
 here = Path(__file__).resolve().parent
 target = here.parents[2] / "Data/Sys/Orca/Mods/GL5E4F/runtime.bin"
-zig = [sys.executable, "-m", "ziglang"]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--check", action="store_true")
 args = parser.parse_args()
-if subprocess.check_output(zig + ["version"]).strip() != b"0.14.1":
-    sys.exit("Install ziglang==0.14.1")
+zig = [compiler()]
 with tempfile.TemporaryDirectory() as tmp:
     obj = Path(tmp) / "runtime.o"
     out = Path(tmp) / "runtime.bin"
