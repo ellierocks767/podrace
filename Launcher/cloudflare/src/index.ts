@@ -29,6 +29,14 @@ const SEAT_HOLD_MS = 120_000;
 /** Signals kept for a dropped player, passed on when they're back. */
 const MAX_HELD_SIGNALS = 64;
 const SEAT_GONE = "The room server no longer holds your seat.";
+const utf8 = new TextEncoder();
+
+/** Whether `text` encodes to more than `max` UTF-8 bytes, without allocating on the common path. */
+function exceedsUtf8Bytes(text: string, max: number): boolean {
+  if (text.length > max) return true;
+  if (text.length * 3 <= max) return false;
+  return utf8.encode(text).length > max;
+}
 
 interface Env extends ShadersEnv {
   ROOMS: DurableObjectNamespace<Rooms>;
@@ -204,7 +212,7 @@ export class Rooms extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const m = member(ws);
-    if (typeof message !== "string" || new TextEncoder().encode(message).length > MAX_MESSAGE) {
+    if (typeof message !== "string" || exceedsUtf8Bytes(message, MAX_MESSAGE)) {
       return this.drop(ws, 1009);
     }
     const msg = parse(message);
