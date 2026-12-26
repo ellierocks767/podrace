@@ -7,8 +7,21 @@
 
 #include <gtest/gtest.h>
 
+#include "Common/CommonPaths.h"
+#include "Common/Config/Config.h"
+#include "Common/FileUtil.h"
+#include "Common/IOFile.h"
+#include "Common/ScopeGuard.h"
 #include "Common/Swap.h"
+#include "Core/ConfigManager.h"
+#include "Core/Core.h"
+#include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/GameMods.h"
+#include "Core/PowerPC/Gekko.h"
+#include "Core/PowerPC/Interpreter/Interpreter.h"
+#include "Core/PowerPC/MMU.h"
+#include "Core/PowerPC/PowerPC.h"
+#include "Core/System.h"
 
 namespace
 {
@@ -204,5 +217,101 @@ TEST(GameMods, EnforcesTotalSpaceAndTableLimits)
   for (u32 i = 0; i < MAX_MODS; ++i)
     ASSERT_EQ("", Append(plan, "test", FileWith()));
   EXPECT_FALSE(Append(plan, "extra", FileWith()).empty());
+}
+
+// Runs the shipped runtime.bin's step, from the game's pads to what a mod is given.
+TEST(GameMods, GivesModsTheGamesButtons)
+{
+  std::string image;
+  ASSERT_TRUE(
+      File::ReadFileToString(File::GetSysDirectory() + "Orca/Mods/GL5E4F/runtime.bin", image));
+
+  const std::string old_user = File::GetUserPath(D_USER_IDX);
+  const std::string directory = File::CreateTempDir();
+  File::SetUserPath(D_USER_IDX, directory + DIR_SEP);
+  Config::Init();
+  SConfig::Init();
+  auto& system = Core::System::GetInstance();
+  system.Initialize();
+  const bool old_wii = system.IsWii();
+  system.SetIsWii(false);
+  auto& memory = system.GetMemory();
+  memory.Init();
+  auto& ppc = system.GetPPCState();
+  // The runtime's own address, over memory that a console without mods has too.
+  constexpr u32 PHYSICAL = 0x01000000;
+  ppc.spr[SPR_IBAT0U] = ppc.spr[SPR_DBAT0U] = 0x80001fff;
+  ppc.spr[SPR_IBAT0L] = ppc.spr[SPR_DBAT0L] = 0x00000002;
+  ppc.spr[SPR_IBAT3U] = ppc.spr[SPR_DBAT3U] = BASE | 0x1f;
+  ppc.spr[SPR_IBAT3L] = ppc.spr[SPR_DBAT3L] = PHYSICAL | 2;
+  ppc.msr.IR = ppc.msr.DR = 1;
+  system.GetMMU().IBATUpdated();
+  system.GetMMU().DBATUpdated();
+  system.GetPowerPC().MSRUpdated();
+  Core::DeclareAsCPUThread();
+  Common::ScopeGuard restore = [&] {
+    Core::UndeclareAsCPUThread();
+    for (const int spr : {SPR_IBAT0U, SPR_IBAT0L, SPR_DBAT0U, SPR_DBAT0L, SPR_IBAT3U, SPR_IBAT3L,
+                          SPR_DBAT3U, SPR_DBAT3L, SPR_LR})
+      ppc.spr[spr] = 0;
+    ppc.msr.IR = ppc.msr.DR = 0;
+    ppc.gpr[1] = ppc.pc = ppc.npc = 0;
+    system.GetPowerPC().MSRUpdated();
+    system.GetMMU().IBATUpdated();
+    system.GetMMU().DBATUpdated();
+    memory.Shutdown();
+    system.SetIsWii(old_wii);
+    SConfig::Shutdown();
+    Config::Shutdown();
+    File::SetUserPath(D_USER_IDX, old_user);
+    File::DeleteDirRecursively(directory);
+  };
+
+  constexpr u32 PADS = 0x002292c0, PORTS = 0x0040a3c4, RETURN = 0x00003000;
+  constexpr u32 PLAYERS = PHYSICAL + 280;  // Runtime::input.pads
+  memory.CopyToEmu(PHYSICAL, image.data(), image.size());
+  memory.Write_U32(0x4e800020, 0x0010bc08);  // The game's own function: blr
+  memory.Write_U32(1, PORTS);                // Player 1 is on the second port
+  memory.Write_U32(0, PORTS + 4);
+
+  const auto held = [&](u16 buttons, u8 left = 0, u8 right = 0) {
+    memory.Write_U16(buttons, PADS + 12);
+    memory.Write_U8(left, PADS + 12 + 6);
+    memory.Write_U8(right, PADS + 12 + 7);
+    ppc.gpr[1] = 0x80700000;
+    LR(ppc) = 0x80000000 | RETURN;
+    ppc.pc = Word(image, 8);
+    for (int i = 0; ppc.pc != (0x80000000 | RETURN); ++i)
+    {
+      if (i == 10000)
+      {
+        ADD_FAILURE() << "step doesn't return";
+        break;
+      }
+      system.GetInterpreter().SingleStepInner();
+    }
+    return memory.Read_U32(PLAYERS);
+  };
+
+  EXPECT_EQ(0u, held(0));
+  EXPECT_EQ(0x10u, held(0x0100));  // A, jump
+  EXPECT_EQ(0x10u, memory.Read_U32(PLAYERS + 4));
+  EXPECT_EQ(0x10u, held(0x0100));
+  EXPECT_EQ(0u, memory.Read_U32(PLAYERS + 4));
+  EXPECT_EQ(0x20u, held(0x0200));   // B, attack
+  EXPECT_EQ(0x40u, held(0x0400));   // X, special
+  EXPECT_EQ(0x80u, held(0x0800));   // Y, tag
+  EXPECT_EQ(0x100u, held(0x1000));  // Start, pause
+  EXPECT_EQ(0x800u, held(0x0010));  // Z
+  EXPECT_EQ(0u, held(0x000f));      // The D-pad
+  EXPECT_EQ(0u, held(0x0060));      // The game ignores the triggers' own buttons
+  EXPECT_EQ(0u, held(0, 22, 22));
+  EXPECT_EQ(0x200u, held(0, 23, 0));
+  EXPECT_EQ(0x400u, held(0, 0, 23));
+  EXPECT_EQ(0xff0u, held(0x1f10, 150, 150));
+  EXPECT_EQ(0u, memory.Read_U32(PLAYERS + 16));  // Player 2 pressed nothing
+
+  memory.Write_U32(0xffffffff, PORTS);
+  EXPECT_EQ(0u, held(0x1f10, 150, 150));  // No controller in the seat
 }
 }  // namespace
