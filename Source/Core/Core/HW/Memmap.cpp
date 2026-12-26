@@ -7,6 +7,7 @@
 // may be redirected here (for example to Read_U32()).
 
 #include "Core/HW/Memmap.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Rollback/Cow.h"
 #include "Core/Rollback/Rollback.h"
 
@@ -110,6 +111,9 @@ void MemoryManager::Init()
   };
   m_ram_size_real = get_mem1_size();
   m_ram_size = MathUtil::NextPowerOf2(GetRamSizeReal());
+  m_mapped_ram_size = m_ram_size_real;
+  if (!Orca::Lsw1::GameMods::Key().empty() && m_ram_size_real == 0x01800000)
+    m_mapped_ram_size += Orca::Lsw1::GameMods::CAPACITY;
   m_ram_mask = GetRamSize() - 1;
   m_fakevmem_size = 0x02000000;
   m_fakevmem_mask = GetFakeVMemSize() - 1;
@@ -796,8 +800,8 @@ std::span<u8> MemoryManager::GetSpanForAddress(u32 address) const
   // TODO: Should we be masking off more bits here?  Can all devices access
   // EXRAM?
   address &= 0x3FFFFFFF;
-  if (address < GetRamSizeReal())
-    return std::span(m_ram + address, GetRamSizeReal() - address);
+  if (address < GetMappedRamSize())
+    return std::span(m_ram + address, GetMappedRamSize() - address);
 
   if (m_exram)
   {

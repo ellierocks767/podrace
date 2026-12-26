@@ -31,6 +31,7 @@
 #include "Core/Core.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/DropOut.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
@@ -451,7 +452,9 @@ void BringUp(Match& match)
   Orca::Net::DirectOptions options =
       Orca::Net::DirectOptionsFromEnv().value_or(Orca::Net::DirectOptions{});
   options.me = s.me;
+  // Bind the direct link to the same verified guest code as the lobby.
   options.room = s.room;
+  options.room += Orca::Lsw1::GameMods::Key();
   options.ice = s.ice;
   // Inputs go only over the link: no room relay behind it.
   options.relay = false;
