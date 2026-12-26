@@ -16,7 +16,7 @@ pub const PROTOCOL: u32 = 1;
 /// send the same number can run together whatever their versions, so a release that leaves co-op
 /// as it was keeps playing with the one before it. Bump it with any change to those; the release
 /// workflow checks (Tools/podrace/check-link-compat.sh).
-pub const LINK_COMPAT: u32 = 105;
+pub const LINK_COMPAT: u32 = 106;
 
 /// How long a room server holds the seat of a player whose connection dropped mid-run.
 pub const SEAT_HOLD_SECS: u64 = 120;
@@ -29,7 +29,7 @@ pub const MAX_CODES_INI: usize = 48 * 1024;
 pub const MAX_CODE_NAMES: usize = 64;
 pub const MAX_CODE_NAME_CHARS: usize = 80;
 
-/// Most PC mods a player or a room lists, and the longest text in one's entry.
+/// Most mods a player or a room lists, and the longest text in one's entry.
 pub const MAX_MODS: usize = 64;
 pub const MAX_MOD_CHARS: usize = 80;
 /// Longest `RoomMod::key`, as the room servers pass it on.
@@ -66,21 +66,21 @@ pub struct PlayerInfo {
     pub player_ports: bool,
     #[serde(default)]
     pub room_settings: bool,
-    /// PC: every mod this player's Podrace has that changes the game (`RoomMod::key`), on or not, so
-    /// a room can say which one is missing. None from launchers before 0.9.0, and through a room
-    /// server that drops it.
+    /// Every mod this player's Podrace has that both players of a room run (`RoomMod::key`), on or
+    /// not, so a room can say which one is missing. None from launchers before 0.9.0, and through a
+    /// room server that drops it.
     #[serde(default)]
     pub mods: Option<Vec<String>>,
 }
 
-/// A PC mod the host picked for the room.
+/// A mod the host picked for the room.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomMod {
     pub id: String,
     pub name: String,
     pub version: String,
-    /// Of its source: two builds that say the same version can still differ.
+    /// Of its source or file: two builds that say the same version can still differ.
     pub hash: String,
 }
 
@@ -119,7 +119,8 @@ pub struct RoomSettings {
     /// PC: the mod baby-menu is on. `mods` lists it too: this is for launchers and room servers
     /// before 0.9.0, which know no other mod.
     pub baby_menu: bool,
-    /// PC: the mods that change the game, as the host picked them. Both games run them.
+    /// The mods that both games run, as the host picked them: every one in a GameCube room, and those
+    /// that change the game in a PC room.
     pub mods: Vec<RoomMod>,
 }
 
