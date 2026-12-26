@@ -565,8 +565,9 @@ data folder, and never sends or downloads any. In a room both players need the s
 A replay lists the mods that were on for both players, with their versions, and says which were added from a file. For
 the GameCube version it also lists the Gecko codes. **Watch** turns on the same ones.
 
-Anyone can make one, from a change to one of the game's functions to a new texture. [Making a mod for the PC
-version](../docs/pc-modding.md) goes from the idea to a pull request.
+Anyone can make one, and [the guide for the PC version](../docs/pc-modding.md) and [the one for the GameCube
+version](../docs/gc-modding.md) go from the idea to a pull request. A PC mod can also replace textures. A GameCube one
+can't yet.
 
 A room server older than 0.9.0 passes on only the PC version's baby menu. With any other mod on that both games run, the
 launcher asks you to turn it off or use a newer server.

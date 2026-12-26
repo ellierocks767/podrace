@@ -31,7 +31,8 @@ controller on port 2, and that is how LSW1 drop-in co-op already works.
 | Our own transport: direct ICE link (libjuice, STUN, optional TURN), signalled by the launcher's room server | done |
 | Podrace: the launcher, the room server and the rebranded emulator; Linux and Windows release zips, and a Windows installer (MSI) with GameCube adapter setup | done |
 | Co-op runs with two players on different networks | done |
-| Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, player names, gecko codes | done |
+| Room settings the host controls: input delay, Wii or fast loads, dual core, drop-out pause, player names, mods, Gecko codes | done |
+| Mods for this game: code that Podrace puts in the game's memory, with room for more than Gecko codes have (see [docs/gc-modding.md](docs/gc-modding.md)) | done |
 | Spectating: the host plays ports 1 and 2 and the guest watches | done |
 | Replays: each run saved as one `.podrace` file, with seeking | done |
 | Player names over each player, drawn by the game as an in-game mod (see "Player names") | done |

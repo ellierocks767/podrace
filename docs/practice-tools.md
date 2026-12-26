@@ -45,10 +45,12 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 
 ## Input display
 
-- A panel for each player who is in the game: Player 1's at the bottom left, Player 2's at the bottom
-  right, with a line in the player's colour.
-- The stick is a round gate with a cross, and a knob that moves as far as the stick is pushed. The
-  buttons are where they are on a controller, dim until held.
-- PC shows the game's own five buttons, since players can choose their keys: Jump, Attack, Special, Tag
-  and Pause. GameCube shows A, X, B, Y and Start.
+- One for each player who is in the game: Player 1's at the bottom left, Player 2's at the bottom right,
+  in line with their hearts and portrait. It is drawn like the game's HUD, with no panel behind it.
+- The stick sits in a ring in the player's colour, like the portrait's. Next to it are Pause and then the
+  other buttons, dim until held. Player 2's order from the edge is Player 1's mirrored, but the buttons
+  keep the places they have on a controller.
+- PC shows the game's own five buttons by a letter, since players choose their own keys: Jump, Attack,
+  Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and Start, L, R
+  and Z.
 - It shows what the game got that frame and changes nothing.

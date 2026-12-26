@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The launcher checks a mod's file and unpacks it (podrace/src/pc_mod_files.rs). Its folder holds:
+// The launcher checks a mod's file and unpacks it (podrace/src/mod_files.rs). Its folder holds:
 //   mod.txt    1 if it changes the game or 0, then its name, each on its own line
 //   mod.dll    the code, if it has any, as mods.py packs it
 //   textures/  the pictures, as in mods/
