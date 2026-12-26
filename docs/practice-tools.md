@@ -33,9 +33,8 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   level is asked for. An end scene stops only the room's time.
 - In between it counts every step, through splits, doors, deaths, lost vehicles and retries, including the
   steps where the room's time waits.
-- Restart in the pause menu or a room retry in the first room starts the level's time over with the room's.
-  The first room lasts until the first split, so a door that doesn't split is still in it. After that split
-  the level's time runs on.
+- Restart in the pause menu or a room retry before any door starts the level's time over with the room's.
+  Once a door in the chapter has been passed, whether or not it splits, the level's time runs on.
 - Once stopped, the level's time stays until the next chapter starts at 0 or the title clears it. Leaving a
   chapter unfinished for the diner hides it.
 - In the diner, outros and status screens only the lower line and the stopped level's time show. The title

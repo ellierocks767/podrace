@@ -22,7 +22,7 @@ typedef struct {
     uint8_t level_waiting;   // As `waiting`, but only as the chapter starts.
     uint8_t level_ended;     // It has stopped, or there is no chapter to time.
     uint8_t level_shown;     // There is a time to show, running or stopped.
-    uint8_t first_room;      // No room of the chapter has begun since its first.
+    uint8_t first_room;      // No door of the chapter has been passed, and no room has begun since its first.
 } State;
 MOD_KEEP(State, state);
 
@@ -117,7 +117,7 @@ static void next_room(void) {
     state->first_room = 0;
 }
 
-// Only in the first room does this take the level's time back too.
+// Only before the chapter's first door does this take the level's time back too.
 static void room_again(int level) {
     state->time = 0;
     state->waiting = 1;
@@ -138,6 +138,12 @@ static void copy_door(void) {
 }
 
 static int door_changed(void) { return strncmp(DOOR, state->door, sizeof(state->door) - 1) != 0; }
+
+// Any door counts, whether or not a room begins there. A load without a door leaves the name empty.
+static void note_door(void) {
+    if (*DOOR && door_changed())
+        state->first_room = 0;
+}
 
 // The pause menu's Restart sets WHOLE without the bits a lost vehicle or escort sets.
 static int pause_restart(void) { return RESTART != NONE && WHOLE && !(RESET_BITS & 0x70); }
@@ -207,6 +213,7 @@ static void follow(int level, int target) {
     }
     if (chapter == OUTSIDE)
         return;
+    note_door();
     if (pause_restart()) {
         room_again(level);
         return;
@@ -249,6 +256,7 @@ static void leaving(void) {
     int chapter = chapter_of(level);
     if (state->seen && chapter != OUTSIDE && level != TITLE) {
         int over = chapter_of(target) == chapter && after_chapter(target);
+        note_door();
         if (pause_restart() || (restart == NONE && target == level && !after_chapter(level))) {
             room_again(level);
         } else {

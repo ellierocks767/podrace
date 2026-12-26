@@ -4,7 +4,7 @@ the previous split below it, smaller and white. A retry starts the room's time o
 split.
 
 The level's time runs from the first room until the outro or status screen starts, through every room,
-door, death and retry. Only a restart in the first room starts it over. Then it stays up until the next
+door, death and retry. Only a restart before the first door starts it over. Then it stays up until the next
 level or the title.
 
 The game's hints at the bottom of the screen are hidden while this mod is on. The line on the save screen
@@ -41,7 +41,8 @@ The level's time, compared with the loader's count of game steps:
   the same as the count.
 - It stays as it was through the status screen and the diner, starts at 0 in the next level, and the title
   clears it. Leaving for the diner without finishing hides it.
-- After a door that doesn't split, as in level 121, a restart still starts both times over.
+- A New Hope, from level 120 through a door that doesn't split to 121: there both restarts start only the
+  room's time over. In 120, before the door, they start both over, also the second time in a row.
 - Clear of the HUD at native resolution in levels 2, 27, 40, 49, 76, 81 and 120, with one player and
   with two, and as wide as 600 minutes. A minikit being picked up wasn't seen.
 - Two linked players with all three practice mods, Nocuts Noships, Fast loads and nametags: 4,000 frames, 66
