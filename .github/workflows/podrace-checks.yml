@@ -17,6 +17,9 @@ name: podrace checks
 on:
   pull_request:
     branches: [main]
+  # Only the launcher job, for its cache: pull requests can restore only what main saved.
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -104,6 +107,7 @@ jobs:
         with:
           workspaces: Launcher
           shared-key: podrace-checks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Tests
         working-directory: Launcher
@@ -115,7 +119,7 @@ jobs:
 
   gc:
     needs: [compat]
-    if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.compat.outputs.docs_only == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -134,7 +138,7 @@ jobs:
 
   pc:
     needs: [compat]
-    if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.compat.outputs.docs_only == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -209,7 +213,7 @@ jobs:
 
   emulator:
     needs: [compat]
-    if: needs.compat.outputs.emulator != ''
+    if: github.event_name != 'push' && needs.compat.outputs.emulator != ''
     runs-on: ubuntu-22.04 # the release's OS and compiler
     timeout-minutes: 120
     steps:
