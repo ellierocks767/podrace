@@ -7,11 +7,12 @@
 //! starts, `podrace-pc.dll` appends the rest while it runs, and either can read the whole file. The magic
 //! differs from GameCube's `PODR` (`replays.rs`), so neither kind can be opened as the other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -385,11 +386,9 @@ impl Reader {
         })
     }
 
-    /// The next chunk's tag, length and payload, or None at the end of the file or where it's cut
-    /// short or damaged. Without `check`, skips the checksum and reads only `full_tags` in full and
-    /// the start of the others.
-    fn next_with(&mut self, check: bool, full_tags: &[u8]) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
-        const START: u64 = 12;
+    /// Reads the next chunk header without allocating or reading the payload.
+    /// Returns `(tag, payload_len, checksum_len)` or `None` at EOF or truncation.
+    fn next_header(&mut self) -> io::Result<Option<(u8, u64, u64)>> {
         if self.left < CHUNK_HEADER_SIZE {
             return Ok(None);
         }
@@ -403,10 +402,36 @@ impl Reader {
             return Ok(None);
         }
         self.left -= len + sum_size;
-        let want = if check || full_tags.contains(&tag) { len } else { len.min(START) };
-        let mut payload = vec![0u8; want as usize];
+        Ok(Some((tag, len, sum_size)))
+    }
+
+    fn skip(&mut self, bytes: u64) -> io::Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let offset = i64::try_from(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk too large to seek"))?;
+        self.file.seek_relative(offset)
+    }
+
+    /// Reads the next chunk in full while verifying its running CRC-32 checksum.
+    fn next_checked(&mut self) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
+        if self.left < CHUNK_HEADER_SIZE {
+            return Ok(None);
+        }
+        let mut header = [0u8; CHUNK_HEADER_SIZE as usize];
+        self.file.read_exact(&mut header)?;
+        self.left -= CHUNK_HEADER_SIZE;
+        let tag = header[0];
+        let len = u64::from(word(&header, 1));
+        let sum_size = if self.version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
+        if len + sum_size > self.left {
+            return Ok(None);
+        }
+        self.left -= len + sum_size;
+        let mut payload = vec![0u8; len as usize];
         self.file.read_exact(&mut payload)?;
-        if check && sum_size != 0 {
+        if sum_size != 0 {
             let mut stored = [0u8; CHECKSUM_SIZE as usize];
             self.file.read_exact(&mut stored)?;
             let mut sum = crc32fast::Hasher::new_with_initial(self.sum);
@@ -416,58 +441,112 @@ impl Reader {
             if self.sum != u32::from_le_bytes(stored) {
                 return Ok(None);
             }
-        } else {
-            self.file.seek_relative((len - want + sum_size) as i64)?;
         }
         Ok(Some((tag, len as usize, payload)))
     }
 
-    fn next(&mut self, check: bool) -> io::Result<Option<(u8, usize, Vec<u8>)>> {
-        self.next_with(check, &[TAG_META, TAG_MODS])
-    }
-
     /// Reads the file through. `check` reads every byte and stops at the first damage; without it
-    /// the saves are left out.
+    /// the saves are left out and skipped chunks are seeked past without allocation.
     fn contents(&mut self, check: bool) -> io::Result<Contents> {
         let mut found = Contents { desynced: self.version == FORMAT_DESYNCED, ..Default::default() };
-        while let Some((tag, len, payload)) = self.next(check)? {
+        if check {
+            while let Some((tag, len, payload)) = self.next_checked()? {
+                match tag {
+                    TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
+                    TAG_MODS => {
+                        // One that can't be read must not look like a run without mods.
+                        found.mods = Some(serde_json::from_slice::<ModList>(&payload).map_or_else(
+                            |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
+                            |list| list.mods,
+                        ));
+                    }
+                    TAG_SAVES => {
+                        found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
+                    }
+                    TAG_FRAMES => {
+                        if len < 8 {
+                            break;
+                        }
+                        let frames = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
+                        let hashes = usize::from(u16::from_le_bytes([payload[6], payload[7]]));
+                        if len != 8 + frames * 4 + hashes * 8
+                            || u64::from(word(&payload, 0)) != u64::from(found.frames) + 1
+                        {
+                            break;
+                        }
+                        found.frames = found.frames.saturating_add(frames as u32);
+                        found.hashes = found.hashes.saturating_add(hashes as u32);
+                    }
+                    TAG_DESYNC if len >= 4 => {
+                        found.desynced = true;
+                        found.repairs += u32::from(word(&payload, 0) == DESYNC_REPAIRED);
+                    }
+                    TAG_FOOTER => {
+                        found.complete = len == 12
+                            && &payload[8..12] == FOOTER_MAGIC
+                            && word(&payload, 0) == found.frames;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(found);
+        }
+
+        while let Some((tag, len, sum_size)) = self.next_header()? {
             match tag {
-                TAG_META => found.meta = serde_json::from_slice(&payload).ok(),
+                TAG_META => {
+                    let mut payload = vec![0u8; len as usize];
+                    self.file.read_exact(&mut payload)?;
+                    self.skip(sum_size)?;
+                    found.meta = serde_json::from_slice(&payload).ok();
+                }
                 TAG_MODS => {
+                    let mut payload = vec![0u8; len as usize];
+                    self.file.read_exact(&mut payload)?;
+                    self.skip(sum_size)?;
                     // One that can't be read must not look like a run without mods.
                     found.mods = Some(serde_json::from_slice::<ModList>(&payload).map_or_else(
                         |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
                         |list| list.mods,
                     ));
                 }
-                TAG_SAVES if check => {
-                    found.saves = Some(decode_saves(&payload).ok_or(OpenError::InvalidSaves));
-                }
                 TAG_FRAMES => {
                     if len < 8 {
                         break;
                     }
-                    let frames = usize::from(u16::from_le_bytes([payload[4], payload[5]]));
-                    let hashes = usize::from(u16::from_le_bytes([payload[6], payload[7]]));
-                    if len != 8 + frames * 4 + hashes * 8
-                        || u64::from(word(&payload, 0)) != u64::from(found.frames) + 1
+                    let mut prefix = [0u8; 8];
+                    self.file.read_exact(&mut prefix)?;
+                    let frames = usize::from(u16::from_le_bytes([prefix[4], prefix[5]]));
+                    let hashes = usize::from(u16::from_le_bytes([prefix[6], prefix[7]]));
+                    if len as usize != 8 + frames * 4 + hashes * 8
+                        || u64::from(word(&prefix, 0)) != u64::from(found.frames) + 1
                     {
                         break;
                     }
                     found.frames = found.frames.saturating_add(frames as u32);
                     found.hashes = found.hashes.saturating_add(hashes as u32);
+                    self.skip(len - 8 + sum_size)?;
                 }
                 TAG_DESYNC if len >= 4 => {
+                    let mut kind = [0u8; 4];
+                    self.file.read_exact(&mut kind)?;
                     found.desynced = true;
-                    found.repairs += u32::from(word(&payload, 0) == DESYNC_REPAIRED);
+                    found.repairs += u32::from(word(&kind, 0) == DESYNC_REPAIRED);
+                    self.skip(len - 4 + sum_size)?;
                 }
                 TAG_FOOTER => {
-                    found.complete = len == 12
-                        && &payload[8..12] == FOOTER_MAGIC
-                        && word(&payload, 0) == found.frames;
+                    if len == 12 {
+                        let mut body = [0u8; 12];
+                        self.file.read_exact(&mut body)?;
+                        found.complete = &body[8..12] == FOOTER_MAGIC
+                            && word(&body, 0) == found.frames;
+                    }
                     break;
                 }
-                _ => {}
+                _ => {
+                    self.skip(len + sum_size)?;
+                }
             }
         }
         Ok(found)
@@ -625,8 +704,12 @@ pub fn load_checked(path: &Path) -> Result<PcReplay, OpenError> {
         reader.contents(false)?
     } else {
         // Only META, which later formats are meant to keep first, to say what the file is.
-        let meta = match reader.next(false)? {
-            Some((TAG_META, _, payload)) => serde_json::from_slice(&payload).ok(),
+        let meta = match reader.next_header()? {
+            Some((TAG_META, len, _)) => {
+                let mut payload = vec![0u8; len as usize];
+                reader.file.read_exact(&mut payload)?;
+                serde_json::from_slice(&payload).ok()
+            }
             _ => None,
         };
         Contents { meta, ..Default::default() }
@@ -658,10 +741,10 @@ pub fn load(path: &Path) -> Option<PcReplay> {
 
 /// Every saved PC replay, newest first, with the ones this PC recorded marked.
 pub fn list_all(data: &Path) -> Vec<PcReplay> {
-    let recorded = recorded(data);
+    let recorded_sizes: HashSet<u64> = recorded(data).into_iter().map(|(_, size)| size).collect();
     let mut replays = list(&root(data));
     for replay in &mut replays {
-        replay.own = recorded.iter().any(|(_, size)| *size == replay.size);
+        replay.own = recorded_sizes.contains(&replay.size);
     }
     replays
 }
@@ -670,14 +753,170 @@ fn list(root: &Path) -> Vec<PcReplay> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
-    let mut replays: Vec<PcReplay> = entries
+    let paths: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .filter_map(|e| load(&e.path()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION))
         .collect();
+    let mut replays: Vec<PcReplay> = if paths.len() >= 8 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8)
+            .min(paths.len() / 4)
+            .max(1);
+        if workers <= 1 {
+            paths.iter().filter_map(|p| load(p)).collect()
+        } else {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut local = Vec::new();
+                            loop {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                if idx >= paths.len() {
+                                    break;
+                                }
+                                if let Some(r) = load(&paths[idx]) {
+                                    local.push(r);
+                                }
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(paths.len());
+                for h in handles {
+                    all.extend(h.join().unwrap_or_default());
+                }
+                all
+            })
+        }
+    } else {
+        paths.iter().filter_map(|p| load(p)).collect()
+    };
     replays.sort_by(|a, b| {
         (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
     replays
+}
+
+fn parse_summary_markers(
+    payload: &[u8],
+    last_level: &mut Option<u32>,
+    last_paused: &mut bool,
+    markers: &mut Vec<replays::Marker>,
+    include_pauses: bool,
+) {
+    for entry in payload.chunks_exact(SUMMARY_BYTES) {
+        let frame = word(entry, 0);
+        let level = word(entry, 8);
+        if level != u32::MAX && *last_level != Some(level) {
+            *last_level = Some(level);
+            markers.push(replays::Marker {
+                frame,
+                kind: replays::MarkerKind::Level,
+                level: level as i32,
+                label: replays::format_level(level as i32),
+            });
+        }
+        if include_pauses {
+            let paused = word(entry, 20) != 0;
+            if paused && !*last_paused {
+                markers.push(replays::Marker {
+                    frame,
+                    kind: replays::MarkerKind::Pause,
+                    level: -1,
+                    label: "Paused".into(),
+                });
+            }
+            *last_paused = paused;
+        }
+    }
+}
+
+fn parse_event_marker(payload: &[u8], markers: &mut Vec<replays::Marker>) {
+    if payload.len() >= 12 {
+        let kind = word(payload, 0);
+        let frame = word(payload, 4);
+        if kind == EVENT_LOAD {
+            markers.push(replays::Marker {
+                frame,
+                kind: replays::MarkerKind::Load,
+                level: -1,
+                label: "Load".into(),
+            });
+        }
+    }
+}
+
+fn parse_desync_marker(payload: &[u8], markers: &mut Vec<replays::Marker>) {
+    if payload.len() < 24 {
+        return;
+    }
+    let kind = word(payload, 0);
+    let first = word(payload, 8);
+    match kind {
+        DESYNC_FOUND => {
+            if !markers
+                .iter()
+                .any(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
+            {
+                markers.push(replays::Marker {
+                    frame: first,
+                    kind: replays::MarkerKind::Desync,
+                    level: -1,
+                    label: "Desync".into(),
+                });
+            }
+        }
+        DESYNC_REPAIRED => {
+            if let Some(existing) = markers
+                .iter_mut()
+                .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
+            {
+                existing.label = "Desync (repaired)".into();
+            } else {
+                markers.push(replays::Marker {
+                    frame: first,
+                    kind: replays::MarkerKind::Desync,
+                    level: -1,
+                    label: "Desync (repaired)".into(),
+                });
+            }
+        }
+        DESYNC_GAVE_UP => {
+            if let Some(existing) = markers
+                .iter_mut()
+                .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
+            {
+                existing.label = "Desync (gave up)".into();
+            } else {
+                markers.push(replays::Marker {
+                    frame: first,
+                    kind: replays::MarkerKind::Desync,
+                    level: -1,
+                    label: "Desync (gave up)".into(),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hash_start_saves(payload: &[u8]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(saves) = decode_saves(payload) {
+        for (name, bytes) in saves {
+            if name.starts_with("lsw_") {
+                let hash = format!("{:x}", Sha256::digest(&bytes));
+                out.insert(name, hash);
+            }
+        }
+    }
+    out
 }
 
 /// Extracts timeline markers (levels, loads, pauses and desyncs) from a `.podrace-pc` file
@@ -690,98 +929,28 @@ pub fn timeline(path: &Path) -> Result<Vec<replays::Marker>, OpenError> {
     let mut markers = Vec::new();
     let mut last_level: Option<u32> = None;
     let mut last_paused = false;
-    while let Some((tag, len, payload)) =
-        reader.next_with(false, &[TAG_SUMMARY, TAG_EVENT, TAG_DESYNC])?
-    {
+    let mut scratch = Vec::new();
+    while let Some((tag, len, sum_size)) = reader.next_header()? {
         match tag {
             TAG_SUMMARY => {
-                for entry in payload.chunks_exact(SUMMARY_BYTES) {
-                    let frame = word(entry, 0);
-                    let level = word(entry, 8);
-                    let paused = word(entry, 20) != 0;
-                    if level != u32::MAX && last_level != Some(level) {
-                        last_level = Some(level);
-                        markers.push(replays::Marker {
-                            frame,
-                            kind: replays::MarkerKind::Level,
-                            level: level as i32,
-                            label: replays::format_level(level as i32),
-                        });
-                    }
-                    if paused && !last_paused {
-                        markers.push(replays::Marker {
-                            frame,
-                            kind: replays::MarkerKind::Pause,
-                            level: -1,
-                            label: "Paused".into(),
-                        });
-                    }
-                    last_paused = paused;
-                }
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut markers, true);
             }
             TAG_EVENT if len >= 12 => {
-                let kind = word(&payload, 0);
-                let frame = word(&payload, 4);
-                if kind == EVENT_LOAD {
-                    markers.push(replays::Marker {
-                        frame,
-                        kind: replays::MarkerKind::Load,
-                        level: -1,
-                        label: "Load".into(),
-                    });
-                }
+                let mut body = [0u8; 12];
+                reader.file.read_exact(&mut body)?;
+                reader.skip(len - 12 + sum_size)?;
+                parse_event_marker(&body, &mut markers);
             }
             TAG_DESYNC if len >= 24 => {
-                let kind = word(&payload, 0);
-                let first = word(&payload, 8);
-                match kind {
-                    DESYNC_FOUND => {
-                        if !markers
-                            .iter()
-                            .any(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
-                        {
-                            markers.push(replays::Marker {
-                                frame: first,
-                                kind: replays::MarkerKind::Desync,
-                                level: -1,
-                                label: "Desync".into(),
-                            });
-                        }
-                    }
-                    DESYNC_REPAIRED => {
-                        if let Some(existing) = markers
-                            .iter_mut()
-                            .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
-                        {
-                            existing.label = "Desync (repaired)".into();
-                        } else {
-                            markers.push(replays::Marker {
-                                frame: first,
-                                kind: replays::MarkerKind::Desync,
-                                level: -1,
-                                label: "Desync (repaired)".into(),
-                            });
-                        }
-                    }
-                    DESYNC_GAVE_UP => {
-                        if let Some(existing) = markers
-                            .iter_mut()
-                            .find(|m| m.kind == replays::MarkerKind::Desync && m.frame == first)
-                        {
-                            existing.label = "Desync (gave up)".into();
-                        } else {
-                            markers.push(replays::Marker {
-                                frame: first,
-                                kind: replays::MarkerKind::Desync,
-                                level: -1,
-                                label: "Desync (gave up)".into(),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
+                let mut body = [0u8; 24];
+                reader.file.read_exact(&mut body)?;
+                reader.skip(len - 24 + sum_size)?;
+                parse_desync_marker(&body, &mut markers);
             }
-            _ => {}
+            _ => reader.skip(len + sum_size)?,
         }
     }
     markers.sort_by_key(|m| (m.frame, m.kind));
@@ -793,30 +962,140 @@ struct EndSavesChunk {
     slots: BTreeMap<String, String>,
 }
 
+/// Reads both timeline markers and per-room splits (`TAG_ROOMS`, falling back to `TAG_SUMMARY` on
+/// older recordings) in a single buffered pass.
+pub fn timeline_and_rooms(
+    path: &Path,
+) -> Result<(Vec<replays::Marker>, Vec<replays::RoomSplit>), OpenError> {
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
+    }
+    let mut markers = Vec::new();
+    let mut rooms = Vec::new();
+    let mut last_level: Option<u32> = None;
+    let mut last_paused = false;
+    let mut footer_frames = 0u32;
+    let mut scanned_frames = 0u32;
+    let mut frames_ok = true;
+    let mut scratch = Vec::new();
+    while let Some((tag, len, sum_size)) = reader.next_header()? {
+        match tag {
+            TAG_SUMMARY => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut markers, true);
+            }
+            TAG_EVENT if len >= 12 => {
+                let mut body = [0u8; 12];
+                reader.file.read_exact(&mut body)?;
+                reader.skip(len - 12 + sum_size)?;
+                parse_event_marker(&body, &mut markers);
+            }
+            TAG_DESYNC if len >= 24 => {
+                let mut body = [0u8; 24];
+                reader.file.read_exact(&mut body)?;
+                reader.skip(len - 24 + sum_size)?;
+                parse_desync_marker(&body, &mut markers);
+            }
+            TAG_ROOMS => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                rooms.extend(replays::decode_rooms(&scratch));
+            }
+            TAG_FRAMES if frames_ok && len >= 8 => {
+                let mut prefix = [0u8; 8];
+                reader.file.read_exact(&mut prefix)?;
+                let frames = usize::from(u16::from_le_bytes([prefix[4], prefix[5]]));
+                let hashes = usize::from(u16::from_le_bytes([prefix[6], prefix[7]]));
+                if len as usize == 8 + frames * 4 + hashes * 8
+                    && u64::from(word(&prefix, 0)) == u64::from(scanned_frames) + 1
+                {
+                    scanned_frames = scanned_frames.saturating_add(frames as u32);
+                } else {
+                    frames_ok = false;
+                }
+                reader.skip(len - 8 + sum_size)?;
+            }
+            TAG_FOOTER if len >= 12 => {
+                let mut body = [0u8; 12];
+                reader.file.read_exact(&mut body)?;
+                if &body[8..12] == FOOTER_MAGIC {
+                    footer_frames = word(&body, 0);
+                }
+                reader.skip(len - 12 + sum_size)?;
+            }
+            _ => reader.skip(len + sum_size)?,
+        }
+    }
+    markers.sort_by_key(|m| (m.frame, m.kind));
+    if rooms.is_empty() {
+        let total_frames = if footer_frames > 0 { footer_frames } else { scanned_frames };
+        rooms = replays::derive_rooms_from_markers(&markers, total_frames);
+    }
+    Ok((markers, rooms))
+}
+
 /// Reads per-room splits (`TAG_ROOMS`) from a `.podrace-pc` file, falling back to spans derived
-/// from `TAG_SUMMARY` on older recordings.
+/// from `TAG_SUMMARY` on older recordings, in a single buffered pass.
 pub fn rooms(path: &Path) -> Result<Vec<replays::RoomSplit>, OpenError> {
     let mut reader = Reader::open(path)?;
     if !readable(reader.version) {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
     let mut out = Vec::new();
-    let mut total_frames = 0u32;
-    while let Some((tag, len, payload)) = reader.next_with(false, &[TAG_ROOMS, TAG_FOOTER])? {
+    let mut level_markers = Vec::new();
+    let mut last_level: Option<u32> = None;
+    let mut last_paused = false;
+    let mut footer_frames = 0u32;
+    let mut scanned_frames = 0u32;
+    let mut frames_ok = true;
+    let mut scratch = Vec::new();
+    while let Some((tag, len, sum_size)) = reader.next_header()? {
         match tag {
-            TAG_ROOMS => out.extend(replays::decode_rooms(&payload)),
-            TAG_FOOTER if len >= 12 && &payload[8..12] == FOOTER_MAGIC => {
-                total_frames = word(&payload, 0);
+            TAG_ROOMS => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                out.extend(replays::decode_rooms(&scratch));
             }
-            _ => {}
+            TAG_SUMMARY => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut level_markers, false);
+            }
+            TAG_FRAMES if frames_ok && len >= 8 => {
+                let mut prefix = [0u8; 8];
+                reader.file.read_exact(&mut prefix)?;
+                let frames = usize::from(u16::from_le_bytes([prefix[4], prefix[5]]));
+                let hashes = usize::from(u16::from_le_bytes([prefix[6], prefix[7]]));
+                if len as usize == 8 + frames * 4 + hashes * 8
+                    && u64::from(word(&prefix, 0)) == u64::from(scanned_frames) + 1
+                {
+                    scanned_frames = scanned_frames.saturating_add(frames as u32);
+                } else {
+                    frames_ok = false;
+                }
+                reader.skip(len - 8 + sum_size)?;
+            }
+            TAG_FOOTER if len >= 12 => {
+                let mut body = [0u8; 12];
+                reader.file.read_exact(&mut body)?;
+                if &body[8..12] == FOOTER_MAGIC {
+                    footer_frames = word(&body, 0);
+                }
+                reader.skip(len - 12 + sum_size)?;
+            }
+            _ => reader.skip(len + sum_size)?,
         }
     }
     if out.is_empty() {
-        let markers = timeline(path)?;
-        if total_frames == 0 {
-            total_frames = load_checked(path).map(|r| r.frames).unwrap_or(0);
-        }
-        out = replays::derive_rooms_from_markers(&markers, total_frames);
+        level_markers.sort_by_key(|m| (m.frame, m.kind));
+        let total_frames = if footer_frames > 0 { footer_frames } else { scanned_frames };
+        out = replays::derive_rooms_from_markers(&level_markers, total_frames);
     }
     Ok(out)
 }
@@ -828,11 +1107,17 @@ pub fn end_saves(path: &Path) -> Result<BTreeMap<String, String>, OpenError> {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
     let mut slots = BTreeMap::new();
-    while let Some((tag, _, payload)) = reader.next_with(false, &[TAG_END_SAVES])? {
+    let mut scratch = Vec::new();
+    while let Some((tag, len, sum_size)) = reader.next_header()? {
         if tag == TAG_END_SAVES {
-            if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&payload) {
+            scratch.resize(len as usize, 0);
+            reader.file.read_exact(&mut scratch)?;
+            reader.skip(sum_size)?;
+            if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&scratch) {
                 slots = parsed.slots;
             }
+        } else {
+            reader.skip(len + sum_size)?;
         }
     }
     Ok(slots)
@@ -844,21 +1129,267 @@ pub fn start_save_hashes(path: &Path) -> Result<BTreeMap<String, String>, OpenEr
     if !readable(reader.version) {
         return Err(OpenError::UnsupportedFormat(reader.version));
     }
-    let mut out = BTreeMap::new();
-    while let Some((tag, _, payload)) = reader.next_with(false, &[TAG_SAVES])? {
+    while let Some((tag, len, sum_size)) = reader.next_header()? {
         if tag == TAG_SAVES {
-            if let Some(saves) = decode_saves(&payload) {
-                for (name, bytes) in saves {
-                    if name.starts_with("lsw_") {
-                        let hash = format!("{:x}", Sha256::digest(&bytes));
-                        out.insert(name, hash);
-                    }
+            let mut payload = vec![0u8; len as usize];
+            reader.file.read_exact(&mut payload)?;
+            return Ok(hash_start_saves(&payload));
+        }
+        reader.skip(len + sum_size)?;
+    }
+    Ok(BTreeMap::new())
+}
+
+#[derive(Default)]
+pub(crate) struct PcChainDetails {
+    pub rooms: Vec<replays::RoomSplit>,
+    pub start_saves: BTreeMap<String, String>,
+    pub end_saves: BTreeMap<String, String>,
+}
+
+/// Reads rooms (with `TAG_SUMMARY` fallback), starting save hashes, and ending save hashes in one
+/// buffered pass, skipping frames and saved states.
+pub(crate) fn chain_details(path: &Path, fallback_frames: u32) -> Result<PcChainDetails, OpenError> {
+    let mut reader = Reader::open(path)?;
+    if !readable(reader.version) {
+        return Err(OpenError::UnsupportedFormat(reader.version));
+    }
+    let mut details = PcChainDetails::default();
+    let mut got_start_saves = false;
+    let mut level_markers = Vec::new();
+    let mut last_level: Option<u32> = None;
+    let mut last_paused = false;
+    let mut footer_frames = 0u32;
+    let mut scratch = Vec::new();
+    while let Some((tag, len, sum_size)) = reader.next_header()? {
+        match tag {
+            TAG_SAVES if !got_start_saves => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                details.start_saves = hash_start_saves(&scratch);
+                got_start_saves = true;
+            }
+            TAG_ROOMS => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                details.rooms.extend(replays::decode_rooms(&scratch));
+            }
+            TAG_END_SAVES => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&scratch) {
+                    details.end_saves = parsed.slots;
                 }
             }
-            break;
+            TAG_SUMMARY => {
+                scratch.resize(len as usize, 0);
+                reader.file.read_exact(&mut scratch)?;
+                reader.skip(sum_size)?;
+                parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut level_markers, false);
+            }
+            TAG_FOOTER if len >= 12 => {
+                let mut body = [0u8; 12];
+                reader.file.read_exact(&mut body)?;
+                if &body[8..12] == FOOTER_MAGIC {
+                    footer_frames = word(&body, 0);
+                }
+                reader.skip(len - 12 + sum_size)?;
+            }
+            _ => reader.skip(len + sum_size)?,
         }
     }
-    Ok(out)
+    if details.rooms.is_empty() {
+        level_markers.sort_by_key(|m| (m.frame, m.kind));
+        let total_frames = if footer_frames > 0 { footer_frames } else { fallback_frames };
+        details.rooms = replays::derive_rooms_from_markers(&level_markers, total_frames);
+    }
+    Ok(details)
+}
+
+/// Single-pass inspection for combined runs: loads metadata, mods, frame counts, rooms (with
+/// `TAG_SUMMARY` fallback), start/end save hashes, and full-file SHA-256 in one sequential pass.
+pub(crate) fn inspect_for_combine(
+    path: &Path,
+) -> Result<(PcReplay, PcChainDetails, String), OpenError> {
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < HEADER_SIZE {
+        return Err(OpenError::InvalidFormat);
+    }
+    let mut reader = BufReader::with_capacity(64 << 10, replays::HashingReader::new(file));
+    let mut header = [0u8; HEADER_SIZE as usize];
+    reader.read_exact(&mut header)?;
+    if &header[0..4] == GAMECUBE_MAGIC {
+        return Err(OpenError::GameCubeReplay);
+    }
+    if &header[0..4] != MAGIC {
+        return Err(OpenError::InvalidFormat);
+    }
+    let version = u16::from_le_bytes([header[4], header[5]]);
+    let known = readable(version);
+    let sum_size = if version >= FORMAT_CHECKSUMS { CHECKSUM_SIZE } else { 0 };
+    let mut left = file_len - HEADER_SIZE;
+
+    let mut found = Contents {
+        desynced: version == FORMAT_DESYNCED,
+        ..Default::default()
+    };
+    let mut details = PcChainDetails::default();
+
+    if !known {
+        if left >= CHUNK_HEADER_SIZE {
+            let mut ch = [0u8; CHUNK_HEADER_SIZE as usize];
+            reader.read_exact(&mut ch)?;
+            left -= CHUNK_HEADER_SIZE;
+            let tag = ch[0];
+            let len = u64::from(word(&ch, 1));
+            if tag == TAG_META && len + sum_size <= left {
+                let mut payload = vec![0u8; len as usize];
+                reader.read_exact(&mut payload)?;
+                found.meta = serde_json::from_slice(&payload).ok();
+            }
+        }
+    } else {
+        let mut got_start_saves = false;
+        let mut level_markers = Vec::new();
+        let mut last_level: Option<u32> = None;
+        let mut last_paused = false;
+        let mut footer_frames = 0u32;
+        let mut contents_active = true;
+        let mut scratch = Vec::new();
+
+        while left >= CHUNK_HEADER_SIZE {
+            let mut ch = [0u8; CHUNK_HEADER_SIZE as usize];
+            reader.read_exact(&mut ch)?;
+            left -= CHUNK_HEADER_SIZE;
+            let tag = ch[0];
+            let len = u64::from(word(&ch, 1));
+            if len + sum_size > left {
+                break;
+            }
+            left -= len + sum_size;
+
+            match tag {
+                TAG_META if contents_active => {
+                    scratch.resize(len as usize, 0);
+                    reader.read_exact(&mut scratch)?;
+                    replays::skip_buffered(&mut reader, sum_size)?;
+                    found.meta = serde_json::from_slice(&scratch).ok();
+                }
+                TAG_MODS if contents_active => {
+                    scratch.resize(len as usize, 0);
+                    reader.read_exact(&mut scratch)?;
+                    replays::skip_buffered(&mut reader, sum_size)?;
+                    found.mods = Some(serde_json::from_slice::<ModList>(&scratch).map_or_else(
+                        |_| vec![Used { name: "unknown".into(), changes_game: true, ..Used::default() }],
+                        |list| list.mods,
+                    ));
+                }
+                TAG_SAVES if !got_start_saves => {
+                    scratch.resize(len as usize, 0);
+                    reader.read_exact(&mut scratch)?;
+                    replays::skip_buffered(&mut reader, sum_size)?;
+                    details.start_saves = hash_start_saves(&scratch);
+                    got_start_saves = true;
+                }
+                TAG_FRAMES if contents_active => {
+                    if len < 8 {
+                        contents_active = false;
+                        replays::skip_buffered(&mut reader, len + sum_size)?;
+                    } else {
+                        let mut prefix = [0u8; 8];
+                        reader.read_exact(&mut prefix)?;
+                        let frames = usize::from(u16::from_le_bytes([prefix[4], prefix[5]]));
+                        let hashes = usize::from(u16::from_le_bytes([prefix[6], prefix[7]]));
+                        if len as usize != 8 + frames * 4 + hashes * 8
+                            || u64::from(word(&prefix, 0)) != u64::from(found.frames) + 1
+                        {
+                            contents_active = false;
+                        } else {
+                            found.frames = found.frames.saturating_add(frames as u32);
+                            found.hashes = found.hashes.saturating_add(hashes as u32);
+                        }
+                        replays::skip_buffered(&mut reader, len - 8 + sum_size)?;
+                    }
+                }
+                TAG_DESYNC if contents_active && len >= 4 => {
+                    let mut kind = [0u8; 4];
+                    reader.read_exact(&mut kind)?;
+                    found.desynced = true;
+                    found.repairs += u32::from(word(&kind, 0) == DESYNC_REPAIRED);
+                    replays::skip_buffered(&mut reader, len - 4 + sum_size)?;
+                }
+                TAG_SUMMARY => {
+                    scratch.resize(len as usize, 0);
+                    reader.read_exact(&mut scratch)?;
+                    replays::skip_buffered(&mut reader, sum_size)?;
+                    parse_summary_markers(&scratch, &mut last_level, &mut last_paused, &mut level_markers, false);
+                }
+                TAG_ROOMS => {
+                    scratch.resize(len as usize, 0);
+                    reader.read_exact(&mut scratch)?;
+                    replays::skip_buffered(&mut reader, sum_size)?;
+                    details.rooms.extend(replays::decode_rooms(&scratch));
+                }
+                TAG_END_SAVES => {
+                    scratch.resize(len as usize, 0);
+                    reader.read_exact(&mut scratch)?;
+                    replays::skip_buffered(&mut reader, sum_size)?;
+                    if let Ok(parsed) = serde_json::from_slice::<EndSavesChunk>(&scratch) {
+                        details.end_saves = parsed.slots;
+                    }
+                }
+                TAG_FOOTER => {
+                    if len >= 12 {
+                        let mut body = [0u8; 12];
+                        reader.read_exact(&mut body)?;
+                        if &body[8..12] == FOOTER_MAGIC {
+                            footer_frames = word(&body, 0);
+                            if contents_active && len == 12 && footer_frames == found.frames {
+                                found.complete = true;
+                            }
+                        }
+                        replays::skip_buffered(&mut reader, len - 12 + sum_size)?;
+                    } else {
+                        replays::skip_buffered(&mut reader, len + sum_size)?;
+                    }
+                    contents_active = false;
+                }
+                _ => {
+                    replays::skip_buffered(&mut reader, len + sum_size)?;
+                }
+            }
+        }
+
+        if found.frames == 0 {
+            return Err(OpenError::NoFrames);
+        }
+        if details.rooms.is_empty() {
+            level_markers.sort_by_key(|m| (m.frame, m.kind));
+            let total_frames = if footer_frames > 0 { footer_frames } else { found.frames };
+            details.rooms = replays::derive_rooms_from_markers(&level_markers, total_frames);
+        }
+    }
+
+    replays::drain_to_eof(&mut reader)?;
+    let sha256 = reader.into_inner().finalize_hex();
+    let replay = PcReplay {
+        path: path.to_path_buf(),
+        mods: found.mods(),
+        meta: found.meta.unwrap_or_default(),
+        frames: found.frames,
+        hashes: found.hashes,
+        size: file_len,
+        format_version: version,
+        truncated: known && !found.complete,
+        desynced: found.desynced,
+        repairs: found.repairs,
+        own: false,
+    };
+    Ok((replay, details, sha256))
 }
 
 /// Opens a PC replay for playback, checking every byte. A damaged file opens up to the damage.
@@ -1456,5 +1987,39 @@ mod tests {
         let exported = src_dir.path().join("shared.podrace-pc");
         export(&imported, &exported).unwrap();
         assert_eq!(fs::read(&imported).unwrap(), fs::read(&exported).unwrap());
+    }
+
+    #[test]
+    fn single_pass_timeline_rooms_and_chain_details_match_separate_calls() {
+        let root = tempfile::tempdir().unwrap();
+        // 1. Truncated PC replay without TAG_ROOMS or footer, with a large skipped TAG_STATE chunk.
+        let fallback_path = create(root.path(), &sample_meta(), &sample_mods(), &sample_saves()).unwrap();
+        append_frames_chunk(&fallback_path, 1, &vec![(0, 0); 120], &[(1, 1)]);
+        append(&fallback_path, 0x06, &vec![0x55; 96 * 1024]); // TAG_STATE skipped via seek_relative
+        let summary_entry = |frame: u32, level: u32| {
+            let mut words = [0u32; 20];
+            words[0] = frame;
+            words[2] = level;
+            words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<u8>>()
+        };
+        let mut summary = Vec::new();
+        summary.extend_from_slice(&summary_entry(1, 123));
+        summary.extend_from_slice(&summary_entry(60, 2));
+        append(&fallback_path, TAG_SUMMARY, &summary);
+
+        let loaded = load_checked(&fallback_path).unwrap();
+        assert_eq!(loaded.frames, 120);
+        assert!(loaded.truncated);
+        let (m1, r1) = timeline_and_rooms(&fallback_path).unwrap();
+        assert_eq!(m1, timeline(&fallback_path).unwrap());
+        assert_eq!(r1, rooms(&fallback_path).unwrap());
+        assert_eq!(r1.len(), 2);
+        assert_eq!((r1[0].start_frame, r1[0].end_frame), (1, 60));
+        assert_eq!((r1[1].start_frame, r1[1].end_frame), (60, 120));
+
+        let details = chain_details(&fallback_path, loaded.frames).unwrap();
+        assert_eq!(details.rooms, r1);
+        assert_eq!(details.start_saves, start_save_hashes(&fallback_path).unwrap());
+        assert_eq!(details.end_saves, end_saves(&fallback_path).unwrap());
     }
 }

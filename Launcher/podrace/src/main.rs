@@ -1427,9 +1427,7 @@ impl App {
         std::thread::spawn(move || {
             let list = pc_replays::list_all(&data);
             let combined = combined_runs::list(&pc_replays::root(&data), combined_runs::Platform::Pc);
-            let paths: Vec<_> = list.iter().map(|r| r.path.clone()).collect();
-            let suggestions =
-                combined_runs::detect_chains(combined_runs::Platform::Pc, &paths, &combined);
+            let suggestions = combined_runs::detect_chains_from_pc(&list, &combined);
             if events
                 .send(Event::PcReplaysListed(generation, list, combined, suggestions))
                 .is_ok()
@@ -1478,9 +1476,7 @@ impl App {
         std::thread::spawn(move || {
             let list = replays::list(&root);
             let combined = combined_runs::list(&root, combined_runs::Platform::Gc);
-            let paths: Vec<_> = list.iter().map(|r| r.path.clone()).collect();
-            let suggestions =
-                combined_runs::detect_chains(combined_runs::Platform::Gc, &paths, &combined);
+            let suggestions = combined_runs::detect_chains_from_gc(&list, &combined);
             if events
                 .send(Event::ReplaysListed(generation, list, combined, suggestions))
                 .is_ok()
