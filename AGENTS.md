@@ -52,7 +52,9 @@ build anything.
 
 ## CI
 
-- **Runners:** Linux, macOS and the small jobs run on Blacksmith runners. Windows stays on GitHub's
-  `windows-2025`, because the tree needs Visual Studio 2026 (`Source/PCH/pch.h`).
+- **Runners:** everything runs on GitHub's standard runners, free for a public repo, except the
+  Windows release, which uses Star's VM when it's up. Windows needs `windows-2025`, for Visual
+  Studio 2026 (`Source/PCH/pch.h`). Pull request code never runs on Star.
 - **Linux glibc floor:** the Linux release builds on Ubuntu 22.04, so the zip runs on glibc 2.35.
+  GitHub retires `ubuntu-22.04` on 2027-04-17; those jobs then need an `ubuntu:22.04` container.
 - **Compiler caches:** builds reuse only caches saved on `main`.

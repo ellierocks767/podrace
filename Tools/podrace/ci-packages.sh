@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ubuntu packages on a CI runner: Tools/podrace/ci-packages.sh PACKAGE...
 #
-# Blacksmith's apt mirror takes about 20 s to update and download what installs in 2, so the workflows
+# Updating apt and downloading takes far longer than installing, so the workflows
 # cache the downloaded packages in ~/.cache/podrace-apt. When those don't install as they are (the
 # runner's image moved on, or nothing is cached), this downloads the current ones and leaves them there.
 set -euo pipefail
