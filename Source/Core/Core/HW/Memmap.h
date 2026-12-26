@@ -83,6 +83,8 @@ public:
   ~MemoryManager();
 
   u32 GetRamSizeReal() const { return m_ram_size_real; }
+  // Addressable by the CPU, including Podrace's optional mod area above reported MEM1.
+  u32 GetMappedRamSize() const { return m_mapped_ram_size; }
   u32 GetRamSize() const { return m_ram_size; }
   u32 GetRamMask() const { return m_ram_mask; }
   u32 GetFakeVMemSize() const { return m_fakevmem_size; }
@@ -232,6 +234,7 @@ private:
   // Note: Writing to lowmem is done by IPL. If using retail IPL, it will
   // always be set to 24MB.
   u32 m_ram_size_real = 0;
+  u32 m_mapped_ram_size = 0;
   u32 m_ram_size = 0;
   u32 m_ram_mask = 0;
   u32 m_fakevmem_size = 0;

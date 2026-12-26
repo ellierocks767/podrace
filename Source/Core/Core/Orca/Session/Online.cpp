@@ -33,6 +33,7 @@
 #include "Core/Orca/Bridge.h"
 #include "Core/Orca/Bundle.h"
 #include "Core/Orca/Engine/Module.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
 #include "Core/HW/SI/SI_Device.h"
@@ -156,6 +157,7 @@ std::string ModKeyParts(const Profile& profile)
                          location.key, value);
   parts += UniversalKeyParts();
   parts += RunningUxKeyPart();
+  parts += Lsw1::GameMods::Key();
   return parts;
 }
 }  // namespace
@@ -237,6 +239,7 @@ std::string CompatibilityKeyParts()
   parts += "|disc=" + Env("ORCA_DISC_SHA1");
   // Version of what the in-game UX writes to emulated memory (name tags, mode locks).
   parts += RunningUxKeyPart();
+  parts += Lsw1::GameMods::Key();
   return parts;
 }
 

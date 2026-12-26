@@ -886,7 +886,7 @@ bool MMU::IsOptimizableRAMAddress(const u32 address, const u32 access_size) cons
 bool MMU::IsPhysicalRAMAddress(const u32 address) const
 {
   const u32 segment = address >> 28;
-  if (m_memory.GetRAM() && segment == 0x0 && (address & 0x0FFFFFFF) < m_memory.GetRamSizeReal())
+  if (m_memory.GetRAM() && segment == 0x0 && (address & 0x0FFFFFFF) < m_memory.GetMappedRamSize())
   {
     return true;
   }
@@ -1971,7 +1971,7 @@ void MMU::UpdateBATs(BatTable& bat_table, u32 base_spr)
           {
             valid_bit |= BAT_PHYSICAL_BIT;
           }
-          else if (physical_address < m_memory.GetRamSizeReal())
+          else if (physical_address < m_memory.GetMappedRamSize())
           {
             valid_bit |= BAT_PHYSICAL_BIT;
           }
