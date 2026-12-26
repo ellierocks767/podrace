@@ -34,8 +34,16 @@ static void read_pad(unsigned seat)
     ModPad *pad = &runtime.input.pads[seat];
     unsigned port = MOD_VALUE(unsigned, 0x8040a3c4 + 4 * seat);
     unsigned raw = port < 4 ? MOD_VALUE(unsigned, 0x802292c0 + 12 * port) : 0;
-    unsigned buttons = ((raw >> 20) & (MOD_JUMP | MOD_TAG | MOD_PAUSE)) |
-                       ((raw >> 21) & MOD_ATTACK) | ((raw >> 19) & MOD_SPECIAL);
+    unsigned triggers = port < 4 ? MOD_VALUE(unsigned, 0x802292c4 + 12 * port) : 0;
+    // A, B, X, Y and Start are in the same order as the mod's buttons.
+    unsigned buttons = (raw >> 20) & (MOD_JUMP | MOD_ATTACK | MOD_SPECIAL | MOD_TAG | MOD_PAUSE);
+    if (raw & 0x100000)
+        buttons |= MOD_Z;
+    // fn_800395E8 ignores the triggers' digital bits. It acts once 127 * trigger / 255 is over 10.
+    if (((triggers >> 8) & 255) > 22)
+        buttons |= MOD_L;
+    if ((triggers & 255) > 22)
+        buttons |= MOD_R;
     pad->pressed = buttons & ~pad->buttons;
     pad->buttons = buttons;
     pad->x = axis((int8_t)(raw >> 8));
