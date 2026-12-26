@@ -18,7 +18,7 @@ MODS = HERE / "mods"
 SHIPPED = HERE.parents[1] / "Data/Sys/Orca/Mods/GL5E4F"
 TEXT = {"name": 40, "author": 60, "version": 12, "about": 200}
 HEADERS = {"mod.h", "stdint.h", "stddef.h", "stdio.h", "string.h", "stdarg.h"}
-ADDRESS = re.compile(r"\b(0x[0-9a-f]+|[1-9][0-9]{9})[ul]*\b", re.I)
+ADDRESS = re.compile(r"\b(0x[0-9a-f]+|[1-9][0-9]{9})[ul]*\b", re.IGNORECASE)
 
 
 def check_id(name):
@@ -44,14 +44,14 @@ def manifest(raw):
     if not re.fullmatch(r"[0-9]+(\.[0-9]+){1,2}", fields["version"]):
         raise ValueError('"version" in mod.json must be like 1.0 or 1.0.2')
     if not isinstance(fields["changes_game"], bool):
-        raise ValueError('"changes_game" in mod.json must be true or false')
+        raise ValueError('"changes_game" in mod.json must be true or false')  # noqa: TRY004
 
 
 def source(name, code, headers, explained):
     # Follow C's line splicing and skip comments, keeping quoted header names intact.
     code = re.sub(r"\\[ \t]*\n", "", code)
     code = re.sub(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
-                  lambda m: " " if m[0].startswith("/") else m[0], code, flags=re.S)
+                  lambda m: " " if m[0].startswith("/") else m[0], code, flags=re.DOTALL)
     for line in code.splitlines():
         directive = re.match(r"\s*(?:#|%:)\s*(include\w*|import|embed)\b(.*)", line)
         if directive:
@@ -85,7 +85,8 @@ def read(folder):
     if len(files["mod.json"]) > 64 << 10:
         raise ValueError("mod.json exceeds the launcher's 64 KiB limit")
     manifest(files["mod.json"])
-    evidence = re.search(r"^##+\s+Evidence\s*$(.*?)(?=^##? |\Z)", files["README.md"].decode(), re.M | re.I | re.S)
+    evidence = re.search(r"^##+\s+Evidence\s*$(.*?)(?=^##? |\Z)", files["README.md"].decode(),
+                         re.MULTILINE | re.IGNORECASE | re.DOTALL)
     rows = (line for line in evidence[1].splitlines() if "|" in line) if evidence else ()
     explained = {int(a, 0) for line in rows for a in ADDRESS.findall(line)}
     headers = HEADERS | {name for name in files if name.endswith(".h")}
@@ -98,7 +99,7 @@ def read(folder):
 def check_calls(ir):
     # At this point clang has resolved macros, constants and casts. Besides direct
     # calls, accept only known game functions, MOD_ORIGINAL and mod_api callbacks.
-    slots = set(re.findall(r'^(@[\w.]+) = .*section "\.modptr"', ir, re.M))
+    slots = set(re.findall(r'^(@[\w.]+) = .*section "\.modptr"', ir, re.MULTILINE))
     allowed = set()
     api = set()
     for line in ir.splitlines():

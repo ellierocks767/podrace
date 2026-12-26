@@ -90,7 +90,7 @@ def changes(data, mod, pointers, game):
             raise ValueError("start, step and draw must be functions of the mod")
     for i in range(count):
         p = table + 32 * i
-        kind, at, target, stock, words, length, hook, original = struct.unpack_from(">8I", data, p)
+        kind, at, target, stock, words, length, _hook, original = struct.unpack_from(">8I", data, p)
         if at % 4 or not 0x80003100 <= at < 0x81800000 or length % 4 or at + length > 0x81800000:
             raise ValueError(f"{at:#x} needs a game address and size in whole words")
         if kind in (1, 3):

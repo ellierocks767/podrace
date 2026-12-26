@@ -61,7 +61,8 @@ def solo(args, disc, folder, listing, shots):
     path = folder / "run.log"
     print(f"Playing {folder.name} with rollback. Log in {path}", flush=True)
     with path.open("wb") as log:
-        result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120 + args.frames / 5)
+        result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                timeout=120 + args.frames / 5, check=False)
     log = path.read_text(encoding="utf-8", errors="replace")
     match = re.search(r"Harness done at frame (\d+): (\d+) re-run frames checked, 0 RAM mismatches \(PASS\)", log)
     if result.returncode or not match or int(match[1]) < args.frames or not int(match[2]):
@@ -75,7 +76,7 @@ def pair(args, disc, folder, listing, shots):
     command = [sys.executable, BENCHMARK, args.emulator, disc, folder, "--input", args.input,
                "--game-mods", listing, "--shots", ",".join(map(str, shots)), "--backend", args.backend,
                "--frames", str(args.frames), "--measure-from", "60", "--timeout", str(120 + args.frames / 10)]
-    if subprocess.run(command).returncode:
+    if subprocess.run(command, check=False).returncode:
         raise ValueError(f"The pair didn't finish in sync. See {folder}")
     for seat in range(2):
         log = (folder / f"seat{seat}.stderr").read_text(encoding="utf-8", errors="replace")

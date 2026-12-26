@@ -11,7 +11,7 @@ from pathlib import Path
 import inspect_game
 import mods
 import play
-from game import Game, OUT
+from game import OUT, Game
 
 
 def folders():
@@ -65,8 +65,13 @@ def run(args):
     if args.command in ("text", "uses", "data", "code"):
         if not game:
             raise ValueError("Name your disc or main.dol with --game or PODRACE_GC_GAME")
-        extra = {"data": [getattr(args, "size", None)], "code": [getattr(args, "near", None)]}
-        return getattr(inspect_game, args.command)(game, args.what, *extra.get(args.command, []))
+        if args.command == "data":
+            return inspect_game.data(game, args.what, args.size)
+        if args.command == "code":
+            return inspect_game.code(game, args.what, args.near)
+        if args.command == "uses":
+            return inspect_game.uses(game, args.what)
+        return inspect_game.text(game, args.what)
     if args.command == "test":
         return play.test(args, game, build(args.ids, game))
     if args.command == "build":
@@ -125,6 +130,9 @@ def main():
     command("check", "build all mods and compare with the shipped files")
     try:
         run(parser.parse_args())
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
 
