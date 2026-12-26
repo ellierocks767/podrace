@@ -28,13 +28,13 @@ concurrency:
 
 jobs:
   compat:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       emulator: ${{ steps.changes.outputs.emulator }}
       docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           submodules: false
@@ -65,10 +65,10 @@ jobs:
   launcher:
     needs: [compat]
     if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2204
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: false
@@ -115,10 +115,10 @@ jobs:
   gc:
     needs: [compat]
     if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: false
@@ -134,10 +134,10 @@ jobs:
   pc:
     needs: [compat]
     if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: false
@@ -209,10 +209,10 @@ jobs:
   emulator:
     needs: [compat]
     if: needs.compat.outputs.emulator != ''
-    runs-on: blacksmith-16vcpu-ubuntu-2204 # the release's OS and compiler, scaled for C++ build speed
+    runs-on: ubuntu-22.04 # the release's OS and compiler
     timeout-minutes: 120
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: false
