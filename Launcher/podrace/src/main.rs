@@ -3789,6 +3789,73 @@ mod tests {
     }
 
     #[test]
+    fn a_gamecube_run_does_not_start_when_the_players_mods_differ() {
+        use super::{mod_files, App, ClientMsg, RoomMode::GameCube};
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut apps = dirs.each_ref().map(|dir| with_gc_mod(dir.path()));
+        apps[0].settings.gc_mods = vec!["moon".into()];
+        // Both seats learn what the room server passes on, then the server starts the run.
+        let start = |apps: &mut [App; 2]| {
+            let picked = {
+                super::ui::previews::enter_room(&mut apps[0], GameCube, 0, true);
+                apps[0].local_room_settings(GameCube)
+            };
+            let players = apps.each_ref().map(|app| app.player_for(GameCube));
+            [0, 1].map(|seat| {
+                let app = &mut apps[seat];
+                let staged = mod_files::root(GameCube, &app.dirs.data).join("run-mods.txt");
+                let _ = std::fs::remove_file(&staged);
+                super::ui::previews::enter_room(app, GameCube, seat as u8, true);
+                let (tx, sent) = std::sync::mpsc::channel();
+                let lobby = app.lobby.as_mut().unwrap();
+                lobby.room = super::net::Room { tx };
+                lobby.room_settings = picked.clone();
+                lobby.peer.as_mut().unwrap().player = players[1 - seat].clone();
+                let ready = app.compatible(&players[1 - seat]);
+                app.start_run(2, "run".into(), false, false);
+                assert!(app.run.is_none(), "the test's emulator can't run");
+                let refused = sent.try_iter().any(
+                    |m| matches!(m, ClientMsg::Ended { reason } if reason == "incompatible game"),
+                );
+                assert_eq!(staged.exists(), !refused && !picked.mods.is_empty());
+                assert_eq!(refused, ready.is_err());
+                let why = app.error.take();
+                refused.then(|| {
+                    assert_eq!(ready.err(), why);
+                    why.unwrap()
+                })
+            })
+        };
+        let add = |app: &mut App, id: &str, zip: &[u8]| {
+            let folder = mod_files::root(GameCube, &app.dirs.data);
+            let _ = std::fs::remove_file(folder.join("moon.zip"));
+            std::fs::write(folder.join(format!("{id}.zip")), zip).unwrap();
+            app.load_mods(GameCube);
+            assert_eq!(app.mod_list(GameCube).len(), 1, "{:?}", app.gc_mods.broken);
+        };
+        assert_eq!(start(&mut apps), [None, None], "the same file");
+
+        // The same id, version and text, with one other byte in its mod.gcm.
+        let mut gcm = super::gc_mods::tests::gcm();
+        gcm[0x44] ^= 1;
+        add(&mut apps[1], "moon", &mod_files::tests::gc_mod_with("moon", false, &gcm));
+        let [host, guest] = start(&mut apps).map(Option::unwrap);
+        assert!(host.contains("has another build of the mod"), "{host}");
+        assert!(guest.contains("You have another build of the mod"), "{guest}");
+
+        // Another id.
+        add(&mut apps[1], "sun", &mod_files::tests::gc_mod("sun", false));
+        let [host, guest] = start(&mut apps).map(Option::unwrap);
+        assert!(host.contains("doesn't have the mod"), "{host}");
+        assert!(guest.contains("which you don't have"), "{guest}");
+
+        // What only the guest has on doesn't run, so it isn't in the way.
+        apps[0].settings.gc_mods.clear();
+        apps[1].settings.gc_mods = vec!["sun".into()];
+        assert_eq!(start(&mut apps), [None, None]);
+    }
+
+    #[test]
     fn rooms_for_the_two_games_keep_their_mods_apart() {
         use super::RoomMode::{GameCube, Pc};
         let dir = tempfile::tempdir().unwrap();

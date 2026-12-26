@@ -536,11 +536,15 @@ pub(crate) mod tests {
 
     /// The same for the GameCube game.
     pub(crate) fn gc_mod(id: &str, changes_game: bool) -> Vec<u8> {
+        gc_mod_with(id, changes_game, &gc_mods::tests::gcm())
+    }
+
+    pub(crate) fn gc_mod_with(id: &str, changes_game: bool, gcm: &[u8]) -> Vec<u8> {
         zip(&[
             (&format!("{id}/mod.json"), manifest(changes_game).as_bytes()),
             (&format!("{id}/mod.c"), b"int x;"),
             (&format!("{id}/README.md"), b"# Text"),
-            (&format!("{id}/mod.gcm"), &gc_mods::tests::gcm()),
+            (&format!("{id}/mod.gcm"), gcm),
         ])
     }
 
