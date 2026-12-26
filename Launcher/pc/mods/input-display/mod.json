@@ -1,0 +1,7 @@
+{
+  "name": "Input display",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Shows the direction and the buttons that each player holds, in play and in replays.",
+  "changes_game": false
+}

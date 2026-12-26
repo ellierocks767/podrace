@@ -1,0 +1,7 @@
+{
+  "name": "Room timer",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Times each room of a chapter, with the time of the room before above it.",
+  "changes_game": false
+}
