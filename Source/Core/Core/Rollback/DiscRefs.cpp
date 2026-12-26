@@ -3,8 +3,10 @@
 #include "Core/Rollback/DiscRefs.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 #include <fmt/format.h>
 
@@ -12,6 +14,7 @@
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "Core/Rollback/DiscRefsHash.h"
 #include "DiscIO/Volume.h"
 #include "DiscIO/VolumeDisc.h"
 
@@ -19,8 +22,8 @@ namespace Rollback::DiscRefs
 {
 namespace
 {
-constexpr size_t kWindow = 32;
-constexpr u64 kPrime = 0x100000001B3ull;
+using namespace Hash;
+
 // Keep anchors whose key's top byte is 0: about 1 window in 256.
 constexpr int kSelectShift = 56;
 // Disc copies of the same bytes (padding, repeated files) beyond this many add nothing.
@@ -33,38 +36,6 @@ constexpr u32 kCacheVersion = 1;
 std::mutex s_boot_mutex;
 std::string s_boot_disc;
 
-constexpr u64 PowWindow()
-{
-  u64 value = 1;
-  for (size_t i = 0; i + 1 < kWindow; ++i)
-    value *= kPrime;
-  return value;
-}
-constexpr u64 kPrimePow = PowWindow();
-
-u64 Mix(u64 h)
-{
-  h ^= h >> 31;
-  h *= 0x7FB5D329728EA185ull;
-  h ^= h >> 27;
-  h *= 0x81DADEF4BC2DD44Dull;
-  h ^= h >> 33;
-  return h;
-}
-
-u64 HashWindow(const u8* data)
-{
-  u64 h = 0;
-  for (size_t i = 0; i < kWindow; ++i)
-    h = h * kPrime + data[i];
-  return h;
-}
-
-u64 Roll(u64 h, u8 out, u8 in)
-{
-  return (h - out * kPrimePow) * kPrime + in;
-}
-
 bool Selected(u64 key)
 {
   return (key >> kSelectShift) == 0;
@@ -72,12 +43,11 @@ bool Selected(u64 key)
 
 bool Uniform(const u8* data)
 {
-  for (size_t i = 1; i < kWindow; ++i)
-  {
-    if (data[i] != data[0])
-      return false;
-  }
-  return true;
+  const u64 repeated = data[0] * 0x0101010101010101ull;
+  std::array<u64, kWindow / sizeof(u64)> words;
+  std::memcpy(words.data(), data, kWindow);
+  return words[0] == repeated && words[1] == repeated && words[2] == repeated &&
+         words[3] == repeated;
 }
 
 std::string CachePath(const std::string& disc_id)
@@ -149,49 +119,64 @@ std::unique_ptr<Index> Index::Open(const std::string& path)
   }
 
   const auto start = std::chrono::steady_clock::now();
-  std::vector<u8> buffer(kScanChunk + kWindow);
+  constexpr unsigned max_threads = 8;
+  const unsigned threads = std::clamp(std::thread::hardware_concurrency(), 1u, max_threads);
+  auto buffer = std::make_unique_for_overwrite<u8[]>(kScanChunk + kWindow);
+  std::array<std::vector<Anchor>, max_threads> slices;
+  index->m_anchors.reserve(index->m_disc_size / 1024);
   size_t carried = 0;
-  u64 buffer_start = 0;
   for (u64 offset = 0; offset < index->m_disc_size;)
   {
     const size_t length =
         static_cast<size_t>(std::min<u64>(kScanChunk, index->m_disc_size - offset));
-    if (!index->m_volume->Read(offset, length, buffer.data() + carried, DiscIO::PARTITION_NONE))
+    if (!index->m_volume->Read(offset, length, buffer.get() + carried, DiscIO::PARTITION_NONE))
     {
       ERROR_LOG_FMT(ROLLBACK, "Replay: couldn't read {} at {} to index it", path, offset);
       return nullptr;
     }
+
+    // Keep the first unscanned aligned window at the start of the next buffer.
+    const u64 buffer_start = offset - carried;
     const size_t valid = carried + length;
-    if (valid >= kWindow)
-    {
-      u64 h = HashWindow(buffer.data());
-      for (size_t i = 0;; ++i)
+    if (valid < kWindow)
+      break;
+    const size_t windows = (valid - kWindow) / 4 + 1;
+    const unsigned count = valid < (256u << 10) ? 1 : threads;
+    const auto scan = [&](unsigned slice) {
+      auto& anchors = slices[slice];
+      anchors.clear();
+      const size_t first = windows * slice / count;
+      const size_t end = windows * (slice + 1) / count;
+      anchors.reserve((end - first) / 256);
+      const u8* data = buffer.get() + first * 4;
+      u64 h = HashWindow(data);
+      for (size_t i = first;; ++i)
       {
-        const u64 at = buffer_start + i;
-        if ((at & 3) == 0)
-        {
-          const u64 key = Mix(h);
-          if (Selected(key) && !Uniform(buffer.data() + i))
-            index->m_anchors.push_back({key, static_cast<u32>(at / 4)});
-        }
-        if (i + kWindow >= valid)
+        const u64 key = Mix(h);
+        if (Selected(key) && !Uniform(data))
+          anchors.push_back({key, static_cast<u32>(buffer_start / 4 + i)});
+        if (i + 1 == end)
           break;
-        h = Roll(h, buffer[i], buffer[i + kWindow]);
+        h = Roll4(h, data, data + kWindow);
+        data += 4;
       }
-      // Carry the last window's tail so windows across the chunk boundary are hashed.
-      const size_t keep = kWindow - 1;
-      std::memmove(buffer.data(), buffer.data() + valid - keep, keep);
-      buffer_start += valid - keep;
-      carried = keep;
-    }
-    else
-    {
-      carried = valid;
-    }
+    };
+
+    std::array<std::thread, max_threads - 1> workers;
+    for (unsigned i = 1; i < count; ++i)
+      workers[i - 1] = std::thread(scan, i);
+    scan(0);
+    for (unsigned i = 1; i < count; ++i)
+      workers[i - 1].join();
+    for (unsigned i = 0; i < count; ++i)
+      index->m_anchors.insert(index->m_anchors.end(), slices[i].begin(), slices[i].end());
+
+    carried = valid - windows * 4;
+    std::memmove(buffer.get(), buffer.get() + windows * 4, carried);
     offset += length;
   }
 
-  std::stable_sort(index->m_anchors.begin(), index->m_anchors.end());
+  std::sort(index->m_anchors.begin(), index->m_anchors.end());
   // Cap each key's copies; keep the earliest offsets.
   auto out = index->m_anchors.begin();
   for (auto it = index->m_anchors.begin(); it != index->m_anchors.end();)
@@ -233,7 +218,34 @@ std::vector<Ref> Index::Find(const u8* data, size_t size, u64 base, u32 min_leng
   if (size < kWindow || m_anchors.empty())
     return refs;
 
-  std::vector<u8> disc(kCompareChunk);
+  // Each call owns its blocks. Keep both sides of a boundary for each candidate
+  // even when the four copies are spaced an exact multiple of the cache size apart.
+  struct Block
+  {
+    u64 start = ~u64{0};
+    std::unique_ptr<u8[]> bytes;
+  };
+  std::array<Block, 2 * kMaxAnchorsPerKey> blocks;
+  size_t next = 0;
+  const auto byte_at = [&](u64 offset) -> const u8* {
+    const u64 start = offset - offset % kCompareChunk;
+    for (const Block& block : blocks)
+    {
+      if (block.start == start)
+        return block.bytes.get() + (offset - start);
+    }
+    Block& block = blocks[next];
+    next = (next + 1) % blocks.size();
+    block.start = ~u64{0};
+    if (!block.bytes)
+      block.bytes = std::make_unique_for_overwrite<u8[]>(kCompareChunk);
+    const size_t length = static_cast<size_t>(std::min<u64>(kCompareChunk, m_disc_size - start));
+    if (!ReadDisc(start, length, block.bytes.get()))
+      return nullptr;
+    block.start = start;
+    return block.bytes.get() + (offset - start);
+  };
+
   size_t covered = 0;
   size_t p = 0;
   u64 h = HashWindow(data);
@@ -247,35 +259,45 @@ std::vector<Ref> Index::Find(const u8* data, size_t size, u64 base, u32 min_leng
       for (; it != m_anchors.end() && it->key == key && !matched; ++it)
       {
         const u64 d = static_cast<u64>(it->offset_div4) * 4;
-        if (!ReadDisc(d, kWindow, disc.data()) || std::memcmp(disc.data(), data + p, kWindow) != 0)
+        if (d > m_disc_size || m_disc_size - d < kWindow)
           continue;
 
-        // Extend backwards (not into the previous copy) and forwards.
+        // Check the anchor and extend it in the same pass, stopping at block boundaries.
+        size_t forward = 0;
+        const size_t forward_limit = static_cast<size_t>(std::min<u64>(size - p, m_disc_size - d));
+        while (forward < forward_limit)
+        {
+          const u64 at = d + forward;
+          const u8* disc = byte_at(at);
+          if (!disc)
+            break;
+          const size_t step =
+              std::min<size_t>(kCompareChunk - at % kCompareChunk, forward_limit - forward);
+          const u8* image = data + p + forward;
+          if (std::memcmp(disc, image, step) != 0)
+          {
+            forward += std::mismatch(disc, disc + step, image).first - disc;
+            break;
+          }
+          forward += step;
+        }
+        if (forward < kWindow)
+          continue;
+
+        // Extend backwards, never into the previous copy.
         size_t back = 0;
         const size_t back_limit = static_cast<size_t>(std::min<u64>(p - covered, d));
         while (back < back_limit)
         {
-          const size_t step = std::min(kCompareChunk, back_limit - back);
-          if (!ReadDisc(d - back - step, step, disc.data()))
+          const u64 at = d - back - 1;
+          const u8* disc = byte_at(at);
+          if (!disc)
             break;
+          const size_t step = std::min<size_t>(at % kCompareChunk + 1, back_limit - back);
           size_t same = 0;
-          while (same < step && disc[step - 1 - same] == data[p - back - 1 - same])
+          while (same < step && *(disc - same) == data[p - back - 1 - same])
             ++same;
           back += same;
-          if (same < step)
-            break;
-        }
-        size_t forward = kWindow;
-        const size_t forward_limit = static_cast<size_t>(std::min<u64>(size - p, m_disc_size - d));
-        while (forward < forward_limit)
-        {
-          const size_t step = std::min(kCompareChunk, forward_limit - forward);
-          if (!ReadDisc(d + forward, step, disc.data()))
-            break;
-          size_t same = 0;
-          while (same < step && disc[same] == data[p + forward + same])
-            ++same;
-          forward += same;
           if (same < step)
             break;
         }

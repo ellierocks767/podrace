@@ -60,7 +60,10 @@ private:
   {
     u64 key;
     u32 offset_div4;
-    bool operator<(const Anchor& other) const { return key < other.key; }
+    bool operator<(const Anchor& other) const
+    {
+      return key != other.key ? key < other.key : offset_div4 < other.offset_div4;
+    }
   };
 
   std::unique_ptr<DiscIO::Volume> m_volume;

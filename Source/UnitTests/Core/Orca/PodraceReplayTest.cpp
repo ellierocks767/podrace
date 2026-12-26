@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
@@ -13,7 +15,9 @@
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
+#include "Common/ScopeGuard.h"
 #include "Core/Rollback/DiscRefs.h"
+#include "Core/Rollback/DiscRefsHash.h"
 #include "Core/Rollback/Loopback.h"
 #include "Core/Rollback/PodraceReplay.h"
 #include "Core/Rollback/ReplayCache.h"
@@ -417,6 +421,158 @@ TEST(PodraceReplayTest, SplitStartsANewGameWithFreshProgress)
   ReadChunks(second, &version);
   EXPECT_EQ(version, 2);
   EXPECT_EQ(Rollback::PodraceReplay::Load(second).initial_state->state, img.state);
+}
+
+TEST(PodraceReplayTest, DiscHashAdvancesByFourScalarRolls)
+{
+  using namespace Rollback::DiscRefs::Hash;
+  std::mt19937 rng(101);
+  std::vector<u8> data(8195);
+  for (u8& b : data)
+    b = static_cast<u8>(rng());
+
+  u64 h = HashWindow(data.data());
+  for (size_t i = 0; i + kWindow + 4 <= data.size(); i += 4)
+  {
+    const u8* window = data.data() + i;
+    u64 scalar = h;
+    for (size_t j = 0; j < 4; ++j)
+      scalar = Roll(scalar, window[j], window[j + kWindow]);
+    h = Roll4(h, window, window + kWindow);
+    ASSERT_EQ(h, scalar) << i;
+    ASSERT_EQ(h, HashWindow(window + 4)) << i;
+  }
+}
+
+TEST(PodraceReplayTest, DiscIndexMatchesScalarCacheAndRestoresBoundaryCopies)
+{
+  using namespace Rollback::DiscRefs;
+  using namespace Rollback::DiscRefs::Hash;
+  TempDir tmp;
+  const std::string old_user = File::GetUserPath(D_USER_IDX);
+  Common::ScopeGuard restore_user([&] { File::SetUserPath(D_USER_IDX, old_user); });
+  File::SetUserPath(D_USER_IDX, (tmp.path / "User").string() + DIR_SEP);
+  const std::string iso = (tmp.path / "test.iso").string();
+  constexpr size_t chunk = 16u << 20;
+  constexpr size_t crossing = chunk - 16;
+  constexpr size_t large = chunk + (256u << 10) + 3;
+  std::mt19937 rng(1234);
+  for (size_t size : std::array<size_t, 6>{31, 32, 63, 4096, chunk + 3, large})
+  {
+    SCOPED_TRACE(size);
+    std::vector<u8> disc(size);
+    if (size >= chunk)
+    {
+      for (u8& b : disc)
+        b = static_cast<u8>(rng());
+    }
+    std::memcpy(disc.data(), "GTSE01\0\0", 8);
+    if (size >= kWindow)
+      std::memcpy(disc.data() + 28, "\xc2\x33\x9f\x3d", 4);
+    if (size == 32 || size == 63)
+    {
+      // Make the header itself a selected window, even on the smallest valid disc.
+      disc[8] = 127;
+      disc[9] = 1;
+    }
+    if (size == large)
+    {
+      // Force a selected window across both the scan and read-cache boundaries.
+      // Later copies must lose to the four earliest, even after sorting.
+      for (size_t i = 0; i < kWindow; ++i)
+        disc[crossing + i] = static_cast<u8>(i);
+      disc[crossing] = 32;
+      disc[crossing + 1] = 0;
+      for (size_t i = 1; i < 8; ++i)
+        std::memcpy(disc.data() + crossing + 4096 * i, disc.data() + crossing, kWindow);
+    }
+    {
+      File::IOFile file(iso, "wb");
+      ASSERT_TRUE(file.WriteBytes(disc.data(), disc.size()));
+    }
+    const auto index = Index::Open(iso);
+    if (size < kWindow)
+    {
+      EXPECT_FALSE(index);
+      continue;
+    }
+    ASSERT_TRUE(index);
+
+    // Original byte-at-a-time scan, independent of chunk and worker boundaries.
+    std::map<u64, std::vector<u32>> expected;
+    u64 h = HashWindow(disc.data());
+    for (size_t i = 0;; ++i)
+    {
+      if (i % 4 == 0 && (Mix(h) >> 56) == 0 &&
+          !std::all_of(disc.begin() + i, disc.begin() + i + kWindow,
+                       [&](u8 b) { return b == disc[i]; }))
+      {
+        auto& offsets = expected[Mix(h)];
+        if (offsets.size() < 4)
+          offsets.push_back(static_cast<u32>(i / 4));
+      }
+      if (i + kWindow == size)
+        break;
+      h = Roll(h, disc[i], disc[i + kWindow]);
+    }
+    if (size == 4096)
+    {
+      EXPECT_TRUE(expected.empty());
+    }
+    if (size == 32 || size == 63)
+    {
+      EXPECT_EQ(expected.size(), 1u);
+    }
+
+    const fs::path cache = fs::path(File::GetUserPath(D_CACHE_IDX)) / "PodraceDiscIndex" /
+                           ("GTSE01_rev_0__" + std::to_string(size) + "_bytes.idx");
+    File::IOFile file(cache.string(), "rb");
+    char magic[4];
+    u32 version;
+    u64 disc_size, count;
+    ASSERT_TRUE(file.ReadBytes(magic, 4));
+    ASSERT_EQ(std::string(magic, 4), "PDIX");
+    ASSERT_TRUE(file.ReadArray(&version, 1));
+    ASSERT_EQ(version, 1u);
+    ASSERT_TRUE(file.ReadArray(&disc_size, 1));
+    ASSERT_EQ(disc_size, size);
+    ASSERT_TRUE(file.ReadArray(&count, 1));
+    struct Record
+    {
+      u64 key;
+      u32 offset_div4;
+    };
+    u64 seen = 0;
+    for (const auto& [key, offsets] : expected)
+    {
+      for (u32 offset : offsets)
+      {
+        Record record;
+        ASSERT_TRUE(file.ReadArray(&record, 1));
+        ASSERT_EQ(record.key, key);
+        ASSERT_EQ(record.offset_div4, offset);
+        ++seen;
+      }
+    }
+    EXPECT_EQ(count, seen);
+    EXPECT_EQ(file.GetSize(), 24 + seen * sizeof(Record));
+
+    if (size == large)
+    {
+      ASSERT_EQ(expected.at(0xae1ee35089e288ull).size(), 4u);
+      for (size_t length : std::array<size_t, 2>{kWindow, size - crossing})
+      {
+        const auto refs = index->Find(disc.data() + crossing, length, 3, kWindow);
+        ASSERT_EQ(refs.size(), 1u);
+        EXPECT_EQ(refs[0].disc_offset, crossing);
+        EXPECT_EQ(refs[0].image_offset, 3u);
+        EXPECT_EQ(refs[0].length, length);
+        std::vector<u8> image(length + 3);
+        ASSERT_TRUE(Restore(iso, refs, image.data(), image.size()));
+        EXPECT_EQ(std::memcmp(image.data() + 3, disc.data() + crossing, length), 0);
+      }
+    }
+  }
 }
 
 TEST(PodraceReplayTest, SplitStoresDiscCopiesAsReferences)
