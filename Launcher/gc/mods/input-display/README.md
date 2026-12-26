@@ -27,4 +27,17 @@ is bright and larger.
 
 ## Checked
 
-Compiled for PowerPC 750 with Clang.
+Run in Podrace's headless emulator on the USA disc, silent, and judged from screenshots.
+
+- Both players idle and with sticks tilted and buttons held, in a dark room (level 2) and a bright one
+  (level 40). One player in level 14.
+- With the timer on, and behind the pause menu, where the stick and buttons stay live. They blink for the
+  one frame that the game keeps as the menu's backdrop.
+- The pause menu and the minikit count don't touch the displays.
+- Drawing both displays takes 3.4% of a frame.
+- The mod alone, and with the other practice mods, Nocuts Noships, Fast loads and nametags.
+- Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
+  and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
+  screenshots from both sides.
+
+Not run on a GameCube. Other text the game shows at the bottom of the screen wasn't checked.

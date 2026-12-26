@@ -33,4 +33,19 @@ studs, and lets the opening scene play again.
 
 ## Checked
 
-Compiled for PowerPC 750 with Clang.
+Run in Podrace's headless emulator on the USA disc, silent. Before each retry the run changed hearts,
+studs, story progress and scene marks. Then the entry record, story, scene marks, minikits, studs, hearts,
+party and positions were compared with the first entry. All matched.
+
+- Levels 2, 3, 4, 27, 45, 49, 86, 101 and 114, entered by their doors where they have one, and most of
+  them retried twice.
+- A door passed within level 45: both retries return to that door.
+- A retry before, during and after the next level streams in, and one with carried hearts and studs.
+- Player 2's retry, and none from a second controller that hasn't joined.
+- Refused during opening scenes and with another button held, then accepted afterwards.
+- The mod alone, and with the other practice mods, Nocuts Noships, Fast loads and nametags.
+- Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
+  and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
+  screenshots from both sides.
+
+Not run on a GameCube.
