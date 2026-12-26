@@ -540,23 +540,34 @@ jobs:
           $linkCompat = (Select-String -Path 'Launcher\proto\src\lib.rs' -Pattern '^pub const LINK_COMPAT: u32 = ([0-9]+);$').Matches[0].Groups[1].Value
           if (-not $linkCompat) { throw 'no LINK_COMPAT in Launcher\proto\src\lib.rs' }
           [IO.File]::WriteAllText("$pkg\link-compat.txt", "$linkCompat`n")
-          $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
-          tar.exe -a -c -f $zip -C "$env:RUNNER_TEMP\stage" podrace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $upd = "$env:RUNNER_TEMP\stage-update\podrace"
           New-Item -ItemType Directory -Force (Split-Path $upd) | Out-Null
           Copy-Item -Recurse $pkg $upd
           foreach ($rel in $emulator) { Remove-Item -Force "$upd\$rel" }
           Remove-Item -Recurse -Force "$upd\QtPlugins"
-          $update = "$out\podrace-$env:VERSION-windows-x64-update.zip"
-          tar.exe -a -c -f $update -C "$env:RUNNER_TEMP\stage-update" podrace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The installer: the same folder, marked as the installer's so the launcher updates it
           # through the next .msi (Launcher/podrace/src/update.rs).
           "Installed by the Podrace installer. Podrace updates through the next release's installer." | Set-Content "$pkg\installer.txt" -Encoding utf8
+          # Each package compresses on one core, so the three are made together. The zip leaves out the
+          # installer's mark: with it, zip players would be sent to the installer.
+          $zip = "$out\podrace-$env:VERSION-windows-x64.zip"
+          $update = "$out\podrace-$env:VERSION-windows-x64-update.zip"
           $msi = "$out\podrace-$env:VERSION-windows-x64.msi"
+          $zips = foreach ($job in @($zip, 'stage'), @($update, 'stage-update')) {
+            $tar = Start-Process tar.exe -NoNewWindow -PassThru -ArgumentList '-a', '-c', '-f', "`"$($job[0])`"",
+              '--exclude', 'podrace/installer.txt', '-C', "`"$env:RUNNER_TEMP\$($job[1])`"", 'podrace'
+            $handle = $tar.Handle # keeps the exit code readable after it exits
+            $tar
+          }
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" build Tools\podrace\podrace.wxs -arch x64 -d "Version=$env:VERSION" -d "Stage=$pkg" -o $msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($tar in $zips) {
+            $tar.WaitForExit()
+            if ($tar.ExitCode -ne 0) { throw "tar failed (exit $($tar.ExitCode))" }
+          }
+          $names = tar.exe -tf $zip
+          if ($LASTEXITCODE -ne 0 -or $names -notcontains 'podrace/podrace.exe') { throw 'the zip is incomplete' }
+          if ($names -contains 'podrace/installer.txt') { throw "the installer's mark is in the zip" }
           $sums = foreach ($file in $zip, $update, $msi) {
             "$((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower())  $(Split-Path -Leaf $file)"
           }

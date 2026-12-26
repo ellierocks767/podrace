@@ -283,12 +283,13 @@ jobs:
       - name: Unit tests
         run: |
           # One process per suite, on every processor. Tests in a suite can depend on each other
-          # (CoreTiming.BasicOrder sets up CoreTiming.SharedSlot), so only the suites in SPLIT, whose
-          # tests each make their own session, run one process per test.
+          # (CoreTiming.BasicOrder sets up CoreTiming.SharedSlot), so only the slow suites in SPLIT run
+          # one process per test, and start first. Their tests each make their own session or link, on
+          # ports the system picks.
           python3 - <<'PY'
           import concurrent.futures, json, os, subprocess, sys, tempfile, time
 
-          SPLIT = {"OrcaCoSeats"}
+          SPLIT = {"OrcaCoSeats", "OrcaDirectLink", "OrcaDoubles", "OrcaSessionRelay"}
           exe = "build/Binaries/Tests/tests"
           jobs, suite = [], ""
           for line in subprocess.check_output([exe, "--gtest_list_tests"], text=True).splitlines():
@@ -299,6 +300,7 @@ jobs:
                   suite = line.split(" ")[0][:-1]
                   if suite not in SPLIT:
                       jobs.append(f"{suite}.*")
+          jobs.sort(key=lambda name: name.endswith(".*"))
 
           def run(name):
               with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
