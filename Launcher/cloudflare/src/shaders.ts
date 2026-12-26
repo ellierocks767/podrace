@@ -24,7 +24,7 @@ const PIPELINE_RECORD: Record<number, number> = { 9: 566 };
 const MAX_EFB_RECORD = 256;
 /** Part of the ETag: raise it when validRecord changes, so launchers fetch their list again. */
 const CHECK = 2;
-const MIN_CONTRIBUTORS = 2;
+const MIN_CONTRIBUTORS: number = 2;
 /** Records per upload; launchers send more in several. */
 const MAX_UPLOAD_RECORDS = 500;
 /** Uploads one network may send in a day. */
@@ -81,21 +81,27 @@ function headerFor(file: string, format: string): { header: Uint8Array; size: nu
   return { header, size };
 }
 
+const utf8 = new TextEncoder();
+
 /**
  * Whether a record is one the game could have written; valid_pipeline in Launcher/podrace/src/shaders.rs
  * has the layout. Launchers up to 0.7.45 on Windows send that build's 636-byte records cut every 566.
  */
 export function validRecord(file: string, r: Uint8Array): boolean {
   if (file.endsWith(".efbcopy.uidcache")) return true;
-  const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
+  if (r.length < 280) return false;
   for (let at = 4; at < 244; at += 16) {
-    if (r[at + 12] > 1 || r[at + 13] > 1) return false;
-    const components = view.getUint32(at + 4, true);
-    if (r[at + 12] && (view.getUint32(at, true) > 7 || components < 1 || components > 4)) return false;
+    const enabled = r[at + 12];
+    if (enabled > 1 || r[at + 13] > 1) return false;
+    if (enabled) {
+      const type = (r[at] | (r[at + 1] << 8) | (r[at + 2] << 16) | (r[at + 3] << 24)) >>> 0;
+      const components = (r[at + 4] | (r[at + 5] << 8) | (r[at + 6] << 16) | (r[at + 7] << 24)) >>> 0;
+      if (type > 7 || components < 1 || components > 4) return false;
+    }
   }
   const texgens = r[278] >> 4;
   if (texgens > 8 || (r[246] & 0xf) !== texgens || (r[272] & 0xf) !== texgens) return false;
-  const numValues = view.getUint32(273, true);
+  const numValues = (r[273] | (r[274] << 8) | (r[275] << 16) | (r[276] << 24)) >>> 0;
   return numValues === 17 + 16 * ((r[279] & 0xf) + 1) || numValues === 281;
 }
 
@@ -124,14 +130,15 @@ export function parseUpload(file: string, body: Uint8Array): Parsed | string {
   const records: Uint8Array[] = [];
   for (let i = 0; i < count; i++) {
     const at = known.header.length + i * known.size;
-    const record = body.slice(at, at + known.size);
-    if (validRecord(file, record)) records.push(record);
+    if (validRecord(file, body.subarray(at, at + known.size))) {
+      records.push(body.slice(at, at + known.size));
+    }
   }
   return { file, header: known.header, format, size: known.size, records };
 }
 
 async function sha256Hex(s: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  const digest = await crypto.subtle.digest("SHA-256", utf8.encode(s));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -146,6 +153,10 @@ export async function handleShaders(request: Request, env: ShadersEnv): Promise<
 export class Shaders extends DurableObject<ShadersEnv> {
   /** Built lists by file, format and generation, so a GET with nothing new reads no rows. */
   private built = new Map<string, { gen: number; bytes: Uint8Array }>();
+  /** Cached per-object IP hashing salt, loaded once per isolate wake. */
+  private cachedSalt?: string;
+  /** Last UTC day whose stale `upload` rows were pruned, so pruning runs at most once per day per wake. */
+  private lastPrunedDay?: number;
 
   constructor(ctx: DurableObjectState, env: ShadersEnv) {
     super(ctx, env);
@@ -155,10 +166,17 @@ export class Shaders extends DurableObject<ShadersEnv> {
         epoch TEXT NOT NULL, file TEXT NOT NULL, format TEXT NOT NULL, body BLOB NOT NULL,
         senders INTEGER NOT NULL DEFAULT 0,
         UNIQUE (epoch, file, format, body));
+      CREATE INDEX IF NOT EXISTS record_served
+        ON record (epoch, file, format, id)
+        WHERE senders >= ${MIN_CONTRIBUTORS};
+      CREATE TABLE IF NOT EXISTS record_count (
+        epoch TEXT NOT NULL, file TEXT NOT NULL, format TEXT NOT NULL,
+        n INTEGER NOT NULL, PRIMARY KEY (epoch, file, format)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS sender (record INTEGER NOT NULL, who TEXT NOT NULL,
         PRIMARY KEY (record, who)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS upload (who TEXT NOT NULL, day INTEGER NOT NULL,
         n INTEGER NOT NULL, PRIMARY KEY (who, day)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS upload_day ON upload (day);
       CREATE TABLE IF NOT EXISTS salt (value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS gen (epoch TEXT NOT NULL, file TEXT NOT NULL, format TEXT NOT NULL,
         n INTEGER NOT NULL, PRIMARY KEY (epoch, file, format)) WITHOUT ROWID;
@@ -167,11 +185,16 @@ export class Shaders extends DurableObject<ShadersEnv> {
 
   /** This object's own salt for senders' addresses, made on first use. */
   private salt(): string {
+    if (this.cachedSalt !== undefined) return this.cachedSalt;
     const sql = this.ctx.storage.sql;
     const row = sql.exec<{ value: string }>("SELECT value FROM salt").toArray()[0];
-    if (row) return row.value;
+    if (row) {
+      this.cachedSalt = row.value;
+      return row.value;
+    }
     const value = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
     sql.exec("INSERT INTO salt (value) VALUES (?)", value);
+    this.cachedSalt = value;
     return value;
   }
 
@@ -204,17 +227,18 @@ export class Shaders extends DurableObject<ShadersEnv> {
     const key = `${this.epoch}/${file}/${format}`;
     let built = this.built.get(key);
     if (!built || built.gen !== gen) {
-      const rows = this.ctx.storage.sql
-        .exec<{ body: ArrayBuffer }>(
-          "SELECT body FROM record WHERE epoch = ? AND file = ? AND format = ? AND senders >= ? ORDER BY id",
-          this.epoch, file, format, MIN_CONTRIBUTORS,
-        )
-        .toArray()
-        .map((r) => new Uint8Array(r.body))
-        .filter((r) => validRecord(file, r));
+      // Literal threshold matches the `record_served` partial index at prepare time (bound `?` doesn't).
+      const rows: Uint8Array[] = [];
+      for (const r of this.ctx.storage.sql.exec<{ body: ArrayBuffer }>(
+        `SELECT body FROM record WHERE epoch = ? AND file = ? AND format = ? AND senders >= ${MIN_CONTRIBUTORS} ORDER BY id`,
+        this.epoch, file, format,
+      )) {
+        const rec = new Uint8Array(r.body);
+        if (validRecord(file, rec)) rows.push(rec);
+      }
       const bytes = new Uint8Array(known.header.length + rows.length * known.size);
       bytes.set(known.header, 0);
-      rows.forEach((r, i) => bytes.set(r, known.header.length + i * known.size));
+      for (let i = 0; i < rows.length; i++) bytes.set(rows[i], known.header.length + i * known.size);
       built = { gen, bytes };
       this.built.set(key, built);
     }
@@ -234,6 +258,7 @@ export class Shaders extends DurableObject<ShadersEnv> {
     const who = (await sha256Hex(`${this.salt()}/${this.epoch}/${ip}`)).slice(0, 32);
     const day = Math.floor(Date.now() / 86_400_000);
     const sql = this.ctx.storage.sql;
+    let pruned = false;
     const result = this.ctx.storage.transactionSync(() => {
       const used = sql.exec<{ n: number }>("SELECT n FROM upload WHERE who = ? AND day = ?", who, day).toArray()[0]?.n ?? 0;
       if (used >= MAX_UPLOADS_PER_DAY) return null;
@@ -241,8 +266,17 @@ export class Shaders extends DurableObject<ShadersEnv> {
         "INSERT INTO upload (who, day, n) VALUES (?, ?, 1) ON CONFLICT (who, day) DO UPDATE SET n = n + 1",
         who, day,
       );
-      sql.exec("DELETE FROM upload WHERE day < ?", day - 1);
-      let stored = sql
+      if (this.lastPrunedDay !== day) {
+        sql.exec("DELETE FROM upload WHERE day < ?", day - 1);
+        pruned = true;
+      }
+      const countRow = sql
+        .exec<{ n: number }>(
+          "SELECT n FROM record_count WHERE epoch = ? AND file = ? AND format = ?",
+          this.epoch, file, parsed.format,
+        )
+        .toArray()[0];
+      let stored = countRow?.n ?? sql
         .exec<{ n: number }>(
           "SELECT COUNT(*) AS n FROM record WHERE epoch = ? AND file = ? AND format = ?",
           this.epoch, file, parsed.format,
@@ -251,29 +285,40 @@ export class Shaders extends DurableObject<ShadersEnv> {
       let added = 0;
       let served = 0;
       for (const rec of parsed.records) {
-        let id = sql
-          .exec<{ id: number }>(
-            "SELECT id FROM record WHERE epoch = ? AND file = ? AND format = ? AND body = ?",
+        const existing = sql
+          .exec<{ id: number; senders: number }>(
+            "SELECT id, senders FROM record WHERE epoch = ? AND file = ? AND format = ? AND body = ?",
             this.epoch, file, parsed.format, rec,
           )
-          .toArray()[0]?.id;
-        if (id === undefined) {
+          .toArray()[0];
+        if (existing === undefined) {
           if (stored >= MAX_RECORDS) continue;
-          id = sql
+          const id = sql
             .exec<{ id: number }>(
-              "INSERT INTO record (epoch, file, format, body) VALUES (?, ?, ?, ?) RETURNING id",
+              "INSERT INTO record (epoch, file, format, body, senders) VALUES (?, ?, ?, ?, 1) RETURNING id",
               this.epoch, file, parsed.format, rec,
             )
             .one().id;
+          sql.exec("INSERT INTO sender (record, who) VALUES (?, ?)", id, who);
           stored++;
           added++;
+          if (1 === MIN_CONTRIBUTORS) served++;
+          continue;
         }
-        const fresh = sql.exec("INSERT OR IGNORE INTO sender (record, who) VALUES (?, ?)", id, who).rowsWritten > 0;
+        // Once a record is served, extra senders never change its eligibility; skip sender bloat and writes.
+        if (existing.senders >= MIN_CONTRIBUTORS) continue;
+        const fresh = sql.exec("INSERT OR IGNORE INTO sender (record, who) VALUES (?, ?)", existing.id, who).rowsWritten > 0;
         if (!fresh) continue;
         const senders = sql
-          .exec<{ senders: number }>("UPDATE record SET senders = senders + 1 WHERE id = ? RETURNING senders", id)
+          .exec<{ senders: number }>("UPDATE record SET senders = senders + 1 WHERE id = ? RETURNING senders", existing.id)
           .one().senders;
         if (senders === MIN_CONTRIBUTORS) served++;
+      }
+      if (countRow === undefined || added > 0) {
+        sql.exec(
+          "INSERT INTO record_count (epoch, file, format, n) VALUES (?, ?, ?, ?) ON CONFLICT (epoch, file, format) DO UPDATE SET n = excluded.n",
+          this.epoch, file, parsed.format, stored,
+        );
       }
       if (served > 0) {
         sql.exec(
@@ -284,6 +329,7 @@ export class Shaders extends DurableObject<ShadersEnv> {
       return { added, served };
     });
     if (!result) return text(429, "Enough uploads from here today.");
+    if (pruned) this.lastPrunedDay = day;
     return new Response(JSON.stringify({ received: parsed.records.length, ...result }), {
       headers: { "content-type": "application/json" },
     });
