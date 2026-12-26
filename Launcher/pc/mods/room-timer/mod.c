@@ -255,11 +255,25 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
 
 static void draw(void) {
     if (state->has_previous)
-        show(state->previous, 295, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+        show(state->previous, 330, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
     if (state->seen && !state->ended)
-        show(state->time, 317, 0.6f, MOD_RGB(255, 210, 0));
+        show(state->time, 352, 0.6f, MOD_RGB(255, 210, 0));
 }
 
-static const ModChange changes[] = {MOD_CALL(0x458bb3, 0x455920, leaving)};
+MOD_ORIGINAL(void, draw_hint, (void));
+
+// Skip only the in-game bottom hint draw (called from 0x480b31); leave the status screen's Episode II/III
+// unlock message (0x490a72) and all hint state, timers, seen flags and sounds untouched. Wrapping 0x4803c0
+// instead of redirecting 0x480b31 lets room-timer and input-display run together without conflicting.
+static void hide_hint(void) {
+    if (__builtin_return_address(0) == (void *)0x480b36)
+        return;
+    draw_hint();
+}
+
+static const ModChange changes[] = {
+    MOD_CALL(0x458bb3, 0x455920, leaving),
+    MOD_WRAP(0x4803c0, hide_hint, &draw_hint, 0x81, 0xec, 0x20, 0x04, 0x00, 0x00),
+};
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step, .draw = draw};

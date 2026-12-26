@@ -2,6 +2,6 @@
   "name": "Input display",
   "author": "ellierocks",
   "version": "1.0",
-  "about": "Shows each player's stick and buttons in the bottom corners, matching the game's HUD, in play and replays.",
+  "about": "Shows each player's stick and buttons in the bottom corners, matching the game's HUD, and hides bottom hints.",
   "changes_game": false
 }

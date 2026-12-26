@@ -27,6 +27,8 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   `8040915C` set, and there the time runs on. A normal door inside a level leaves "fresh" at 0 and
   changes nothing.
 - In the diner, outros and status screens only the upper line shows. The title clears everything.
+- The game's hints at the bottom of the screen are hidden while it is on (drawing only; hint state,
+  timers, seen flags, sounds and the status-screen Episode II/III unlock message stay untouched).
 - It changes nothing in the game.
 
 ## Room retry
@@ -58,5 +60,4 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and Start, L, R
   and Z.
 - It shows what the game got that frame and changes nothing about how it plays.
-- On GameCube, the game's hints at the bottom of the screen are hidden while it is on, as they cover the
-  same place.
+- The game's hints at the bottom of the screen are hidden while it is on, as they cover the same place.

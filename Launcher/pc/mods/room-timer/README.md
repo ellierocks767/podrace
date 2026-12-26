@@ -1,6 +1,8 @@
 Times each room of a chapter. The room being played counts at the bottom right, with the time of the one before
-above it. The rules are in [`docs/practice-tools.md`](../../../../docs/practice-tools.md), and `rooms.h` lists where rooms
-begin, from the autosplitters.
+above it. While this mod is on, the game's bottom tutorial hints are skipped at draw time while hint state, timers,
+seen flags, sounds and the status-screen Episode II/III unlock message stay untouched. The rules are in
+[`docs/practice-tools.md`](../../../../docs/practice-tools.md), and `rooms.h` lists where rooms begin, from the
+autosplitters.
 
 It changes nothing in the game, so each player chooses it alone.
 
@@ -22,13 +24,15 @@ match there, so the code was read in the PC version.
 | `fn_8009E620` | `0x455920` | strong | Called once from the main loop (`0x458bb3`) as every level load or restart begins, before `before_switch` (`0x458c8b`), `LEVEL = TARGET` (`0x458cbc`), and before `DOOR`, `TARGET`, `RESTART` and `WHOLE` are cleared. Takes no arguments. |
 | Door | `0x7993a0` | read | The name of the door passed last, a 64-byte C string buffer (`0x7993a0` to `0x7993df`). The PC autosplitter reads it too. |
 | Scene that holds up the game | `0x32a02e8`, `0x32a02ec` | confirmed | 1 while one plays, and the scene or null (`lbl_8040AFAC`, `lbl_8040AFB0`). The scene's header is at `+8`, with its music, -1 for none, in the short at `+4` (`0x41dab1`). |
+| Draw bottom hint | `0x4803c0`, `0x480b36` | read | `0x4803c0` (`fn_800D8B70`, 0 args, pure draw with no global writes) has two callers: `0x480b31` (return address `0x480b36`) in the HUD draw `0x480760` (`fn_800D8038`) for in-level/diner tutorial hints, and `0x490a72` in the status screen (`0x4909f0`) for text `682` (`0x2aa`, Episode II/III unlock notice after finishing Negotiations in Story mode). Wrapping `0x4803c0` and skipping only when `__builtin_return_address(0) == 0x480b36` hides bottom hints without conflicting with `input-display`'s `MOD_CALL` at `0x480b31` and keeps `0x490a72` working. |
 
 ## Checked
 
 Checked on the stock Japanese 1.0 PC game on Wine (`--no-sound`, hidden desktop) with `modkit.py`, `pair.py` and an external probe wrapping `room-timer`'s `step()` and `leaving()`:
 
 - `python3 modkit.py test input-display room-timer --rooms 2,27,45` (Player 2 only): passed all 3 runs with 0 desyncs and 0 drift.
-- Forced all 28 hints in `0x773b18` on screen via a temporary probe with only `room-timer` on (`previous` at y 295, `time` at y 317): the tallest Japanese hints wrap to 3 lines (`0x4f2f00` caps `0x4803c0` at 3 lines, top outline y 361 including id 600), and `time` ends at y 349, clearing every hint by 12 px at rest.
+- Hints, on the same frames of Mos Espa Podrace (room 27, frames 3400 and 3700, `--synctest 4`): the stock game shows its hint, and there is none with only `room-timer`, only `input-display` or both.
+- The status screen's line `0x2aa` still draws with both mods on: a temporary probe called the status screen's own drawing (`0x4909f0`) with a made-up record that asks for the line, over a tutorial hint that stayed hidden. The real status screen after Negotiations wasn't reached.
 - `python3 modkit.py test room-timer --rooms 2,8,27,49` (Player 2 only): passed all 3 runs (tour with `--synctest 8`, slow/lossy room with `--latency 60 --loss 1` recorded and played back, and random buttons in rooms 2, 8, 27, 49 with `--synctest 4`).
 - `pair.py --tour --synctest 8 --mods room-timer` (both players): passed 4200 checked frames with 0 differences and 6 rollbacks.
 - `pair.py --tour --synctest 8 --mods nocuts-noships --guest-mods room-timer`: passed 4200 checked frames with 0 differences and 9 rollbacks.
