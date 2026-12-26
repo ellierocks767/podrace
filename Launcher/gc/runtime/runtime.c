@@ -72,12 +72,20 @@ static void draw(void)
 // its two result globals so a measurement never changes another caller's result.
 static float line(float x, float y, float size, uint32_t colour, const char *text)
 {
+    // fn_8007AC80 uses a fixed 256-entry glyph buffer on the stack and
+    // doesn't bound the number of entries. Leave room for the terminator.
+    if (!text)
+        return 0;
+    unsigned glyphs = 0;
+    for (const char *p = text; *p; ++p)
+        if ((*p & 0xc0) != 0x80 && ++glyphs == 256)
+            return 0;
     float old_h = MOD_VALUE(float, 0x8040af20);
     float old_w = MOD_VALUE(float, 0x8040af24);
     MOD_GAME(void, 0x8007ac80, (const char *, float, float, float, float, float, float,
                                 int, int, int, int, int))(
         text, x / 320 - 1, 1 - y / 240, 1, size, size, size, 3, (colour >> 16) & 255,
-        (colour >> 8) & 255, colour & 255, 255 - (colour >> 24));
+        (colour >> 8) & 255, colour & 255, (256 - (colour >> 24)) / 2);
     float width = MOD_VALUE(float, 0x8040af24) * 320;
     MOD_VALUE(float, 0x8040af20) = old_h;
     MOD_VALUE(float, 0x8040af24) = old_w;
@@ -96,18 +104,20 @@ static void text(float x, float y, float size, uint32_t colour, ModAlign align, 
     line(x, y, size, colour, s);
 }
 
-// The fade pass's untextured quad. Its coordinate system is 10240 by 3584,
-// and its colour is ABGR.
+// The menu dimmer's untextured quad. Its coordinate system is 10240 by 3584,
+// and its colour is ABGR with alpha doubled by the material.
 static void box(float x, float y, float w, float h, uint32_t colour, float opacity)
 {
     if (!(opacity > 0))
         return;
-    unsigned alpha = opacity >= 1 ? 255 : (unsigned)(255 * opacity + 0.5f);
+    unsigned alpha = opacity >= 1 ? 128 : (unsigned)(128 * opacity + 0.5f);
     unsigned abgr = (alpha << 24) | ((colour & 255) << 16) | (colour & 0xff00) |
                     ((colour >> 16) & 255);
+    // Convert both endpoints so stacked single-pixel rows meet without gaps.
+    int left = x * 16, top = y * (3584.0f / 480);
+    int right = (x + w) * 16, bottom = (y + h) * (3584.0f / 480);
     MOD_GAME(void, 0x80025c38, (int, int, int, int, unsigned, void *))(
-        x * 16, y * (3584.0f / 480), w * 16, h * (3584.0f / 480), abgr,
-        MOD_VALUE(void *, 0x8040af6c));
+        left, top, right - left, bottom - top, abgr, MOD_VALUE(void *, 0x8040a638));
 }
 
 static const char *player_name(int player)

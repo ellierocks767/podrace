@@ -5,21 +5,22 @@
 
 #include <algorithm>
 #include <cstring>
-#include <filesystem>
 #include <optional>
-#include <set>
 #include <utility>
 
 #include <fmt/format.h>
 
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
+#include "Common/IniFile.h"
 #include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
 #include "Common/Swap.h"
 #include "Core/Core.h"
 #include "Core/Debugger/PPCDebugInterface.h"
+#include "Core/GeckoCodeConfig.h"
 #include "Core/HW/Memmap.h"
+#include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Mod.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Status.h"
@@ -74,6 +75,9 @@ u32 Branch(u32 at, u32 to, bool link)
 std::string AddPatch(Plan& plan, std::string_view owner, u32 at, u32 stock, u32 value,
                      bool call = false)
 {
+  // A small file could reuse the same two arrays for thousands of MOD_WORDS ranges.
+  if (plan.patches.size() >= CAPACITY / 4)
+    return "changes more than 1 MiB of the game";
   auto [it, added] = plan.patches.try_emplace(at, Patch{stock, value, std::string(owner), call});
   if (!added)
     return fmt::format("clashes with {} at 0x{:08X}", it->second.owner, at);
@@ -86,13 +90,15 @@ struct Image
 {
   u32 base;
   std::string bytes;
+  // Pointers filled in by the loader must not rewrite the validated descriptor
+  // or a subsequent change. Keep their writes separate until all checks pass.
+  std::map<u32, u32> pointers;
 
   bool Has(u32 p, u32 size = 4) const
   {
     return !(p & 3) && p >= base && size <= bytes.size() && p - base <= bytes.size() - size;
   }
   u32 Get(u32 p) const { return Read(bytes, p - base); }
-  void Set(u32 p, u32 v) { Write(bytes, p - base, v); }
 
   bool Relocate(std::string_view records)
   {
@@ -159,7 +165,8 @@ struct Image
         return "invalid MOD_WRAP";
       const u32 first = Get(stock);
       const u32 op = first >> 26;
-      if (op == 16 || op == 18 || op == 19)
+      const u32 xo = (first >> 1) & 1023;
+      if (op == 16 || op == 18 || (op == 19 && (xo == 16 || xo == 528)))
         return "MOD_WRAP cannot move a branch";
       if (original)
       {
@@ -169,7 +176,8 @@ struct Image
         plan.image.resize(entry + 8);
         Write(plan.image, entry, first);
         Write(plan.image, entry + 4, Branch(BASE + entry + 4, at + 4, false));
-        Set(original, BASE + entry);
+        if (!pointers.emplace(original, BASE + entry).second)
+          return "repeated MOD_ORIGINAL pointer";
       }
       return AddPatch(plan, id, at, first, Branch(at, hook, false));
     }
@@ -206,7 +214,7 @@ std::string Append(Plan& plan, std::string_view id, std::string_view file)
   if (count >= MAX_MODS)
     return "too many mods";
   const u32 start = static_cast<u32>(plan.image.size());
-  Image image{BASE + start, std::string(file.substr(HEADER, size))};
+  Image image{BASE + start, std::string(file.substr(HEADER, size)), {}};
   if (!image.Relocate(file.substr(HEADER + size)))
     return "invalid, overlapping or unordered relocations";
   const u32 descriptor = image.base + mod;
@@ -228,16 +236,22 @@ std::string Append(Plan& plan, std::string_view id, std::string_view file)
     if (fn && !image.Has(fn))
       return "invalid start, step or draw function";
   }
+  if (api != 0xffffffff)
+    image.pointers.emplace(image.base + api, Read(plan.image, 4));
+  if (memory && !image.pointers.emplace(memory, image.base + size).second)
+    return "MOD_MEMORY overlaps mod_api";
   plan.image.resize(start + size + Align(bytes));
   for (u32 i = 0; i < n; ++i)
   {
     if (auto error = image.Change(plan, id, changes + i * CHANGE_SIZE); !error.empty())
       return error;
   }
-  if (api != 0xffffffff)
-    image.Set(image.base + api, Read(plan.image, 4));
-  if (memory)
-    image.Set(memory, image.base + size);
+  for (const auto& [at, value] : image.pointers)
+  {
+    if (at - descriptor < MOD_SIZE || at - changes < n * CHANGE_SIZE)
+      return "loader pointer overlaps mod metadata";
+    Write(image.bytes, at - image.base, value);
+  }
   plan.image.resize(Align(static_cast<u32>(plan.image.size())));
   std::memcpy(plan.image.data() + start, image.bytes.data(), size);
   Write(plan.image, TABLE + 4 * count, descriptor);
@@ -257,6 +271,54 @@ bool Load(const std::string& path, size_t limit, std::string& out)
   return file.ReadBytes(out.data(), out.size());
 }
 
+// Cover absolute Gecko writes and C2 hooks, including bundled Nocuts.
+// Skip machine code and string payloads. Arbitrary C0 code and computed addresses
+// can only be checked by the author.
+std::string CheckGecko(const Plan& plan)
+{
+  const std::string file = LinkCodesFile();
+  if (file.empty())
+    return {};
+  Common::IniFile ini;
+  if (!ini.Load(file))
+    return "Cannot read the Gecko codes.";
+  for (const auto& code : Gecko::LoadCodes(Common::IniFile(), ini))
+  {
+    if (!code.enabled)
+      continue;
+    for (size_t i = 0; i < code.codes.size(); ++i)
+    {
+      const auto& op = code.codes[i];
+      const u32 type = op.address >> 24 & 0xfe;
+      const u32 at = 0x80000000 | (op.address & 0x01ffffff);
+      // How many bytes this line writes to the game.
+      u64 size = 0;
+      if (type == 0x00)
+        size = (op.data >> 16) + 1;
+      else if (type == 0x02)
+        size = 2 * (u64(op.data >> 16) + 1);
+      else if (type == 0x04 || type == 0xc2 || type == 0xc6)
+        size = 4;
+      else if (type == 0x06)
+        size = op.data;
+      if (size)
+      {
+        if (auto it = plan.patches.lower_bound(at & ~3u);
+            it != plan.patches.end() && it->first < at + size)
+          return fmt::format("{} clashes with Gecko code {} at 0x{:08X}.", it->second.owner,
+                             code.name, it->first);
+      }
+      if (type == 0xc0 || type == 0xc2)
+        i += op.data;
+      else if (type == 0x06)
+        i += (u64(op.data) + 7) / 8;
+      else if (type == 0x08)
+        ++i;
+    }
+  }
+  return {};
+}
+
 std::string CheckGame(Plan& plan, const DiscIO::VolumeDisc& disc)
 {
   const auto partition = DiscIO::PARTITION_NONE;
@@ -268,6 +330,14 @@ std::string CheckGame(Plan& plan, const DiscIO::VolumeDisc& disc)
   if (!disc.Read(*offset, *size, reinterpret_cast<u8*>(dol.data()), partition))
     return "Cannot read the game's executable.";
 
+  // These writers sit outside the patch files. The frame hook belongs to
+  // the session and the nametag code uses the rest of the disabled FMV routine.
+  for (const auto& [at, patch] : plan.patches)
+  {
+    if (at == 0x80025c0c ||
+        (at >= UX::Lsw1::kFmvEntry && at < UX::Lsw1::kNametagHost + UX::Lsw1::kNametagHostSize))
+      return fmt::format("{} clashes with Podrace at 0x{:08X}.", patch.owner, at);
+  }
   for (const auto& suffix : {".patches", ".fastloads.patches"})
   {
     const std::string path = File::GetSysDirectory() + "Orca/GL5E4F" + suffix;
@@ -284,6 +354,8 @@ std::string CheckGame(Plan& plan, const DiscIO::VolumeDisc& disc)
     }
   }
 
+  if (auto error = CheckGecko(plan); !error.empty())
+    return error;
   for (auto& [at, patch] : plan.patches)
   {
     // Seven text and eleven data sections. Never allow changes to BSS, low
@@ -330,6 +402,18 @@ std::string Prepare(const DiscIO::VolumeDisc* disc)
       plan.image.size() < LOG + LOG_SIZE || plan.image.size() % 32 ||
       plan.image.substr(0, 4) != "PGRT" || Read(plan.image, COUNT) != 0)
     return "Missing or damaged GameCube mod runtime. Reinstall Podrace.";
+  const auto valid = [&](u32 at, u32 size) {
+    return !(at & 3) && at - BASE >= LOG + LOG_SIZE && at - BASE <= plan.image.size() - size;
+  };
+  const u32 api = Read(plan.image, 4);
+  if (!valid(api, 24) || Read(plan.image, api - BASE) != API || !valid(Read(plan.image, 8), 4) ||
+      !valid(Read(plan.image, 12), 4))
+    return "Incompatible GameCube mod runtime. Reinstall Podrace.";
+  for (u32 i = 4; i < 24; i += 4)
+  {
+    if (!valid(Read(plan.image, api - BASE + i), 4))
+      return "Damaged GameCube mod runtime. Reinstall Podrace.";
+  }
   plan.key = "|runtime=" + Mod::Sha256Hex(plan.image);
   AddPatch(plan, "Podrace runtime", STEP, 0x4806a88d, Branch(STEP, Read(plan.image, 8), true));
   AddPatch(plan, "Podrace runtime", DRAW, 0x48036bd5, Branch(DRAW, Read(plan.image, 12), true));
@@ -415,8 +499,16 @@ void OnBoundary(const Core::CPUThreadGuard& guard, bool resimulating)
   if (!*log)
     return;
   if (!resimulating)
-    NOTICE_LOG_FMT(ROLLBACK, "GameCube mod: {}",
-                   std::string_view(log, std::find(log, log + LOG_SIZE, '\0') - log));
+  {
+    std::string_view lines(log, std::find(log, log + LOG_SIZE, '\0') - log);
+    while (!lines.empty())
+    {
+      const auto line = lines.substr(0, lines.find_first_of("\r\n"));
+      if (!line.empty())
+        NOTICE_LOG_FMT(ROLLBACK, "GameCube mod: {}", line);
+      lines.remove_prefix(std::min(lines.size(), line.size() + 1));
+    }
+  }
   *log = 0;
 }
 }  // namespace Orca::Lsw1::GameMods
