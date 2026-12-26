@@ -208,10 +208,19 @@ void Status(const std::string& word, const std::string& detail = {})
 std::mutex s_in_mutex;
 std::deque<picojson::object> s_in;
 
-// The launcher asked the game to end the match (lk {"stop":"<reason>"}): its player pressed Stop,
-// or the other player's game already ended.
+// The match should end: the launcher asked (lk {"stop":"<reason>"}) because its player pressed Stop
+// or the other player's game already ended, or the players' mods differ. The first reason stays.
 std::atomic<bool> s_stop_requested{false};
 std::string s_stop_reason;
+
+void RequestStop(std::string reason)
+{
+  std::lock_guard lock(s_in_mutex);
+  if (s_stop_requested)
+    return;
+  s_stop_reason = std::move(reason);
+  s_stop_requested = true;
+}
 
 // Reads fd 0 directly: a thread blocked in stdio's fgetc holds the stream lock, and the exit-time
 // flush of every stream would wait on it forever.
@@ -241,11 +250,7 @@ void OnLine(const std::string& line)
   }
   else if (const auto stop = object.find("stop"); stop != object.end())
   {
-    {
-      std::lock_guard lock(s_in_mutex);
-      s_stop_reason = stop->second.is<std::string>() ? stop->second.get<std::string>() : "stopped";
-    }
-    s_stop_requested = true;
+    RequestStop(stop->second.is<std::string>() ? stop->second.get<std::string>() : "stopped");
   }
 }
 
@@ -399,6 +404,7 @@ void Pump(Match& match)
 {
   Orca::PrioritizeThread(Orca::LatencyThread::Room);
   const Settings& s = *TheSettings();
+  const std::string_view mods = Orca::Lsw1::GameMods::Key();
   while (!match.stop.load())
   {
     std::deque<picojson::object> in;
@@ -407,7 +413,11 @@ void Pump(Match& match)
       in.swap(s_in);
     }
     for (const picojson::object& signal : in)
+    {
+      if (ModsDiffer(signal, s.room, mods))
+        RequestStop("your mods don't match the other player's");
       match.link.OnSignal(s.peer, signal);
+    }
     for (auto& [to, message] : match.link.TakeSignals())
     {
       if (to != s.peer)
@@ -465,6 +475,8 @@ void BringUp(Match& match)
     return;
   }
   match.link.AddPeer(s.peer, PeerSeat());
+  // Different mods give different link keys, so the link would never open. Say why instead.
+  Out({{"signal", picojson::value(ModsSignal(s.room, Orca::Lsw1::GameMods::Key()))}});
   match.pump = std::thread([&match] { Pump(match); });
   Status("linking");
 }
@@ -700,6 +712,26 @@ int LocalSeat()
   return Enabled() ? TheSettings()->seat : 0;
 }
 
+picojson::object ModsSignal(const std::string& room, std::string_view mods)
+{
+  return {{"k", picojson::value("mods")},
+          {"room", picojson::value(room)},
+          {"key", picojson::value(std::string(mods))}};
+}
+
+bool ModsDiffer(const picojson::object& signal, const std::string& room, std::string_view mods)
+{
+  const auto text = [&signal](const char* name) -> const std::string* {
+    const auto it = signal.find(name);
+    return it != signal.end() && it->second.is<std::string>() ? &it->second.get<std::string>() :
+                                                                nullptr;
+  };
+  const std::string* kind = text("k");
+  const std::string* from = text("room");
+  const std::string* key = text("key");
+  return kind && *kind == "mods" && from && *from == room && key && *key != mods;
+}
+
 bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
                           std::chrono::steady_clock::time_point now)
 {
@@ -734,7 +766,7 @@ bool StallSendGate::Allow(const Orca::Net::Packet& packet, int peer_seat,
 
 namespace
 {
-// Ends the match the launcher asked to stop, and closes the game.
+// Ends a match that was asked to stop, and closes the game.
 void StopRequested(Match& match)
 {
   std::string reason;

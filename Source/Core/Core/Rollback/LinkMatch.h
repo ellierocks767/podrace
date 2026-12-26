@@ -7,6 +7,9 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
+
+#include <picojson.h>
 
 #include "Core/Orca/Session/Session.h"
 
@@ -61,6 +64,12 @@ std::optional<int> OnBoundary(Core::System& system,
 
 // This player's seat (valid when Enabled()).
 int LocalSeat();
+
+// The signal that tells the peer's Orca which mods this one runs (GameMods::Key(), empty for none),
+// sent once as the link starts, and whether one from the peer names other mods. A signal from
+// another room (an earlier run) never differs.
+picojson::object ModsSignal(const std::string& room, std::string_view mods);
+bool ModsDiffer(const picojson::object& signal, const std::string& room, std::string_view mods);
 
 // Throttles duplicate direct-link sends while a session is stalled (polling every ms), so a stall
 // stays well under DirectLink's flood limiter (FLOOD_RATE / FLOOD_BURST) even when packets burst
