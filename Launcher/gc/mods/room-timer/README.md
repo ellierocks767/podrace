@@ -1,0 +1,21 @@
+Times each room in minutes, seconds and milliseconds. The current room is gold on the right, with
+the previous split above it. A retry starts the current time over and keeps the previous split.
+
+The timer counts game steps at 60 per second. Pauses and walking while the next level streams count.
+Loading screens have no steps. The first two crossings of `door_B` split the podrace into laps.
+[rooms.h](rooms.h) lists the room boundaries from the GameCube autosplitter.
+[Practice tools](../../../../docs/practice-tools.md) describes the split rules.
+
+## Evidence
+
+| Function or data | GameCube | Confidence | What it does |
+| --- | --- | --- | --- |
+| `lbl_804093AC`, `lbl_804093B0` | `0x804093ac`, `0x804093b0` | confirmed | Current level and requested level, or -1 for no request. `Menu_FullReset` copies the request into the current level at `0x800a1724`. |
+| `lbl_8040913C` | `0x8040913c` | confirmed | Requested restart within a level, or -1 for none. |
+| `lbl_801DC964` | `0x801dc964` | confirmed | Last door name, also read by the autosplitter. |
+| `lbl_8040AFAC`, `lbl_8040AFB0` | `0x8040afac`, `0x8040afb0` | confirmed | Playing flag and most recent scene. The scene points at a header at `+8`. Its signed short at `+4` is the music track, -1 for none. See `fn_8011D6A4` and `fn_8006CF50`. |
+| `Menu_FullReset` call to `fn_800A2370` | `0x800a0f04`, `0x800a2370` | confirmed | Sets up animations on a level load. The same-level door path jumps past it to `0x800a0f08`, so a full load of the same level identifies a retry. |
+
+## Checked
+
+Compiled for PowerPC 750 with Clang.
