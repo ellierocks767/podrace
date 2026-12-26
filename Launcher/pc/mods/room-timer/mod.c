@@ -6,15 +6,14 @@
 #include <stdio.h>
 
 typedef struct {
-    int level, target;    // As the step before found them.
+    int level;            // As the step before found it.
     uint32_t scene, playing;
-    char door[20];
+    char door[64];        // Matches the 64-byte door buffer at 0x7993a0.
     int chapter;          // The first level of the chapter being timed, or OUTSIDE.
     uint64_t begun;       // The rooms of this chapter that have begun, a bit for each of `rooms`.
     int laps;
     uint8_t seen;         // Whether the above holds a step.
     uint8_t waiting;      // The room's time starts once nothing is asked for.
-    uint8_t again;        // The room was loaded again.
     uint8_t ended;        // The chapter is over: there is no room to time.
     uint8_t has_previous; // There is a room before this one to show.
     unsigned time, previous; // In steps.
@@ -24,11 +23,13 @@ MOD_KEEP(State, state);
 enum { OUTSIDE = -1, NONE = -1, TITLE = 0x7c };
 
 #define LEVEL MOD_VALUE(int, 0x772434)
-#define TARGET MOD_VALUE(int, 0x772438)     // The level to load next, or NONE.
-#define RESTART MOD_VALUE(int, 0x76b028)    // The door to start this level again from, or NONE.
-#define DOOR ((const char *)0x7993a0)       // The name of the door passed last.
-#define PLAYING MOD_VALUE(uint32_t, 0x32a02e8) // Whether a scene holds up the game.
-#define SCENE MOD_VALUE(uint32_t, 0x32a02ec)   // That scene, or null.
+#define TARGET MOD_VALUE(int, 0x772438)         // The level to load next, or NONE.
+#define RESTART MOD_VALUE(int, 0x76b028)        // The door to start this level again from, or NONE.
+#define WHOLE MOD_VALUE(int, 0x78b360)          // 1 when a restart resets the whole room.
+#define RESET_BITS MOD_VALUE(uint32_t, 0x78b364) // What a restart resets: death sets bits in 0x70.
+#define DOOR ((const char *)0x7993a0)           // The name of the door passed last.
+#define PLAYING MOD_VALUE(uint32_t, 0x32a02e8)  // Whether a scene holds up the game.
+#define SCENE MOD_VALUE(uint32_t, 0x32a02ec)    // That scene, or null.
 
 typedef struct {
     int first, last;
@@ -102,21 +103,32 @@ static void split(void) {
     state->waiting = 1;
 }
 
+static void copy_door(void) {
+    size_t limit = sizeof(state->door) - 1;
+    strncpy(state->door, DOOR, limit);
+    state->door[limit] = '\0';
+}
+
+static int door_changed(void) { return strncmp(DOOR, state->door, sizeof(state->door) - 1) != 0; }
+
+// Pause -> LEGO Options -> Restart sets WHOLE without the death reset bits (0x70).
+static int pause_restart(void) { return RESTART != NONE && WHOLE && !(RESET_BITS & 0x70); }
+
 // Whether a room of this chapter begins on this step. One that begins twice over at once counts once.
-static int room_begins(int level, int target, int moved) {
+static int room_begins(int level, int moved) {
     int found = 0;
+    int chapter = chapter_of(level);
     for (unsigned i = 0; i < ROOM_COUNT; ++i) {
         const Room *room = &rooms[i];
         int reached = room->how == LOADED ? level == room->level && state->level != level
                                           : moved && !strcmp(room->how == LEFT ? state->door : DOOR, room->door);
-        // The door is named before the next level loads, and it can be in the chapter only by then.
-        if (!reached || (chapter_of(level) != room->chapter && chapter_of(target) != room->chapter))
+        if (!reached || chapter != room->chapter)
             continue;
         if (!(state->begun >> i & 1))
             found = 1;
         state->begun |= 1ull << i;
     }
-    if (moved && chapter_of(level) == LAP_CHAPTER && !strcmp(DOOR, LAP_DOOR) && state->laps < LAPS_TIMED) {
+    if (moved && chapter == LAP_CHAPTER && !strcmp(DOOR, LAP_DOOR) && state->laps < LAPS_TIMED) {
         ++state->laps;
         found = 1;
     }
@@ -151,12 +163,13 @@ static void follow(int level, int target) {
         state->laps = 0;
         state->time = 0;
         state->waiting = 1;
-        state->ended = chapter == OUTSIDE || after_chapter(level);
+        state->ended = chapter == OUTSIDE || after_chapter(level) ||
+                       (chapter_of(target) == chapter && after_chapter(target));
         return;
     }
     if (chapter == OUTSIDE)
         return;
-    if (state->again) { // The room again, from its start.
+    if (pause_restart()) {
         state->time = 0;
         state->waiting = 1;
         state->ended = 0;
@@ -164,12 +177,12 @@ static void follow(int level, int target) {
     }
     if (state->ended)
         return;
-    int moved = strcmp(DOOR, state->door) != 0;
-    int over = target != state->target && chapter_of(target) == chapter && after_chapter(target);
+    int moved = door_changed();
+    int over = after_chapter(level) || (chapter_of(target) == chapter && after_chapter(target));
     if (over || end_scene_starts(level)) {
         split();
         state->ended = 1;
-    } else if (room_begins(level, target, moved)) {
+    } else if ((target == NONE || chapter_of(target) == chapter) && room_begins(level, moved)) {
         split();
     }
 }
@@ -180,22 +193,46 @@ static void step(const ModStep *now) {
     if (!state->ended && state->seen && !state->waiting)
         ++state->time;
     follow(level, target);
-    state->again = 0;
     if (target == NONE && RESTART == NONE)
         state->waiting = 0;
     state->level = level;
-    state->target = target;
     state->scene = SCENE;
     state->playing = PLAYING;
-    strncpy(state->door, DOOR, sizeof(state->door) - 1);
+    copy_door();
     state->seen = 1;
 }
 
-// The game starts a level, or starts it again from a door. Only Room retry loads the level that is there already.
-static void starts(int unknown) {
-    if (RESTART == NONE && state->seen && state->level == LEVEL)
-        state->again = 1;
-    MOD_GAME(void, 0x428bf0, (int))(unknown);
+// The main loop is about to load TARGET or restart at RESTART, before Nocuts Noships rewrites TARGET and
+// before the next level clears DOOR, TARGET, RESTART and WHOLE. Same-chapter doors and instant transitions
+// reach here without another step() in the room being left.
+static void leaving(void) {
+    int level = LEVEL, target = TARGET, restart = RESTART;
+    int chapter = chapter_of(level);
+    if (state->seen && chapter != OUTSIDE && level != TITLE) {
+        if (pause_restart() || (restart == NONE && target == level && !after_chapter(level))) {
+            state->time = 0;
+            state->waiting = 1;
+            state->ended = 0;
+        } else if (!state->ended) {
+            int moved = door_changed();
+            int over = (chapter_of(target) == chapter && after_chapter(target)) || end_scene_starts(level);
+            if (over) {
+                if (!state->waiting)
+                    ++state->time;
+                split();
+                state->ended = 1;
+            } else if ((target == NONE || chapter_of(target) == chapter) && room_begins(level, moved)) {
+                if (!state->waiting)
+                    ++state->time;
+                split();
+            }
+        }
+        state->level = level;
+        state->scene = SCENE;
+        state->playing = PLAYING;
+        copy_door();
+    }
+    MOD_GAME(void, 0x455920, (void))();
 }
 
 // In cells as wide as the widest digit, so the digits stay put as they count.
@@ -223,6 +260,6 @@ static void draw(void) {
         show(state->time, 384, 0.6f, MOD_RGB(255, 210, 0));
 }
 
-static const ModChange changes[] = {MOD_CALL(0x458499, 0x428bf0, starts)};
+static const ModChange changes[] = {MOD_CALL(0x458bb3, 0x455920, leaving)};
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step, .draw = draw};

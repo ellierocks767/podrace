@@ -24,8 +24,8 @@ rollback hides the delay, so both games stay frame-for-frame identical.
 - A controller or the keyboard. Your Dolphin mappings can be imported for the GameCube version.
 
 The PC version has its own [section](#pc-version). From [Playing a run](#playing-a-run) on, this guide
-covers both, and says where something is GameCube only: Gecko codes (the PC version has
-[mods](#mods)), the memory card, **Player names**, **Fast loads** and TURN relays.
+covers both, and says where something is GameCube only: Gecko codes, the memory
+card, **Player names**, **Fast loads** and TURN relays.
 
 ## PC version
 
@@ -469,7 +469,7 @@ explains this and the launcher's other messages.
 
 **Play solo** on the Play page starts a run on this machine, with no room and no partner. It has no
 link to wait on, so the game reads your controller on the frame it runs: no added input delay and
-no rollback. It uses your settings, Gecko codes and a fresh memory card, as a co-op run does, and the
+no rollback. It uses your settings, mods, Gecko codes and a fresh memory card, as a co-op run does, and the
 **Ctrl+Shift+R** resets the game the same way.
 
 Port 1 is your controller, as in a co-op run. Port 2 is the GameCube adapter's port 2 when a controller
@@ -539,44 +539,54 @@ networks, CGNAT, campus networks) can't, and the launcher stays on "Finding a pa
 Once the run is going, the launcher shows the path: "Connected directly" or "Connected through a relay",
 with the round trip.
 
-## Gecko codes
-
-The **Gecko codes** page keeps your codes. Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie,
-Nocuts Noships 3.9 and Only Barrel, all off at first. To add your own, paste them in Dolphin's format
-(`$Name`, then the code lines), import a Dolphin game INI, or use **Import** to pick up the codes your Dolphin install
-already has for the game. Tick a code to turn it on. The codes that are on run in every
-game Podrace starts. Podrace never touches your own Dolphin's codes.
-
-In a room with shared settings support, the host's enabled codes apply automatically to both players
-and the guest keeps their saved codes. Older room servers may require both players to enable the
-same codes. A code
-that rewrites the game's own code while you play can make the two games drift apart and end the run.
-
 ## Mods
 
-The PC version has a **Mods** page instead. It has the mods that come with Podrace, all off at first, and the ones you
-tick run in every game. In a room, the host picks the mods that change the game and both players need the same
-build of each. Mods that only change how the game looks are each player's own choice. Podrace says which mod
-is missing, doesn't fit the game or clashes with another, and doesn't start the run.
+Both versions have a **Mods** page, each with its own mods: one made for the GameCube version doesn't run in the PC
+version, or the other way round. It lists the mods that come with Podrace, all off at first, and the ones you tick run
+in every game. Podrace says which mod is missing, doesn't fit the game or clashes with another, and doesn't start the
+run.
 
-**Add a mod** takes a mod's `.zip` file from you or another player, for one that isn't part of Podrace. The launcher
-checks that the file is whole and fits, but nobody has checked what its code does, so it asks before it adds one that
-has code. Podrace keeps the files in `pc-mods` in its data folder, and never sends or downloads any. In a room both
-players need the same file.
+For the GameCube version the page also has your Gecko codes, and says under each name whether it is a full mod or a
+Gecko code. Both work, and you can have both on.
 
-A replay lists the mods that were on for both players, with their versions, and says which were added from a file.
-**Watch** turns on the same ones.
+In a room, both players need the same build of each mod that both games run:
 
-Anyone can make one, from a change to one of the game's functions to a new texture. [Making a mod for the PC
-version](../docs/pc-modding.md) goes from the idea to a pull request.
+- **GameCube:** the host picks every mod, also one that only changes how the game looks, because Podrace compares the
+  whole memory of the two games. The guest's own choice stays saved for their other games.
+- **PC:** the host picks the mods that change the game. Mods that only change how it looks are each player's own choice.
 
-A room server older than 0.9.0 passes on only the baby menu. With another game-changing mod on, the launcher
-asks you to turn it off or use a newer server.
+**Add a mod** (for the GameCube version, **Add**, then **Full mod from a file…**) takes a mod's `.zip` file from you or
+another player, for one that isn't part of Podrace. The launcher checks that the file is whole and fits, but nobody has
+checked what its code does, so it asks before it adds one that has code. Code in a PC mod can do anything on your PC.
+Code in a GameCube mod runs inside the emulated console, which isn't meant to let it out, but it can still crash the
+game, damage your saves or misuse a mistake in the emulator. Podrace keeps the files in `gc-mods` and `pc-mods` in its
+data folder, and never sends or downloads any. In a room both players need the same file.
+
+A replay lists the mods that were on for both players, with their versions, and says which were added from a file. For
+the GameCube version it also lists the Gecko codes. **Watch** turns on the same ones.
+
+Anyone can make one, and [the guide for the PC version](../docs/pc-modding.md) and [the one for the GameCube
+version](../docs/gc-modding.md) go from the idea to a pull request. A PC mod can also replace textures. A GameCube one
+can't yet.
+
+A room server older than 0.9.0 passes on only the PC version's baby menu. With any other mod on that both games run, the
+launcher asks you to turn it off or use a newer server.
+
+### Gecko codes
+
+GameCube only. Podrace comes with Baby Menu, Cutscene Pausing, No Title Movie, Nocuts Noships 3.9 and Only Barrel, all
+off at first. **Add** on the **Mods** page also adds your own codes: write one, paste them in Dolphin's format (`$Name`,
+then the code lines), pick a Dolphin game INI, or pick up the codes your Dolphin install already has for the game.
+**Edit** changes or deletes a code. Podrace never touches your own Dolphin's codes.
+
+In a room with shared settings support, the host's enabled codes apply automatically to both players, who don't both
+need to have them, and the guest keeps their saved codes. Older room servers may require both players to enable the same
+codes. A code that rewrites the game's own code while you play can make the two games drift apart and end the run.
 
 ## Replays
 
-Each run is saved as a single compressed `.podrace` file containing controller inputs, metadata and
-any Gecko codes used, flushed once a second so even an abrupt close keeps the recording intact. To
+Each run is saved as a single compressed `.podrace` file containing controller inputs, metadata, the
+names of the mods and any Gecko codes used, flushed once a second so even an abrupt close keeps the recording intact. To
 share a run, copy its `.podrace` file to another player's Replays folder. Updating to this replay
 format clears older replay files and folders automatically on first launch.
 

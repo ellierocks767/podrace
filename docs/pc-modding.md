@@ -3,7 +3,7 @@
 Podrace's mods for the Japanese 1.0 PC release of LEGO Star Wars are small C programs, or pictures, that ship
 inside Podrace and stay off until a player ticks them. A mod can also be [passed around as a file](#share-it)
 before it's part of Podrace, or without ever being. This guide goes from an idea to a pull request. An agent can
-follow it with nothing but this repository and a copy of the game.
+follow it with nothing but this repository and a copy of the game. The GameCube version has [its own](gc-modding.md).
 
 A mod is one folder in [`Launcher/pc/mods`](../Launcher/pc/mods). Its name is the mod's id.
 

@@ -44,7 +44,7 @@ interface PlayerInfo {
   link: number | null;
   player_ports: boolean;
   room_settings: boolean;
-  /** PC: the mods this player's Podrace has, "id:hash"; null from launchers before 0.9.0. */
+  /** The mods this player's Podrace has, "id:hash"; null from launchers before 0.9.0. */
   mods: string[] | null;
 }
 
@@ -66,7 +66,7 @@ interface RoomSettings {
   spectator: boolean;
   nametags: boolean;
   baby_menu: boolean;
-  /** PC: the mods that change the game, as the host picked them. */
+  /** The mods that both games run, as the host picked them. */
   mods: RoomMod[];
 }
 

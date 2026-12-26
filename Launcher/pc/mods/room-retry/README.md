@@ -1,6 +1,6 @@
 Starts the room again, for practice: hold Tag and press Pause, with Jump, Attack and Special up. Either player can.
 You come back at the door you came in by, and the room and the players are as they were when you did: pickups and
-minikits, studs, hearts, who you were, and the opening scene. It takes about a tenth of a second. The rules are in
+minikits, studs, hearts, who you were, and the opening scene. The load takes about a tenth or two of a second on a fast PC. The rules are in
 [`docs/practice-tools.md`](../../../../docs/practice-tools.md).
 
 It works wherever the game would pause, in the levels of a chapter. Anywhere else, Tag and Pause does what it always did.
@@ -34,6 +34,12 @@ match there, so the code was read in the PC version.
 | Its weapons | `0x32a0380` | read | A byte for each: whether it's drawn. |
 | Its players | `0x32a03a0` | read | A byte for each: whether a player has it. The mod leaves these. |
 | Party | `0x78b294` | read | 8 objects or nulls. Player 1's is first and Player 2's second. The character is at `+0x1060` and hearts at `+0x1071`. More is at `+0xed8`, with studs at its `+0x140` and whether the weapon is drawn at `+0x7b0`. |
+| `0x4fb7b0` | `0x458f91` | read | The main loop's call once the last level is done with, before it decides what to keep of it. The mod makes the call, then empties the two places for a level, as the game does there for a new chapter (`0x458fce`). |
+| Places for a level | `0x3295d60`, `0x3297b78` | read | The game loads the next level into one while you play in the other. |
+| Hold a level | `0x453cf0` | read | Empties a place unless it holds the level it's given. With -1 it always does. |
+| Loaded ahead | `0x799388` | read | 1 once the next level has loaded behind the one you play. The main loop then takes that one, whatever level was asked for (`0x458348`). The GameCube version's is `0x804093bc`. |
+| Chapter flags | `0x7728ea` | read | A byte for each chapter, 0x68 apart. 8 for a chapter that holds one level at a time and uses the first place for it (`0x458fe8`). |
+| Chapter number | `0x7731a8` | read | The chapter of the level asked for, or -1. |
 | `0x4124a0` | `0x45842a` | read | The main loop's call once a level has loaded and before it starts, but not when it starts again. A new chapter has been reset by then (`0x450bf0`). The mod notes the record, or puts it back, then makes the call. |
 | Scenes played | `0x32956e0` | read | 0x60 bytes. `0x41df80` plays a level's opening scene unless it's marked here. |
 | True Jedi | `0x3293b14` | read | 1 once the players had enough studs together (`0x47e728`). |
@@ -42,3 +48,14 @@ match there, so the code was read in the PC version.
 | Lap | `0x3299994` | read | The podrace's lap, from 1. |
 | Part of the race | `0x3291268` | read | 1 to 9. |
 | Chapter state | `0x3295a50`, `0x3299990`, `0x799394`, `0x792c00` | read | Reset with the four above as a chapter starts (`0x450d5f` to `0x450de1`), and never as a level loads, so the mod keeps them too. |
+
+## Checked
+
+Retried twice each in rooms 4, 10, 27, 28, 29, 45, 46, 47, 48, 49, 73, 76, 81, 89, 92, 101, 108 and 114, and compared
+with the way the room was first: the level, where you stand, characters, hearts, studs, minikits and the game's record
+of the room. Nine of those were after a door inside the level, and it came back to that door each time. In four of them
+a test mod had also given a minikit and True Jedi and changed the record, and the retry took all of it back. Also with
+the next level already loaded behind, after a change of level, with Nocuts Noships, and in rooms of two with a slow or
+lossy connection, retried by either player and by both at once.
+
+It does nothing while the game wouldn't pause, such as in an opening scene or in the first seconds of a boss.

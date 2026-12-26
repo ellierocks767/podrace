@@ -653,7 +653,7 @@ fn pc_replay_card_shows_incompatible_warning_and_fits_width() {
             exe_sha256: pc::JP_SHA256.into(),
             commit: String::new(),
         },
-        mods: vec![crate::pc_mods::Used::old_baby_menu(false)],
+        mods: vec![crate::mods::Used::old_baby_menu(false)],
         frames: 60 * 95,
         hashes: 190,
         size: 24_576,

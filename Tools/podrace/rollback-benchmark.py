@@ -70,6 +70,10 @@ def run(args):
         "YG_FRAMETIME": str(args.measure_from),
         "YG_SNAPTIME": "1",
     }
+    if args.game_mods:
+        settings["ORCA_GAME_MODS"] = str(args.game_mods.resolve())
+    if args.shots:
+        settings["YG_SHOT_AT"] = args.shots
     processes = []
     threads = []
     linking = set()
@@ -247,6 +251,8 @@ def main():
     parser.add_argument(
         "--reference", type=Path, help="prior output to check for pad and RAM parity"
     )
+    parser.add_argument("--game-mods", type=Path, help="ORCA_GAME_MODS list for both players")
+    parser.add_argument("--shots", help="comma-separated frames to capture for both players")
     parser.add_argument("--backend", default="Null")
     parser.add_argument("--platform", default="headless")
     parser.add_argument("--hold-ms", type=int, default=28, help="hold applied on send and receive")

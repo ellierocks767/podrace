@@ -1,0 +1,7 @@
+{
+  "name": "Hello",
+  "author": "You",
+  "version": "1.0",
+  "about": "Show a greeting below the player portraits.",
+  "changes_game": false
+}

@@ -4,7 +4,7 @@
 // docs/practice-tools.md has the rules, which the GameCube code keeps too.
 #include "mod.h"
 
-enum { NONE = -1, CHAPTERS = 19, SLOTS = 8, STATUS_SCREEN = 0x4000 };
+enum { NONE = -1, CHAPTERS = 19, SLOTS = 8, STATUS_SCREEN = 0x4000, ONE_LEVEL = 8 };
 
 // What the game keeps about each chapter as it goes, besides the rooms. It resets these as a chapter starts.
 typedef struct {
@@ -139,6 +139,19 @@ static void party_noted(int slots) {
     }
 }
 
+// The game is about to load a level. It has room for two, and it may have loaded the next one already, or still hold
+// this one as it was some rooms ago. It would use either, so empty both, as it does itself for a new chapter.
+static void about_to_load(void) {
+    MOD_GAME(void, 0x4fb7b0, (void))();
+    if (!state->retrying)
+        return;
+    MOD_GAME(int, 0x453cf0, (void *, int))((void *)0x3295d60, NONE);
+    int chapter = MOD_VALUE(int, 0x7731a8);
+    if (chapter == NONE || !(MOD_VALUE(uint8_t, 0x7728ea + 0x68 * chapter) & ONE_LEVEL))
+        MOD_GAME(int, 0x453cf0, (void *, int))((void *)0x3297b78, NONE);
+    MOD_VALUE(int, 0x799388) = 0;
+}
+
 // A level has loaded, and its first start comes next.
 static void loaded(void) {
     keep(state->retrying);
@@ -164,6 +177,7 @@ static const ModChange changes[] = {
     MOD_CALL(0x456fa1, 0x456210, pause_or_retry), MOD_CALL(0x450bdd, 0x4954e0, left),
     MOD_CALL(0x458d43, 0x4138c0, party_noted),    MOD_CALL(0x458d6d, 0x4138c0, party_noted),
     MOD_CALL(0x458d8e, 0x4138c0, party_noted),    MOD_CALL(0x45842a, 0x4124a0, loaded),
+    MOD_CALL(0x458f91, 0x4fb7b0, about_to_load),
 };
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step};

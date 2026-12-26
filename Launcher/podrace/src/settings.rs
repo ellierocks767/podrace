@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::RoomMode;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -75,9 +77,11 @@ pub struct Settings {
     /// The PC version's install (pc.rs): its folder, or LegoStarwars.exe itself.
     pub pc_game: Option<PathBuf>,
     pub pc_windowed: bool,
-    /// Ids of the PC game's mods that are on (pc_mods.rs), also ones this Podrace doesn't have. In a
+    /// Ids of the PC game's mods that are on (mods.rs), also ones this Podrace doesn't have. In a
     /// room the host's decide what changes the game.
     pub pc_mods: Vec<String>,
+    /// The same for the GameCube game, where the host's decide all of them.
+    pub gc_mods: Vec<String>,
     /// The Baby menu, from before `pc_mods`: `load` moves it there.
     #[serde(skip_serializing)]
     pub pc_baby_menu: bool,
@@ -142,6 +146,7 @@ impl Default for Settings {
             pc_game: None,
             pc_windowed: false,
             pc_mods: Vec::new(),
+            gc_mods: Vec::new(),
             pc_baby_menu: false,
             pc_record_solo: false,
             pc_show_ping: true,
@@ -250,11 +255,26 @@ impl Settings {
     }
 
     fn with_baby_menu_as_a_mod(mut self) -> Self {
-        let id = crate::pc_mods::BABY_MENU;
+        let id = crate::mods::BABY_MENU;
         if std::mem::take(&mut self.pc_baby_menu) && !self.pc_mods.iter().any(|m| m == id) {
             self.pc_mods.push(id.into());
         }
         self
+    }
+
+    /// The ids of this version's mods that are on.
+    pub fn mods(&self, game: RoomMode) -> &Vec<String> {
+        match game {
+            RoomMode::GameCube => &self.gc_mods,
+            RoomMode::Pc => &self.pc_mods,
+        }
+    }
+
+    pub fn mods_mut(&mut self, game: RoomMode) -> &mut Vec<String> {
+        match game {
+            RoomMode::GameCube => &mut self.gc_mods,
+            RoomMode::Pc => &mut self.pc_mods,
+        }
     }
 
     pub fn gc_records_solo(&self) -> bool {
