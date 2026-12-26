@@ -308,7 +308,6 @@ jobs:
           PODRACE_GLIBC_MAX: "2.35"
         run: |
           export CCACHE_DIR="$HOME/.cache/ccache"
-          export CCACHE_BASEDIR="$PWD"
           if command -v ccache >/dev/null; then ccache --zero-stats; fi
           PODRACE_PC_DIR="$RUNNER_TEMP/pc" Tools/podrace-package-linux.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
           if command -v ccache >/dev/null; then ccache --show-stats; fi

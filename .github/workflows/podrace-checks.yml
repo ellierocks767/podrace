@@ -250,7 +250,6 @@ jobs:
           CCACHE_NOHASHDIR: "true"
           CCACHE_SLOPPINESS: pch_defines,time_macros,locale
         run: |
-          export CCACHE_BASEDIR="$PWD"
           ccache --zero-stats
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -276,7 +275,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/gtest"
           pids=()
           for ((i = 0; i < shards; i++)); do
+            sdir="$RUNNER_TEMP/gtest/shard-$i"
+            mkdir -p "$sdir/home" "$sdir/config" "$sdir/data" "$sdir/cache" "$sdir/tmp"
             (
+              HOME="$sdir/home" \
+              XDG_CONFIG_HOME="$sdir/config" \
+              XDG_DATA_HOME="$sdir/data" \
+              XDG_CACHE_HOME="$sdir/cache" \
+              TMPDIR="$sdir/tmp" \
               GTEST_TOTAL_SHARDS="$shards" GTEST_SHARD_INDEX="$i" \
                 build/Binaries/Tests/tests --gtest_brief=1 >"$RUNNER_TEMP/gtest/shard-$i.log" 2>&1
             ) &
