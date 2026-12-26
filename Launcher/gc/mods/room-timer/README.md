@@ -1,6 +1,8 @@
 Times each room in minutes, seconds and milliseconds. The current room is gold on the right, with
 the previous split above it. A retry starts the current time over and keeps the previous split.
 
+While the game shows a hint at the bottom of the screen, the times move up along with input-display.
+
 The timer counts game steps at 60 per second. Pauses and walking while the next level streams count.
 Loading screens have no steps. The first two crossings of `door_B` split the podrace into laps.
 [rooms.h](rooms.h) lists the room boundaries from the GameCube autosplitter.
@@ -17,6 +19,7 @@ Loading screens have no steps. The first two crossings of `door_B` split the pod
 | `lbl_80409158`, `lbl_8040915C` | `0x80409158`, `0x8040915c` | confirmed | Whether a restart resets the whole room, and what it resets. The pause menu's Restart sets 1 and bit 1 at `0x800b30e0`. A lost vehicle or escort sets 1 and `0x77` at `0x800d363c`. |
 | `Menu_FullReset` call to `fn_8009E620` | `0x800a1618`, `0x8009e620` | confirmed | Runs once as each level load or restart begins, before the door, requested level and restart are cleared. A load of the level already loaded is a retry, as doors within a level ask for a restart. |
 | `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
+| `lbl_80409570` | `0x80409570` | confirmed | The hint being shown at the bottom of the screen, or null. `fn_800D88B8` clears it once it has faded out. |
 
 ## Checked
 
@@ -42,5 +45,6 @@ was compared with the loader's count of game steps, and none was a step over or 
 - Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
   and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
   screenshots from both sides.
+- Above the podrace's own hint and a three-line one, with input-display. The two together stay clear of it.
 
 Not run on a GameCube, or through a whole story.
