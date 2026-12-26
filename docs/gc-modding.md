@@ -183,7 +183,9 @@ The build checks each folder and explains what is wrong:
   it draws that one. Return from `draw` then if your mod shows something that moves or counts, or the old
   picture shows through behind it.
   The game writes hints across the bottom of the screen, from about 369 to 463 down. `0x80409570` is nonzero
-  from the start of a hint's fade in to the end of its fade out, so move what you draw there while it is set.
+  from the start of a hint's fade in to the end of its fade out, so keep clear of
+  them or move what you draw there while it is set. input-display hides them instead, by skipping the call
+  that draws them.
   Something beside the portraits should come and go with them. The float at `0x8040a6bc` goes from 0 to 1
   as they slide in, and [input-display](../Launcher/gc/mods/input-display)'s Evidence table says when the
   game draws them.

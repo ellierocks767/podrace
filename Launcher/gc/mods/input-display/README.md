@@ -1,13 +1,13 @@
 Shows the stick and buttons each player holds, on each step of the game. Each player's display is
-under their portrait and appears while they are in the game. Player 2's is mirrored as a block, with
-the buttons still laid out as they are on the pad.
+under their portrait and appears while they are in the game. Player 2's stick, pause and buttons run from
+the right edge at the same distances, with A, B, X and Y still laid out as they are on the pad.
 
 The stick moves in a ring like the portrait's, in the player's colour. A, B, X and Y are the game's own
 button prompts. Pause, L, R and Z have no prompts, so the mod draws those to match. What a player holds
 is bright and larger.
 
-While the game shows a hint at the bottom of the screen, both displays move up to clear it, and drop back
-once it has faded out. The room timer moves with them.
+The game's hints at the bottom of the screen are hidden while this mod is on, as they cover the same place.
+Menus, "Press START" and the rest of the HUD still show.
 
 ## Evidence
 
@@ -27,8 +27,8 @@ once it has faded out. The room timer moves with them.
 | `fn_8000D134`, `NuCameraGetViewMtx` | `0x8000d134`, `0x80313268` | confirmed | Multiplies two matrices, and the view matrix the getter returns. |
 | `fn_800272A0` | `0x800272a0` | confirmed | Draws an object with a matrix and an opacity. |
 | `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
-| `lbl_80409570` | `0x80409570` | confirmed | The hint being shown, an entry of the table at `lbl_801DCB5C`, or null. `fn_800D875C` sets it. `fn_800D88B8` clears it once its time is up, after the half second it takes to fade out. |
-| `fn_800D8B70` | `0x800d8b70` | confirmed | Draws the hint, centred on 416 down the screen. It takes one to three lines. |
+| `fn_800D8B70` | `0x800d8b70` | confirmed | Draws the hint at the bottom of the screen, if there is one. It changes nothing that the game reads elsewhere: `fn_800D88B8` keeps the hint's time and fade, and `fn_800D875C` starts it and marks it as shown. |
+| `fn_800D8038` call to `fn_800D8B70` | `0x800d85c4` | confirmed | Draws the hint after the rest of the HUD. The mod skips this call. The only other one, at `0x800dd088`, writes a line on the save screen after a chapter, and stays. |
 
 ## Checked
 
@@ -44,9 +44,12 @@ Run in Podrace's headless emulator on the USA disc, silent, and judged from scre
 - Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
   and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
   screenshots from both sides.
-- All 28 hints forced on screen. The tallest are three lines, and the displays clear them with buttons held
-  and through both fades. The game's own hints in the podrace (level 27) and on foot (level 4), and a
-  forced one in the Gunship Cavalry (level 77).
+- Measured at four times the game's resolution, against pictures without the mod. For both players, A is 8
+  from B, X and Y, edge to edge and to within a quarter. So are pause from the ring and from the buttons'
+  nearest side, and Z from R and Y. With everything but pause held, the closest two are still 1.6 apart.
+- The game's own hints in the podrace (level 27) and on foot (level 4), and a forced one of three lines, are
+  hidden. The hint, its time, its fade, its wait to show again and its shown mark were read on every
+  frame of both levels, and match a run without the mod. The save screen's line after a chapter wasn't seen.
 - Two linked players through the podrace's hint at the start, with the same mods and options: 4,000 frames,
   66 matching checksums and five identical screenshots from before, during and after it.
 
