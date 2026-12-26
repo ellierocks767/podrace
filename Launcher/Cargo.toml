@@ -8,6 +8,14 @@ edition = "2021"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/ellierocks767/podrace"
 
+# Tests and dev builds keep file and line numbers in backtraces, but not the data a debugger needs to show variables.
+# That halves target/ and the linker's memory. For a debugger session, build with CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
