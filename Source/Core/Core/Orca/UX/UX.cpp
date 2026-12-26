@@ -12,6 +12,7 @@
 #include "Core/Orca/Engine/Module.h"
 #include "Core/Orca/Games/Brawl/BrawlModule.h"
 #include "Core/Orca/Games/Generic/GenericModule.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Games/Lsw1/Nameplates.h"
 #include "Core/Orca/Mod.h"
 #include "Core/Orca/Sandbox.h"
@@ -65,6 +66,7 @@ void Init()
     // function of memory, first runs and re-runs; Core/Orca/Mod.h).
     Orca::Mod::RefreshGuards(guard, frame);
     ApplyGamePatches(guard);
+    Orca::Lsw1::GameMods::OnBoundary(guard, resimulating);
     // LSW1's nametags read the room's names from memory the game patches free.
     Lsw1::WriteNametags(guard);
     // The game module's steps, in its own order (Games/Brawl/BrawlModule.cpp).
