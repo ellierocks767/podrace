@@ -6,7 +6,7 @@ typedef struct {
 } State;
 MOD_KEEP(State, state);
 
-enum { WIDTH = 150, HEIGHT = 60, MARGIN = 16, TOP = 480 - MARGIN - HEIGHT, REACH = 22 };
+enum { WIDTH = 164, HEIGHT = 60, MARGIN = 16, TOP = 480 - 26 - HEIGHT, REACH = 22 };
 static const uint32_t dark = MOD_RGB(18, 21, 30), white = MOD_RGB(255, 255, 255);
 static const uint32_t colours[] = {MOD_RGB(0x3f, 0x7f, 0xff), MOD_RGB(0, 0xff, 0)};
 
@@ -38,10 +38,10 @@ static const struct {
     int x, y, rx, ry;
     uint32_t colour;
 } keys[] = {
-    {MOD_JUMP, "A", 111, 35, 14, 14, MOD_RGB(46, 232, 142)},
-    {MOD_SPECIAL, "B", 86, 43, 9, 9, MOD_RGB(255, 66, 66)},
-    {MOD_ATTACK, "X", 135, 27, 9, 14, MOD_RGB(233, 235, 241)},
-    {MOD_TAG, "Y", 103, 12, 14, 8, MOD_RGB(233, 235, 241)},
+    {MOD_JUMP, "A", 125, 35, 14, 14, MOD_RGB(46, 232, 142)},
+    {MOD_SPECIAL, "B", 100, 43, 9, 9, MOD_RGB(255, 66, 66)},
+    {MOD_ATTACK, "X", 149, 27, 9, 14, MOD_RGB(233, 235, 241)},
+    {MOD_TAG, "Y", 117, 12, 14, 8, MOD_RGB(233, 235, 241)},
 };
 
 static void controller(int player, int left) {
@@ -49,12 +49,13 @@ static void controller(int player, int left) {
     mod_box(left, TOP, WIDTH, HEIGHT, dark, 0.78f);
     mod_box(left, TOP + HEIGHT, WIDTH, 2, colours[player], 1);
     stick(left + 29, TOP + 30, pad);
-    oval(left + 65, TOP + 30, 5, 5, white, pad->buttons & MOD_PAUSE ? 1 : 0.35f);
+    oval(left + 72, TOP + 27, 5, 5, white, pad->buttons & MOD_PAUSE ? 1 : 0.35f);
+    mod_text(left + 72, TOP + 33, 0.18f, pad->buttons & MOD_PAUSE ? white : MOD_RGB(173, 178, 192), MOD_ALIGN_CENTRE, "START");
     for (unsigned i = 0; i < sizeof(keys) / sizeof(*keys); ++i) {
         int held = pad->buttons & keys[i].button;
         int x = left + keys[i].x, y = TOP + keys[i].y;
         oval(x, y, keys[i].rx, keys[i].ry, keys[i].colour, held ? 1 : 0.28f);
-        mod_text(x, y - 8, 0.3f, held ? dark : keys[i].colour, MOD_ALIGN_CENTRE, keys[i].label);
+        mod_text(x, y - 8, 0.3f, held ? white : keys[i].colour, MOD_ALIGN_CENTRE, keys[i].label);
     }
 }
 
