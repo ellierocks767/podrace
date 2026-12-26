@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -382,10 +383,9 @@ fn sanitize_name(path: &Path, fallback: &str) -> String {
         .collect()
 }
 
-/// Reads metadata, rooms, and save hashes for a single replay file to preview or build a combined run.
+/// Reads metadata, rooms, and save hashes for a single replay file in one buffered pass to
+/// preview or build a combined run.
 pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Result<SegmentInfo> {
-    let sha256 = sha256_file(path)?;
-    let size = fs::metadata(path)?.len();
     let original_name = sanitize_name(
         path,
         match platform {
@@ -397,10 +397,9 @@ pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Res
 
     match platform {
         Platform::Gc => {
-            let replay = replays::load(path).ok_or_else(|| {
+            let (replay, rooms, sha256) = replays::inspect_for_combine(path)?.ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "Not a valid GameCube .podrace replay.")
             })?;
-            let rooms = replays::rooms(path).unwrap_or_default();
             let mut extras = replay.meta.mod_names();
             extras.extend(replay.code_names);
             Ok(SegmentInfo {
@@ -410,7 +409,7 @@ pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Res
                 sha256,
                 started: replay.meta.started,
                 frames: replay.frames,
-                size,
+                size: replay.size,
                 solo: replay.meta.solo,
                 me: replay.meta.me,
                 partner: replay.meta.partner,
@@ -425,11 +424,8 @@ pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Res
             })
         }
         Platform::Pc => {
-            let replay = pc_replays::load_checked(path)
+            let (replay, details, sha256) = pc_replays::inspect_for_combine(path)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            let rooms = pc_replays::rooms(path).unwrap_or_default();
-            let start_saves = pc_replays::start_save_hashes(path).unwrap_or_default();
-            let end_saves = pc_replays::end_saves(path).unwrap_or_default();
             let extras = replay
                 .mods
                 .iter()
@@ -442,16 +438,16 @@ pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Res
                 sha256,
                 started: replay.meta.started,
                 frames: replay.frames,
-                size,
+                size: replay.size,
                 solo: replay.meta.solo,
                 me: replay.meta.me,
                 partner: replay.meta.partner,
                 version: replay.meta.version,
                 link_compat: replay.meta.link_compat,
                 extras,
-                rooms,
-                start_saves,
-                end_saves,
+                rooms: details.rooms,
+                start_saves: details.start_saves,
+                end_saves: details.end_saves,
                 continuity: Continuity::Start,
                 continuity_note: "First segment".into(),
             })
@@ -699,30 +695,436 @@ pub fn delete(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+/// Lightweight metadata extracted from an already-loaded replay (or fast header/chunk scan) used
+/// to pre-filter auto-chain candidates before doing any room/save I/O or SHA-256 hashing.
+struct ChainCandidate {
+    path: PathBuf,
+    started: u64,
+    frames: u32,
+    size: u64,
+    solo: bool,
+    me: String,
+    partner: String,
+    version: String,
+    link_compat: Option<u32>,
+    extras: Vec<String>,
+}
+
+impl ChainCandidate {
+    fn from_gc(replay: &replays::Replay) -> Self {
+        let mut extras = replay.meta.mod_names();
+        extras.extend(replay.code_names.iter().cloned());
+        Self {
+            path: replay.path.clone(),
+            started: replay.meta.started,
+            frames: replay.frames,
+            size: replay.size,
+            solo: replay.meta.solo,
+            me: replay.meta.me.clone(),
+            partner: replay.meta.partner.clone(),
+            version: replay.meta.version.clone(),
+            link_compat: replay.meta.link_compat,
+            extras,
+        }
+    }
+
+    fn from_pc(replay: &pc_replays::PcReplay) -> Self {
+        let extras = replay
+            .mods
+            .iter()
+            .map(|m| m.label_in(replay.meta.solo))
+            .collect();
+        Self {
+            path: replay.path.clone(),
+            started: replay.meta.started,
+            frames: replay.frames,
+            size: replay.size,
+            solo: replay.meta.solo,
+            me: replay.meta.me.clone(),
+            partner: replay.meta.partner.clone(),
+            version: replay.meta.version.clone(),
+            link_compat: replay.meta.link_compat,
+            extras,
+        }
+    }
+
+    fn into_segment(
+        self,
+        rooms: Vec<replays::RoomSplit>,
+        start_saves: BTreeMap<String, String>,
+        end_saves: BTreeMap<String, String>,
+    ) -> SegmentInfo {
+        SegmentInfo {
+            index: 0,
+            entry: String::new(),
+            original_name: String::new(),
+            sha256: String::new(),
+            started: self.started,
+            frames: self.frames,
+            size: self.size,
+            solo: self.solo,
+            me: self.me,
+            partner: self.partner,
+            version: self.version,
+            link_compat: self.link_compat,
+            extras: self.extras,
+            rooms,
+            start_saves,
+            end_saves,
+            continuity: Continuity::Start,
+            continuity_note: "First segment".into(),
+        }
+    }
+}
+
+fn load_candidate(platform: Platform, path: &Path) -> Option<ChainCandidate> {
+    match platform {
+        Platform::Gc => replays::load(path).map(|r| ChainCandidate::from_gc(&r)),
+        Platform::Pc => pc_replays::load_checked(path).ok().map(|r| ChainCandidate::from_pc(&r)),
+    }
+}
+
+fn can_auto_chain_meta(prev: &ChainCandidate, cur: &ChainCandidate) -> bool {
+    if prev.solo != cur.solo || prev.extras != cur.extras {
+        return false;
+    }
+    if !prev.solo
+        && !prev.partner.is_empty()
+        && !cur.partner.is_empty()
+        && prev.partner != cur.partner
+    {
+        return false;
+    }
+    if prev.started == 0 || cur.started < prev.started {
+        return false;
+    }
+    let prev_end = prev.started.saturating_add((prev.frames / replays::FPS) as u64);
+    cur.started <= prev_end.saturating_add(MAX_AUTO_CHAIN_GAP_SECS)
+}
+
+/// Fast auto-chain detection using already-loaded GameCube replays (skips extra I/O and SHA-256
+/// for replays without a time-adjacent compatible neighbor).
+pub fn detect_chains_from_gc(
+    replays: &[replays::Replay],
+    existing: &[CombinedRun],
+) -> Vec<SuggestedChain> {
+    let candidates: Vec<ChainCandidate> = replays.iter().map(ChainCandidate::from_gc).collect();
+    detect_chains_from_candidates(Platform::Gc, candidates, existing)
+}
+
+/// Fast auto-chain detection using already-loaded PC replays (skips extra I/O and SHA-256 for
+/// replays without a time-adjacent compatible neighbor).
+pub fn detect_chains_from_pc(
+    replays: &[pc_replays::PcReplay],
+    existing: &[CombinedRun],
+) -> Vec<SuggestedChain> {
+    let candidates: Vec<ChainCandidate> = replays.iter().map(ChainCandidate::from_pc).collect();
+    detect_chains_from_candidates(Platform::Pc, candidates, existing)
+}
+
 /// Scans chronological replays and suggests uncombined save-and-reset chains.
 pub fn detect_chains(
     platform: Platform,
     replay_paths: &[PathBuf],
     existing: &[CombinedRun],
 ) -> Vec<SuggestedChain> {
+    let candidates: Vec<ChainCandidate> = if replay_paths.len() >= 8 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8)
+            .min(replay_paths.len() / 4)
+            .max(1);
+        if workers <= 1 {
+            replay_paths
+                .iter()
+                .filter_map(|p| load_candidate(platform, p))
+                .collect()
+        } else {
+            let next = AtomicUsize::new(0);
+            let mut indexed: Vec<(usize, ChainCandidate)> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut local = Vec::new();
+                            loop {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                if idx >= replay_paths.len() {
+                                    break;
+                                }
+                                if let Some(cand) = load_candidate(platform, &replay_paths[idx]) {
+                                    local.push((idx, cand));
+                                }
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(replay_paths.len());
+                for h in handles {
+                    all.extend(h.join().unwrap_or_default());
+                }
+                all
+            });
+            // Preserve caller order before the stable sort by `started`.
+            indexed.sort_by_key(|(idx, _)| *idx);
+            indexed.into_iter().map(|(_, c)| c).collect()
+        }
+    } else {
+        replay_paths
+            .iter()
+            .filter_map(|p| load_candidate(platform, p))
+            .collect()
+    };
+    detect_chains_from_candidates(platform, candidates, existing)
+}
+
+fn inspect_candidate_details(
+    platform: Platform,
+    path: &Path,
+    frames: u32,
+) -> (Vec<replays::RoomSplit>, BTreeMap<String, String>, BTreeMap<String, String>) {
+    match platform {
+        Platform::Gc => (
+            replays::rooms(path).unwrap_or_default(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ),
+        Platform::Pc => match pc_replays::chain_details(path, frames) {
+            Ok(d) => (d.rooms, d.start_saves, d.end_saves),
+            Err(_) => (Vec::new(), BTreeMap::new(), BTreeMap::new()),
+        },
+    }
+}
+
+fn detect_chains_from_candidates(
+    platform: Platform,
+    mut candidates: Vec<ChainCandidate>,
+    existing: &[CombinedRun],
+) -> Vec<SuggestedChain> {
+    if candidates.len() < 2 {
+        return Vec::new();
+    }
+    candidates.sort_by_key(|c| c.started);
+
+    let n = candidates.len();
+    let mut adj_ok = vec![false; n - 1];
+    let mut need_inspect = vec![false; n];
+    for k in 0..n - 1 {
+        if can_auto_chain_meta(&candidates[k], &candidates[k + 1]) {
+            adj_ok[k] = true;
+            need_inspect[k] = true;
+            need_inspect[k + 1] = true;
+        }
+    }
+
+    let inspect_indices: Vec<usize> = (0..n).filter(|&k| need_inspect[k]).collect();
+    if inspect_indices.is_empty() {
+        return Vec::new();
+    }
+
+    // Only read rooms and save hashes for replays that have a time-adjacent compatible neighbor.
+    let details_list: Vec<(usize, Vec<replays::RoomSplit>, BTreeMap<String, String>, BTreeMap<String, String>)> =
+        if inspect_indices.len() >= 4 {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(8)
+                .min(inspect_indices.len() / 2)
+                .max(1);
+            if workers <= 1 {
+                inspect_indices
+                    .iter()
+                    .map(|&idx| {
+                        let (r, s, e) = inspect_candidate_details(
+                            platform,
+                            &candidates[idx].path,
+                            candidates[idx].frames,
+                        );
+                        (idx, r, s, e)
+                    })
+                    .collect()
+            } else {
+                let next = AtomicUsize::new(0);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = (0..workers)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                let mut local = Vec::new();
+                                loop {
+                                    let pos = next.fetch_add(1, Ordering::Relaxed);
+                                    if pos >= inspect_indices.len() {
+                                        break;
+                                    }
+                                    let idx = inspect_indices[pos];
+                                    let (r, s, e) = inspect_candidate_details(
+                                        platform,
+                                        &candidates[idx].path,
+                                        candidates[idx].frames,
+                                    );
+                                    local.push((idx, r, s, e));
+                                }
+                                local
+                            })
+                        })
+                        .collect();
+                    let mut all = Vec::with_capacity(inspect_indices.len());
+                    for h in handles {
+                        all.extend(h.join().unwrap_or_default());
+                    }
+                    all
+                })
+            }
+        } else {
+            inspect_indices
+                .iter()
+                .map(|&idx| {
+                    let (r, s, e) = inspect_candidate_details(
+                        platform,
+                        &candidates[idx].path,
+                        candidates[idx].frames,
+                    );
+                    (idx, r, s, e)
+                })
+                .collect()
+        };
+
+    let mut inspected: Vec<Option<(PathBuf, SegmentInfo)>> = vec![None; n];
+    let mut cand_slots: Vec<Option<ChainCandidate>> = candidates.into_iter().map(Some).collect();
+    for (idx, rooms, start_saves, end_saves) in details_list {
+        if let Some(cand) = cand_slots[idx].take() {
+            let path = cand.path.clone();
+            inspected[idx] = Some((path, cand.into_segment(rooms, start_saves, end_saves)));
+        }
+    }
+
     let existing_sets: HashSet<Vec<String>> =
         existing.iter().map(CombinedRun::segment_hashes).collect();
+    let mut sha_cache: Vec<Option<String>> = vec![None; n];
 
-    let mut inspected: Vec<(PathBuf, SegmentInfo)> = replay_paths
-        .iter()
-        .filter_map(|p| inspect_segment(platform, p, 0).ok().map(|s| (p.clone(), s)))
-        .collect();
-    inspected.sort_by_key(|(_, s)| s.started);
+    let hash_indices_parallel = |indices: &[usize],
+                                 inspected: &[Option<(PathBuf, SegmentInfo)>],
+                                 sha_cache: &mut [Option<String>]| {
+        let missing: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&idx| sha_cache[idx].is_none())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8)
+            .min(missing.len())
+            .max(1);
+        if workers <= 1 {
+            for idx in missing {
+                if let Some((path, _)) = &inspected[idx] {
+                    sha_cache[idx] = sha256_file(path).ok();
+                }
+            }
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        let results: Vec<(usize, Option<String>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let pos = next.fetch_add(1, Ordering::Relaxed);
+                            if pos >= missing.len() {
+                                break;
+                            }
+                            let idx = missing[pos];
+                            let hash = inspected[idx]
+                                .as_ref()
+                                .and_then(|(path, _)| sha256_file(path).ok());
+                            local.push((idx, hash));
+                        }
+                        local
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(missing.len());
+            for h in handles {
+                all.extend(h.join().unwrap_or_default());
+            }
+            all
+        });
+        for (idx, hash) in results {
+            sha_cache[idx] = hash;
+        }
+    };
+
+    let build_suggestion = |chain_paths: Vec<PathBuf>,
+                            chain_segs: &[SegmentInfo],
+                            hashes: Vec<String>|
+     -> SuggestedChain {
+        let total_frames = chain_segs
+            .iter()
+            .fold(0u32, |acc, s| acc.saturating_add(s.frames));
+        let any_percent = compute_any_percent(chain_segs);
+        let overall = overall_continuity(chain_segs);
+        let title = if any_percent.is_some() {
+            format!("Any% Run ({} segments)", chain_segs.len())
+        } else {
+            format!("Save & Reset Run ({} segments)", chain_segs.len())
+        };
+        let summary = match (&any_percent, overall) {
+            (Some(ap), Continuity::SaveVerified) => format!(
+                "{} segments · Any% {} · Save verified",
+                chain_segs.len(),
+                replays::format_split_time(ap.gameplay_frames)
+            ),
+            (Some(ap), _) => format!(
+                "{} segments · Any% {} · {}",
+                chain_segs.len(),
+                replays::format_split_time(ap.gameplay_frames),
+                overall.label()
+            ),
+            (None, _) => format!(
+                "{} segments · {} · {}",
+                chain_segs.len(),
+                replays::duration(total_frames),
+                overall.label()
+            ),
+        };
+        SuggestedChain {
+            platform,
+            paths: chain_paths,
+            sha256s: hashes,
+            title,
+            total_frames,
+            any_percent,
+            overall_continuity: overall,
+            summary,
+        }
+    };
 
     let mut chains = Vec::new();
+    let mut deferred: Vec<(Vec<usize>, Vec<PathBuf>, Vec<SegmentInfo>)> = Vec::new();
     let mut i = 0;
-    while i < inspected.len() {
-        let mut chain_paths = vec![inspected[i].0.clone()];
-        let mut chain_segs = vec![inspected[i].1.clone()];
+    while i < n {
+        if i + 1 >= n || !adj_ok[i] {
+            i += 1;
+            continue;
+        }
+        let Some((first_path, first_seg)) = &inspected[i] else {
+            i += 1;
+            continue;
+        };
+        let mut chain_indices = vec![i];
+        let mut chain_paths = vec![first_path.clone()];
+        let mut chain_segs = vec![first_seg.clone()];
         let mut j = i + 1;
-        while j < inspected.len() {
+        while j < n && adj_ok[j - 1] {
+            let Some((cand_path, cand)) = &inspected[j] else {
+                break;
+            };
             let prev = chain_segs.last().unwrap();
-            let (cand_path, cand) = &inspected[j];
             if !can_auto_chain(prev, cand) {
                 break;
             }
@@ -741,6 +1143,7 @@ pub fn detect_chains(
             next.index = chain_segs.len();
             next.continuity = status;
             next.continuity_note = note;
+            chain_indices.push(j);
             chain_paths.push(cand_path.clone());
             chain_segs.push(next);
             j += 1;
@@ -763,54 +1166,60 @@ pub fn detect_chains(
             let first_has_story = chain_segs[0].rooms.iter().any(|r| {
                 r.kind == replays::RoomKind::NewGame || (r.is_room() && r.level >= 0 && r.level < 123)
             });
-            let hashes: Vec<String> = chain_segs.iter().map(|s| s.sha256.clone()).collect();
-            if (has_save_verified || (first_has_story && has_continue_or_end))
-                && !existing_sets.contains(&hashes)
-            {
-                let total_frames = chain_segs
-                    .iter()
-                    .fold(0u32, |acc, s| acc.saturating_add(s.frames));
-                let any_percent = compute_any_percent(&chain_segs);
-                let overall = overall_continuity(&chain_segs);
-                let title = if any_percent.is_some() {
-                    format!("Any% Run ({} segments)", chain_segs.len())
-                } else {
-                    format!("Save & Reset Run ({} segments)", chain_segs.len())
-                };
-                let summary = match (&any_percent, overall) {
-                    (Some(ap), Continuity::SaveVerified) => format!(
-                        "{} segments · Any% {} · Save verified",
-                        chain_segs.len(),
-                        replays::format_split_time(ap.gameplay_frames)
-                    ),
-                    (Some(ap), _) => format!(
-                        "{} segments · Any% {} · {}",
-                        chain_segs.len(),
-                        replays::format_split_time(ap.gameplay_frames),
-                        overall.label()
-                    ),
-                    (None, _) => format!(
-                        "{} segments · {} · {}",
-                        chain_segs.len(),
-                        replays::duration(total_frames),
-                        overall.label()
-                    ),
-                };
-                chains.push(SuggestedChain {
-                    platform,
-                    paths: chain_paths,
-                    sha256s: hashes,
-                    title,
-                    total_frames,
-                    any_percent,
-                    overall_continuity: overall,
-                    summary,
-                });
-                i = j;
-                continue;
+            if has_save_verified || (first_has_story && has_continue_or_end) {
+                if existing_sets.is_empty() {
+                    // Nothing to deduplicate against: defer SHA-256 so all accepted chains can be
+                    // hashed together in parallel at the end.
+                    deferred.push((chain_indices, chain_paths, chain_segs));
+                    i = j;
+                    continue;
+                }
+                hash_indices_parallel(&chain_indices, &inspected, &mut sha_cache);
+                let mut hashes = Vec::with_capacity(chain_indices.len());
+                let mut hash_ok = true;
+                for &seg_idx in &chain_indices {
+                    match &sha_cache[seg_idx] {
+                        Some(h) => hashes.push(h.clone()),
+                        None => {
+                            hash_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if hash_ok && !existing_sets.contains(&hashes) {
+                    chains.push(build_suggestion(chain_paths, &chain_segs, hashes));
+                    i = j;
+                    continue;
+                }
             }
         }
         i += 1;
+    }
+
+    if !deferred.is_empty() {
+        let mut all_indices: Vec<usize> = deferred
+            .iter()
+            .flat_map(|(idxs, _, _)| idxs.iter().copied())
+            .collect();
+        all_indices.sort_unstable();
+        all_indices.dedup();
+        hash_indices_parallel(&all_indices, &inspected, &mut sha_cache);
+        for (chain_indices, chain_paths, chain_segs) in deferred {
+            let mut hashes = Vec::with_capacity(chain_indices.len());
+            let mut hash_ok = true;
+            for &seg_idx in &chain_indices {
+                match &sha_cache[seg_idx] {
+                    Some(h) => hashes.push(h.clone()),
+                    None => {
+                        hash_ok = false;
+                        break;
+                    }
+                }
+            }
+            if hash_ok {
+                chains.push(build_suggestion(chain_paths, &chain_segs, hashes));
+            }
+        }
     }
     chains
 }
@@ -1083,5 +1492,130 @@ mod tests {
         assert_eq!(imported.manifest.title, "GC Any%");
         assert_eq!(list(gc_dst.path(), Platform::Gc).len(), 1);
         assert!(list(pc_dst.path(), Platform::Pc).is_empty());
+    }
+
+    #[test]
+    fn single_pass_inspect_and_fast_chain_detection_preserve_parity() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // GC: standalone + active 2-segment chain + truncated tail file + corrupt file.
+        let gc_solo = make_gc_segment(
+            dir.path(),
+            1_700_000_000,
+            600,
+            &[(60, 0, 124, 3, 1, "New Game")],
+        );
+        let gc_a = make_gc_segment(
+            dir.path(),
+            1_700_050_000,
+            1200,
+            &[(60, 0, 124, 3, 1, "New Game"), (120, 900, 2, 1, 1, "Neg")],
+        );
+        let gc_b = make_gc_segment(
+            dir.path(),
+            1_700_050_030,
+            1200,
+            &[
+                (30, 0, 123, 5, 0, "Continue"),
+                (1000, 0, 49, 4, 3, "Darth Maul (Any% End)"),
+            ],
+        );
+        // Append trailing garbage after footer on a copy to verify single-pass SHA-256 drains EOF.
+        let gc_trailing = dir.path().join("trailing.podrace");
+        let mut raw_gc = fs::read(&gc_solo).unwrap();
+        raw_gc.extend_from_slice(&[0x03, 0xff, 0x00, 0x00, 0x00, 0x11, 0x22]);
+        fs::write(&gc_trailing, &raw_gc).unwrap();
+        assert_eq!(
+            inspect_segment(Platform::Gc, &gc_trailing, 0).unwrap().sha256,
+            sha256_file(&gc_trailing).unwrap()
+        );
+
+        let corrupt_gc = dir.path().join("corrupt.podrace");
+        fs::write(&corrupt_gc, b"NOT_A_REPLAY").unwrap();
+
+        let gc_loaded = replays::list(dir.path());
+        let gc_paths: Vec<PathBuf> = vec![
+            corrupt_gc,
+            gc_b.clone(),
+            gc_solo.clone(),
+            gc_a.clone(),
+        ];
+        let gc_from_paths = detect_chains(Platform::Gc, &gc_paths, &[]);
+        let gc_from_loaded = detect_chains_from_gc(&gc_loaded, &[]);
+        assert_eq!(gc_from_paths.len(), 1);
+        assert_eq!(gc_from_loaded.len(), 1);
+        assert_eq!(gc_from_loaded[0].paths, gc_from_paths[0].paths);
+        assert_eq!(gc_from_loaded[0].sha256s, gc_from_paths[0].sha256s);
+        assert_eq!(gc_from_loaded[0].any_percent, gc_from_paths[0].any_percent);
+
+        // PC: 3-segment save-verified chain + standalone + truncated tail SHA-256 check + existing dedup.
+        let pc_dir = tempfile::tempdir().unwrap();
+        let pc_solo = make_pc_segment(
+            pc_dir.path(),
+            1_700_000_000,
+            600,
+            0x01,
+            Some(0x02),
+            &[(60, 0, 124, 3, 1, "New Game")],
+        );
+        let pc_1 = make_pc_segment(
+            pc_dir.path(),
+            1_700_100_000,
+            600,
+            0x01,
+            Some(0x11),
+            &[(60, 0, 124, 3, 1, "New Game"), (120, 500, 52, 1, 1, "Kamino")],
+        );
+        let pc_2 = make_pc_segment(
+            pc_dir.path(),
+            1_700_100_020,
+            600,
+            0x11,
+            Some(0x22),
+            &[(30, 0, 123, 5, 0, "Continue"), (100, 500, 2, 1, 1, "Neg")],
+        );
+        let pc_3 = make_pc_segment(
+            pc_dir.path(),
+            1_700_100_040,
+            600,
+            0x22,
+            Some(0x33),
+            &[
+                (30, 0, 123, 5, 0, "Continue"),
+                (500, 0, 49, 4, 3, "Darth Maul (Any% End)"),
+            ],
+        );
+        let pc_trailing = pc_dir.path().join("trailing.podrace-pc");
+        let mut raw_pc = fs::read(&pc_solo).unwrap();
+        raw_pc.extend_from_slice(&[0x03, 0xff, 0x00, 0x00, 0x00, 0xde, 0xad]);
+        fs::write(&pc_trailing, &raw_pc).unwrap();
+        assert_eq!(
+            inspect_segment(Platform::Pc, &pc_trailing, 0).unwrap().sha256,
+            sha256_file(&pc_trailing).unwrap()
+        );
+
+        let pc_loaded: Vec<_> = [&pc_3, &pc_solo, &pc_1, &pc_2]
+            .into_iter()
+            .map(|p| pc_replays::load_checked(p).unwrap())
+            .collect();
+        let pc_paths = vec![pc_3.clone(), pc_solo, pc_1.clone(), pc_2.clone()];
+        let pc_from_paths = detect_chains(Platform::Pc, &pc_paths, &[]);
+        let pc_from_loaded = detect_chains_from_pc(&pc_loaded, &[]);
+        assert_eq!(pc_from_paths.len(), 1);
+        assert_eq!(pc_from_loaded.len(), 1);
+        assert_eq!(pc_from_loaded[0].paths, vec![pc_1.clone(), pc_2.clone(), pc_3.clone()]);
+        assert_eq!(pc_from_loaded[0].sha256s, pc_from_paths[0].sha256s);
+        assert_eq!(pc_from_loaded[0].overall_continuity, Continuity::SaveVerified);
+
+        // If [pc_1, pc_2, pc_3] is already combined, non-empty `existing` dedup path suppresses it
+        // cleanly and still matches `detect_chains`.
+        let combined = create(pc_dir.path(), Platform::Pc, &[pc_1, pc_2, pc_3], None).unwrap();
+        let after_paths = detect_chains(Platform::Pc, &pc_paths, &[combined.clone()]);
+        let after_loaded = detect_chains_from_pc(&pc_loaded, &[combined]);
+        assert_eq!(after_paths.len(), after_loaded.len());
+        assert_eq!(
+            after_paths.iter().map(|c| &c.sha256s).collect::<Vec<_>>(),
+            after_loaded.iter().map(|c| &c.sha256s).collect::<Vec<_>>()
+        );
     }
 }

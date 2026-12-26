@@ -837,15 +837,9 @@ impl App {
                     self.start_from = None;
                 } else {
                     let (markers, rooms) = if pc {
-                        (
-                            pc_replays::timeline(&path).unwrap_or_default(),
-                            pc_replays::rooms(&path).unwrap_or_default(),
-                        )
+                        pc_replays::timeline_and_rooms(&path).unwrap_or_default()
                     } else {
-                        (
-                            replays::timeline(&path).unwrap_or_default(),
-                            replays::rooms(&path).unwrap_or_default(),
-                        )
+                        replays::timeline_and_rooms(&path).unwrap_or_default()
                     };
                     self.start_from = Some(crate::StartFrom {
                         path,

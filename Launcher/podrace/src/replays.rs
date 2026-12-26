@@ -11,10 +11,14 @@
 //!   - `0x05` STATE:  optional compressed starting state for runs split mid-session
 
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const BUF_CAPACITY: usize = 64 << 10;
 
 pub const CODES: &str = "codes.ini";
 pub const EXTENSION: &str = "podrace";
@@ -26,7 +30,6 @@ const V3_VERSION: u16 = 3;
 const HEADER_SIZE: u64 = 8;
 const CHUNK_HEADER_SIZE: u64 = 5;
 const FOOTER_MAGIC: &[u8; 4] = b"ENDR";
-const FOOTER_CHUNK_SIZE: u64 = CHUNK_HEADER_SIZE + 8;
 const MIGRATION_MARKER: &str = ".format-v2";
 
 const TAG_META: u8 = 0x01;
@@ -419,21 +422,77 @@ fn write_chunk(file: &mut File, tag: u8, payload: &[u8]) -> io::Result<()> {
     file.write_all(payload)
 }
 
+pub(crate) struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> HashingReader<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    pub(crate) fn finalize_hex(self) -> String {
+        format!("{:x}", self.hasher.finalize())
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+pub(crate) fn skip_buffered<R: BufRead>(reader: &mut R, mut len: u64) -> io::Result<()> {
+    while len > 0 {
+        let avail = reader.fill_buf()?.len();
+        if avail == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF"));
+        }
+        let take = avail.min(len as usize);
+        reader.consume(take);
+        len -= take as u64;
+    }
+    Ok(())
+}
+
+pub(crate) fn drain_to_eof<R: BufRead>(reader: &mut R) -> io::Result<()> {
+    loop {
+        let avail = reader.fill_buf()?.len();
+        if avail == 0 {
+            return Ok(());
+        }
+        reader.consume(avail);
+    }
+}
+
+fn seek_skip(reader: &mut BufReader<File>, len: u64) -> io::Result<()> {
+    let offset = i64::try_from(len)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk too large to seek"))?;
+    reader.seek_relative(offset)
+}
+
 fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < HEADER_SIZE {
         return Ok(None);
     }
+    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
     let mut header = [0u8; 8];
-    file.read_exact(&mut header)?;
+    reader.read_exact(&mut header)?;
     if !known_version(&header) {
         return Ok(None);
     }
     let mut pos = HEADER_SIZE;
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
-        file.read_exact(&mut ch)?;
+        reader.read_exact(&mut ch)?;
         let tag = ch[0];
         let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
         pos += CHUNK_HEADER_SIZE;
@@ -442,7 +501,7 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
         }
         if tag == TAG_CODES {
             let mut buf = vec![0u8; len as usize];
-            file.read_exact(&mut buf)?;
+            reader.read_exact(&mut buf)?;
             return Ok(String::from_utf8(buf).ok());
         }
         if matches!(tag, TAG_FRAMES | TAG_STATE | TAG_DISC_STATE) {
@@ -450,46 +509,34 @@ fn read_v2_codes(path: &Path) -> io::Result<Option<String>> {
             break;
         }
         pos += len;
-        file.seek(SeekFrom::Start(pos))?;
+        seek_skip(&mut reader, len)?;
     }
     Ok(None)
 }
 
-fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>)> {
-    let mut file = File::open(path).ok()?;
+fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>, Option<String>)> {
+    let file = File::open(path).ok()?;
     let file_len = file.metadata().ok()?.len();
     if file_len < HEADER_SIZE {
         return None;
     }
+    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
     let mut header = [0u8; 8];
-    file.read_exact(&mut header).ok()?;
+    reader.read_exact(&mut header).ok()?;
     if !known_version(&header) {
         return None;
     }
 
-    // A clean FOOTER at EOF gives the frame count without decoding frame chunks.
-    let mut footer_frames: Option<u32> = None;
-    if file_len >= HEADER_SIZE + FOOTER_CHUNK_SIZE {
-        file.seek(SeekFrom::End(-(FOOTER_CHUNK_SIZE as i64))).ok()?;
-        let mut tail = [0u8; 13];
-        if file.read_exact(&mut tail).is_ok()
-            && tail[0] == TAG_FOOTER
-            && u32::from_le_bytes([tail[1], tail[2], tail[3], tail[4]]) == 8
-            && &tail[9..13] == FOOTER_MAGIC
-        {
-            footer_frames = Some(u32::from_le_bytes([tail[5], tail[6], tail[7], tail[8]]));
-        }
-    }
-
-    file.seek(SeekFrom::Start(HEADER_SIZE)).ok()?;
     let mut pos = HEADER_SIZE;
     let mut meta: Option<Meta> = None;
+    let mut codes_text: Option<String> = None;
+    let mut footer_frames: Option<u32> = None;
     let mut scanned_frames: u32 = 0;
     let mut progress: Option<Progress> = None;
 
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
-        if file.read_exact(&mut ch).is_err() {
+        if reader.read_exact(&mut ch).is_err() {
             break;
         }
         let tag = ch[0];
@@ -501,26 +548,38 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>)> {
         match tag {
             TAG_META => {
                 let mut buf = vec![0u8; len as usize];
-                if file.read_exact(&mut buf).is_ok() {
-                    meta = serde_json::from_slice(&buf).ok();
+                if reader.read_exact(&mut buf).is_err() {
+                    break;
                 }
+                meta = serde_json::from_slice(&buf).ok();
                 // PROGRESS chunks sit between the frame chunks, so keep walking (headers only).
                 pos += len;
             }
+            TAG_CODES if meta.as_ref().is_none_or(|m| m.codes) => {
+                let mut buf = vec![0u8; len as usize];
+                if reader.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                codes_text = String::from_utf8(buf).ok();
+                pos += len;
+            }
             TAG_PROGRESS if len >= 5 => {
-                let mut body = vec![0u8; len as usize];
-                if file.read_exact(&mut body).is_err() {
+                let mut body = [0u8; 5];
+                if reader.read_exact(&mut body).is_err() {
                     break;
                 }
                 progress = Some(Progress {
                     new_game: body[0] & 1 != 0,
                     furthest: i32::from_le_bytes([body[1], body[2], body[3], body[4]]),
                 });
+                if len > 5 && seek_skip(&mut reader, len - 5).is_err() {
+                    break;
+                }
                 pos += len;
             }
             TAG_FRAMES if len >= 6 => {
                 let mut prefix = [0u8; 6];
-                if file.read_exact(&mut prefix).is_err() {
+                if reader.read_exact(&mut prefix).is_err() {
                     break;
                 }
                 let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
@@ -528,21 +587,24 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>)> {
                 if first == scanned_frames {
                     scanned_frames = scanned_frames.saturating_add(count);
                 }
-                pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
+                if len > 6 && seek_skip(&mut reader, len - 6).is_err() {
                     break;
                 }
+                pos += len;
             }
             TAG_FOOTER if len == 8 => {
                 let mut body = [0u8; 8];
-                if file.read_exact(&mut body).is_ok() && &body[4..8] == FOOTER_MAGIC {
+                if reader.read_exact(&mut body).is_err() {
+                    break;
+                }
+                if &body[4..8] == FOOTER_MAGIC {
                     footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
                 }
                 pos += len;
             }
             _ => {
                 pos += len;
-                if file.seek(SeekFrom::Start(pos)).is_err() {
+                if seek_skip(&mut reader, len).is_err() {
                     break;
                 }
             }
@@ -553,15 +615,16 @@ fn load_v2(path: &Path) -> Option<(Meta, u32, u64, Option<Progress>)> {
     if frames == 0 {
         return None;
     }
-    Some((meta.unwrap_or_default(), frames, file_len, progress))
+    let meta = meta.unwrap_or_default();
+    let codes = if meta.codes { codes_text } else { None };
+    Some((meta, frames, file_len, progress, codes))
 }
 
 pub fn load(path: &Path) -> Option<Replay> {
     if !path.is_file() || path.extension()?.to_str()? != EXTENSION {
         return None;
     }
-    let (meta, frames, size, progress) = load_v2(path)?;
-    let codes = if meta.codes { read_v2_codes(path).ok().flatten() } else { None };
+    let (meta, frames, size, progress, codes) = load_v2(path)?;
     let codes = crate::codes::parse(&codes.unwrap_or_default());
     Some(Replay {
         path: path.to_path_buf(),
@@ -573,24 +636,63 @@ pub fn load(path: &Path) -> Option<Replay> {
     })
 }
 
+fn parse_markers_chunk(body: &[u8], markers: &mut Vec<Marker>) {
+    for rec in body.chunks_exact(12) {
+        let frame = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+        let kind_byte = rec[4];
+        let flags = rec[5];
+        let value = i32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]);
+        let marker = match kind_byte {
+            1 => Marker {
+                frame,
+                kind: MarkerKind::Level,
+                level: value,
+                label: format_level(value),
+            },
+            2 if flags & 1 != 0 => Marker {
+                frame,
+                kind: MarkerKind::Load,
+                level: -1,
+                label: "Load".into(),
+            },
+            3 if flags & 1 != 0 => Marker {
+                frame,
+                kind: MarkerKind::Pause,
+                level: -1,
+                label: "Paused".into(),
+            },
+            4 => Marker {
+                frame,
+                kind: MarkerKind::Desync,
+                level: -1,
+                label: "Desync".into(),
+            },
+            _ => continue,
+        };
+        markers.push(marker);
+    }
+}
+
 /// Reads optional timeline markers (`TAG_MARKERS`) from a `.podrace` replay without decoding
 /// frame chunks. Older replays without marker chunks return an empty list.
 pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < HEADER_SIZE {
         return Ok(Vec::new());
     }
+    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
     let mut header = [0u8; 8];
-    file.read_exact(&mut header)?;
+    reader.read_exact(&mut header)?;
     if !known_version(&header) {
         return Ok(Vec::new());
     }
     let mut pos = HEADER_SIZE;
     let mut markers = Vec::new();
+    let mut scratch = Vec::new();
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
-        if file.read_exact(&mut ch).is_err() {
+        if reader.read_exact(&mut ch).is_err() {
             break;
         }
         let tag = ch[0];
@@ -600,48 +702,15 @@ pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
             break;
         }
         if tag == TAG_MARKERS {
-            let mut body = vec![0u8; len as usize];
-            if file.read_exact(&mut body).is_err() {
+            scratch.resize(len as usize, 0);
+            if reader.read_exact(&mut scratch).is_err() {
                 break;
             }
-            for rec in body.chunks_exact(12) {
-                let frame = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
-                let kind_byte = rec[4];
-                let flags = rec[5];
-                let value = i32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]);
-                let marker = match kind_byte {
-                    1 => Marker {
-                        frame,
-                        kind: MarkerKind::Level,
-                        level: value,
-                        label: format_level(value),
-                    },
-                    2 if flags & 1 != 0 => Marker {
-                        frame,
-                        kind: MarkerKind::Load,
-                        level: -1,
-                        label: "Load".into(),
-                    },
-                    3 if flags & 1 != 0 => Marker {
-                        frame,
-                        kind: MarkerKind::Pause,
-                        level: -1,
-                        label: "Paused".into(),
-                    },
-                    4 => Marker {
-                        frame,
-                        kind: MarkerKind::Desync,
-                        level: -1,
-                        label: "Desync".into(),
-                    },
-                    _ => continue,
-                };
-                markers.push(marker);
-            }
+            parse_markers_chunk(&scratch, &mut markers);
             pos += len;
         } else {
             pos += len;
-            if file.seek(SeekFrom::Start(pos)).is_err() {
+            if seek_skip(&mut reader, len).is_err() {
                 break;
             }
         }
@@ -650,25 +719,29 @@ pub fn timeline(path: &Path) -> io::Result<Vec<Marker>> {
     Ok(markers)
 }
 
-/// Reads per-room splits (`TAG_ROOMS`) from a `.podrace` replay without decoding frames, falling
-/// back to spans derived from `TAG_MARKERS` on older files.
-pub fn rooms(path: &Path) -> io::Result<Vec<RoomSplit>> {
-    let mut file = File::open(path)?;
+/// Reads both timeline markers (`TAG_MARKERS`) and per-room splits (`TAG_ROOMS`, falling back to
+/// spans derived from `TAG_MARKERS` on older files) in a single buffered pass.
+pub fn timeline_and_rooms(path: &Path) -> io::Result<(Vec<Marker>, Vec<RoomSplit>)> {
+    let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < HEADER_SIZE {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
+    let mut reader = BufReader::with_capacity(BUF_CAPACITY, file);
     let mut header = [0u8; 8];
-    file.read_exact(&mut header)?;
+    reader.read_exact(&mut header)?;
     if !known_version(&header) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut pos = HEADER_SIZE;
-    let mut out = Vec::new();
-    let mut total_frames = 0u32;
+    let mut markers = Vec::new();
+    let mut rooms = Vec::new();
+    let mut footer_frames: Option<u32> = None;
+    let mut scanned_frames = 0u32;
+    let mut scratch = Vec::new();
     while pos + CHUNK_HEADER_SIZE <= file_len {
         let mut ch = [0u8; 5];
-        if file.read_exact(&mut ch).is_err() {
+        if reader.read_exact(&mut ch).is_err() {
             break;
         }
         let tag = ch[0];
@@ -677,34 +750,211 @@ pub fn rooms(path: &Path) -> io::Result<Vec<RoomSplit>> {
         if len > file_len - pos {
             break;
         }
-        if tag == TAG_ROOMS {
-            let mut body = vec![0u8; len as usize];
-            if file.read_exact(&mut body).is_err() {
-                break;
+        match tag {
+            TAG_MARKERS => {
+                scratch.resize(len as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                parse_markers_chunk(&scratch, &mut markers);
+                pos += len;
             }
-            out.extend(decode_rooms(&body));
-            pos += len;
-        } else if tag == TAG_FOOTER && len == 8 {
-            let mut body = [0u8; 8];
-            if file.read_exact(&mut body).is_ok() && &body[4..8] == FOOTER_MAGIC {
-                total_frames = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+            TAG_ROOMS => {
+                scratch.resize(len as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                rooms.extend(decode_rooms(&scratch));
+                pos += len;
             }
-            pos += len;
-        } else {
-            pos += len;
-            if file.seek(SeekFrom::Start(pos)).is_err() {
-                break;
+            TAG_FRAMES if len >= 6 => {
+                let mut prefix = [0u8; 6];
+                if reader.read_exact(&mut prefix).is_err() {
+                    break;
+                }
+                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+                let count = u16::from_le_bytes([prefix[4], prefix[5]]) as u32;
+                if first == scanned_frames {
+                    scanned_frames = scanned_frames.saturating_add(count);
+                }
+                if len > 6 && seek_skip(&mut reader, len - 6).is_err() {
+                    break;
+                }
+                pos += len;
+            }
+            TAG_FOOTER if len == 8 => {
+                let mut body = [0u8; 8];
+                if reader.read_exact(&mut body).is_err() {
+                    break;
+                }
+                if &body[4..8] == FOOTER_MAGIC {
+                    footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
+                }
+                pos += len;
+            }
+            _ => {
+                pos += len;
+                if seek_skip(&mut reader, len).is_err() {
+                    break;
+                }
             }
         }
     }
-    if out.is_empty() {
-        let markers = timeline(path)?;
-        if total_frames == 0 {
-            total_frames = load(path).map(|r| r.frames).unwrap_or(0);
-        }
-        out = derive_rooms_from_markers(&markers, total_frames);
+    markers.sort_by_key(|m| (m.frame, m.kind));
+    if rooms.is_empty() {
+        rooms = derive_rooms_from_markers(&markers, footer_frames.unwrap_or(scanned_frames));
     }
-    Ok(out)
+    Ok((markers, rooms))
+}
+
+/// Reads per-room splits (`TAG_ROOMS`) from a `.podrace` replay without decoding frames, falling
+/// back to spans derived from `TAG_MARKERS` on older files.
+pub fn rooms(path: &Path) -> io::Result<Vec<RoomSplit>> {
+    timeline_and_rooms(path).map(|(_, rooms)| rooms)
+}
+
+/// Single-pass inspection for combined runs: loads metadata, codes, progress, rooms (with marker
+/// fallback), and full-file SHA-256 in one sequential buffered pass.
+pub(crate) fn inspect_for_combine(path: &Path) -> io::Result<Option<(Replay, Vec<RoomSplit>, String)>> {
+    if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+        return Ok(None);
+    }
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < HEADER_SIZE {
+        return Ok(None);
+    }
+    let mut reader = BufReader::with_capacity(BUF_CAPACITY, HashingReader::new(file));
+    let mut header = [0u8; 8];
+    reader.read_exact(&mut header)?;
+    if !known_version(&header) {
+        return Ok(None);
+    }
+
+    let mut pos = HEADER_SIZE;
+    let mut meta: Option<Meta> = None;
+    let mut codes_text: Option<String> = None;
+    let mut footer_frames: Option<u32> = None;
+    let mut scanned_frames: u32 = 0;
+    let mut progress: Option<Progress> = None;
+    let mut markers = Vec::new();
+    let mut rooms = Vec::new();
+    let mut scratch = Vec::new();
+
+    while pos + CHUNK_HEADER_SIZE <= file_len {
+        let mut ch = [0u8; 5];
+        if reader.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let tag = ch[0];
+        let len = u32::from_le_bytes([ch[1], ch[2], ch[3], ch[4]]) as u64;
+        pos += CHUNK_HEADER_SIZE;
+        if len > file_len - pos {
+            break;
+        }
+        match tag {
+            TAG_META => {
+                scratch.resize(len as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                meta = serde_json::from_slice(&scratch).ok();
+                pos += len;
+            }
+            TAG_CODES if meta.as_ref().is_none_or(|m| m.codes) => {
+                let mut buf = vec![0u8; len as usize];
+                if reader.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                codes_text = String::from_utf8(buf).ok();
+                pos += len;
+            }
+            TAG_PROGRESS if len >= 5 => {
+                let mut body = [0u8; 5];
+                if reader.read_exact(&mut body).is_err() {
+                    break;
+                }
+                progress = Some(Progress {
+                    new_game: body[0] & 1 != 0,
+                    furthest: i32::from_le_bytes([body[1], body[2], body[3], body[4]]),
+                });
+                if len > 5 && skip_buffered(&mut reader, len - 5).is_err() {
+                    break;
+                }
+                pos += len;
+            }
+            TAG_FRAMES if len >= 6 => {
+                let mut prefix = [0u8; 6];
+                if reader.read_exact(&mut prefix).is_err() {
+                    break;
+                }
+                let first = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+                let count = u16::from_le_bytes([prefix[4], prefix[5]]) as u32;
+                if first == scanned_frames {
+                    scanned_frames = scanned_frames.saturating_add(count);
+                }
+                if len > 6 && skip_buffered(&mut reader, len - 6).is_err() {
+                    break;
+                }
+                pos += len;
+            }
+            TAG_MARKERS => {
+                scratch.resize(len as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                parse_markers_chunk(&scratch, &mut markers);
+                pos += len;
+            }
+            TAG_ROOMS => {
+                scratch.resize(len as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                rooms.extend(decode_rooms(&scratch));
+                pos += len;
+            }
+            TAG_FOOTER if len == 8 => {
+                let mut body = [0u8; 8];
+                if reader.read_exact(&mut body).is_err() {
+                    break;
+                }
+                if &body[4..8] == FOOTER_MAGIC {
+                    footer_frames = Some(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
+                }
+                pos += len;
+            }
+            _ => {
+                pos += len;
+                if skip_buffered(&mut reader, len).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let frames = footer_frames.unwrap_or(scanned_frames);
+    if frames == 0 {
+        return Ok(None);
+    }
+    drain_to_eof(&mut reader)?;
+    let sha256 = reader.into_inner().finalize_hex();
+    let meta = meta.unwrap_or_default();
+    let codes = if meta.codes { codes_text } else { None };
+    let codes = crate::codes::parse(&codes.unwrap_or_default());
+    if rooms.is_empty() {
+        markers.sort_by_key(|m| (m.frame, m.kind));
+        rooms = derive_rooms_from_markers(&markers, frames);
+    }
+    let replay = Replay {
+        path: path.to_path_buf(),
+        meta,
+        frames,
+        size: file_len,
+        progress,
+        code_names: codes.into_iter().filter(|c| c.enabled).map(|c| c.name).collect(),
+    };
+    Ok(Some((replay, rooms, sha256)))
 }
 
 /// Every replay saved, newest first.
@@ -712,10 +962,50 @@ pub fn list(root: &Path) -> Vec<Replay> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
-    let mut replays: Vec<Replay> = entries
+    let paths: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .filter_map(|e| load(&e.path()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION))
         .collect();
+    let mut replays: Vec<Replay> = if paths.len() >= 8 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8)
+            .min(paths.len() / 4)
+            .max(1);
+        if workers <= 1 {
+            paths.iter().filter_map(|p| load(p)).collect()
+        } else {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut local = Vec::new();
+                            loop {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                if idx >= paths.len() {
+                                    break;
+                                }
+                                if let Some(r) = load(&paths[idx]) {
+                                    local.push(r);
+                                }
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(paths.len());
+                for h in handles {
+                    all.extend(h.join().unwrap_or_default());
+                }
+                all
+            })
+        }
+    } else {
+        paths.iter().filter_map(|p| load(p)).collect()
+    };
     replays.sort_by(|a, b| {
         (b.meta.started, b.path.file_stem()).cmp(&(a.meta.started, a.path.file_stem()))
     });
@@ -867,6 +1157,7 @@ pub fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Seek, SeekFrom};
 
     fn append_fake_frames_chunk(path: &Path, first: u32, count: u16) {
         let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
@@ -1181,5 +1472,63 @@ mod tests {
         let fresh = root.path().join("fresh");
         migrate(&fresh);
         assert!(fresh.join(MIGRATION_MARKER).is_file());
+    }
+
+    #[test]
+    fn single_pass_timeline_and_rooms_matches_separate_calls_including_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        // 1. Replay with TAG_MARKERS and NO TAG_ROOMS (and NO footer: truncated fallback).
+        let fallback_path = create(root.path(), &Meta { started: 10, solo: true, ..Default::default() }, None).unwrap();
+        append_fake_frames_chunk(&fallback_path, 0, 120);
+        append_fake_frames_chunk(&fallback_path, 120, 180);
+        let mut markers_payload = Vec::new();
+        for &(frame, kind, flags, value) in &[(60u32, 1u8, 0u8, 123i32), (180, 1, 0, 2), (240, 2, 1, 0)] {
+            markers_payload.extend_from_slice(&frame.to_le_bytes());
+            markers_payload.push(kind);
+            markers_payload.push(flags);
+            markers_payload.extend_from_slice(&0u16.to_le_bytes());
+            markers_payload.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut file = fs::OpenOptions::new().append(true).open(&fallback_path).unwrap();
+        write_chunk(&mut file, TAG_MARKERS, &markers_payload).unwrap();
+        drop(file);
+
+        let (m1, r1) = timeline_and_rooms(&fallback_path).unwrap();
+        assert_eq!(m1, timeline(&fallback_path).unwrap());
+        assert_eq!(r1, rooms(&fallback_path).unwrap());
+        assert_eq!(r1.len(), 2);
+        assert_eq!((r1[0].start_frame, r1[0].end_frame), (60, 180));
+        assert_eq!((r1[1].start_frame, r1[1].end_frame), (180, 300));
+
+        // 2. Replay with TAG_ROOMS + TAG_CODES + TAG_MARKERS + TAG_FOOTER.
+        let codes_path = root.path().join("codes.ini");
+        fs::write(&codes_path, "[Gecko]\n$Fast [A]\n04000000 00000001\n[Gecko_Enabled]\n$Fast\n").unwrap();
+        let tagged_path = create(
+            root.path(),
+            &Meta { started: 20, solo: true, codes: true, ..Default::default() },
+            Some(&codes_path),
+        )
+        .unwrap();
+        append_fake_frames_chunk(&tagged_path, 0, 240);
+        let mut rooms_payload = Vec::new();
+        let name = b"Negotiations";
+        rooms_payload.extend_from_slice(&30u32.to_le_bytes());
+        rooms_payload.extend_from_slice(&200u32.to_le_bytes());
+        rooms_payload.extend_from_slice(&2i32.to_le_bytes());
+        rooms_payload.extend_from_slice(&[1, 1, name.len() as u8, 0]);
+        rooms_payload.extend_from_slice(name);
+        let mut file = fs::OpenOptions::new().append(true).open(&tagged_path).unwrap();
+        write_chunk(&mut file, TAG_MARKERS, &markers_payload).unwrap();
+        write_chunk(&mut file, TAG_ROOMS, &rooms_payload).unwrap();
+        drop(file);
+        append_footer(&tagged_path, 240);
+
+        let loaded = load(&tagged_path).unwrap();
+        assert_eq!(loaded.code_names, ["Fast"]);
+        let (m2, r2) = timeline_and_rooms(&tagged_path).unwrap();
+        assert_eq!(m2, timeline(&tagged_path).unwrap());
+        assert_eq!(r2, rooms(&tagged_path).unwrap());
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].name, "Negotiations");
     }
 }
