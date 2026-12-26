@@ -1056,7 +1056,7 @@ void OnFrameBoundary(const Core::CPUThreadGuard& guard)
     // (ReadLocalPad), plus this player's reset press.
     const auto local_pad = [](int local_seat) {
       Orca::Net::Pad pad;
-      if (const auto scripted = Harness::InputOverride(local_seat))
+      if (const auto scripted = Harness::InputOverride(local_seat, true))
       {
         pad = Orca::Net::EncodePad(*scripted);
       }

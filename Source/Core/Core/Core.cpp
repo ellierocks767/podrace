@@ -70,14 +70,15 @@
 #include "Core/Orca/BootPhase.h"
 #include "Core/Orca/Branding.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Orca/RunProfile.h"
 #include "Core/PatchEngine.h"
 #include "Core/PowerPC/GDBStub.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
-#include "Core/State.h"
 #include "Core/Rollback/Cow.h"
 #include "Core/Rollback/LinkReplay.h"
 #include "Core/Rollback/OnlineMatch.h"
+#include "Core/State.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
 
@@ -900,6 +901,7 @@ void Callback_FramePresented(const PresentInfo& present_info)
   if (present_info.reason == PresentInfo::PresentReason::VideoInterfaceDuplicate)
     return;
 
+  Orca::RunProfile::NoteShown();
   s_stop_frame_step.store(true);
 }
 

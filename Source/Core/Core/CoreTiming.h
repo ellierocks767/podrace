@@ -17,6 +17,7 @@
 //   ScheduleEvent(periodInCycles - cyclesLate, callback, "whatever")
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -114,6 +115,15 @@ public:
   std::pair<s64, TimePoint> GetThrottleReference() const;
   void SetThrottleReference(const std::pair<s64, TimePoint>& reference);
   void ResetThrottleToNow();
+
+  // Orca link runs (CPU thread): the once-a-frame sleep can't start a rollback, so the frame
+  // boundary sleeps instead (LinkMatch.cpp, HoldForSample). After LeaveSleepToBoundary, Throttle
+  // doesn't sleep before the next boundary, which takes its own target host time here. The boundary
+  // goes by its own tick because it drifts across the throttle's: a frame can have two throttle
+  // points or none. More than one and a half frames on with no boundary, as in a load, Throttle
+  // sleeps as usual.
+  void LeaveSleepToBoundary();
+  std::optional<TimePoint> TakeBoundarySleep();
   // Replay speed override (0 clears override back to config). CPU thread only.
   void SetReplaySpeed(double speed);
 
@@ -228,6 +238,7 @@ private:
   TimePoint m_throttle_reference_time = Clock::now();
   u32 m_throttle_adj_clock_per_sec = 0;
   bool m_throttle_disable_vi_int = false;
+  std::optional<s64> m_boundary_sleeps_until;
 
   DT m_max_fallback = {};
   DT m_max_variance = {};

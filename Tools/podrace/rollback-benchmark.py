@@ -70,6 +70,7 @@ def run(args):
         "YG_FRAMETIME": str(args.measure_from),
         "YG_SNAPTIME": "1",
     }
+    settings |= dict(pair.split("=", 1) for pair in args.env)
     if args.game_mods:
         settings["ORCA_GAME_MODS"] = str(args.game_mods.resolve())
     if args.shots:
@@ -129,6 +130,7 @@ def run(args):
                     "ORCA_LINK_ME": f"local-{seat}",
                     "ORCA_LINK_PEER": f"local-{1 - seat}",
                     "ORCA_LINK_RECORD": str(output / f"seat{seat}.pads"),
+                    "ORCA_PROFILE_OUT": str(output / f"seat{seat}.csv"),
                 }
                 for name in ("CONFIG", "CACHE", "DATA", "STATE"):
                     directory = output / f"seat{seat}-xdg" / name.lower()
@@ -252,6 +254,13 @@ def main():
         "--reference", type=Path, help="prior output to check for pad and RAM parity"
     )
     parser.add_argument("--game-mods", type=Path, help="ORCA_GAME_MODS list for both players")
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="another setting for both players, such as ORCA_LINK_EARLY=0 or PODRACE_FAST_LOADS=2",
+    )
     parser.add_argument("--shots", help="comma-separated frames to capture for both players")
     parser.add_argument("--backend", default="Null")
     parser.add_argument("--platform", default="headless")

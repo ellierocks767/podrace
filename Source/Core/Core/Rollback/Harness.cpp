@@ -1189,12 +1189,13 @@ bool SetInputScriptForTest(const std::string& path)
   return true;
 }
 
-std::optional<GCPadStatus> InputOverride(int port)
+std::optional<GCPadStatus> InputOverride(int port, bool live)
 {
   if (port < 0 || port >= Orca::Net::MAX_SEATS)
     return std::nullopt;
+  const int f = live ? std::max(s_frame, ShownFrame()) : s_frame;
   // A test port nobody plugged in reports no controller, scripted or not.
-  if (TestPortUnplugged(port, s_frame))
+  if (TestPortUnplugged(port, f))
     return Orca::Net::DecodePad(Orca::Net::UNPLUGGED_PAD);
   std::shared_ptr<const std::vector<InputRule>> stdin_rules;
   if (s_stdin_active.load(std::memory_order_relaxed))
@@ -1205,7 +1206,6 @@ std::optional<GCPadStatus> InputOverride(int port)
   const auto& rules = stdin_rules ? *stdin_rules : Input();
   if (rules.empty())
     return std::nullopt;
-  const int f = s_frame;
   // ORCA_UX_TEST_RESEAT_AT: port 1's rules play the player's port; the other reports no controller.
   int rules_port = port;
   if (const int local = ReseatLocalPort(f); local >= 0 && port < 2)
