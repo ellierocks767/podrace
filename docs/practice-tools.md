@@ -11,8 +11,11 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 
 ## Room timer
 
-- At the right, under Player 2's portrait and hearts: the current room's time in gold, and below it, smaller
-  and white, the time of the room before. `M:SS.mmm`. It is there with or without the input display.
+- At the left, under Player 1's portrait and hearts: the level's time in gold. A level here is a whole
+  chapter, like Negotiations, and not one of the game's numbered levels.
+- At the right, under Player 2's portrait and hearts: the current room's time in the same gold, row and
+  size, and below it, smaller and white, the time of the room before.
+- All are `M:SS.mmm`, and the minutes run on past 59. They are there with or without the input display.
 - It counts the game's steps, 60 a second. A load that stops the game takes no steps, so it isn't
   counted. A level that loads while you walk is, and so is a pause.
 - `rooms.h` says where rooms begin. A split puts the current time in the lower line and starts over.
@@ -26,7 +29,17 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   leaves the lower line. Losing a vehicle or an escort restarts the room too, with bits 0x70 of
   `8040915C` set, and there the time runs on. A normal door inside a level leaves "fresh" at 0 and
   changes nothing.
-- In the diner, outros and status screens only the lower line shows. The title clears everything.
+- The level's time starts at 0 on the same step as the first room's, and stops when an outro or status
+  level is asked for. An end scene stops only the room's time.
+- In between it counts every step, through splits, doors, deaths, lost vehicles and retries, including the
+  steps where the room's time waits.
+- Restart in the pause menu or a room retry in the first room starts the level's time over with the room's.
+  The first room lasts until the first split, so a door that doesn't split is still in it. After that split
+  the level's time runs on.
+- Once stopped, the level's time stays until the next chapter starts at 0 or the title clears it. Leaving a
+  chapter unfinished for the diner hides it.
+- In the diner, outros and status screens only the lower line and the stopped level's time show. The title
+  clears everything.
 - The game's hints at the bottom of the screen are hidden while it is on. Their state, time and sounds stay.
 - It changes nothing in the game.
 
