@@ -37,6 +37,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          filter: blob:none # history without old file contents: 50 MB, not 550
           submodules: false
           persist-credentials: false
 
