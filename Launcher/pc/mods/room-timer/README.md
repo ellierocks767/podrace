@@ -1,6 +1,8 @@
-Times each room of a chapter. The room being played counts at the bottom right, with the time of the one before
-above it. While this mod is on, the game's bottom tutorial hints are skipped at draw time while hint state, timers,
-seen flags, sounds and the status-screen Episode II/III unlock message stay untouched. The rules are in
+Times each room of a chapter. The room being played counts at the top right, under Player 2's portrait and hearts,
+with the time of the one before below it, smaller and white.
+
+While this mod is on, the game's bottom tutorial hints are skipped at draw time while hint state, timers, seen flags,
+sounds and the status-screen Episode II/III unlock message stay untouched. The rules are in
 [`docs/practice-tools.md`](../../../../docs/practice-tools.md), and `rooms.h` lists where rooms begin, from the
 autosplitters.
 

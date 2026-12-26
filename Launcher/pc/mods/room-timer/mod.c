@@ -254,10 +254,11 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
 }
 
 static void draw(void) {
-    if (state->has_previous)
-        show(state->previous, 330, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+    // Under Player 2's portrait and hearts.
     if (state->seen && !state->ended)
-        show(state->time, 352, 0.6f, MOD_RGB(255, 210, 0));
+        show(state->time, 93, 0.5f, MOD_RGB(255, 210, 0));
+    if (state->has_previous)
+        show(state->previous, 117, 0.35f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
 }
 
 MOD_ORIGINAL(void, draw_hint, (void));
