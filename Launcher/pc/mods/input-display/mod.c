@@ -11,8 +11,9 @@ MOD_KEEP(State, state);
 // Mirrors the game's top HUD: portrait rings sit at x = 72 and 568. Player 2 mirrors Player 1.
 enum { REACH = 22 };
 
-static const float STICK_X = 72.0f, START_X = 112.5f, BUTTONS_X = 167.0f, CENTRE_Y = 428.0f;
-static const float RING = 0.16f; // Same size as the portrait rings above.
+static const float STICK_X = 72.0f, START_X = 112.0f, BUTTONS_X = 164.6f, CENTRE_Y = 424.0f;
+static const float OFFSCREEN_Y = 520.0f; // Completely below 480 while the top HUD slides off-screen.
+static const float RING = 0.16f;         // Same size as the portrait rings above.
 static const float TRAVEL = 10.5f;
 
 typedef struct {
@@ -29,25 +30,24 @@ static const Ramp PAUSE_HELD = {{255, 255, 255}, {214, 220, 232}, {132, 138, 152
 static const struct {
     unsigned button;
     const char *letter;
-    float dx, dy, radius, text; // From the cluster's centre (dx mirrored on Player 2 only for T).
-    int mirror_dx;
+    float dx, dy, radius, text; // From the cluster's centre; symmetric so P1 and P2 match edge-to-edge.
     Ramp rest, held;
     uint32_t rest_letter;
 } buttons[] = {
-    // Big Jump button with Attack, Tag and Special clustered around it, coloured by action.
-    {MOD_JUMP, "J", 0.0f, 6.0f, 13.0f, 0.48f, 0,
+    // Big Jump button at bottom with Attack (left), Tag (top) and Special (right) at equal 5.0px rest gaps.
+    {MOD_JUMP, "J", 0.0f, 14.0f, 13.0f, 0.48f,
      {{78, 174, 96}, {32, 114, 52}, {12, 54, 24}},
      {{176, 255, 192}, {48, 224, 92}, {12, 128, 42}},
      MOD_RGB(205, 248, 212)},
-    {MOD_ATTACK, "A", -29.0f, 13.0f, 9.5f, 0.36f, 0,
+    {MOD_ATTACK, "A", -25.1f, -5.1f, 9.5f, 0.36f,
      {{186, 78, 78}, {124, 30, 32}, {58, 10, 12}},
      {{255, 178, 178}, {244, 52, 52}, {138, 14, 16}},
      MOD_RGB(252, 200, 200)},
-    {MOD_TAG, "T", -3.0f, -24.5f, 9.5f, 0.36f, 1,
+    {MOD_TAG, "T", 0.0f, -17.5f, 9.5f, 0.36f,
      {{184, 156, 58}, {118, 92, 18}, {54, 40, 6}},
      {{255, 244, 164}, {252, 204, 18}, {148, 98, 0}},
      MOD_RGB(254, 240, 176)},
-    {MOD_SPECIAL, "S", 29.0f, -1.0f, 9.5f, 0.36f, 0,
+    {MOD_SPECIAL, "S", 25.1f, -5.1f, 9.5f, 0.36f,
      {{84, 140, 206}, {34, 78, 140}, {12, 34, 72}},
      {{182, 226, 255}, {58, 152, 255}, {16, 72, 168}},
      MOD_RGB(204, 230, 255)},
@@ -186,15 +186,15 @@ static void fallback_ring(int player, float x, float y) {
     round_ramp(x, y, 17.8f, &wells[player]);
 }
 
-static void controller(int player) {
+static void controller(int player, float centre_y) {
     const ModPad *pad = &state->pads[player];
     float side = player ? -1.0f : 1.0f;
     float stick = 320.0f + side * (STICK_X - 320.0f);
 
-    if (!hud_icon(player ? 200 : 201, stick, CENTRE_Y, RING, 1.001f))
-        fallback_ring(player, stick, CENTRE_Y);
+    if (!hud_icon(player ? 200 : 201, stick, centre_y, RING, 1.001f))
+        fallback_ring(player, stick, centre_y);
     // Soft darkened socket inside the portrait ring so the shaded cap sits in a recessed well.
-    soft_disc(stick, CENTRE_Y, 17.5f, MOD_RGB(0, 0, 0), 0.38f);
+    soft_disc(stick, centre_y, 17.5f, MOD_RGB(0, 0, 0), 0.38f);
 
     // Map the game's square-shaped stick [-22, 22] back onto the round gate at the same angle.
     float dx = 0, dy = 0;
@@ -208,29 +208,26 @@ static void controller(int player) {
         dx = px / len * travel;
         dy = py / len * travel;
     }
-    float kx = stick + dx, ky = CENTRE_Y + dy;
+    float kx = stick + dx, ky = centre_y + dy;
     // Shaded concave thumbstick cap with cast shadow and crisp round outline (brightens when tilted).
     solid_disc(kx, ky + 1.0f, 11.5f, MOD_RGB(0, 0, 0), disc10, 5);
     round_grey(kx, ky, 10.0f, tilted ? 255 : 172, tilted ? 160 : 90);
     round_grey(kx, ky, 6.8f, tilted ? 150 : 80, tilted ? 240 : 152);
     round_grey(kx, ky, 5.2f, tilted ? 238 : 154, tilted ? 206 : 126);
 
-    // Pause button: face button's little sibling between the stick and the action cluster.
+    // Pause button: plain shaded grey circle between the stick and the action cluster (no icon).
     float start = 320.0f + side * (START_X - 320.0f);
     int paused = (pad->buttons & MOD_PAUSE) != 0;
-    float pr = paused ? 9.8f : 8.5f;
-    solid_disc(start, CENTRE_Y + 0.8f, pr + 2.0f, MOD_RGB(0, 0, 0), disc10, 5);
-    round_ramp(start, CENTRE_Y, pr, paused ? &PAUSE_HELD : &PAUSE_REST);
-    uint32_t bars = paused ? MOD_RGB(20, 20, 20) : MOD_RGB(204, 210, 222);
-    mod_box(start - 3.5f, CENTRE_Y - 4.0f, 2.5f, 8.0f, bars, 1);
-    mod_box(start + 1.0f, CENTRE_Y - 4.0f, 2.5f, 8.0f, bars, 1);
+    float pr = paused ? 9.775f : 8.5f;
+    solid_disc(start, centre_y + 0.8f, pr + 2.0f, MOD_RGB(0, 0, 0), disc10, 5);
+    round_ramp(start, centre_y, pr, paused ? &PAUSE_HELD : &PAUSE_REST);
 
     // Glossy round action buttons: dim-but-solid at rest, grow and brighten when pressed.
     float bx_base = 320.0f + side * (BUTTONS_X - 320.0f);
     for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
         int held = (pad->buttons & buttons[i].button) != 0;
-        float bx = bx_base + (buttons[i].mirror_dx ? side * buttons[i].dx : buttons[i].dx);
-        float by = CENTRE_Y + buttons[i].dy;
+        float bx = bx_base + buttons[i].dx;
+        float by = centre_y + buttons[i].dy;
         float r = buttons[i].radius * (held ? 1.15f : 1.0f);
         float tsize = buttons[i].text * (held ? 1.15f : 1.0f);
         const float (*pairs)[2] = i == 0 ? disc12 : disc10;
@@ -251,14 +248,29 @@ static int playing(int player) {
 
 static void step(const ModStep *now) { memcpy(state->pads, now->pads, sizeof(state->pads)); }
 
+// Skip only the in-game bottom hint draw call (0x480b31 -> 0x4803c0); hint state, timers, "already shown"
+// flags and sounds still run untouched in 0x47f930/0x47fa80 so co-op rooms never desync.
+static void skip_hint(void) {}
+
 static void draw(void) {
-    if (MOD_VALUE(uint32_t, 0x32a02e8))
+    // Follow the game's HUD draw (0x47fe40, fn_800D756C) and slide (0x79a748, driven by 0x47e3d0):
+    // hide in cutscenes, fades, non-HUD levels, and when the top HUD has slid off-screen.
+    const uint8_t *level = MOD_VALUE(const uint8_t *, 0x7731fc);
+    const uint8_t *info = level ? *(const uint8_t *const *)(level + 0x1a8) : NULL;
+    float slide = MOD_VALUE(float, 0x79a748);
+    if (MOD_VALUE(uint32_t, 0x32a02e8) || MOD_VALUE(float, 0x7732d0) != -0.1f || !info ||
+        (*(const uint32_t *)(info + 4) & 0x4002) != 2 || !(slide > 0.0f))
         return;
-    int p1 = playing(0), p2 = playing(1);
-    if (p1 || !p2)
-        controller(0);
-    if (p2)
-        controller(1);
+    if (slide > 1.0f)
+        slide = 1.0f;
+    float s2 = slide * slide;
+    float shown = slide * (1.5707963f - s2 * (0.6459640f - s2 * 0.0796926f)); // First quarter of a sine.
+    float centre_y = CENTRE_Y + (1.0f - shown) * (OFFSCREEN_Y - CENTRE_Y);
+    for (int player = 0; player < 2; ++player)
+        if (playing(player))
+            controller(player, centre_y);
 }
 
-const Mod mod = {.made_for = MOD_INTERFACE, MOD_MEMORY(state), .step = step, .draw = draw};
+static const ModChange changes[] = {MOD_CALL(0x480b31, 0x4803c0, skip_hint)};
+
+const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step, .draw = draw};
