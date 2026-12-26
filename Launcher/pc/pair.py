@@ -348,6 +348,9 @@ def prepare_env(args):
         WINEDEBUG="-all",
         WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"
         + (";d3d9=n" if args.d3d9 else ""),
+        # Wine's SDL would take a plugged-in GameCube adapter from whoever is playing with it.
+        SDL_JOYSTICK_HIDAPI="0",
+        SDL_HIDAPI_LIBUSB="0",
     )
     if not (args.prefix / "system.reg").exists():
         subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)
