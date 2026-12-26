@@ -1,0 +1,7 @@
+{
+  "name": "Hide scenes",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Leaves cutscenes, intros, outros and status screens out of the debug menu's Go To Scene list.",
+  "changes_game": true
+}

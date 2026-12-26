@@ -1,9 +1,9 @@
 # Practice tools
 
-The room timer, room retry and input display are mods in both versions of the game, with the same ids:
-`room-timer`, `room-retry` and `input-display`. The PC ones are in `Launcher/pc/mods/` and the
-GameCube ones in `Launcher/gc/mods/`. Both follow the rules here. All are off by default, and a replay
-lists the ones that were on.
+The room timer, room retry, input display and hide scenes are mods in both versions of the game, with the
+same ids: `room-timer`, `room-retry`, `input-display` and `hide-scenes`. The PC ones are in
+`Launcher/pc/mods/` and the GameCube ones in `Launcher/gc/mods/`. Both follow the rules here. All are off
+by default, and a replay lists the ones that were on.
 
 They were going to be Gecko codes on GameCube. But all codes share 3,264 bytes, and the ones Podrace
 comes with use 3,248 of them, so the GameCube game has mods of its own now.
@@ -76,3 +76,12 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 - It slides in with the portraits, and when a player joins.
 - It shows what the game got that frame and changes nothing about how it plays.
 - The game's hints at the bottom of the screen are hidden while it is on, as they cover the same place.
+
+## Hide scenes
+
+- Go To Scene in the developers' menu lists only levels to play. Cutscenes, which intros, outros and endings
+  are too, and status screens are left out, by the game's own flags for a level (0x1000 and 0x4000).
+- A chapter that has nothing else keeps its heading, with nothing under it to choose.
+- It doesn't open the menu. On PC that takes Baby menu, and on GameCube the Baby Menu code.
+- Only that list changes. The game still plays every scene and status screen, and Go To Level and Go To Door
+  are as they were.
