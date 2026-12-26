@@ -6,6 +6,6 @@
 # Through the title and the opening crawl to the Diner (loaded by about frame 1350).
 mash 700 1500 1 60 START
 mash 730 1500 1 60 A
-# Both pads fuzzed in the Diner: player 2 drops in on port 2.
+# Both pads fuzzed in the Diner. Fuzz never presses START, so player 2 doesn't join.
 fuzz 1800 99999 1 11
 fuzz 1800 99999 2 22

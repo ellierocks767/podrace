@@ -899,6 +899,31 @@ TEST(OrcaDirectLink, WaitForPacketWakesImmediatelyOnArrival)
   EXPECT_EQ(got[0].payload, "wake-now");
 }
 
+TEST(OrcaDirectLink, TellsThePeerWhenTheModsDiffer)
+{
+  using Rollback::LinkMatch::ModsDiffer;
+  using Rollback::LinkMatch::ModsSignal;
+
+  // As it arrives: through the launchers as JSON.
+  const auto sent = [](std::string_view mods) {
+    picojson::value value;
+    picojson::parse(value, picojson::value(ModsSignal("run-1", mods)).serialize());
+    return value.get<picojson::object>();
+  };
+  EXPECT_FALSE(ModsDiffer(sent("|mod=a@1"), "run-1", "|mod=a@1"));
+  EXPECT_FALSE(ModsDiffer(sent(""), "run-1", ""));
+  EXPECT_TRUE(ModsDiffer(sent("|mod=a@1"), "run-1", "|mod=a@2"));
+  // With mods on one side only, both sides are told.
+  EXPECT_TRUE(ModsDiffer(sent("|mod=a@1"), "run-1", ""));
+  EXPECT_TRUE(ModsDiffer(sent(""), "run-1", "|mod=a@1"));
+  // Left over from an earlier run, another kind of signal, or not one of ours.
+  EXPECT_FALSE(ModsDiffer(sent("|mod=a@1"), "run-2", ""));
+  EXPECT_FALSE(
+      ModsDiffer(Json(R"({"k":"dl","g":1,"key":"00"})").get<picojson::object>(), "run-1", ""));
+  EXPECT_FALSE(ModsDiffer(Json(R"({"k":"mods","room":"run-1","key":7})").get<picojson::object>(),
+                          "run-1", ""));
+}
+
 TEST(OrcaDirectLink, StallSendGateThrottlesDuplicatesAndAllowsFresh)
 {
   Rollback::LinkMatch::StallSendGate gate;

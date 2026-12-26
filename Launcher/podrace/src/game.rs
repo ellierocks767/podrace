@@ -30,6 +30,8 @@ pub struct LinkPlan {
     pub nametags: bool,
     /// The Gecko codes both players agreed on (codes.rs), if any are on.
     pub codes: Option<PathBuf>,
+    /// The list of the mods that both players run (gc_mods.rs), if any are on.
+    pub mods: Option<PathBuf>,
     /// The replay file to save the run in (replays.rs), with "Save replays" on.
     pub record: Option<PathBuf>,
     /// Spectator mode (ORCA_LINK_SPECTATE): seat 0 plays ports 1 and 2, seat 1 watches.
@@ -44,6 +46,8 @@ pub struct ReplayPlan {
     pub fast_loads: bool,
     /// Whether the run was recorded with the names over the players.
     pub nametags: bool,
+    /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
+    pub mods: Option<PathBuf>,
     /// Optional starting frame (ORCA_LINK_REPLAY_FROM).
     pub from_frame: u32,
 }
@@ -88,10 +92,11 @@ pub fn spectate_names(host: &str) -> [String; 2] {
 
 pub enum Launch<'a> {
     Link(&'a LinkPlan),
-    /// One player (or two on one adapter) with no link: these Gecko codes, the replay file
+    /// One player (or two on one adapter) with no link: these Gecko codes and mods, the replay file
     /// to record the run in, and whether to skip emulated disc timing.
     Solo {
         codes: Option<&'a Path>,
+        mods: Option<&'a Path>,
         record: Option<&'a Path>,
         fast_loads: bool,
     },
@@ -106,6 +111,9 @@ pub enum Kind {
     Solo,
     Replay,
 }
+
+/// How the detail of a game that couldn't run its mods begins. What follows is why.
+pub const MODS_FAILED: &str = "the emulator couldn't start the mods. ";
 
 pub struct Game {
     child: Arc<Mutex<Child>>,
@@ -187,6 +195,7 @@ fn emulator_command(emulator: &Path, settings: &Settings, user: &Path, fullscree
     let mut command = Command::new(emulator);
     command
         .env("PODRACE_LAUNCHER_CONFIG", "1")
+        .env_remove("ORCA_GAME_MODS")
         .arg("-u")
         .arg(user)
         .arg("-v")
@@ -345,6 +354,14 @@ impl Game {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         debug_logs(&mut command, settings, &log);
+        let mods = match &launch {
+            Launch::Link(plan) => plan.mods.as_deref(),
+            Launch::Solo { mods, .. } => *mods,
+            Launch::Replay(plan) => plan.mods.as_deref(),
+        };
+        if let Some(list) = mods {
+            command.env("ORCA_GAME_MODS", list);
+        }
         let mut replay_files = None;
         match launch {
             Launch::Link(plan) => {
@@ -390,6 +407,7 @@ impl Game {
                 codes,
                 record,
                 fast_loads,
+                ..
             } => {
                 command
                     .env("ORCA_SOLO", "1")
@@ -486,6 +504,13 @@ impl Game {
                             ));
                             wake();
                         }
+                        continue;
+                    }
+                    // The emulator checks the mods before the game starts, and stops if it can't run one.
+                    if let Some(why) = line.strip_prefix("orca error mods ") {
+                        let detail = format!("{MODS_FAILED}{}", why.trim_end_matches('.'));
+                        let _ = events.send(Event::GameStatus(kind, "ended".into(), detail));
+                        wake();
                         continue;
                     }
                     let Some(value) = message else {
@@ -613,6 +638,7 @@ mod tests {
             &root,
             Launch::Solo {
                 codes: None,
+                mods: None,
                 record: None,
                 fast_loads: false,
             },
@@ -699,7 +725,7 @@ mod tests {
         let fake_emu = root.join("fake-emu.sh");
         std::fs::write(
             &fake_emu,
-            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nTAGS=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_NAMEPLATES-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$PODRACE_LAUNCHER_CONFIG\" \"$@\" > \"$2/args\"\nprintf 'STATS=%s\\nPERF=%s\\nPARK=%s\\nDUAL=%s\\nSPECTATE=%s\\nFAST=%s\\nTAGS=%s\\nMODS=%s\\n' \"${ORCA_UX_STATS-unset}\" \"${ORCA_LINK_PERF-unset}\" \"${ORCA_LINK_PARK-unset}\" \"${YG_DUAL_CORE-unset}\" \"${ORCA_LINK_SPECTATE-unset}\" \"${PODRACE_FAST_LOADS-unset}\" \"${ORCA_NAMEPLATES-unset}\" \"${ORCA_GAME_MODS-unset}\"\nif [ \"$ORCA_LINK\" = 1 ]; then\nprintf '%s\\n' 'lk {\"signal\":{\"key\":\"test-key\"}}' 'lk {\"status\":\"playing\"}'\nfi\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_emu, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -748,9 +774,13 @@ mod tests {
             fast_loads: false,
             nametags: false,
             codes: None,
+            mods: None,
             record: None,
             spectate: false,
         };
+
+        let list = user.join("run mods.txt");
+        let with_mods = format!("MODS={}\n", list.display());
 
         // Default: ping on ("1"), frame meter off ("off"), dropout parking on ("1").
         let mut settings = Settings::default();
@@ -762,6 +792,11 @@ mod tests {
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");
         assert!(out.contains("TAGS=off\n"), "got:\n{out}");
+
+        assert!(out.contains("MODS=unset\n"), "got:\n{out}");
+        plan.mods = Some(list.clone());
+        assert!(run(&settings, Launch::Link(&plan)).contains(&with_mods));
+        plan.mods = None;
 
         // LinkPlan's room settings win over local Settings (e.g. guest running host's room settings).
         settings.link_stats = "full".into();
@@ -814,6 +849,7 @@ mod tests {
             &settings,
             Launch::Solo {
                 codes: None,
+                mods: None,
                 record: None,
                 fast_loads: false,
             },
@@ -830,6 +866,7 @@ mod tests {
             &settings,
             Launch::Solo {
                 codes: None,
+                mods: Some(&list),
                 record: None,
                 fast_loads: true,
             },
@@ -840,6 +877,8 @@ mod tests {
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
+        assert!(out.contains(&with_mods), "got:\n{out}");
+
         // Replay follows ReplayPlan::dual_core, not the user's current Settings::dual_core.
         let replay_path = replays::create(&root, &replays::Meta::default(), None).unwrap();
         let replay_sc = ReplayPlan {
@@ -848,9 +887,11 @@ mod tests {
             dual_core: false,
             fast_loads: false,
             nametags: true,
+            mods: Some(list.clone()),
             from_frame: 0,
         };
         let out = run(&settings, Launch::Replay(&replay_sc));
+        assert!(out.contains(&with_mods), "got:\n{out}");
         assert!(out.contains("TAGS=on\n"), "got:\n{out}");
         assert!(out.contains("FAST=unset\n"), "got:\n{out}");
         assert!(out.contains("DUAL=unset\n"), "got:\n{out}");

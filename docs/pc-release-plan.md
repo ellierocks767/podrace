@@ -234,8 +234,7 @@ Japanese 1.0 PC release, and get one that works, holds up in co-op and can be co
 
 **Playing with mods**
 
-- [x] A **Mods** page for the PC version, where **Gecko codes** is for GameCube: a switch for each mod, who
-  made it, and what it does.
+- [x] A **Mods** page for the PC version: a switch for each mod, who made it, and what it does.
 - [x] In a room the host picks the mods that change the game, and both games run the same version of each.
   A guest who lacks one is told which. Mods that only change the look are each player's own choice.
 - [x] A mod that doesn't fit the game, or two that change the same place, stop the run before it starts
@@ -378,12 +377,7 @@ The PC runner uses the same contract as the emulator, so rooms treat both alike.
 
 ## After 1.0
 
-- Instant room retries, for practice only. Not tried yet.
 - A relay for players whose networks can't connect directly, unless priority 8 brings it forward.
-- The GameCube room timer, as a Gecko code. Podrace had one built into the emulator until 0.8.0. Its
-  addresses and rules for each room are in the Git history at `dc0272d6d1`:
-  `Launcher/podrace/src/room_timer.rs`, `Source/Core/Core/Rollback/RamWatch.cpp` and
-  `Source/Core/Core/Orca/Games/Lsw1/Nameplates.cpp`.
 - Everything under *Cut from 1.0*.
 
 ## Notes for contributors

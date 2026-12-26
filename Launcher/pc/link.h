@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <windows.h>
+#include "pad-word.h"
 
 BOOL link_start(void);
-void link_frame(WORD pads[2]);
+void link_frame(PadWord pads[2]);
 void link_step(int *flag);
-BOOL link_settle(WORD pads[2]);
+BOOL link_settle(PadWord pads[2]);
 // The two games stopped matching. Lasts until both restart.
 BOOL link_desynced(void);
 BOOL link_predicting(void);

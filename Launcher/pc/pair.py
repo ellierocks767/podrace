@@ -286,7 +286,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_SEAT=str(seat),
         PODRACE_PC_DELAY=str(args.delay),
         PODRACE_PC_SCRIPT="input.txt",
-        PODRACE_PC_INPUT="00414457534a4b4c491b00252726286162636571",
+        PODRACE_PC_INPUT="00414457534a4b4c491b5145002527262861626365716466",
         PODRACE_PC_ROOMS=",".join(map(str, args.rooms or ())),
         PODRACE_PC_ROOM_FRAMES=str(args.room_frames),
         PODRACE_PC_TOUR="3" if args.rooms else "2" if args.soak is not None else str(int(args.tour)),
@@ -348,6 +348,9 @@ def prepare_env(args):
         WINEDEBUG="-all",
         WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=;wineusb.sys=d"
         + (";d3d9=n" if args.d3d9 else ""),
+        # Wine's SDL would take a plugged-in GameCube adapter from whoever is playing with it.
+        SDL_JOYSTICK_HIDAPI="0",
+        SDL_HIDAPI_LIBUSB="0",
     )
     if not (args.prefix / "system.reg").exists():
         subprocess.run([wine, "wineboot", "--init"], env=env, check=True, timeout=120)

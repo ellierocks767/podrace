@@ -119,7 +119,7 @@ static void held_stretch(void) {
     assert(choose_hold(1, 60) == 4 && choose_hold(1, 120) == 5);
     assert(choose_hold(3, 0) == 3 && choose_hold(1, 5000) == MAX_HOLD);
     Packet p = {.delay = 1, .hold = 5, .last = 63};
-    p.input[24] = 0x101; // A tap and a direction, right where the delay shortens.
+    p.input[24] = 0x101 | PAD_LEFT; // A tap and a direction, right where the delay shortens.
     uint32_t index = 0, starts = 0;
     for (unsigned f = 1; f <= 40; ++f) {
         int held = f >= 11 && f <= 25;
@@ -134,9 +134,9 @@ static void held_stretch(void) {
             assert(index == f - 5);
         else
             assert(index == f - 1);
-        uint16_t mask = pad_at(&p, previous, index);
+        PadWord mask = pad_at(&p, previous, index);
         assert(!(mask & 1));
-        starts += mask == 0x100;
+        starts += mask == (0x100 | PAD_LEFT);
     }
     assert(starts == 1);
 }

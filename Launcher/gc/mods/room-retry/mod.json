@@ -1,0 +1,7 @@
+{
+  "name": "Room retry",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "Hold Y and press Start to retry the room from the door you came in by.",
+  "changes_game": true
+}

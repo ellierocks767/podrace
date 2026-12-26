@@ -1079,8 +1079,8 @@ pub(super) struct RunCard<'a> {
     version: &'a str,
     level: Option<&'static str>,
     badges: Vec<(String, Color32)>,
-    /// The mods or Gecko codes that were on, on a line of their own so none is cut off.
-    extras: Option<String>,
+    /// The mods and Gecko codes that were on, on lines of their own so none is cut off.
+    extras: Vec<String>,
     pc: bool,
     playable: bool,
     warning: Option<String>,
@@ -1116,7 +1116,11 @@ impl<'a> RunCard<'a> {
             version: &m.version,
             level: replay.progress.and_then(|p| crate::chapters::name(p.furthest)),
             badges,
-            extras: (!codes.is_empty()).then(|| format!("Gecko codes: {}", codes.join(", "))),
+            extras: [("Mods", &m.mod_names()), ("Gecko codes", codes)]
+                .into_iter()
+                .filter(|(_, names)| !names.is_empty())
+                .map(|(kind, names)| format!("{kind}: {}", names.join(", ")))
+                .collect(),
             pc: false,
             playable: true,
             warning: replay.warning(),
@@ -1155,7 +1159,7 @@ impl<'a> RunCard<'a> {
             version: &m.version,
             level: None,
             badges,
-            extras: (!mods.is_empty()).then(|| format!("Mods: {}", mods.join(", "))),
+            extras: (!mods.is_empty()).then(|| format!("Mods: {}", mods.join(", "))).into_iter().collect(),
             pc: true,
             playable: replay.can_play(),
             warning: compat.message(),
@@ -1220,7 +1224,7 @@ pub(super) fn replay_card(
             about.push_str(&format!("   ·   Reached {level}"));
         }
         ui.add(egui::Label::new(RichText::new(about).color(WEAK)).wrap());
-        if let Some(extras) = &run.extras {
+        for extras in &run.extras {
             ui.add(egui::Label::new(RichText::new(extras).color(WEAK)).wrap());
         }
         if let Some(warning) = &run.warning {

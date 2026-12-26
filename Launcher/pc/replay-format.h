@@ -25,6 +25,7 @@ enum {
     PODP_MODS = 0x0a,      // The launcher writes this one, and only it reads it.
     PODP_ROOMS = 0x0b,     // Per-room splits, New Game start, Continue and Run End.
     PODP_END_SAVES = 0x0c, // SHA-256 of ending save files (JSON), for multi-segment continuity.
+    PODP_SWITCHES = 0x0d,  // Free Play's switch left and right, in the FRAMES chunk before it.
     PODP_MAX_CHUNK = 64 << 20,
 };
 

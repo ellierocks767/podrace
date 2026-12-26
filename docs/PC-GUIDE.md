@@ -97,6 +97,9 @@ The **Mods** page lists the mods that come with Podrace, all off at first. Tick 
 game. **Baby menu**, the developers' debug menu, is there for practice. **Nametags** puts each player's name over
 their character, and you can have it on without the other player.
 
+Three are for practice. **Room timer** times each room, **Input display** shows what each player presses, and
+**Room retry** starts the room again when you hold Tag and press Pause.
+
 - **Changes the game:** in a room the host picks these for both of you. You both need the same build of
   each, and the room names one that doesn't match.
 - **Looks only:** each player picks their own.

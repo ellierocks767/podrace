@@ -553,7 +553,8 @@ checksum, in the `YG_PADREC` format (`LinkMatch.cpp`, `Record`). One player's re
 `YG_LOOPBACK` plays it back through a session against a virtual remote and ends with a desync if a
 checksum differs, so the playback is the run itself. With a real video backend and the frame dump
 on, that renders the run again at any resolution, for trailers and clips. A run with Gecko codes
-needs the same codes file in `ORCA_LINK_GECKO`.
+needs the same codes file in `ORCA_LINK_GECKO`, and one with LSW1 mods the same list in
+`ORCA_GAME_MODS` ([Launcher/gc/FORMAT.md](Launcher/gc/FORMAT.md)).
 
 ```bash
 ORCA_SESSION=1 YG_LOOPBACK=run.pads YG_LOOPBACK_LAG=0 YG_LOOPBACK_JITTER=0 \

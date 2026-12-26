@@ -5,6 +5,7 @@
 #pragma once
 #include <stdint.h>
 #include <windows.h>
+#include "pad-word.h"
 #include "replay-format.h"
 
 BOOL replay_init(BOOL linked); // FALSE if the game must not run.
@@ -84,7 +85,7 @@ extern const uintptr_t replay_seeds[ROOM_SEEDS]; // Where the game keeps its ran
 // A game's last `length` steps, each at its frame modulo that. Those up to `confirmed` are final.
 typedef struct {
     unsigned confirmed, cursor, length;
-    const WORD (*used)[2];
+    const PadWord (*used)[2];
     const uint32_t *hashes;
     const uint32_t (*states)[STATE_WORDS];
     const double *times;
@@ -103,8 +104,8 @@ void replay_room_built(unsigned frame, BOOL reseeded); // As a room's world is a
 // Playing or recording outside co-op. The flag is update's argument, NULL once it has run.
 void replay_step(int *flag);
 void replay_leaving(void); // The game is about to load something.
-void replay_play_frame(WORD pads[2]);
-void replay_record_step(WORD pads[2]);
+void replay_play_frame(PadWord pads[2]);
+void replay_record_step(PadWord pads[2]);
 
 void replay_close(void);
 

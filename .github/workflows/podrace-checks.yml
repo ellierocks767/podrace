@@ -2,6 +2,7 @@
 #
 # - compat: LINK_COMPAT went up if co-op changed since the last release (check-link-compat.sh).
 # - launcher: the launcher, room server and protocol tests.
+# - gc: the GameCube mod kit, examples and shipped mod files.
 # - pc: the PC runner and DLL, and their unit tests. pc-windows runs the one that needs Windows.
 # - emulator: the Linux emulator and the unit tests, built with the release's switches (Qt off,
 #   tests on) so it reuses main's compiler cache. Skipped when the emulator's sources are
@@ -98,6 +99,25 @@ jobs:
       # The packages' licence texts cover every crate.
       - name: Licences
         run: Tools/podrace/third-party-licenses.py --check
+
+  gc:
+    needs: [compat]
+    if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 10
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Test GameCube mod kit and check shipped mods
+        working-directory: Launcher/gc
+        run: |
+          python3 mods-test.py
+          python3 modkit.py check
+          python3 runtime/build.py --check
 
   pc:
     needs: [compat]

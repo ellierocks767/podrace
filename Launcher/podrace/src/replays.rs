@@ -248,6 +248,14 @@ pub struct Meta {
     /// Recorded with the names over the players (on unless the run turned them off).
     #[serde(default = "yes")]
     pub nametags: bool,
+    /// The mods that were on.
+    pub mods: Vec<crate::mods::Used>,
+}
+
+impl Meta {
+    pub fn mod_names(&self) -> Vec<String> {
+        self.mods.iter().map(|used| used.label_in(self.solo)).collect()
+    }
 }
 
 fn yes() -> bool {

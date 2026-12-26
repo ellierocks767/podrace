@@ -647,7 +647,7 @@ static unsigned live, cursor, confirmed, first, depth, corrected, replayed, test
 static unsigned agreed, heard; // The last step held for a load, and the last whose sounds played.
 static BOOL verifying, desync, retry, fallback, repaired;
 static int *step_flag;
-static WORD used[HISTORY][2];
+static PadWord used[HISTORY][2];
 static uint32_t hashes[HISTORY];
 static uint16_t audits[HISTORY];
 static double replay_ms;
@@ -711,7 +711,7 @@ static void choose_pads(unsigned frame) {
 }
 
 // What the partner's pad did on a frame, once its index is ready.
-static uint16_t partner_pad(unsigned frame) {
+static PadWord partner_pad(unsigned frame) {
     return pad_at(&remote, partner_index(frame - 1), partner_index(frame));
 }
 
@@ -832,7 +832,7 @@ static void end_history(void) {
     first = 0;
 }
 
-static void advance(WORD pads[2], BOOL save) {
+static void advance(PadWord pads[2], BOOL save) {
     if (waited)
         replay_note(EVENT_WAITED, cursor);
     waited = FALSE;
@@ -896,7 +896,7 @@ static void check_gave_up(void) {
 
 // The partner may be holding a load until the games have compared their steps, so keep comparing
 // and repairing while waiting for its pads.
-static void resolve(WORD pads[2], BOOL allow) {
+static void resolve(PadWord pads[2], BOOL allow) {
     for (;;) {
         BOOL can = refresh(live, allow);
         unsigned wrong = commit(live);
@@ -973,7 +973,7 @@ static void wait_locked(void) {
     LeaveCriticalSection(&lock);
 }
 
-void link_frame(WORD pads[2]) {
+void link_frame(PadWord pads[2]) {
     if (link_replaying()) {
         cost_mark(COST_DRAW);
         ++replayed;
@@ -1054,7 +1054,7 @@ void link_frame(WORD pads[2]) {
         }
         smooth_step(depth != 0);
         sampled_at[live % HISTORY] = pacing_now_ms();
-        WORD mask = pads[seat];
+        PadWord mask = pads[seat];
         if (!tour_script(live, &mask))
             finish("Cannot read the input script");
         repair_diverge(live);
@@ -1174,7 +1174,7 @@ static void repair_here(void) {
     check_gave_up();
 }
 
-BOOL link_settle(WORD pads[2]) {
+BOOL link_settle(PadWord pads[2]) {
     // PODRACE_PC_TEST_DOOR=SEAT opens the first test door for that player only, as when the games
     // have come apart. The host's game is the right one, so the partner's does the same once it is
     // repaired.

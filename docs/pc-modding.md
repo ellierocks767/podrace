@@ -3,7 +3,7 @@
 Podrace's mods for the Japanese 1.0 PC release of LEGO Star Wars are small C programs, or pictures, that ship
 inside Podrace and stay off until a player ticks them. A mod can also be [passed around as a file](#share-it)
 before it's part of Podrace, or without ever being. This guide goes from an idea to a pull request. An agent can
-follow it with nothing but this repository and a copy of the game.
+follow it with nothing but this repository and a copy of the game. The GameCube version has [its own](gc-modding.md).
 
 A mod is one folder in [`Launcher/pc/mods`](../Launcher/pc/mods). Its name is the mod's id.
 
@@ -135,7 +135,8 @@ The build checks each folder, and says what is wrong:
   If `code` says that the function takes its arguments off the stack itself, both the hook and the `MOD_ORIGINAL` need
   `__attribute__((stdcall))`, or `thiscall` if the first argument is in `ecx`.
 - **`step`** runs just before each step of the game, with both players' buttons. There are 60 steps a second. Menus and pauses have
-  steps too. Loading screens have none, so frame numbers can skip.
+  steps too. Loading screens have none, so frame numbers can skip. `MOD_L` and `MOD_R` are Free Play's switch left
+  and right.
 - **`draw`** runs each time a step is shown, in levels and in the diner. `mod_text` uses the game's font, which lacks
   some characters: é shows as `?`, and a `~` before a digit is a colour code. The screen is always 640 by 480.
   To draw at a character, project its place in the world as [nametags](../Launcher/pc/mods/nametags) does, after

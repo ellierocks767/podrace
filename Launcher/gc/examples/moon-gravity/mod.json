@@ -1,0 +1,7 @@
+{
+  "name": "Moon gravity",
+  "author": "Podrace",
+  "version": "1.0",
+  "about": "Both players jump higher and fall more slowly.",
+  "changes_game": true
+}

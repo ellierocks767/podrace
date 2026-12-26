@@ -15,7 +15,6 @@ impl App {
         self.game_switch(ui);
         ui.add_space(12.0);
 
-        let active = self.codes.active().len();
         let play = if self.pc_starting || self.pc_game.is_some() || self.run.is_some() {
             Some("playing".to_string())
         } else {
@@ -24,17 +23,12 @@ impl App {
         };
         let replays = (self.playback.is_some() || self.pc_playback.is_some())
             .then(|| "playing".to_string());
-        let mods = if self.settings.play_pc { self.mods_on().len() } else { 0 };
+        let mods = self.mods_on().len();
         let on = |n: usize| (n > 0).then(|| format!("{n} on"));
-        let runs = if self.settings.play_pc {
-            (Page::Mods, "Mods", on(mods))
-        } else {
-            (Page::Codes, "Gecko codes", on(active))
-        };
         let pages = [
             (Page::Play, "Play", play),
             (Page::Replays, "Replays", replays),
-            runs,
+            (Page::Mods, "Mods", on(mods)),
             (Page::Controls, "Controls", None),
             (Page::Settings, "Settings", None),
         ];
@@ -311,7 +305,8 @@ mod tests {
         };
         let play = find("Play");
         let replays = find("Replays");
-        let gecko = find("Gecko codes");
+        let mods = find("Mods");
+        assert!(!texts.iter().any(|(t, _)| t == "Gecko codes"), "they are on the Mods page");
         let code_badge = find("2 on");
         let controls = find("Controls");
         let settings = find("Settings");
@@ -320,12 +315,12 @@ mod tests {
         let update_btn = find("Restart for 0.8.1");
         let version = find(&format!("Podrace {VERSION}"));
 
-        // Required nav order: Play, Replays, Gecko codes, Controls, Settings.
+        // Required nav order: Play, Replays, Mods, Controls, Settings.
         assert!(play.top() < replays.top());
-        assert!(replays.top() < gecko.top());
-        assert!(gecko.top() < controls.top());
+        assert!(replays.top() < mods.top());
+        assert!(mods.top() < controls.top());
         assert!(controls.top() < settings.top());
-        assert!((code_badge.center().y - gecko.center().y).abs() < 6.0);
+        assert!((code_badge.center().y - mods.center().y).abs() < 6.0);
 
         // The links and the bottom status and update block must not collide at 820x560.
         assert!(guides.bottom() + 10.0 < status.top(), "guides={guides:?} status={status:?}");

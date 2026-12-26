@@ -89,6 +89,7 @@ last.
 | 10 | MODS | Every mod that was on |
 | 11 | ROOMS | Per-room splits, room times, and Any% start/end markers |
 | 12 | END_SAVES | SHA-256 digests of the save slots when the run closed |
+| 13 | SWITCHES | Free Play's switch left and right |
 
 ### META (1)
 
@@ -130,6 +131,8 @@ A pad is 16 bits:
 | 4 to 8 | Jump, attack, special, tag, start |
 | 0 to 3 | Left, right, up, down, if bits 9 to 15 are 0 |
 | 9 to 15 and 0 to 3 | Otherwise a stick position. Take bits 9 to 15 as the high part and 0 to 3 as the low four bits, and subtract 16. That is a cell in a 45 by 45 grid: `cell / 45 - 22` is right and `cell % 45 - 22` is down, each from -22 to 22 |
+
+Switch left and right don't fit in it, so they are in a SWITCHES chunk.
 
 There is a hash at frame 1, every 30 frames, and whenever the level, cutscene, menu or pause
 changes. It is 32-bit FNV-1a (start 2166136261, prime 16777619) over the 72 bytes of the state words
@@ -275,6 +278,16 @@ file (`lsw_*/LSW.BIN`, `lsw_*/CODE.BIN`) present when recording ended:
 ```
 
 Used to prove save continuity when combining save-and-reset replay segments into one full run.
+
+### SWITCHES (13)
+
+Comes right after a FRAMES chunk in which someone holds switch left or right, with 5 bytes for each such
+frame:
+
+| Type | Field |
+|---|---|
+| `u32` | Frame |
+| `u8` | Bits 0 and 1: player 1's left and right. Bits 2 and 3: player 2's |
 
 ## Playback
 

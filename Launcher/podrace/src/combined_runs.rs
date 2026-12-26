@@ -401,6 +401,8 @@ pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Res
                 io::Error::new(io::ErrorKind::InvalidData, "Not a valid GameCube .podrace replay.")
             })?;
             let rooms = replays::rooms(path).unwrap_or_default();
+            let mut extras = replay.meta.mod_names();
+            extras.extend(replay.code_names);
             Ok(SegmentInfo {
                 index,
                 entry,
@@ -414,7 +416,7 @@ pub fn inspect_segment(platform: Platform, path: &Path, index: usize) -> io::Res
                 partner: replay.meta.partner,
                 version: replay.meta.version,
                 link_compat: replay.meta.link_compat,
-                extras: replay.code_names,
+                extras,
                 rooms,
                 start_saves: BTreeMap::new(),
                 end_saves: BTreeMap::new(),

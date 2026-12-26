@@ -26,7 +26,7 @@ enum {
 
 typedef struct {
     uint32_t frame, hash, ms, state[STATE_WORDS];
-    WORD pad[2];
+    PadWord pad[2];
     BOOL has_hash;
 } Step;
 
@@ -66,13 +66,18 @@ static BOOL write_chunk(uint8_t tag, const uint8_t *data, uint32_t size) {
 }
 
 static BOOL write_steps(uint32_t from, uint32_t count) {
-    static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES];
-    uint32_t hashes = 0;
+    static uint8_t frames[8 + MAX_BATCH * 12], summary[MAX_BATCH * SUMMARY_BYTES], switches[MAX_BATCH * 5];
+    uint32_t hashes = 0, switched = 0;
     uint8_t *pads = frames + 8, *hash = pads + count * 4;
     for (uint32_t i = 0; i < count; ++i) {
         const Step *s = &steps[(from + i) % RING];
-        put_u16(pads + i * 4, s->pad[0]);
-        put_u16(pads + i * 4 + 2, s->pad[1]);
+        put_u16(pads + i * 4, (uint16_t)s->pad[0]);
+        put_u16(pads + i * 4 + 2, (uint16_t)s->pad[1]);
+        if ((s->pad[0] | s->pad[1]) & PAD_SWITCHES) {
+            put_u32(switches + switched, s->frame);
+            switches[switched + 4] = (uint8_t)(s->pad[0] >> 16 | s->pad[1] >> 16 << 2);
+            switched += 5;
+        }
         if (!s->has_hash)
             continue;
         put_u32(hash + hashes * 8, s->frame);
@@ -87,6 +92,7 @@ static BOOL write_steps(uint32_t from, uint32_t count) {
     put_u16(frames + 4, (uint16_t)count);
     put_u16(frames + 6, (uint16_t)hashes);
     if (!write_chunk(PODP_FRAMES, frames, 8 + count * 4 + hashes * 8) ||
+        (switched && !write_chunk(PODP_SWITCHES, switches, switched)) ||
         (hashes && !write_chunk(PODP_SUMMARY, summary, hashes * SUMMARY_BYTES)))
         return FALSE;
     written_steps += count;
@@ -165,7 +171,7 @@ static void post_words(uint8_t tag, const uint32_t *words, unsigned count) {
 
 static uint32_t elapsed(double at) { return at > began ? (uint32_t)(at - began) : 0; }
 
-static void push(uint32_t frame, const WORD pad[2], uint32_t hash, const uint32_t *state, double at) {
+static void push(uint32_t frame, const PadWord pad[2], uint32_t hash, const uint32_t *state, double at) {
     static uint32_t before[STATE_WORDS];
     uint32_t head = atomic_load(&step_head), queued = head - atomic_load(&step_tail);
     if (atomic_load(&lost)) // The steps have to be contiguous.
@@ -368,7 +374,7 @@ void replay_room(unsigned frame, BOOL reseeded) {
 
 // --- Playing alone -------------------------------------------------------------------------------
 
-static WORD alone_pads[ALONE][2];
+static PadWord alone_pads[ALONE][2];
 static uint32_t alone_hashes[ALONE], alone_states[ALONE][STATE_WORDS];
 static double alone_times[ALONE];
 static unsigned cursor, quit_at; // Quitting is for pair.py.
@@ -397,7 +403,7 @@ BOOL replay_recording(void) { return active; }
 BOOL replay_recording_alone(void) { return active && alone; }
 unsigned replay_recorded(void) { return cursor; }
 
-void replay_record_step(WORD pads[2]) {
+void replay_record_step(PadWord pads[2]) {
     if (!active || !alone)
         return;
     if (!snapshot_allowed(step_flag))

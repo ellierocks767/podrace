@@ -1,0 +1,7 @@
+{
+  "name": "Practice HUD",
+  "author": "Podrace",
+  "version": "1.0",
+  "about": "Count how often each player presses A, including in menus.",
+  "changes_game": false
+}

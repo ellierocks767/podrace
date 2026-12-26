@@ -25,7 +25,7 @@ COMPILER = "i686-w64-mingw32-clang"
 FLAGS = ["-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-fno-math-errno"]
 # Longest text for each field the launcher shows.
 TEXT = {"name": 40, "author": 60, "version": 12, "about": 200}
-# The launcher finds the list in the DLL by this line. Keep it the same as in podrace/src/pc_mods.rs.
+# The launcher finds the list in the DLL by this line. Keep it the same as in podrace/src/mods.rs.
 MARKER = "PODRACE-PC-MODS\n"
 
 SECTIONS = re.compile(r"\.(text|rdata|modptr|debug|eh_frame|drectve|llvm|xdata|pdata)")
@@ -39,7 +39,7 @@ PODRACE = {"mod_text", "mod_text_width", "mod_box", "mod_drawn_at", "mod_player_
 # A replaced texture: the size and hash of the game's own, which "modkit.py textures" names.
 TEXTURE = re.compile(r"[1-9]\d*x[1-9]\d*-[0-9a-f]{16}")
 TEXTURES_MAX = 16 << 20
-# The most that the launcher takes in one file: podrace/src/pc_mod_files.rs has these too.
+# The most that the launcher takes in one file: podrace/src/mod_files.rs has these too.
 PACKED_TEXTURES, PACKED_PIXELS = 4096, 64 << 20
 ADDRESS = re.compile(r"\b0x([0-9a-f]{6,7})\b", re.I)
 IMAGE = range(0x401000, 0x33B2000)

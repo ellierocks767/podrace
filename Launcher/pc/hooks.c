@@ -570,7 +570,7 @@ static BOOL install(void) {
     pacing_init(trace);
     if (!present_hook_display(use_window, width, height, trace))
         return FALSE;
-    char input[41];
+    char input[4 * (1 + ACTIONS) + 1];
     DWORD n = GetEnvironmentVariableA("PODRACE_PC_INPUT", input, sizeof(input));
     if (n && (n >= sizeof(input) || !parse_input(input)))
         return FALSE;
