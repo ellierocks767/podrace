@@ -27,6 +27,8 @@ match there, so the code was read in the PC version.
 
 Checked on the stock Japanese 1.0 PC game on Wine (`--no-sound`, hidden desktop) with `modkit.py`, `pair.py` and an external probe wrapping `room-timer`'s `step()` and `leaving()`:
 
+- `python3 modkit.py test input-display room-timer --rooms 2,27,45` (Player 2 only): passed all 3 runs with 0 desyncs and 0 drift.
+- Forced all 28 hints in `0x773b18` on screen via a temporary probe with only `room-timer` on (`previous` at y 295, `time` at y 317): the tallest Japanese hints wrap to 3 lines (`0x4f2f00` caps `0x4803c0` at 3 lines, top outline y 361 including id 600), and `time` ends at y 349, clearing every hint by 12 px at rest.
 - `python3 modkit.py test room-timer --rooms 2,8,27,49` (Player 2 only): passed all 3 runs (tour with `--synctest 8`, slow/lossy room with `--latency 60 --loss 1` recorded and played back, and random buttons in rooms 2, 8, 27, 49 with `--synctest 4`).
 - `pair.py --tour --synctest 8 --mods room-timer` (both players): passed 4200 checked frames with 0 differences and 6 rollbacks.
 - `pair.py --tour --synctest 8 --mods nocuts-noships --guest-mods room-timer`: passed 4200 checked frames with 0 differences and 9 rollbacks.

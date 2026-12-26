@@ -255,9 +255,9 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
 
 static void draw(void) {
     if (state->has_previous)
-        show(state->previous, 330, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+        show(state->previous, 295, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
     if (state->seen && !state->ended)
-        show(state->time, 352, 0.6f, MOD_RGB(255, 210, 0));
+        show(state->time, 317, 0.6f, MOD_RGB(255, 210, 0));
 }
 
 static const ModChange changes[] = {MOD_CALL(0x458bb3, 0x455920, leaving)};
