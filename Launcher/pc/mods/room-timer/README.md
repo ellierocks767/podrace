@@ -1,5 +1,9 @@
-Times each room of a chapter. The room being played counts at the top right, under Player 2's portrait and hearts,
-with the time of the one before below it, smaller and white.
+Times the level and each room. A level here is a whole chapter to a player, and one of its maps to the game. The level
+counts at the top left, under Player 1's portrait and hearts. The room being played is in line with it on the right,
+under Player 2's, with the time of the one before below it, smaller and white.
+
+The level's time runs from the first room until the outro or status screen is asked for, through every room, door, death
+and retry. Only a restart before the first door starts it over. Then it stays up until the next chapter or the title.
 
 While this mod is on, the game's bottom tutorial hints are skipped at draw time while hint state, timers, seen flags,
 sounds and the status-screen Episode II/III unlock message stay untouched. The rules are in
@@ -47,3 +51,15 @@ Checked on the stock Japanese 1.0 PC game on Wine (`--no-sound`, hidden desktop)
   - End scenes with music (`Maul_F` `49` `door_8` scene 37, `Vader_C` `114` `door_fight` scene 89, `Bonus_A` `120` `door_from_room2` scene 95): split at the exact same step count both without and with `nocuts-noships` (50, 50 and 149 steps).
   - Nocuts Noships interactions: `Escape_E` (`20 -> 21`) skips Podrace to `Retake_A` (`36`) with `Escape_E`'s split preserved in `previous`; `Dooku_C` (`81`) cutscene-skip restart keeps counting and `TARGET = 83` splits to Diner; `Dogfight_A` (`86`) skips directly to `Cruiser_A` (`88`) at 0.
   - Vader (`112`) death whole-restart (`RESTART` + `WHOLE = 1` + `RESET_BITS |= 0x77`) keeps counting; `Cruiser_E` (`92`) 21-byte door `door_main_hanger_out1` clears `door_changed()` after one step and `Cruiser_F` (`93`) triggers its `LEVEL` split.
+- The level's time, in three solo runs of a probe that wraps `step()` and `leaving()`, asks for levels, and restarts with
+  the functions that the pause menu's Restart calls:
+  - Negotiations (`2 -> door_to_hangar -> 4 -> 5 -> 6 -> 123`): Restart twice and a room retry in the first room each took
+    it to 0 with the room's time. After the split a Restart, a room retry and a restart for a lost vehicle left it running,
+    and it counted every step. It stopped as `5` was asked for and stayed at 549 steps through `5`, `6` and the diner.
+  - A New Hope (`120 -> 121`): a Restart in `120` took it to 0. After a door that doesn't split, two Restarts and a room
+    retry in `121` left it running, as did a Restart in `120` after a door inside it. A made-up end scene at
+    `door_from_room2` stopped only the room's time, and asking for `122` stopped the level's.
+  - The next chapter starts at 0, leaving one unfinished for the diner hides the time, the title clears it, and entering
+    at an outro or status level shows none.
+- Pictures after a split, with all three times: in a room with and without `input-display`, with 0 differences, and in one
+  player from a replay, which ended verified.

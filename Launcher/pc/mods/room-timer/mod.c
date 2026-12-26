@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Times the room being played, and shows the time of the one before. docs/practice-tools.md has the rules,
-// which the GameCube code keeps too.
+// Times the level and the room being played, and shows the time of the room before. A level here is a whole
+// chapter to a player, and one of its maps to the game. docs/practice-tools.md has the rules, which the GameCube
+// code keeps too.
 #include "mod.h"
 #include "rooms.h"
 #include <stdio.h>
@@ -17,6 +18,11 @@ typedef struct {
     uint8_t ended;        // The chapter is over: there is no room to time.
     uint8_t has_previous; // There is a room before this one to show.
     unsigned time, previous; // In steps.
+    unsigned level_time;     // Of the whole chapter, in steps.
+    uint8_t level_waiting;   // As `waiting`, but only as the chapter starts.
+    uint8_t level_ended;     // It has stopped, or there is no chapter to time.
+    uint8_t level_shown;     // There is a time to show, running or stopped.
+    uint8_t first_room;      // No door of the chapter has been passed, and no room has begun since its first.
 } State;
 MOD_KEEP(State, state);
 
@@ -103,6 +109,25 @@ static void split(void) {
     state->waiting = 1;
 }
 
+static void next_room(void) {
+    split();
+    state->first_room = 0;
+}
+
+// Only before the chapter's first door does this take the level's time back too.
+static void room_again(int level) {
+    state->time = 0;
+    state->waiting = 1;
+    state->ended = 0;
+    if (after_chapter(level))
+        return;
+    state->level_ended = 0;
+    if (state->first_room) {
+        state->level_time = 0;
+        state->level_waiting = 1;
+    }
+}
+
 static void copy_door(void) {
     size_t limit = sizeof(state->door) - 1;
     strncpy(state->door, DOOR, limit);
@@ -110,6 +135,12 @@ static void copy_door(void) {
 }
 
 static int door_changed(void) { return strncmp(DOOR, state->door, sizeof(state->door) - 1) != 0; }
+
+// Any door counts, whether or not a room begins there. A load without a door leaves the name empty.
+static void note_door(void) {
+    if (*DOOR && door_changed())
+        state->first_room = 0;
+}
 
 // Pause -> LEGO Options -> Restart sets WHOLE without the death reset bits (0x70).
 static int pause_restart(void) { return RESTART != NONE && WHOLE && !(RESET_BITS & 0x70); }
@@ -155,35 +186,45 @@ static void follow(int level, int target) {
         memset(state, 0, sizeof(*state));
         state->chapter = OUTSIDE;
         state->ended = 1;
+        state->level_ended = 1;
         return;
     }
+    int over = after_chapter(level) || (chapter_of(target) == chapter && after_chapter(target));
     if (!state->seen || chapter != state->chapter) { // Into a chapter, or out of one.
         state->chapter = chapter;
         state->begun = 0;
         state->laps = 0;
         state->time = 0;
         state->waiting = 1;
-        state->ended = chapter == OUTSIDE || after_chapter(level) ||
-                       (chapter_of(target) == chapter && after_chapter(target));
+        state->ended = chapter == OUTSIDE || over;
+        if (chapter != OUTSIDE) {
+            state->level_time = 0;
+            state->level_waiting = 1;
+            state->level_shown = !over;
+            state->first_room = 1;
+        } else if (!state->level_ended) { // Left unfinished.
+            state->level_shown = 0;
+        }
+        state->level_ended = state->ended;
         return;
     }
     if (chapter == OUTSIDE)
         return;
+    note_door();
     if (pause_restart()) {
-        state->time = 0;
-        state->waiting = 1;
-        state->ended = 0;
+        room_again(level);
         return;
     }
+    if (over)
+        state->level_ended = 1;
     if (state->ended)
         return;
     int moved = door_changed();
-    int over = after_chapter(level) || (chapter_of(target) == chapter && after_chapter(target));
     if (over || end_scene_starts(level)) {
         split();
         state->ended = 1;
     } else if ((target == NONE || chapter_of(target) == chapter) && room_begins(level, moved)) {
-        split();
+        next_room();
     }
 }
 
@@ -192,9 +233,11 @@ static void step(const ModStep *now) {
     int level = LEVEL, target = TARGET;
     if (!state->ended && state->seen && !state->waiting)
         ++state->time;
+    if (!state->level_ended && state->seen && !state->level_waiting)
+        ++state->level_time;
     follow(level, target);
     if (target == NONE && RESTART == NONE)
-        state->waiting = 0;
+        state->waiting = state->level_waiting = 0;
     state->level = level;
     state->scene = SCENE;
     state->playing = PLAYING;
@@ -209,14 +252,21 @@ static void leaving(void) {
     int level = LEVEL, target = TARGET, restart = RESTART;
     int chapter = chapter_of(level);
     if (state->seen && chapter != OUTSIDE && level != TITLE) {
+        int over = chapter_of(target) == chapter && after_chapter(target);
+        note_door();
         if (pause_restart() || (restart == NONE && target == level && !after_chapter(level))) {
-            state->time = 0;
-            state->waiting = 1;
-            state->ended = 0;
-        } else if (!state->ended) {
+            room_again(level);
+        } else {
+            // The step just played is only counted here where a time stops. Otherwise the next step() does it.
+            if (over && !state->level_ended) {
+                if (!state->level_waiting)
+                    ++state->level_time;
+                state->level_ended = 1;
+            }
             int moved = door_changed();
-            int over = (chapter_of(target) == chapter && after_chapter(target)) || end_scene_starts(level);
-            if (over) {
+            if (state->ended) {
+                // No room to time.
+            } else if (over || end_scene_starts(level)) {
                 if (!state->waiting)
                     ++state->time;
                 split();
@@ -224,7 +274,7 @@ static void leaving(void) {
             } else if ((target == NONE || chapter_of(target) == chapter) && room_begins(level, moved)) {
                 if (!state->waiting)
                     ++state->time;
-                split();
+                next_room();
             }
         }
         state->level = level;
@@ -235,30 +285,43 @@ static void leaving(void) {
     MOD_GAME(void, 0x455920, (void))();
 }
 
+// The outer edges of the players' portraits and hearts.
+enum { LEFT_EDGE = 48, RIGHT_EDGE = 592 };
+
 // In cells as wide as the widest digit, so the digits stay put as they count.
-static void show(unsigned steps, float y, float size, uint32_t colour) {
+static void show(unsigned steps, int right, float y, float size, uint32_t colour) {
     char text[24];
     unsigned ms = steps % 60 * 1000 / 60;
     snprintf(text, sizeof(text), "%u:%02u.%03u", steps / 3600, steps / 60 % 60, ms);
-    float cell = 0, x = 592;
+    float cell = 0, x = right ? RIGHT_EDGE : LEFT_EDGE, widths[sizeof(text)], width = 0;
     for (char digit[2] = "0"; digit[0] <= '9'; ++digit[0]) {
-        float width = mod_text_width(size, digit);
-        cell = width > cell ? width : cell;
+        float wide = mod_text_width(size, digit);
+        cell = wide > cell ? wide : cell;
     }
-    for (int i = (int)strlen(text) - 1; i >= 0; --i) {
+    int length = (int)strlen(text);
+    for (int i = 0; i < length; ++i) {
         char letter[2] = {text[i]};
-        float width = letter[0] >= '0' && letter[0] <= '9' ? cell : mod_text_width(size, letter);
+        widths[i] = letter[0] >= '0' && letter[0] <= '9' ? cell : mod_text_width(size, letter);
+        width += widths[i];
+    }
+    if (right)
         x -= width;
-        mod_text(x + width / 2, y, size, colour, MOD_ALIGN_CENTRE, letter);
+    for (int i = 0; i < length; ++i) {
+        char letter[2] = {text[i]};
+        mod_text(x + widths[i] / 2, y, size, colour, MOD_ALIGN_CENTRE, letter);
+        x += widths[i];
     }
 }
 
 static void draw(void) {
-    // Under Player 2's portrait and hearts.
+    // The level under Player 1's portrait and hearts, and the rooms under Player 2's.
+    uint32_t gold = MOD_RGB(255, 210, 0);
+    if (state->level_shown)
+        show(state->level_time, 0, 93, 0.5f, gold);
     if (state->seen && !state->ended)
-        show(state->time, 93, 0.5f, MOD_RGB(255, 210, 0));
+        show(state->time, 1, 93, 0.5f, gold);
     if (state->has_previous)
-        show(state->previous, 117, 0.35f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+        show(state->previous, 1, 117, 0.35f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
 }
 
 MOD_ORIGINAL(void, draw_hint, (void));
