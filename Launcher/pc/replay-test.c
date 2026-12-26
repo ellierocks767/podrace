@@ -204,7 +204,57 @@ static void room_splits_test(void) {
     splits_free(&t);
 }
 
+static uint32_t ref_crc(uint32_t init, const void *data, size_t size) {
+    const uint8_t *p = data;
+    uint32_t c = ~init;
+    while (size--) {
+        c ^= *p++;
+        for (int bit = 0; bit < 8; ++bit)
+            c = c >> 1 ^ (c & 1 ? 0xedb88320u : 0);
+    }
+    return ~c;
+}
+
+// Exhaustively check slicing-by-8 CRC against bit-by-bit reference across alignments, lengths and splits.
+static void crc_slicing(void) {
+    assert(podp_crc(0, NULL, 0) == 0);
+    assert(podp_crc(0x12345678u, NULL, 0) == 0x12345678u);
+    assert(podp_crc(0, "123456789", 9) == 0xcbf43926u);
+
+    uint8_t buf[4128];
+    for (size_t i = 0; i < sizeof(buf); ++i)
+        buf[i] = (uint8_t)(i * 131u + 17u);
+
+    for (size_t off = 0; off < 16; ++off) {
+        for (size_t len = 0; len <= 96; ++len) {
+            uint32_t expect = ref_crc(0, buf + off, len);
+            assert(podp_crc(0, buf + off, len) == expect);
+            if (len > 0) {
+                size_t mid = len / 2;
+                uint32_t inc = podp_crc(podp_crc(0, buf + off, mid), buf + off + mid, len - mid);
+                assert(inc == expect);
+            }
+        }
+        // Larger unaligned buffer with irregular multi-chunk incremental CRC.
+        size_t big = 4097;
+        uint32_t expect_big = ref_crc(0, buf + off, big);
+        assert(podp_crc(0, buf + off, big) == expect_big);
+        uint32_t acc = 0;
+        size_t pos = 0;
+        const size_t steps[] = {1, 3, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 513};
+        for (size_t s = 0; pos < big; ++s) {
+            size_t step = steps[s % (sizeof(steps) / sizeof(steps[0]))];
+            if (pos + step > big)
+                step = big - pos;
+            acc = podp_crc(acc, buf + off + pos, step);
+            pos += step;
+        }
+        assert(acc == expect_big);
+    }
+}
+
 int main(void) {
+    crc_slicing();
     bytes();
     versions();
     damage();

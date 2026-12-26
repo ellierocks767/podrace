@@ -82,21 +82,50 @@ static inline uint32_t get_u32(const uint8_t *p) { return get_u16(p) | (uint32_t
 // CRC-32 as in zip and PNG. `crc` is that of the bytes before, or 0. Chunks continue the checksum of
 // the one before, so the last one covers the whole file.
 static inline uint32_t podp_crc(uint32_t crc, const void *data, size_t size) {
-    static uint32_t table[256];
-    if (!table[1]) {
-        for (uint32_t i = 256; i--;) { // Down to 1 last, as another thread may be looking.
+    static uint32_t table[8][256];
+    if (!table[0][1]) {
+        for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int bit = 0; bit < 8; ++bit)
                 c = c >> 1 ^ (c & 1 ? 0xedb88320u : 0);
             if (i != 1)
-                table[i] = c;
+                table[0][i] = c;
         }
-        table[1] = 0x77073096u;
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i == 1 ? 0x77073096u : table[0][i];
+            for (unsigned t = 1; t < 8; ++t) {
+                uint32_t lo = c & 255u;
+                c = c >> 8 ^ (lo == 1 ? 0x77073096u : table[0][lo]);
+                table[t][i] = c;
+            }
+        }
+        *(volatile uint32_t *)&table[0][1] = 0x77073096u; // Last, as another thread may be looking.
     }
     const uint8_t *p = data;
     crc = ~crc;
+    while (size && ((uintptr_t)p & 7u)) {
+        crc = crc >> 8 ^ table[0][(crc ^ *p++) & 255u];
+        --size;
+    }
+    while (size >= 8) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        uint32_t lo = get_u32(p), hi = get_u32(p + 4);
+#else
+        uint32_t lo, hi;
+        memcpy(&lo, p, 4);
+        memcpy(&hi, p + 4, 4);
+#endif
+        uint32_t hi_crc = (table[3][hi & 255u] ^ table[2][(hi >> 8) & 255u]) ^
+                          (table[1][(hi >> 16) & 255u] ^ table[0][hi >> 24]);
+        crc ^= lo;
+        uint32_t lo_crc = (table[7][crc & 255u] ^ table[6][(crc >> 8) & 255u]) ^
+                          (table[5][(crc >> 16) & 255u] ^ table[4][crc >> 24]);
+        crc = lo_crc ^ hi_crc;
+        p += 8;
+        size -= 8;
+    }
     while (size--)
-        crc = crc >> 8 ^ table[(crc ^ *p++) & 255];
+        crc = crc >> 8 ^ table[0][(crc ^ *p++) & 255u];
     return ~crc;
 }
 

@@ -192,21 +192,58 @@ static BOOL grow(void *array, uint32_t *room, uint32_t need, size_t size) {
     return TRUE;
 }
 
-static void add_marker(uint32_t frame_at, uint8_t kind, int32_t value) {
+static uint32_t *marker_index;
+static uint32_t marker_index_cap;
+
+static uint32_t marker_hash(uint32_t frame_at, uint8_t kind, int32_t value) {
+    uint32_t h = frame_at * 2654435761u ^ ((uint32_t)kind * 40503u) ^ ((uint32_t)value * 2246822519u);
+    return h ^ (h >> 16);
+}
+
+static BOOL marker_index_grow(uint32_t need) {
+    uint32_t cap = marker_index_cap ? marker_index_cap : 256;
+    while (cap < need)
+        cap *= 2;
+    uint32_t *next = calloc(cap, sizeof(*next));
+    if (!next)
+        return FALSE;
+    uint32_t mask = cap - 1;
     for (uint32_t i = 0; i < marker_count; ++i) {
-        if (markers[i].frame == frame_at && markers[i].kind == kind && markers[i].value == value)
+        uint32_t slot = marker_hash(markers[i].frame, markers[i].kind, markers[i].value) & mask;
+        while (next[slot])
+            slot = (slot + 1) & mask;
+        next[slot] = i + 1;
+    }
+    free(marker_index);
+    marker_index = next;
+    marker_index_cap = cap;
+    return TRUE;
+}
+
+static void add_marker(uint32_t frame_at, uint8_t kind, int32_t value) {
+    if ((marker_count + 1) * 2 > marker_index_cap && !marker_index_grow((marker_count + 1) * 2))
+        return;
+    uint32_t mask = marker_index_cap - 1;
+    uint32_t slot = marker_hash(frame_at, kind, value) & mask;
+    while (marker_index[slot]) {
+        const ReplayMarker *m = &markers[marker_index[slot] - 1];
+        if (m->frame == frame_at && m->kind == kind && m->value == value)
             return;
+        slot = (slot + 1) & mask;
     }
     if (!grow(&markers, &markers_room, marker_count + 1, sizeof(*markers)))
         return;
     markers[marker_count++] = (ReplayMarker){frame_at, kind, value};
+    marker_index[slot] = marker_count;
 }
 
 static int compare_markers(const void *a, const void *b) {
     const ReplayMarker *ma = a, *mb = b;
     if (ma->frame != mb->frame)
         return ma->frame < mb->frame ? -1 : 1;
-    return (int)ma->kind - (int)mb->kind;
+    if (ma->kind != mb->kind)
+        return (int)ma->kind - (int)mb->kind;
+    return ma->value < mb->value ? -1 : ma->value > mb->value ? 1 : 0;
 }
 
 static BOOL load_frames(const PodpChunk *c) {
@@ -459,6 +496,9 @@ static BOOL init_playback(const WCHAR *path) {
                                                      : "Unsupported PC replay format");
     CloseHandle(file);
     int end = load_chunks(&r);
+    free(marker_index);
+    marker_index = NULL;
+    marker_index_cap = 0;
     if (!frame_count)
         return refuse(INVALID_HANDLE_VALUE, "Replay contains no frames");
     if (marker_count > 1)
@@ -637,12 +677,24 @@ static void use_states(const uint32_t now[STATE_WORDS], uint32_t actual) {
 }
 
 // Local checkpoint capture (runs for EVERY replay, trusted or untrusted, so every room visited
-// becomes instantly seekable in both directions).
+// becomes instantly seekable in both directions). `local_states` stays sorted by `head.frame`.
+static uint32_t local_state_lower_bound(uint32_t f) {
+    uint32_t lo = 0, hi = local_state_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (local_states[mid].head.frame < f)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
 static BOOL has_local_state(uint32_t f) {
-    for (uint32_t i = 0; i < local_state_count; ++i)
-        if (local_states[i].head.frame == f)
-            return TRUE;
-    return FALSE;
+    if (!local_state_count || f > local_states[local_state_count - 1].head.frame)
+        return FALSE;
+    uint32_t pos = local_state_lower_bound(f);
+    return pos < local_state_count && local_states[pos].head.frame == f;
 }
 
 static void capture_local_checkpoints(const uint32_t words[STATE_WORDS], uint32_t actual) {
@@ -660,8 +712,9 @@ static void capture_local_checkpoints(const uint32_t words[STATE_WORDS], uint32_
     // Keep snapshot ring populated on the last STEP_PRECAPTURE frames of a paused seek, or when
     // stepping, or right before building a local state checkpoint.
     BOOL need_step_snap = (paused_flag && (!seek_target || (frame <= seek_target && seek_target - frame < STEP_PRECAPTURE)));
-    BOOL want_state = frame > base && local_state_count < MAX_LOCAL_STATES && !has_local_state(frame) &&
-                      (frame == base + 1 || frame % LOCAL_CHECKPOINT_EVERY == 0);
+    BOOL want_state = frame > base && local_state_count < MAX_LOCAL_STATES &&
+                      (frame == base + 1 || frame % LOCAL_CHECKPOINT_EVERY == 0) &&
+                      !has_local_state(frame);
     if ((need_step_snap || want_state) && !snapshot_has(frame))
         snapshot_save(frame, *step_flag);
     if (want_state && snapshot_has(frame)) {
@@ -671,7 +724,14 @@ static void capture_local_checkpoints(const uint32_t words[STATE_WORDS], uint32_
             if (grow(&local_states, &local_states_room, local_state_count + 1, sizeof(*local_states))) {
                 StateHead h;
                 memcpy(&h, data, sizeof(h));
-                local_states[local_state_count++] = (State){h, data, TRUE};
+                uint32_t pos = local_state_count;
+                if (pos && local_states[pos - 1].head.frame > h.frame) {
+                    pos = local_state_lower_bound(h.frame);
+                    memmove(&local_states[pos + 1], &local_states[pos],
+                            (local_state_count - pos) * sizeof(*local_states));
+                }
+                local_states[pos] = (State){h, data, TRUE};
+                ++local_state_count;
                 if (frame > max_cached_frame)
                     max_cached_frame = frame;
             } else {
