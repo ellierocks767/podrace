@@ -7,8 +7,8 @@
 #   Tools/podrace/check-link-compat.sh [PREVIOUS [REF]]
 #
 # REF defaults to HEAD, PREVIOUS to the last podrace-v* tag before it. Co-op is every path but the
-# ones below: docs, art, T3 Code's settings, CI and release tools (the workflows and Tools/podrace-
-# package-linux.sh, like the workflow that holds Windows' build switches), the Podrace Dolphin
+# ones below: docs, art, T3 Code's settings, CI and release tools (the workflows and
+# Tools/podrace-package-linux.sh, like the workflow that holds Windows' build switches), the Podrace Dolphin
 # window, unit tests, the MSVC precompiled header (build speed only) and the launcher, except
 # Launcher/podrace/src/game.rs, which sets up the emulator for a run, and Launcher/pc, which runs
 # inside the PC game. Its tests and scripts are not co-op, and neither are its mods and examples: a
