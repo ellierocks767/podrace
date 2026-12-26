@@ -203,7 +203,7 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
     char text[24];
     unsigned ms = steps % 60 * 1000 / 60;
     snprintf(text, sizeof(text), "%u:%02u.%03u", steps / 3600, steps / 60 % 60, ms);
-    float cell = 0, x = 624;
+    float cell = 0, x = 592;
     for (char digit[2] = "0"; digit[0] <= '9'; ++digit[0]) {
         float width = mod_text_width(size, digit);
         cell = width > cell ? width : cell;
@@ -218,9 +218,9 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
 
 static void draw(void) {
     if (state->has_previous)
-        show(state->previous, 366, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+        show(state->previous, 330, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
     if (state->seen && !state->ended)
-        show(state->time, 384, 0.6f, MOD_RGB(255, 210, 0));
+        show(state->time, 352, 0.6f, MOD_RGB(255, 210, 0));
 }
 
 static const ModChange changes[] = {MOD_CALL(0x458499, 0x428bf0, starts)};
