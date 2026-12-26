@@ -2,6 +2,6 @@
   "name": "Input display",
   "author": "ellierocks",
   "version": "1.0",
-  "about": "Shows the direction and the buttons that each player holds, in play and in replays.",
+  "about": "Shows each player's stick and buttons in the bottom corners, matching the game's HUD, in play and replays.",
   "changes_game": false
 }
