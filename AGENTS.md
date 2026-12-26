@@ -28,7 +28,8 @@ build anything.
 - **Link the submodules, don't clone them.** T3 runs
   `Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin Externals/mGBA/mgba`
   when it creates a worktree, linking this machine's checkouts and skipping what unit tests don't
-  need. Run it yourself only if `Externals/fmt/fmt` is missing.
+  need. `t3.json` stops T3 from cloning them all first. Run it yourself only if
+  `Externals/fmt/fmt` is missing.
 - **Configure once, and only if `build/` is missing,** with `Tools/podrace/configure-build.sh`.
   Don't run cmake yourself: a bare `-DCMAKE_CXX_COMPILER_LAUNCHER=ccache` misses the shared cache
   and recompiles Dolphin.
