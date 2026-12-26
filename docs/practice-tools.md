@@ -56,8 +56,8 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   other buttons, dim until held. Player 2's order from the edge is Player 1's mirrored, but the buttons
   keep the places they have on a controller.
 - PC shows the game's own five buttons by a letter, since players choose their own keys: Jump, Attack,
-  Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and L, R, Z and a
-  plain Start drawn to match.
+  Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and L, R and a plain
+  Start drawn to match. The game has no use for Z, so it isn't shown.
 - A press is at full brightness on its first frame. Only its size moves after that: it pops, then settles.
   Letting go fades it out, so that a tap of one frame can be seen.
 - It slides in with the portraits, and when a player joins.

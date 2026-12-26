@@ -1,9 +1,9 @@
 Shows the stick and buttons each player holds, on each step of the game. Each player's display is
-under their portrait and appears while they are in the game. Player 2's stick, pause and buttons run from
+under their portrait and appears while they are in the game. Player 2's stick, Start and buttons run from
 the right edge at the same distances, with A, B, X and Y still laid out as they are on the pad.
 
 The stick moves in a ring like the portrait's, in the player's colour. A, B, X and Y are the game's own
-button prompts. The game has none for L, R, Z, Start or the stick, so the mod draws those to match: the
+button prompts. The game has none for L, R, Start or the stick, so the mod draws those to match: the
 same size of texel, thick dark edge, highlight at the upper left and plain letter. It draws them once
 into empty parts of the font the game has loaded, so they are shown with the same material as the prompts.
 
@@ -12,7 +12,7 @@ settles at 1.2 within 5 steps, and fades over 8 once it is let go, so a tap of o
 The display slides in from below as the portraits slide in from above, and when a player joins.
 
 The game's hints at the bottom of the screen are hidden while this mod is on, as they cover the same place.
-Menus, "Press START" and the rest of the HUD still show.
+Menus, "Press START" and the rest of the HUD still show. Z isn't shown, as the game has no use for it.
 
 ## Evidence
 
@@ -57,7 +57,7 @@ Run in Podrace's headless emulator on the USA disc, silent, and judged from scre
   screenshots from both sides.
 - Measured at four times the game's resolution, against pictures without the mod. For both players, A is 8
   from B, X and Y, edge to edge and to within a quarter. So are Start from the ring and from the buttons'
-  nearest side, and Z from R and Y. With everything but Start held, the closest two are still 2.8 apart.
+  nearest side, L from the ring and R from Y. With everything but Start held, the closest two are still 2.8 apart.
 - The game's own hints in the podrace (level 27) and on foot (level 4), and a forced one of three lines, are
   hidden. The hint, its time, its fade, its wait to show again and its shown mark were read on every
   frame of both levels, and match a run without the mod. The save screen's line after a chapter wasn't seen.

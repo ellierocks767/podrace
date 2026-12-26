@@ -2,7 +2,7 @@
 // Shows each player's stick and buttons with the game's own ring and button prompts, and its own drawn to match.
 #include "mod.h"
 
-enum { BUTTONS = 8 }; // MOD_JUMP and so on, in the order of their bits.
+enum { BUTTONS = 7 }; // MOD_JUMP to MOD_R, in the order of their bits. The game has no use for Z.
 typedef struct {
     ModPad pads[2];
     uint8_t held[2][BUTTONS]; // Steps since it was pressed, from 1, or 0.
@@ -21,7 +21,7 @@ static const float STICK_X = 72, CENTRE_Y = 419;
 static const float START_X = 114.75f;
 // The buttons reach further left of A than right, so the gaps match only if the two A's aren't mirrored.
 static const float A_X[2] = {175.25f, 468.5f};
-static const float SHOULDER_Y = 419 - 49;
+static const float SHOULDER_Y = 378.25f; // L is as far from the ring as well, and R from Y.
 static const float RING = 0.16f; // The size of a portrait's ring.
 static const float TRAVEL = 13;
 static const float REST = 0.6f, REST_RED = 0.45f; // B stands out more at rest than the others.
@@ -35,10 +35,9 @@ typedef struct {
     float radius;          // Of the outline.
     char letter;
 } Art;
-enum { ART_L, ART_Z, ART_R, ART_START, ART_STICK, ARTS };
+enum { ART_L, ART_R, ART_START, ART_STICK, ARTS };
 static const Art arts[ARTS] = {
-    {27, 495, 10, 14.4f, 'L'},  {81, 495, 10, 14.4f, 'Z'}, {135, 495, 10, 14.4f, 'R'},
-    {181, 495, 0, 15, 0}, {488, 266, 0, 21, 'o'},
+    {27, 495, 10, 14.4f, 'L'}, {81, 495, 10, 14.4f, 'R'}, {127, 495, 0, 15, 0}, {488, 266, 0, 21, 'o'},
 };
 
 // Colours of the sheet's palette.
@@ -63,13 +62,12 @@ static float away(float x, float y, float x0, float y0, float x1, float y1) {
 
 typedef struct { signed char x0, y0, x1, y1; } Line; // In half texels from the middle.
 static const Line L[] = {{-5, -12, -5, 12}, {-5, 12, 6, 12}};
-static const Line Z[] = {{-7, -12, 7, -12}, {7, -12, -7, 12}, {-7, 12, 7, 12}};
 static const Line R[] = {{-7, -12, -7, 12}, {-7, -12, 3, -12}, {3, -12, 6, -9}, {6, -9, 6, -4}, {6, -4, 3, -1},
                          {3, -1, -7, -1},   {0, 0, 7, 12}};
 
 static float letter(char which, float x, float y) {
-    const Line *line = which == 'L' ? L : which == 'Z' ? Z : R;
-    int count = which == 'L' ? 2 : which == 'Z' ? 3 : 7;
+    const Line *line = which == 'L' ? L : R;
+    int count = which == 'L' ? 2 : 7;
     float nearest = 99;
     for (int i = 0; i < count; ++i) {
         float d = away(x, y, line[i].x0 / 2.0f, line[i].y0 / 2.0f, line[i].x1 / 2.0f, line[i].y1 / 2.0f);
@@ -212,8 +210,7 @@ static void controller(int player, float down) {
     prompt(player, 2, a + 29.5f, y - 7, 0.55f, REST, MOD_GLYPH_X);
     prompt(player, 3, a - 15.25f, y - 25.75f, 0.55f, REST, MOD_GLYPH_Y);
     drawn(player, 5, stick, shoulders, 0.52f, ART_L);
-    drawn(player, 7, a - 18.5f, shoulders, 0.52f, ART_Z);
-    drawn(player, 6, a + 15.5f, shoulders, 0.52f, ART_R);
+    drawn(player, 6, a + 13.75f, shoulders, 0.52f, ART_R);
 }
 
 // The hint keeps its state, time and sounds, as the game sees to those elsewhere.
