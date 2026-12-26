@@ -138,8 +138,7 @@ static void before_switch(void *level) {
                                         {0x34, 0x36}, {0x3e, 0x41}, {0x48, 0x49}, {0x4f, 0x50}, {0x69, 0x6b},
                                         {0x6f, 0x70}, {0x77, 0x78}, {0x17, 0x1f}, {0x4c, 0x4d}};
     MOD_GAME(void, 0x450bc0, (void *))(level);
-    // A new game in Free Play sets the second pair, and the first only later in the switch.
-    if (!FREE_PLAY && !(MOD_VALUE(int, 0x79a038) && MOD_VALUE(int, 0x7992fc)))
+    if (!FREE_PLAY) // Set by now, whether a chapter was picked in the diner or the last one led here.
         skip_to_next_chapter();
     for (unsigned i = 0; i < sizeof(intros) / sizeof(*intros); i++)
         if (TARGET == intros[i][0]) {
@@ -178,7 +177,8 @@ static void step(const ModStep *now) {
     if ((now->pads[0].buttons & to_map) == to_map)
         TARGET = MAP;
 
-    // The vehicle chapters in Free Play, or if skip_to_next_chapter() found one player.
+    // Only if skip_to_next_chapter() found one player and left the vehicle chapter to load: it ends at once.
+    // These chapters have no Free Play.
     if (AREA == DOGFIGHT_A)
         TARGET = DOGFIGHT_STATUS;
     if (TARGET == PODRACE_STATUS)
