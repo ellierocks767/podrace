@@ -316,7 +316,7 @@ static int present(int a, int b) {
     } else {
         present_clear_sample();
     }
-    if (live_step && !replay_fast())
+    if (live_step && !present_fast_pair() && !replay_fast())
         pacing_wait(linked ? link_correction_pending : NULL);
     if (replay_playing())
         replay_pause_loop();

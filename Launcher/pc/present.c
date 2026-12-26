@@ -61,6 +61,7 @@ static void measure_scene(IDirect3DDevice9 *device) {
 
 static BOOL cfg_use_window;
 static BOOL cfg_trace;
+static BOOL fast_pair;
 static BOOL cfg_shots; // pair.py --shots
 static BOOL cfg_cap_latency = TRUE;
 static BOOL cfg_gpu_timing;
@@ -648,6 +649,14 @@ static HRESULT WINAPI hooked_present(IDirect3DDevice9 *device, const RECT *sourc
     }
 
     BOOL is_main = (device == display_device && GetCurrentThreadId() == main_thread_id);
+    // Keep drawing and running the input latch on every step. Show an occasional
+    // live picture so the runner can still detect a freeze during an unpaced test.
+    if (is_main && fast_pair && !link_replaying()) {
+        static double next_picture;
+        if (present_start < next_picture)
+            return S_OK;
+        next_picture = present_start + 500.0;
+    }
     // Rollback and catch-up skip presenting intermediate pictures. On a fast display catch-up
     // shows them, as they fit between its refreshes. The newest
     // frame is shown at once, even if it still predicts the partner's pad.
@@ -1299,6 +1308,8 @@ static IDirect3D9 *WINAPI hooked_direct3d(UINT version) {
     return api;
 }
 
+BOOL present_fast_pair(void) { return fast_pair; }
+
 BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) {
     wine_runtime = on_wine();
     cfg_use_window = use_window;
@@ -1306,6 +1317,10 @@ BOOL present_hook_display(BOOL use_window, UINT width, UINT height, BOOL trace) 
     cfg_width = width;
     cfg_height = height;
     cfg_trace = trace;
+    char mode[2];
+    fast_pair = !stock_mode && GetEnvironmentVariableA("PODRACE_PC_SCRIPT", NULL, 0) &&
+                GetEnvironmentVariableA("PODRACE_PC_LINK", mode, sizeof(mode)) == 1 && mode[0] == '1' &&
+                GetEnvironmentVariableA("PODRACE_PC_TEST_FAST", mode, sizeof(mode)) == 1 && mode[0] == '1';
     cfg_shots = GetEnvironmentVariableA("PODRACE_PC_TEST_SHOTS", NULL, 0) != 0;
     // Otherwise Windows scales the window with the desktop, and blurs it.
     if (!stock_mode)

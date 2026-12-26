@@ -564,6 +564,10 @@ impl Game {
     /// Asks the game to end the match and close, telling the other game why; kills it if it
     /// hasn't closed in a few seconds (still compiling shaders, or hung).
     pub fn stop(&self, reason: &str) {
+        self.stop_with_sleep(reason, std::thread::sleep);
+    }
+
+    fn stop_with_sleep(&self, reason: &str, sleep: impl Fn(Duration) + Send + 'static) {
         let line = format!("lk {}\n", serde_json::json!({ "stop": reason }));
         if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
             let _ = stdin.write_all(line.as_bytes());
@@ -572,7 +576,7 @@ impl Game {
         let child = self.child.clone();
         std::thread::spawn(move || {
             for _ in 0..50 {
-                std::thread::sleep(Duration::from_millis(100));
+                sleep(Duration::from_millis(100));
                 if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
                     return;
                 }
@@ -652,10 +656,13 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(2));
             std::thread::sleep(Duration::from_millis(10));
         }
-        game.stop("stopped");
+        // Check the full grace period without making the hung child wait it out.
+        let (ticks, waits) = mpsc::channel();
+        game.stop_with_sleep("stopped", move |duration| ticks.send(duration).unwrap());
         let result = rx.recv_timeout(Duration::from_secs(7));
         std::fs::remove_dir_all(root).unwrap();
         assert!(matches!(result, Ok(Event::GameExited(Kind::Solo, None))));
+        assert!(waits.try_iter().eq([Duration::from_millis(100); 50]));
     }
 
     #[cfg(unix)]
