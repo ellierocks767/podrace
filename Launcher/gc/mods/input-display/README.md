@@ -23,7 +23,7 @@ is bright and larger.
 | `lbl_8040B098`, `lbl_8040B094` | `0x8040b098`, `0x8040b094` | confirmed | Half the width and height of the HUD's view one unit away. |
 | `fn_8000D134`, `NuCameraGetViewMtx` | `0x8000d134`, `0x80313268` | confirmed | Multiplies two matrices, and the view matrix the getter returns. |
 | `fn_800272A0` | `0x800272a0` | confirmed | Draws an object with a matrix and an opacity. |
-| `PADStatus`, `lbl_8040A3C4` | `0x802292c0`, `0x8040a3c4` | confirmed | Four pads of 12 bytes after the game has clamped them: buttons, then the stick's two signed bytes. The second is each player's port. See `fn_80034BB8`. |
+| `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
 
 ## Checked
 

@@ -2,23 +2,15 @@
 // Shows each player's stick and buttons with the game's own ring and button prompts.
 #include "mod.h"
 
-// PADStatus: the buttons as the pad has them, then the stick with right and up positive.
-enum { A = 0x100, B = 0x200, X = 0x400, Y = 0x800, START = 0x1000, Z = 0x10, R = 0x20, L = 0x40 };
 typedef struct {
-    uint16_t buttons;
-    int8_t x, y;
-} Pad;
-_Static_assert(sizeof(Pad) == 4, "the start of PADStatus");
-
-typedef struct {
-    Pad pads[2];
+    ModPad pads[2];
 } State;
 MOD_KEEP(State, state);
 
 // The HUD's portraits are 72 from the sides and 61 from the top. Player 2 mirrors Player 1.
 static const float STICK_X = 72, START_X = 114, BUTTONS_X = 164, CENTRE_Y = 419;
 static const float RING = 0.16f; // The size of a portrait's ring.
-static const float TRAVEL = 13, REACH = 72; // The game holds the stick to 72.
+static const float TRAVEL = 13;
 static const uint32_t REST = MOD_RGB(140, 140, 140), HELD = MOD_RGB(255, 255, 255);
 static const uint32_t REST_RED = MOD_RGB(105, 105, 105); // B stands out more at rest than the rest.
 
@@ -102,44 +94,43 @@ static void shoulder(float x, float y, const char *text, int held) {
     key(x, y, 0.26f, text, REST, held);
 }
 
+// Whether the game keeps this picture as the still behind the pause menu. Its ring shows for the whole pause,
+// as the game draws no objects over it. The rest would show through what is drawn over it.
+#define KEPT_AS_STILL MOD_VALUE(int, 0x80407f5c)
+
 static void controller(int player) {
-    const Pad *pad = &state->pads[player];
+    const ModPad *pad = &state->pads[player];
     float side = player ? -1 : 1;
     float stick = 320 + side * (STICK_X - 320);
     icon(player ? 200 : 201, stick, CENTRE_Y, RING, 1.001f);
-    round(stick, CENTRE_Y, 18, 0, 0, 0, 0.35f);
+    if (KEPT_AS_STILL)
+        return;
+    round(stick, CENTRE_Y, 19.5f, 0, 0, 0, 0.35f);
     int tilted = pad->x || pad->y;
-    float x = stick + pad->x * TRAVEL / REACH, y = CENTRE_Y - pad->y * TRAVEL / REACH;
+    float x = stick + pad->x * TRAVEL / 22, y = CENTRE_Y + pad->y * TRAVEL / 22;
     round(x, y + 1, 12, 0, 0, 0, 1);
     round(x, y, 10.5f, 0, tilted ? 255 : 170, tilted ? 160 : 90, 1);
     round(x, y, 7, 0, tilted ? 150 : 80, tilted ? 240 : 150, 1);
     round(x, y, 5.5f, 0, tilted ? 235 : 150, tilted ? 205 : 125, 1);
 
     float start = 320 + side * (START_X - 320);
-    button(start, CENTRE_Y, 8, 0, pad->buttons & START);
-    uint32_t bars = pad->buttons & START ? MOD_RGB(20, 20, 20) : MOD_RGB(190, 190, 190);
+    button(start, CENTRE_Y, 8, 0, pad->buttons & MOD_PAUSE);
+    uint32_t bars = pad->buttons & MOD_PAUSE ? MOD_RGB(20, 20, 20) : MOD_RGB(190, 190, 190);
     mod_box(start - 3.5f, CENTRE_Y - 4, 2.5f, 8, bars, 1);
     mod_box(start + 1, CENTRE_Y - 4, 2.5f, 8, bars, 1);
 
     float buttons = 320 + side * (BUTTONS_X - 320);
-    key(buttons, CENTRE_Y + 4, 0.7f, MOD_GLYPH_A, REST, pad->buttons & A);
-    key(buttons - 24, CENTRE_Y + 14, 0.5f, MOD_GLYPH_B, REST_RED, pad->buttons & B);
-    key(buttons + 25, CENTRE_Y, 0.55f, MOD_GLYPH_X, REST, pad->buttons & X);
-    key(buttons - 5, CENTRE_Y - 23, 0.55f, MOD_GLYPH_Y, REST, pad->buttons & Y);
-    shoulder(stick, CENTRE_Y - 38, "L", pad->buttons & L);
-    shoulder(buttons - 5, CENTRE_Y - 45, "Z", pad->buttons & Z);
-    shoulder(buttons + 25, CENTRE_Y - 38, "R", pad->buttons & R);
+    key(buttons, CENTRE_Y + 4, 0.7f, MOD_GLYPH_A, REST, pad->buttons & MOD_JUMP);
+    key(buttons - 24, CENTRE_Y + 14, 0.5f, MOD_GLYPH_B, REST_RED, pad->buttons & MOD_ATTACK);
+    key(buttons + 25, CENTRE_Y, 0.55f, MOD_GLYPH_X, REST, pad->buttons & MOD_SPECIAL);
+    key(buttons - 5, CENTRE_Y - 23, 0.55f, MOD_GLYPH_Y, REST, pad->buttons & MOD_TAG);
+    shoulder(stick, CENTRE_Y - 38, "L", pad->buttons & MOD_L);
+    shoulder(buttons - 5, CENTRE_Y - 45, "Z", pad->buttons & MOD_Z);
+    shoulder(buttons + 25, CENTRE_Y - 38, "R", pad->buttons & MOD_R);
 }
 
 static void step(const ModStep *now) {
-    (void)now;
-    for (int player = 0; player < 2; ++player) {
-        unsigned port = MOD_VALUE(unsigned, 0x8040a3c4 + 4 * player);
-        if (port < 4)
-            state->pads[player] = *(const Pad *)(0x802292c0 + 12 * port);
-        else
-            memset(&state->pads[player], 0, sizeof(Pad));
-    }
+    memcpy(state->pads, now->pads, sizeof(state->pads));
 }
 
 static void draw(void) {

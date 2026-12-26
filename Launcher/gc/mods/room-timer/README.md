@@ -15,6 +15,7 @@ Loading screens have no steps. The first two crossings of `door_B` split the pod
 | `lbl_801DC964` | `0x801dc964` | confirmed | Last door name, also read by the autosplitter. |
 | `lbl_8040AFAC`, `lbl_8040AFB0` | `0x8040afac`, `0x8040afb0` | confirmed | Playing flag and most recent scene. The scene points at a header at `+8`. Its signed short at `+4` is the music track, -1 for none. See `fn_8011D6A4` and `fn_8006CF50`. |
 | `Menu_FullReset` call to `fn_800A2370` | `0x800a0f04`, `0x800a2370` | confirmed | Sets up animations on a level load. The same-level door path jumps past it to `0x800a0f08`, so a full load of the same level identifies a retry. |
+| `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
 
 ## Checked
 

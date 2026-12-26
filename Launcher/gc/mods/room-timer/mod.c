@@ -29,6 +29,9 @@ enum { OUTSIDE = -1, NONE = -1, TITLE = 0x7c };
 #define DOOR ((const char *)0x801dc964)       // The name of the door passed last.
 #define PLAYING MOD_VALUE(uint32_t, 0x8040afac) // Whether a scene holds up the game.
 #define SCENE MOD_VALUE(uint32_t, 0x8040afb0)   // That scene, or null.
+// Whether the game keeps this picture as the still behind the pause menu. Anything the mod drew in it would
+// show through what it draws over it.
+#define KEPT_AS_STILL MOD_VALUE(int, 0x80407f5c)
 
 typedef struct {
     int first, last;
@@ -217,6 +220,8 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
 }
 
 static void draw(void) {
+    if (KEPT_AS_STILL)
+        return;
     if (state->has_previous)
         show(state->previous, 295, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
     if (state->seen && !state->ended)
