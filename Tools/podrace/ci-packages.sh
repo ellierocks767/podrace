@@ -9,9 +9,13 @@ set -euo pipefail
 cache="$HOME/.cache/podrace-apt"
 export DEBIAN_FRONTEND=noninteractive
 
+installed() {
+  [ "$(dpkg-query -W -f '${db:Status-Status}\n' "$@" 2>/dev/null | grep -cx installed)" -ge $# ]
+}
+
 if compgen -G "$cache/*.deb" >/dev/null; then
-  if sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y -qq --no-download "$cache"/*.deb; then
-    dpkg-query -W -f '${binary:Package} ${db:Status-Abbrev}\n' "$@" >/dev/null && exit 0
+  if sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y -qq "$cache"/*.deb && installed "$@"; then
+    exit 0
   fi
   echo "The cached packages don't fit this image: downloading them again."
 fi
@@ -19,6 +23,8 @@ fi
 rm -rf "$cache"
 mkdir -p "$cache"
 sudo apt-get update -qq
+# Finishes whatever a failed install above left half done.
+sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y -qq --fix-broken
 sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y -qq \
   -o Dir::Cache::Archives="$cache" -o APT::Keep-Downloaded-Packages=true "$@"
 # apt's own lock and partial folder are root's, which the cache can't read.
