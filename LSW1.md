@@ -71,12 +71,37 @@ main thread's) and loops `OSReport`, the reset poll and `VIWaitForRetrace` until
 sector read path (`NuDatFileLoadBufferLsn`), which skips the open and close, is gated on
 `lbl_80407A54`, and the only write to it (`NuInitHardware`, `0x800393F8`) stores 0.
 
+The loader also reads every file 4 KB at a time through a bounce buffer (`fn_80009E94`) and spins on
+`DVDGetDriveStatus` until each piece is in (`fn_80009D40`), so getting into the Diner takes 4,139 read
+commands for 16.7 MB. The config parsers search every line for every keyword with `NuStrIStr`, which
+called `NuToUpper` twice for each character it compared.
+
 **Fast loads** turns off Emulate Disc Speed and adds `Data/Sys/Orca/GL5E4F.fastloads.patches`,
 which makes the main thread call `DVDClose` directly (`0x80009CB0`, `bne` to `b`), as other
 threads do. That changes emulation, so both players need Fast loads on (the room setting does it).
 In a solo run with Fast loads, 100 ms of emulated time without a boundary also lets the throttle
 go, muted, until the next boundary (`Rollback::IsFastLoad`). Link runs keep the throttle there: the
 faster machine would wait out the difference at every load's end.
+
+Turning off Emulate Disc Speed still left each read command 600 us, which with 4 KB reads was most
+of a load. Since `LINK_COMPAT` 112, runs with Fast loads set `PODRACE_FAST_LOADS=2`
+(`Orca::QuickLoads`): a command takes 20 us and data comes at 128 MiB/s, and
+`GL5E4F.quickloads.patches` puts a quicker `NuStrIStr` in the old one's place. A replay with Fast
+loads from before that gets `1`, and with it the load times it was recorded with. Without Fast loads
+nothing changes. Boundaries during which the loader thread was busy (`0x80408E80`, the length of its
+queue):
+
+| From the Diner to level | Standard | Fast loads before | Now |
+|---|---:|---:|---:|
+| 1, Negotiations | 166 | 29 | 8 |
+| 14, Escape from Naboo | 238 | 113 | 20 |
+| 34 then 62 | - | 133 | 20 |
+| 47 then 88 | - | 88 | 18 |
+| 100 then 106 | - | 117 | 20 |
+
+The stop with no boundaries before the title, while the characters are set up, went from 1,228 to
+271 ms. Measure loads with `YG_LOADTIME=1` and `YG_WATCH=80408E80`, and find what they spend their
+time on with `YG_GUESTPROF` and `Tools/orca/guest-profile.py`.
 
 The only movie player (`fn_8010CA18`, called from `main.s` and `levels.s`) is patched to return in
 every session (`GL5E4F.patches`), so no movie plays without boundaries.

@@ -44,6 +44,8 @@ pub struct ReplayPlan {
     pub seat_names: [String; 2],
     pub dual_core: bool,
     pub fast_loads: bool,
+    /// Whether its Fast loads are the ones runs have now (replays::Meta::quick_loads).
+    pub quick_loads: bool,
     /// Whether the run was recorded with the names over the players.
     pub nametags: bool,
     /// The list of the mods it was recorded with (gc_mods.rs), if any were on.
@@ -382,7 +384,7 @@ impl Game {
                     command.env("ORCA_LINK_PARK", "1");
                 }
                 if plan.fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "1");
+                    command.env("PODRACE_FAST_LOADS", "2");
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -413,7 +415,7 @@ impl Game {
                     .env("ORCA_SOLO", "1")
                     .env("ORCA_LINK_PERF", &settings.perf);
                 if fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "1");
+                    command.env("PODRACE_FAST_LOADS", "2");
                 }
                 if settings.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -438,7 +440,9 @@ impl Game {
                     command.env("ORCA_LINK_GECKO", codes);
                 }
                 if plan.fast_loads {
-                    command.env("PODRACE_FAST_LOADS", "1");
+                    // 1 is Fast loads as they were in recordings before QUICK_LOADS_COMPAT.
+                    let mode = if plan.quick_loads { "2" } else { "1" };
+                    command.env("PODRACE_FAST_LOADS", mode);
                 }
                 if plan.dual_core {
                     command.env("YG_DUAL_CORE", "1");
@@ -819,7 +823,7 @@ mod tests {
         assert!(out.contains("STATS=2\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=1\n"), "got:\n{out}");
-        assert!(out.contains("FAST=1\n"), "got:\n{out}");
+        assert!(out.contains("FAST=2\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
         assert!(out.contains("TAGS=on\n"), "got:\n{out}");
         plan.nametags = false;
@@ -881,7 +885,7 @@ mod tests {
         assert!(out.contains("STATS=unset\n"), "got:\n{out}");
         assert!(out.contains("PERF=fps\n"), "got:\n{out}");
         assert!(out.contains("PARK=unset\n"), "got:\n{out}");
-        assert!(out.contains("FAST=1\n"), "got:\n{out}");
+        assert!(out.contains("FAST=2\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 
         assert!(out.contains(&with_mods), "got:\n{out}");
@@ -893,6 +897,7 @@ mod tests {
             seat_names: ["P1".into(), "P2".into()],
             dual_core: false,
             fast_loads: false,
+            quick_loads: true,
             nametags: true,
             mods: Some(list.clone()),
             from_frame: 0,
@@ -910,6 +915,13 @@ mod tests {
             ..replay_sc
         };
         let out = run(&settings, Launch::Replay(&replay_dc));
+        assert!(out.contains("FAST=2\n"), "got:\n{out}");
+        // A recording from before quick loads keeps the load times it was made with.
+        let replay_old = ReplayPlan {
+            quick_loads: false,
+            ..replay_dc
+        };
+        let out = run(&settings, Launch::Replay(&replay_old));
         assert!(out.contains("FAST=1\n"), "got:\n{out}");
         assert!(out.contains("DUAL=1\n"), "got:\n{out}");
 

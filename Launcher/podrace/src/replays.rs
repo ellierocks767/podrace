@@ -221,6 +221,10 @@ fn known_version(header: &[u8; 8]) -> bool {
 /// Raise it when a change to the emulator, the patches or the codes does that again.
 pub const FIRST_PLAYABLE_COMPAT: u32 = 65;
 
+/// The first `LINK_COMPAT` whose Fast loads answer disc reads at once. A replay with Fast loads from
+/// before that plays with the old ones, or its loads would end sooner than they did in the run.
+pub const QUICK_LOADS_COMPAT: u32 = 112;
+
 /// The game runs at 60 frames a second (NTSC).
 pub const FPS: u32 = 60;
 
@@ -256,6 +260,10 @@ pub struct Meta {
 }
 
 impl Meta {
+    pub fn quick_loads(&self) -> bool {
+        self.link_compat.is_some_and(|compat| compat >= QUICK_LOADS_COMPAT)
+    }
+
     pub fn mod_names(&self) -> Vec<String> {
         self.mods.iter().map(|used| used.label_in(self.solo)).collect()
     }
@@ -1241,6 +1249,11 @@ mod tests {
         assert_eq!(loaded[0].warning(), None);
         loaded[0].meta.link_compat = Some(35);
         assert!(loaded[0].meta.fast_loads);
+        // Its loads play as slowly as they did then.
+        assert!(!loaded[0].meta.quick_loads());
+        for (compat, quick) in [(None, false), (Some(QUICK_LOADS_COMPAT - 1), false), (Some(QUICK_LOADS_COMPAT), true)] {
+            assert_eq!(Meta { link_compat: compat, ..Meta::default() }.quick_loads(), quick);
+        }
         assert!(loaded[0].meta.solo && loaded[0].meta.codes && loaded[0].meta.dual_core);
 
         let files = PlaybackFiles::open(&path).unwrap();

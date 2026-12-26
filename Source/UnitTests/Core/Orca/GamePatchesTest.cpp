@@ -530,6 +530,24 @@ TEST(OrcaGamePatches, TheFastLoadsFileSkipsOnlyTheCloseWait)
   EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
 }
 
+TEST(OrcaGamePatches, TheQuickLoadsFileReplacesOnlyNuStrIStr)
+{
+  // One group over the whole of NuStrIStr (0x80007CA8, 0xA0 bytes), all of it or none.
+  const auto patches = Shipped("GL5E4F.quickloads.patches");
+  ASSERT_EQ(patches.size(), 40u);
+  Memory m;
+  for (std::size_t i = 0; i < patches.size(); ++i)
+  {
+    EXPECT_EQ(patches[i].address, 0x80007CA8u + 4 * i);
+    ASSERT_TRUE(patches[i].original);
+    m.Write32(patches[i].address, *patches[i].original);
+  }
+  EXPECT_EQ(PlanGamePatches(patches, m, false).writes.size(), 40u);
+
+  m.Write32(0x80007D44, 0);
+  EXPECT_TRUE(PlanGamePatches(patches, m, false).writes.empty());
+}
+
 TEST(OrcaGamePatches, TheGamesBubbleStays)
 {
   // FindContext (fn_80102BE0) draws its portrait bubble over a player it marks at

@@ -23,6 +23,11 @@ class System;
 //   YG_NTCOPY=1           copy RAM into snapshots with non-temporal stores (x86-64 only)
 //   YG_PAGEDIFF=<frame>   from that frame, count 4 KB pages of RAM that differ from 1, 2 and 4
 //                         frames earlier, bucketed per 1 MB
+//   YG_LOADTIME=1         emulated and host time of every load (over 100 ms without a boundary)
+//   YG_GUESTPROF=<path>   sample the game's own call stack every 10007 emulated ticks, one line per
+//                         stack: the count, then the leaf and its callers.
+//                         YG_GUESTPROF_FROM=<frame> starts it later. Tools/orca/guest-profile.py
+//                         names and sums them.
 //   YG_JITCODE_LOG=<path> log instruction words a JIT compile reads that differ from the previous
 //                         compile ("chg") or from RAM ("stale"), plus what invalidated that address
 //                         in between, cache clears, and free JIT code space
@@ -35,6 +40,8 @@ bool SnapTime();
 // Called at every first-pass frame boundary.
 void OnFirstPassBoundary(Core::System& system, int frame);
 void LogSummary();
+// CPU thread: the disc drive took a read command that will finish after `ticks`.
+void AddDiscRead(u32 bytes, u64 ticks);
 
 // Copies RAM into a snapshot buffer, using non-temporal stores if YG_NTCOPY is set.
 void CopyRam(std::vector<u8>* dst, const u8* src, std::size_t size);

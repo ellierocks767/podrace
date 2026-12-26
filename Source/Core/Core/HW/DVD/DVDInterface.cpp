@@ -40,6 +40,7 @@
 #include "Core/IOS/IOS.h"
 #include "Core/Movie.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Rollback/Diag.h"
 #include "Core/System.h"
 
 #include "DiscIO/Blob.h"
@@ -68,6 +69,12 @@ constexpr u64 DVD_ECC_BLOCK_SIZE = 16 * DVD_SECTOR_SIZE;
 // Rate the drive can transfer data to main memory, given the data
 // is already buffered. Measured in bytes per second.
 constexpr u64 BUFFER_TRANSFER_RATE = 32 * 1024 * 1024;
+
+// The same two for a Podrace run of LSW1 with Fast loads. The game reads its files 4 KB at a time
+// and waits for each piece, so a level is thousands of commands and nearly all of its load was
+// their latency. Not instant, so that a frame re-run by a rollback has a bounded amount to read.
+constexpr u64 LSW1_FAST_COMMAND_LATENCY_US = 20;
+constexpr u64 LSW1_FAST_TRANSFER_RATE = 128 * 1024 * 1024;
 
 namespace DVD
 {
@@ -1399,7 +1406,9 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
   dvd_offset = Common::AlignDown(dvd_offset, DVD_ECC_BLOCK_SIZE);
   const u64 first_block = dvd_offset;
 
-  if (Config::Get(Config::MAIN_FAST_DISC_SPEED))
+  const bool fast_disc = Config::Get(Config::MAIN_FAST_DISC_SPEED);
+  const bool lsw1_fast_loads = fast_disc && lsw1_wii_timing && Orca::QuickLoads();
+  if (fast_disc)
   {
     // The SUDTR setting makes us act as if all reads are buffered
     buffer_start = std::numeric_limits<u64>::min();
@@ -1455,8 +1464,11 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
                 length, output_address);
 
   s64 ticks_until_completion =
-      READ_COMMAND_LATENCY_US * (m_system.GetSystemTimers().GetTicksPerSecond() / 1000000);
+      (lsw1_fast_loads ? LSW1_FAST_COMMAND_LATENCY_US : READ_COMMAND_LATENCY_US) *
+      (m_system.GetSystemTimers().GetTicksPerSecond() / 1000000);
 
+  const u64 buffer_rate = lsw1_fast_loads ? LSW1_FAST_TRANSFER_RATE : BUFFER_TRANSFER_RATE;
+  const u32 total_length = length;
   u32 buffered_blocks = 0;
   u32 unbuffered_blocks = 0;
 
@@ -1480,8 +1492,7 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
       // Number of ticks it takes to transfer the data from the buffer to memory.
       // TODO: This calculation is slightly wrong when decrypt is true - it uses the size of
       // the copy from IOS to PPC but is supposed to model the copy from the disc drive to IOS.
-      ticks_until_completion +=
-          static_cast<u64>(chunk_length) * ticks_per_second / BUFFER_TRANSFER_RATE;
+      ticks_until_completion += static_cast<u64>(chunk_length) * ticks_per_second / buffer_rate;
       buffered_blocks++;
     }
     else
@@ -1534,6 +1545,7 @@ void DVDInterface::ScheduleReads(u64 offset, u32 length, const DiscIO::Partition
     length -= chunk_length;
     dvd_offset += DVD_ECC_BLOCK_SIZE;
   } while (length > 0);
+  Rollback::Diag::AddDiscRead(total_length, ticks_until_completion);
 
   // Evict blocks from the buffer which are unlikely to be used again after this read,
   // so that the buffer gets space for prefetching new blocks. Based on hardware testing,

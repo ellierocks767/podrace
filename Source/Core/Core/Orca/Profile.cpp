@@ -323,7 +323,8 @@ public:
 
   void Load(Config::Layer* layer) override
   {
-    const bool fast_loads = m_profile.boot_game_id == "GL5E4F" && EnvIs("PODRACE_FAST_LOADS", "1");
+    const bool fast_loads =
+        m_profile.boot_game_id == "GL5E4F" && (QuickLoads() || EnvIs("PODRACE_FAST_LOADS", "1"));
     ForEachUniversalSetting([layer](const auto& info, auto value) { layer->Set(info, value); },
                             fast_loads);
     layer->Set(Config::GFX_SHADER_COMPILATION_MODE, m_shader_mode);
@@ -524,6 +525,12 @@ int TestNetJitterMs()
 {
   const std::string value = GetEnv("ORCA_TEST_NET_JITTER_MS");
   return TestNetDelayMs() && !value.empty() ? std::clamp(std::atoi(value.c_str()), 0, 1000) : 0;
+}
+
+bool QuickLoads()
+{
+  static const bool quick = EnvIs("PODRACE_FAST_LOADS", "2");
+  return quick && SessionActive();
 }
 
 int TestSnapshotEvery()

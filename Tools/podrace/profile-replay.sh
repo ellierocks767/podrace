@@ -48,7 +48,9 @@ if meta is None:
     sys.exit("no META chunk")
 if codes:
     open(sys.argv[2], "wb").write(codes)
-print(f"fast_loads={1 if meta.get('fast_loads') else 0}")
+# 1 is Fast loads as they were before LINK_COMPAT 112 (replays.rs, QUICK_LOADS_COMPAT).
+quick = (meta.get("link_compat") or 0) >= 112
+print(f"fast_loads={(2 if quick else 1) if meta.get('fast_loads') else 0}")
 print(f"dual_core={1 if meta.get('dual_core') else 0}")
 print(f"has_codes={1 if codes else 0}")
 print(f"replay_version={meta.get('version', '?')!s}")
@@ -61,7 +63,7 @@ done < <(env)
 
 settings=(ORCA_SESSION=1 ORCA_MUSIC=off ORCA_LINK_REPLAY="$replay" ORCA_PROFILE_OUT="$out/frames.csv")
 [ "$has_codes" = 1 ] && settings+=(ORCA_LINK_GECKO="$out/codes.ini")
-[ "$fast_loads" = 1 ] && settings+=(PODRACE_FAST_LOADS=1)
+[ "$fast_loads" != 0 ] && settings+=(PODRACE_FAST_LOADS="$fast_loads")
 [ "$dual_core" = 1 ] && settings+=(YG_DUAL_CORE=1)
 [ -n "${TO:-}" ] && settings+=(ORCA_LINK_REPLAY_TO="$TO")
 if [ "${SEEDS:-1}" = 0 ]; then
