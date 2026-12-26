@@ -81,7 +81,7 @@ pub struct Codes {
 }
 
 /// Bundled codes that came after players already had a saved list. Each is added once, turned off.
-const ADDED_LATER: [&str; 1] = ["No Title Movie"];
+const ADDED_LATER: [&str; 4] = ["No Title Movie", "Room Timer", "Room Retry", "Input Display"];
 
 impl Codes {
     /// The saved codes, or on first launch (no codes.json yet) the bundled ones, all off.
@@ -428,7 +428,10 @@ mod tests {
                 "Cutscene Pausing",
                 "No Title Movie",
                 "Nocuts Noships 3.9",
-                "Only Barrel"
+                "Only Barrel",
+                "Room Timer",
+                "Room Retry",
+                "Input Display",
             ]
         );
         for code in &codes.list {
@@ -436,13 +439,21 @@ mod tests {
             assert_eq!(code.problem(&codes.list), None);
         }
         assert_eq!(codes.hash(), None);
-        // Dolphin's Gecko codelist holds 3,256 bytes (407 8-byte records).
+    }
+
+    #[test]
+    fn bundled_codes_fit_together() {
+        // Reserve the full codehandler.bin and both eight-byte list markers.
+        let codes = Codes::bundled();
         let total_bytes: usize = codes
             .list
             .iter()
             .map(|c| c.words().unwrap().len() * 8)
             .sum();
-        assert!(total_bytes <= 1800, "bundled codes grew to {total_bytes} bytes");
+        assert!(
+            total_bytes + 16 <= 0x3000 - 0x1800 - 2880,
+            "bundled codes grew to {total_bytes} bytes"
+        );
     }
 
     fn saved_nocuts(lines: &str) -> Codes {
@@ -462,29 +473,22 @@ mod tests {
     fn saved_lists_get_new_bundled_codes_once() {
         let mut codes = saved_nocuts("0440911B 00000000");
         codes.add_new_bundled();
-        let added: Vec<&Code> = codes
+        let bundled = Codes::bundled();
+        let expected: Vec<_> = bundled
             .list
             .iter()
-            .filter(|c| c.name == "No Title Movie")
+            .filter(|c| ADDED_LATER.contains(&c.name.as_str()))
+            .cloned()
             .collect();
-        assert_eq!(added.len(), 1);
-        assert!(!added[0].enabled);
-        assert_eq!(added[0].lines, "044090EC 7F7FFFFF");
-        // Deleted by the player: it stays deleted.
-        codes.list.retain(|c| c.name != "No Title Movie");
+        assert_eq!(expected.len(), ADDED_LATER.len());
+        assert_eq!(codes.list[1..], expected);
+        // Anything the player deletes stays deleted.
+        codes.list.truncate(1);
         codes.add_new_bundled();
-        assert!(codes.list.iter().all(|c| c.name != "No Title Movie"));
-        // A fresh list already has it, and isn't given a second copy.
+        assert_eq!(codes.list.len(), 1);
         let mut fresh = Codes::bundled();
         fresh.add_new_bundled();
-        assert_eq!(
-            fresh
-                .list
-                .iter()
-                .filter(|c| c.name == "No Title Movie")
-                .count(),
-            1
-        );
+        assert_eq!(fresh.list, bundled.list);
     }
 
     #[test]

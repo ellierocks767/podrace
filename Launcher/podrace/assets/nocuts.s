@@ -473,7 +473,7 @@ _start:
   bdnz .Lt2
 .Lt2_end:
 
-  # --- Start+B+A+X (0x1070) -> Map; vehicle levels complete with studs; level recount ---
+  # --- Start+L+R+Z (0x1070) -> Map; vehicle levels complete with studs; level recount ---
   lhz 3, -0x6D40(26)
   andi. 3, 3, 0x1070
   cmpwi 3, 0x1070
