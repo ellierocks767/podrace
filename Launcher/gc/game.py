@@ -29,6 +29,12 @@ def function(address):
         raise ValueError(f"{address:#x} isn't a known function. Check its start with modkit.py find.")
 
 
+def branch(word):
+    # b, bc, bclr and bcctr (the latter two share opcode 19 with nonbranches).
+    op = word >> 26
+    return op in (16, 18) or (op == 19 and (word >> 1 & 1023) in (16, 528))
+
+
 def disc_dol(path):
     with path.open("rb") as disc:
         if disc.read(6) == b"GL5E4F":

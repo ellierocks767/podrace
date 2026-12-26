@@ -3,7 +3,7 @@
 import struct
 from typing import NamedTuple
 
-from game import function
+from game import branch, function
 
 
 class Section(NamedTuple):
@@ -100,7 +100,7 @@ def changes(data, mod, pointers, game):
                 raise ValueError(f"missing replacement words at {at:#x}")
             if kind == 3:
                 function(at)
-                if length != 4 or data[stock] >> 2 in (16, 18, 19):
+                if length != 4 or branch(int.from_bytes(data[stock:stock + 4], "big")):
                     raise ValueError(f"MOD_WRAP can't move a branch at {at:#x}. Try MOD_CALL.")
                 if original and p + 28 not in pointers:
                     raise ValueError("use &original from MOD_ORIGINAL, or NULL")

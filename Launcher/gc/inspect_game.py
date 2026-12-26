@@ -7,7 +7,7 @@ import shutil
 import struct
 import subprocess
 
-from game import ROOT, known
+from game import ROOT, branch, known
 
 
 @functools.cache
@@ -65,9 +65,12 @@ def bounds(at):
 def references(base, data):
     """Direct branches, small data via r2/r13, and nearby lis + low-half pairs."""
     # GL5E4F's startup values from config/GL5E4F/ldscript.ld.
-    high = {2: 0x8041fa40, 13: 0x8040fa40}
+    sda = {2: 0x8041fa40, 13: 0x8040fa40}
+    high = sda.copy()
     for i, (word,) in enumerate(struct.iter_unpack(">I", data)):
         at = base + 4 * i
+        if at in known() and known()[at][0] == "func":
+            high = sda.copy()
         op, rd, ra = word >> 26, word >> 21 & 31, word >> 16 & 31
         low = (word & 0xffff) - ((word & 0x8000) << 1)
         if op in (16, 18):
@@ -147,7 +150,7 @@ def code(game, what, near):
             target = refs[at]
             note = f"  ; {target:#x}" + (f" {name(target)}" if target in known() else "")
         print(f"{'>' if at == address else ' '} {at:08x}  {raw[4*i:4*i+4].hex()}  {instruction}{note}")
-    if first[0] >> 2 in (16, 18, 19):
+    if branch(int.from_bytes(first, "big")):
         print("It starts with a branch. Use MOD_CALL at a caller from modkit.py uses.")
     else:
         print(f"MOD_WRAP({start:#x}, hook, &original, 0x{first.hex()}),")

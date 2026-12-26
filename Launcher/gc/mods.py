@@ -67,6 +67,8 @@ def source(name, code, headers, explained):
 
 def read(folder):
     check_id(folder.name)
+    if folder.is_symlink():
+        raise ValueError("a mod folder can't be a symbolic link")
     files = {}
     for file in sorted(folder.iterdir()):
         if (file.is_symlink() or not file.is_file() or
@@ -80,6 +82,8 @@ def read(folder):
     for name in ("mod.json", "mod.c", "README.md"):
         if name not in files:
             raise ValueError(f"{name} is missing")
+    if len(files["mod.json"]) > 64 << 10:
+        raise ValueError("mod.json exceeds the launcher's 64 KiB limit")
     manifest(files["mod.json"])
     evidence = re.search(r"^##+\s+Evidence\s*$(.*?)(?=^##? |\Z)", files["README.md"].decode(), re.M | re.I | re.S)
     rows = (line for line in evidence[1].splitlines() if "|" in line) if evidence else ()
@@ -125,7 +129,7 @@ def compile_mod(files, game=None):
     flags = ["cc", "-target", "powerpc-freestanding-none", "-Oz", "-g0", "-ffreestanding", "-fno-builtin",
              "-fno-stack-protector", "-fno-sanitize=all", "-fno-pic", "-ffunction-sections", "-fdata-sections",
              "-fno-common", "-fno-ident", "-fno-asynchronous-unwind-tables"]
-    c = [*flags, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wdate-time", "-I."]
+    c = [*flags, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wdate-time", "-fno-trigraphs", "-I."]
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         for name, data in files.items():
@@ -155,4 +159,6 @@ def pack(name, files):
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
             archive.writestr(entry, data)
+    if out.tell() > 32 << 20 or len(files) > 10000:
+        raise ValueError("the launcher takes up to 32 MiB and 10000 files in a zip")
     return out.getvalue()
