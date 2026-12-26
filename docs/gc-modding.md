@@ -157,7 +157,7 @@ The build checks each folder and explains what is wrong:
 - Available C routines (declared in [`Launcher/gc/include`](../Launcher/gc/include) and linked in from
   `lib.c` only when used): `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strcmp`,
   `strncmp`, `strncpy`, and `snprintf` (`%d %i %u %x %X %c %s %f %%` with width, precision, `-` and `0`).
-  For maths, use compiler built-ins such as `__builtin_sqrtf` and `__builtin_fabsf`.
+  For maths, `__builtin_fabsf` works. `__builtin_sqrtf` does not, as there is no `sqrtf` to link; write your own as input-display does.
 
 [`Launcher/gc/mod.h`](../Launcher/gc/mod.h) is the whole interface, with a comment on each part. In short:
 
@@ -185,7 +185,9 @@ The build checks each folder and explains what is wrong:
   The game writes hints across the bottom of the screen, from about 369 to 463 down. `0x80409570` is nonzero
   from the start of a hint's fade in to the end of its fade out, so keep clear of
   them or move what you draw there while it is set. input-display hides them instead, by skipping the call
-  that draws them.
+  that draws them, at `0x800d85c4`. room-timer hides them too. Two mods can't change the same word, so it wraps
+  the function, `0x800d8b70`, and returns early only when `__builtin_return_address(0)` is `0x800d85c8`, just
+  after that call. The function has one other caller, for a line on the save screen, which should still draw.
   Something beside the portraits should come and go with them. The float at `0x8040a6bc` goes from 0 to 1
   as they slide in, and [input-display](../Launcher/gc/mods/input-display)'s Evidence table says when the
   game draws them.
