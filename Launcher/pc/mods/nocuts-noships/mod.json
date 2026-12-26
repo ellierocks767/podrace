@@ -1,0 +1,7 @@
+{
+  "name": "Nocuts Noships",
+  "author": "coolestto, ellierocks",
+  "version": "1.0",
+  "about": "Skips cutscenes, intros and the three vehicle chapters, and in Story the status screens. You still get their studs, unlocks and progress.",
+  "changes_game": true
+}
