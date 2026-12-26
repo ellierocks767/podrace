@@ -56,10 +56,11 @@ match there, so the code was read in the PC version.
 
 Retried twice each in rooms 4, 10, 27, 28, 29, 45, 46, 47, 48, 49, 73, 76, 81, 89, 92, 101, 108 and 114, and compared
 with the way the room was first: the level, where you stand, characters, hearts, studs, minikits and the game's record
-of the room. Nine of those were after a door inside the level, and it came back to that door each time. In four of them
-a test mod had also given a minikit and True Jedi and changed the record, and the retry took all of it back. In rooms
-45, 46, 48 and 114, studs and hearts were changed before the door inside and again after it: the hearts came back as
-at the door and the studs as the level loaded. Also with the next level already loaded behind, after a change of level, with Nocuts Noships, and in rooms of two with a slow or
-lossy connection, retried by either player and by both at once.
+of the room. Nine of those were after a door inside the level, and it came back to that door each time. In four of
+them a test mod had also given a minikit and True Jedi and changed the record, and the retry took all of it back. In
+rooms 45, 46, 48 and 114, studs and hearts were changed before the door inside and again after it: the hearts came
+back as at the door and the studs as the level loaded. Also with the next level already loaded behind, after a change
+of level, with Nocuts Noships, and in rooms of two with a slow or lossy connection, retried by either player and by
+both at once.
 
 It does nothing while the game wouldn't pause, such as in an opening scene or in the first seconds of a boss.

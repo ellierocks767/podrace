@@ -22,6 +22,8 @@ def build(ids, game):
     found = {f.name: f for f in folders()}
     changed, result = {}, {}
     for name in sorted(ids or found):
+        if name not in found and (mods.HERE / "examples" / name / "mod.c").is_file():
+            raise ValueError(f"{name} is an example. Copy it with modkit.py new YOUR-ID --from {name}, then build that.")
         if name not in found:
             raise ValueError(f"No mod {name} in {mods.MODS}. Start one with modkit.py new.")
         if name in result:

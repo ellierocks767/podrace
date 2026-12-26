@@ -54,7 +54,8 @@ def disc_dol(path):
         return cache.read_bytes()
     tool = os.getenv("DOLPHIN_TOOL") or shutil.which("dolphin-tool") or shutil.which("DolphinTool")
     if not tool:
-        raise ValueError("Compressed discs need DolphinTool. Set DOLPHIN_TOOL to its path, or use --game main.dol.")
+        raise ValueError("Compressed discs need DolphinTool, which comes with Dolphin (dolphin-tool on Linux). "
+                         "Set DOLPHIN_TOOL to its path, or use an .iso or main.dol.")
     print("Reading main.dol with DolphinTool. The first time needs 1 GB of temporary space.", flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
