@@ -35,7 +35,8 @@ typedef struct {
     uint8_t record[RECORD_SIZE]; // What is gone from the room, open or broken.
     uint8_t kept[KEPT_SIZE];
     uint8_t minikits;            // The chapter's, in the save.
-    Member party[SLOTS];         // As the room began.
+    Member party[SLOTS];         // As the room began, but with the studs from when the level loaded.
+    uint8_t fresh;               // The level has loaded and its party isn't noted yet.
     uint8_t settled;             // Whether the room has begun: nothing is asked for.
     uint8_t retrying;
 } State;
@@ -82,26 +83,29 @@ static void keep(int give_back) {
     }
 }
 
+// After a door inside the level, the studs stay as the level loaded: a retry brings back every stud in it.
 static void note_party(void) {
     for (int slot = 0; slot < SLOTS; ++slot) {
         const uint8_t *object = MOD_VALUE(const uint8_t *, 0x78b294 + 4 * slot);
         const uint8_t *more = object ? *(const uint8_t *const *)(object + 0xed8) : NULL;
         Member *member = &state->party[slot];
         member->there = more != NULL;
+        if (state->fresh)
+            member->studs = more ? *(const int *)(more + 0x140) : 0;
         if (!more)
             continue;
-        member->studs = *(const int *)(more + 0x140);
         member->character = object[0x1060];
         member->hearts = object[0x1071];
         member->armed = more[0x7b0];
     }
+    state->fresh = 0;
 }
 
 // The game got a new press of Pause and would pause now.
 static void pause_or_retry(int player) {
     unsigned held = player == 0 || player == 1 ? state->buttons[player] : 0;
     if ((held & (MOD_TAG | MOD_JUMP | MOD_ATTACK | MOD_SPECIAL)) != MOD_TAG || !state->settled ||
-        state->level != LEVEL || !in_chapter()) {
+        TARGET != NONE || RESTART != NONE || state->level != LEVEL || !in_chapter()) {
         MOD_GAME(void, 0x456210, (int))(player);
         return;
     }
@@ -157,7 +161,14 @@ static void loaded(void) {
     keep(state->retrying);
     state->level = LEVEL;
     state->settled = 0;
+    state->fresh = 1;
     MOD_GAME(void, 0x4124a0, (void))();
+}
+
+// The level starts, after it loaded or at a door inside it. That can be over before `step` sees the restart.
+static void starting(void) {
+    state->settled = 0;
+    MOD_GAME(void, 0x455920, (void))();
 }
 
 static void step(const ModStep *now) {
@@ -177,7 +188,7 @@ static const ModChange changes[] = {
     MOD_CALL(0x456fa1, 0x456210, pause_or_retry), MOD_CALL(0x450bdd, 0x4954e0, left),
     MOD_CALL(0x458d43, 0x4138c0, party_noted),    MOD_CALL(0x458d6d, 0x4138c0, party_noted),
     MOD_CALL(0x458d8e, 0x4138c0, party_noted),    MOD_CALL(0x45842a, 0x4124a0, loaded),
-    MOD_CALL(0x458f91, 0x4fb7b0, about_to_load),
+    MOD_CALL(0x458f91, 0x4fb7b0, about_to_load),  MOD_CALL(0x458bb3, 0x455920, starting),
 };
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step};

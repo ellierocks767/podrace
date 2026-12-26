@@ -292,8 +292,8 @@ shipped mods and Gecko codes).
 - **Reproducible builds:** `modkit.py pack` writes an uncompressed ZIP with fixed timestamps and normalized
   line endings, built by the pinned compiler. Two people packing the same source get the exact same `.zip`
   and `mod.gcm` SHA-256.
-- **Rooms:** Everyone in a room must enable the exact same GameCube mods (matching id and `mod.gcm`
-  SHA-256). Send your `.zip` to the other player, or let them pack the same source.
+- **Rooms:** The host's mods run for both players. The other player doesn't turn them on, but needs the
+  exact same `.zip`: the launcher compares the whole file. Send them yours, or let them pack the same source.
 - Podrace never sends mods to other players or downloads them.
 - The `.zip` includes `mod.c` and `README.md`, so anyone can read what a mod does before importing it.
   GameCube mods run inside the emulated GameCube, not as native code on the host PC.

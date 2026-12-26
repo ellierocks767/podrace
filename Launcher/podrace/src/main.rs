@@ -2121,7 +2121,12 @@ impl App {
                     peer.ready = false;
                 }
             }
-            ServerMsg::RoomSettings { settings } => {
+            ServerMsg::RoomSettings { mut settings } => {
+                // A room server from before 0.9.0 leaves the mods out of what it sends back. Keep the
+                // host's, so the room still says that it can't run them.
+                if lobby.seat == 0 && settings.mods.is_empty() {
+                    settings.mods = std::mem::take(&mut lobby.room_settings.mods);
+                }
                 lobby.room_settings = settings;
                 lobby.starting = false;
                 lobby.ready = false;
@@ -3770,6 +3775,12 @@ mod tests {
         assert!(run(&app, &peer).unwrap_err().contains("Partner has another build"));
         peer.mods = None;
         assert!(run(&app, &peer).unwrap_err().contains("needs a newer Podrace"));
+
+        // So it is with a server that leaves the mods out when it sends the settings back.
+        app.on_server(super::ServerMsg::RoomSettings {
+            settings: super::RoomSettings { mods: Vec::new(), ..picked.clone() },
+        });
+        assert!(run(&app, &peer).unwrap_err().contains("newer room server"));
 
         // A server from before the room's settings can't tell the guest.
         app.lobby.as_mut().unwrap().room_settings_sync = false;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Where each chapter's rooms begin, as the GameCube autosplitter has them. The PC mod and the GameCube
-// code (Tools/podrace/lsw1-codes) both use this list, so a change here changes both.
+// Where each chapter's rooms begin, as the GameCube autosplitter has them. The GameCube mod
+// has the same list in Launcher/gc/mods/room-timer/rooms.h, so change both.
 //
 // CHAPTER(first level, last level). The last is its status screen.
 #define CHAPTERS(CHAPTER)                                                                              \

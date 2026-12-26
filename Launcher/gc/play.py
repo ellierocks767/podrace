@@ -18,12 +18,13 @@ INPUT = ROOT / "Tools/orca/inputs/lsw1-diner-coop.txt"
 def options(parser):
     parser.add_argument("ids", nargs="+", metavar="ID")
     parser.add_argument("--emulator", type=Path, default=os.getenv("PODRACE_GC_EMULATOR") or
-                        ROOT / ("build/Binaries/dolphin-emu-nogui.exe" if os.name == "nt"
+                        ROOT / ("build/Binaries/DolphinNoGUI.exe" if os.name == "nt"
                                 else "build/Binaries/dolphin-emu-nogui"), help="Podrace's dolphin-emu-nogui")
     parser.add_argument("--input", type=Path, default=INPUT, help="scripted pads (default: diner co-op)")
     parser.add_argument("--frames", type=int, default=2400, help="last frame (default: %(default)s)")
     parser.add_argument("--shots", default="1500,2000,2250", help="frames for pictures, or none (default: %(default)s)")
-    parser.add_argument("--backend", default="Vulkan", help="video backend (default: Vulkan)")
+    parser.add_argument("--backend", default="Metal" if sys.platform == "darwin" else "Vulkan",
+                        help="video backend (default: %(default)s)")
     parser.add_argument("--mode", choices=["solo", "pair", "both"], default="both")
     parser.add_argument("--stock", action="store_true", help="also play solo without mods for comparison")
 

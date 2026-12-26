@@ -22,8 +22,10 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   chapter, or of this one again after a level outside it. So does an end scene; only the first of the two counts.
 - Coming into a chapter any other way starts at 0 with nothing to split. Rooms can be reached again
   after the chapter changes.
-- A whole restart of the room (`8040913C` set while `80409158`, "fresh", is set) starts the time over and
-  leaves the upper line. A normal door inside a level leaves "fresh" at 0 and changes nothing.
+- Restart in the pause menu (`8040913C` set while `80409158`, "fresh", is set) starts the time over and
+  leaves the upper line. Losing a vehicle or an escort restarts the room too, with bits 0x70 of
+  `8040915C` set, and there the time runs on. A normal door inside a level leaves "fresh" at 0 and
+  changes nothing.
 - In the diner, outros and status screens only the upper line shows. The title clears everything.
 - It changes nothing in the game.
 
@@ -35,7 +37,9 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 - You come back at the door you came in by. The room and the players are as they were then: pickups,
   minikits, studs, hearts, characters, the opening scene, the race's lap. So a retry can't farm anything.
 - Some levels have more than one room. After a door inside a level you come back at that door, with the
-  players as they were there, but what you broke or picked up earlier in the level is back too.
+  characters, hearts and weapons as they were there. What you broke or picked up earlier in the level is
+  back too, so studs go back to what you had when the level loaded.
+- If a player joined or left since, they stay in or out.
 - It loads the level again. The game has a quicker restart, from its unused Confirm menu, but that keeps
   what a level only sets up as it loads: boss phases, laps, floors that fell. Loading keeps the game's
   own record of the room, so the mod notes that as the room first loads and puts it back.
