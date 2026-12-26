@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Hold Y and press Start to load this level again with the state it had on entry.
+// Hold Y and press Start to load this level again from the last door. The party is as it was at
+// that door, and studs and the chapter's records are as they were when the level loaded.
 #include "mod.h"
 
 enum { NONE = -1, DINER = 123, SLOTS = 8 };
@@ -9,10 +10,21 @@ enum { NONE = -1, DINER = 123, SLOTS = 8 };
 #define AREA MOD_VALUE(int, 0x804093c8)
 
 typedef struct {
-    // Inputs to fn_800CB8F0, before the game builds the party and consumes the entry spline.
-    int mode, studs[SLOTS], door_index;
-    uint8_t characters[SLOTS], players[SLOTS], weapons[SLOTS], poses[SLOTS], hearts[SLOTS];
+    uint8_t characters[SLOTS], weapons[SLOTS], poses[SLOTS], hearts[SLOTS];
+} Party;
+
+typedef struct {
+    // A door's camera shot: a named spline for the load to look up, or its two ends.
     char spline[32];
+    float ends[6], time, blend, length;
+    int index, shot, hold;
+} Door;
+
+typedef struct {
+    // Inputs to fn_800CB8F0, before the game builds the party and consumes the spline name.
+    int mode, studs[SLOTS];
+    Party party;
+    Door door;
 } Entry;
 
 typedef struct {
@@ -23,7 +35,7 @@ typedef struct {
 
 typedef struct {
     unsigned buttons[2];
-    int level, retrying, ready;
+    int level, retrying, ready, inner;
     Entry entry;
     Chapter chapter;
 } State;
@@ -50,6 +62,24 @@ static void chapter(int restore) {
     keep(&c->script, 0x8040b188, 4, restore);
     keep(&c->scene, 0x8040b18c, 4, restore);
     keep(&c->race, 0x804093d0, 4, restore);
+}
+
+static void party(Party *p, int restore) {
+    keep(p->characters, 0x8040b024, SLOTS, restore);
+    keep(p->weapons, 0x8040b034, SLOTS, restore);
+    keep(p->poses, 0x8040b03c, SLOTS, restore);
+    keep(p->hearts, 0x8040afbc, SLOTS, restore);
+}
+
+static void door(Door *d, int restore) {
+    keep(d->spline, 0x801dc9a4, sizeof(d->spline), restore);
+    keep(d->ends, 0x803e83fc, sizeof(d->ends), restore);
+    keep(&d->time, 0x8040b080, 4, restore);
+    keep(&d->blend, 0x8040b084, 4, restore);
+    keep(&d->length, 0x8040b090, 4, restore);
+    keep(&d->index, 0x804093dc, 4, restore);
+    keep(&d->shot, 0x80409094, 4, restore);
+    keep(&d->hold, 0x80409098, 4, restore);
 }
 
 static int playable(void) {
@@ -87,25 +117,59 @@ static void leaving(void) {
     }
 }
 
-// Use the same party tables as the first time, including the mode that selects the level's
-// default characters on chapter entry. Vehicle levels can have no ordinary player objects.
+// Give the game the party tables it had the first time. Leave the human players (0x8040b02c) as
+// the game just saved them, so nobody who joined or left since is put back.
 static void loaded(void *level) {
     state->level = LEVEL;
     state->ready = 0;
+    state->inner = 0;
     if (playable()) {
         Entry *e = &state->entry;
         int restore = state->retrying;
         keep(&e->mode, 0x80409014, 4, restore);
         keep(e->studs, 0x803e04d0, sizeof(e->studs), restore);
-        keep(e->characters, 0x8040b024, SLOTS, restore);
-        keep(e->players, 0x8040b02c, SLOTS, restore);
-        keep(e->weapons, 0x8040b034, SLOTS, restore);
-        keep(e->poses, 0x8040b03c, SLOTS, restore);
-        keep(e->hearts, 0x8040afbc, SLOTS, restore);
-        keep(e->spline, 0x801dc9a4, sizeof(e->spline), restore);
-        keep(&e->door_index, 0x804093dc, 4, restore);
+        party(&e->party, restore);
+        door(&e->door, restore);
+        if (!restore) {
+            // Mode 1 carries the party over, but its studs, hearts and weapons only within a chapter.
+            // Mode 2 starts afresh. Mode 0 does too, but would take the pad from Player 2.
+            int same = AREA == MOD_VALUE(int, 0x8040af98);
+            for (int i = 0; i < SLOTS; ++i)
+                if (e->mode != 1 || !same || e->party.characters[i] == 0xff)
+                    e->studs[i] = 0;
+            if (e->mode != 1)
+                e->mode = 2;
+        }
     }
     MOD_GAME(void, 0x800cb8f0, (void *))(level);
+}
+
+// A door inside the level restarts it without a load. Deaths restart it too, but not from here.
+static void inner_door(int restart) {
+    MOD_GAME(void, 0x800b9d2c, (int))(restart);
+    state->inner = 1;
+}
+
+// Note the party as the game does at any other door. It reads its own tables during play, so put
+// them back afterwards. Studs stay as noted at the load, or doors could be used to farm them.
+static void note_inner_door(void) {
+    Entry *e = &state->entry;
+    Party live;
+    uint8_t players[SLOTS];
+    int studs[SLOTS], free_play;
+    party(&live, 0);
+    keep(players, 0x8040b02c, SLOTS, 0);
+    keep(studs, 0x803e04d0, sizeof(studs), 0);
+    keep(&free_play, 0x80409018, 4, 0);
+    if (MOD_GAME(int, 0x800a45bc, (int))(SLOTS)) {
+        party(&e->party, 0);
+        e->mode = 1;
+    }
+    door(&e->door, 0);
+    party(&live, 1);
+    keep(players, 0x8040b02c, SLOTS, 1);
+    keep(studs, 0x803e04d0, sizeof(studs), 1);
+    keep(&free_play, 0x80409018, 4, 1);
 }
 
 static void starting(void) {
@@ -115,7 +179,10 @@ static void starting(void) {
             state->ready = 1;
         }
         state->retrying = 0;
+    } else if (state->inner && state->ready && state->level == LEVEL) {
+        note_inner_door();
     }
+    state->inner = 0;
     MOD_GAME(void, 0x8010b5f0, (void))();
 }
 
@@ -129,6 +196,7 @@ static const ModChange changes[] = {
     MOD_CALL(0x800a1aa8, 0x80078e40, leaving),
     MOD_CALL(0x800a0e30, 0x800cb8f0, loaded),
     MOD_CALL(0x800a0f48, 0x8010b5f0, starting),
+    MOD_CALL(0x800c992c, 0x800b9d2c, inner_door),
 };
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step};
