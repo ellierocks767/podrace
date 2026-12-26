@@ -69,6 +69,12 @@ COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 DIRTY=""
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || DIRTY=" (with local changes)"
 
+# The launcher and the room server build while cmake configures, which leaves most cores idle.
+CARGO_LOG="$OUT_DIR/cargo.log"
+cargo build --release --locked --manifest-path "$ROOT/Launcher/Cargo.toml" -p podrace -p podrace-server >"$CARGO_LOG" 2>&1 &
+CARGO_PID=$!
+trap 'kill "$CARGO_PID" 2>/dev/null || true' EXIT
+
 if [ -z "$FROM" ]; then
   pkg-config --exists 'wayland-client >= 1.20' wayland-egl xkbcommon ||
     fail "needs Wayland client, Wayland EGL and xkbcommon development libraries"
@@ -100,8 +106,11 @@ if [ -z "$FROM" ]; then
   [ -x "$GUI" ] || fail "no $GUI"
 fi
 
-# The launcher and the room server.
-cargo build --release --locked --manifest-path "$ROOT/Launcher/Cargo.toml" -p podrace -p podrace-server
+wait "$CARGO_PID" && CARGO_STATUS=0 || CARGO_STATUS=$?
+trap - EXIT
+cat "$CARGO_LOG"
+rm -f "$CARGO_LOG"
+[ "$CARGO_STATUS" = 0 ] || fail "the launcher build failed"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/Launcher/target}/release"
 
 GLIBC=0
