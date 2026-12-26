@@ -1,15 +1,24 @@
-Shows the stick and buttons the game received on each step. Player 1 has a blue panel on the left and
-Player 2 a green one on the right. Each panel appears while its player is in the game.
+Shows the stick and buttons each player holds, on each step of the game. Each player's display is
+under their portrait and appears while they are in the game. Player 2's is mirrored as a block, with
+the buttons still laid out as they are on the pad.
 
-The knob follows the analogue stick. The small round button between the stick and the face buttons is
-Start. A jumps, B uses the special ability, X attacks and Y tags. Held buttons light up.
+The stick moves in a ring like the portrait's, in the player's colour. A, B, X and Y are the game's own
+button prompts. Pause, L, R and Z have no prompts, so the mod draws those to match. What a player holds
+is bright and larger.
 
 ## Evidence
 
 | Function or data | GameCube | Confidence | What it does |
 | --- | --- | --- | --- |
 | `gPlayer1Pointer`, `gPlayerPointers` | `0x801d5338`, `0x801d533c` | confirmed | Player objects, four bytes apart, or null. Bit `0x01000000` of the word at `+0x20c` means the player is in. See `fn_8009ED84` and `fn_800B203C`. |
-| `fn_800D8038` | `0x800d8038` | confirmed | The game's panel uses blue for Player 1 and green for Player 2. |
+| `fn_800D8038` | `0x800d8038` | confirmed | Draws the HUD. The portraits are 72 from the sides, with a blue ring for Player 1 and a green one for Player 2. |
+| `lbl_80409410` | `0x80409410` | confirmed | The level being played. Its loaded HUD objects are at `+0x76c`, 16 bytes each, in the order of the names at `lbl_801D5AA0`: 200 is `icon_back_green`, 201 `icon_back_blue`, 202 `icon_back_neutral`. See `fn_800D6968`. |
+| `fn_800D6968` | `0x800d6968` | confirmed | Draws a portrait: the ring, then the face. The mod makes the same calls for a ring of its own. |
+| `fn_800130F4` | `0x800130f4` | confirmed | Whether an object was found in the level. |
+| `lbl_8040B098`, `lbl_8040B094` | `0x8040b098`, `0x8040b094` | confirmed | Half the width and height of the HUD's view one unit away. |
+| `fn_8000D134`, `NuCameraGetViewMtx` | `0x8000d134`, `0x80313268` | confirmed | Multiplies two matrices, and the view matrix the getter returns. |
+| `fn_800272A0` | `0x800272a0` | confirmed | Draws an object with a matrix and an opacity. |
+| `PADStatus`, `lbl_8040A3C4` | `0x802292c0`, `0x8040a3c4` | confirmed | Four pads of 12 bytes after the game has clamped them: buttons, then the stick's two signed bytes. The second is each player's port. See `fn_80034BB8`. |
 
 ## Checked
 

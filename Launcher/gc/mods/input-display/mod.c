@@ -1,71 +1,132 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Shows each player's stick and buttons with the game's own ring and button prompts.
 #include "mod.h"
 
+// PADStatus: the buttons as the pad has them, then the stick with right and up positive.
+enum { A = 0x100, B = 0x200, X = 0x400, Y = 0x800, START = 0x1000, Z = 0x10, R = 0x20, L = 0x40 };
 typedef struct {
-    ModPad pads[2];
+    uint16_t buttons;
+    int8_t x, y;
+} Pad;
+_Static_assert(sizeof(Pad) == 4, "the start of PADStatus");
+
+typedef struct {
+    Pad pads[2];
 } State;
 MOD_KEEP(State, state);
 
-enum { WIDTH = 164, HEIGHT = 60, MARGIN = 16, TOP = 480 - 26 - HEIGHT, REACH = 22 };
-static const uint32_t dark = MOD_RGB(18, 21, 30), white = MOD_RGB(255, 255, 255);
-static const uint32_t colours[] = {MOD_RGB(0x3f, 0x7f, 0xff), MOD_RGB(0, 0xff, 0)};
+// The HUD's portraits are 72 from the sides and 61 from the top. Player 2 mirrors Player 1.
+static const float STICK_X = 72, START_X = 114, BUTTONS_X = 164, CENTRE_Y = 419;
+static const float RING = 0.16f; // The size of a portrait's ring.
+static const float TRAVEL = 13, REACH = 72; // The game holds the stick to 72.
+static const uint32_t REST = MOD_RGB(140, 140, 140), HELD = MOD_RGB(255, 255, 255);
 
-// Circles and the pad's longer X and Y keys, drawn a row at a time.
-static void oval(float x, float y, int rx, int ry, uint32_t colour, float opacity) {
-    float half = ry / 2.0f;
-    for (int row = -ry; row < ry; ++row) {
-        float dy = row + 0.5f, square = ry * ry - dy * dy;
-        for (int i = 0; i < 4; ++i)
-            half = (half + square / half) / 2;
-        float width = half * rx / ry;
-        mod_box(x - width, y + row, 2 * width, 1, colour, opacity);
+// An object the HUD has loaded, facing the screen.
+static void icon(int index, float x, float y, float size, float away) {
+    const uint8_t *level = MOD_VALUE(const uint8_t *, 0x80409410);
+    const void *object = level + 0x76c + 16 * index;
+    if (!level || !MOD_GAME(int, 0x800130f4, (const void *))(object))
+        return;
+    float place[16] = {size, 0, 0, 0, 0, size, 0, 0, 0, 0, size, 0,
+                       (x / 320 - 1) * MOD_VALUE(float, 0x8040b098),
+                       (1 - y / 240) * MOD_VALUE(float, 0x8040b094), away, 1};
+    MOD_GAME(void, 0x8000d134, (float *, const float *, const void *))(place, place, (const void *)0x80313268);
+    MOD_GAME(int, 0x800272a0, (const void *, const float *, float))(object, place, 1);
+}
+
+// Centred on both axes. A held one is bright and a little larger.
+static void key(float x, float y, float size, const char *text, int held) {
+    if (held)
+        size *= 1.25f;
+    mod_text(x, y - 27 * size, size, held ? HELD : REST, MOD_ALIGN_CENTRE, text);
+}
+
+static float root(float square) {
+    float root = square > 1 ? square / 2 : 1;
+    for (int i = 0; i < 6; ++i)
+        root = (root + square / root) / 2;
+    return root;
+}
+
+static uint32_t mix(int from, int to, float along) {
+    int grey = from + (int)((to - from) * along);
+    return MOD_RGB(grey, grey, grey);
+}
+
+// A disc, or with extra width a pill, shaded from its top to its bottom. The faint rows around it
+// soften its edge as the font's is.
+static void round(float x, float y, float radius, float extra, int top, int bottom, float opacity) {
+    for (int edge = 1; edge >= 0; --edge) {
+        float size = radius + 0.5f * edge;
+        for (float row = -size; row < size; row += 1) {
+            float middle = row + 0.5f, square = size * size - middle * middle;
+            if (square <= 0)
+                continue;
+            float half = root(square) + extra;
+            mod_box(x - half, y + row, 2 * half, 1, mix(top, bottom, (row + size) / (2 * size)),
+                    edge ? opacity * 0.4f : opacity);
+        }
     }
 }
 
-static void stick(float x, float y, const ModPad *pad) {
-    uint32_t line = MOD_RGB(137, 147, 165);
-    oval(x, y, 23, 23, line, 1);
-    oval(x, y, 21, 21, dark, 1);
-    mod_box(x - 21, y - 0.5f, 42, 1, line, 0.6f);
-    mod_box(x - 0.5f, y - 21, 1, 42, line, 0.6f);
-    oval(x + pad->x * 14.0f / REACH, y + pad->y * 14.0f / REACH, 7, 7,
-         pad->x || pad->y ? white : line, 1);
+// Start, L, R and Z have no prompts, so these match the grey X and Y.
+static void button(float x, float y, float radius, float extra, int held) {
+    if (held)
+        radius *= 1.15f;
+    round(x, y, radius + 2, extra, 0, 0, 1);
+    round(x, y, radius, extra, held ? 245 : 125, held ? 120 : 65, 1);
 }
 
-static const struct {
-    unsigned button;
-    const char *label;
-    int x, y, rx, ry;
-    uint32_t colour;
-} keys[] = {
-    {MOD_JUMP, "A", 125, 35, 14, 14, MOD_RGB(46, 232, 142)},
-    {MOD_SPECIAL, "B", 100, 43, 9, 9, MOD_RGB(255, 66, 66)},
-    {MOD_ATTACK, "X", 149, 27, 9, 14, MOD_RGB(233, 235, 241)},
-    {MOD_TAG, "Y", 117, 12, 14, 8, MOD_RGB(233, 235, 241)},
-};
+static void shoulder(float x, float y, const char *text, int held) {
+    button(x, y, 5.5f, 6, held);
+    key(x, y, 0.26f, text, held);
+}
 
-static void controller(int player, int left) {
-    const ModPad *pad = &state->pads[player];
-    mod_box(left, TOP, WIDTH, HEIGHT, dark, 0.78f);
-    mod_box(left, TOP + HEIGHT, WIDTH, 2, colours[player], 1);
-    stick(left + 29, TOP + 30, pad);
-    oval(left + 72, TOP + 27, 5, 5, white, pad->buttons & MOD_PAUSE ? 1 : 0.35f);
-    mod_text(left + 72, TOP + 33, 0.18f, pad->buttons & MOD_PAUSE ? white : MOD_RGB(173, 178, 192), MOD_ALIGN_CENTRE, "START");
-    for (unsigned i = 0; i < sizeof(keys) / sizeof(*keys); ++i) {
-        int held = pad->buttons & keys[i].button;
-        int x = left + keys[i].x, y = TOP + keys[i].y;
-        oval(x, y, keys[i].rx, keys[i].ry, keys[i].colour, held ? 1 : 0.28f);
-        mod_text(x, y - 8, 0.3f, held ? white : keys[i].colour, MOD_ALIGN_CENTRE, keys[i].label);
+static void controller(int player) {
+    const Pad *pad = &state->pads[player];
+    float side = player ? -1 : 1;
+    float stick = 320 + side * (STICK_X - 320);
+    icon(player ? 200 : 201, stick, CENTRE_Y, RING, 1.001f);
+    round(stick, CENTRE_Y, 18, 0, 0, 0, 0.35f);
+    int tilted = pad->x || pad->y;
+    float x = stick + pad->x * TRAVEL / REACH, y = CENTRE_Y - pad->y * TRAVEL / REACH;
+    round(x, y + 1, 12, 0, 0, 0, 1);
+    round(x, y, 10.5f, 0, tilted ? 255 : 170, tilted ? 160 : 90, 1);
+    round(x, y, 7, 0, tilted ? 150 : 80, tilted ? 240 : 150, 1);
+    round(x, y, 5.5f, 0, tilted ? 235 : 150, tilted ? 205 : 125, 1);
+
+    float start = 320 + side * (START_X - 320);
+    button(start, CENTRE_Y, 8, 0, pad->buttons & START);
+    uint32_t bars = pad->buttons & START ? MOD_RGB(20, 20, 20) : MOD_RGB(190, 190, 190);
+    mod_box(start - 3.5f, CENTRE_Y - 4, 2.5f, 8, bars, 1);
+    mod_box(start + 1, CENTRE_Y - 4, 2.5f, 8, bars, 1);
+
+    float buttons = 320 + side * (BUTTONS_X - 320);
+    key(buttons, CENTRE_Y + 4, 0.7f, MOD_GLYPH_A, pad->buttons & A);
+    key(buttons - 24, CENTRE_Y + 14, 0.5f, MOD_GLYPH_B, pad->buttons & B);
+    key(buttons + 25, CENTRE_Y, 0.55f, MOD_GLYPH_X, pad->buttons & X);
+    key(buttons - 5, CENTRE_Y - 23, 0.55f, MOD_GLYPH_Y, pad->buttons & Y);
+    shoulder(stick, CENTRE_Y - 38, "L", pad->buttons & L);
+    shoulder(buttons - 5, CENTRE_Y - 45, "Z", pad->buttons & Z);
+    shoulder(buttons + 25, CENTRE_Y - 38, "R", pad->buttons & R);
+}
+
+static void step(const ModStep *now) {
+    (void)now;
+    for (int player = 0; player < 2; ++player) {
+        unsigned port = MOD_VALUE(unsigned, 0x8040a3c4 + 4 * player);
+        if (port < 4)
+            state->pads[player] = *(const Pad *)(0x802292c0 + 12 * port);
+        else
+            memset(&state->pads[player], 0, sizeof(Pad));
     }
 }
-
-static void step(const ModStep *now) { memcpy(state->pads, now->pads, sizeof(state->pads)); }
 
 static void draw(void) {
     for (int player = 0; player < 2; ++player) {
         const uint8_t *object = MOD_VALUE(const uint8_t *, 0x801d5338 + 4 * player);
         if (object && (MOD_VALUE(uint32_t, object + 0x20c) & 0x01000000))
-            controller(player, player ? 640 - MARGIN - WIDTH : MARGIN);
+            controller(player);
     }
 }
 

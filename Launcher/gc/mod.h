@@ -131,6 +131,13 @@ static inline void mod_text(float x, float y, float size, uint32_t colour, ModAl
 {
     mod_api->text(x, y, size, colour, align, text);
 }
+// The game's button prompts, for mod_text. The font draws them as the pad's own coloured buttons,
+// tinted by `colour`, so use white. From the prompts at 0x8019e608 to 0x8019e68c in main.dol.
+#define MOD_GLYPH_A "\xC3\xBD"
+#define MOD_GLYPH_B "\xC3\xBB"
+#define MOD_GLYPH_X "\xC3\xBE"
+#define MOD_GLYPH_Y "\xC3\xBF"
+
 // A flat box. `opacity` is 0 to 1.
 static inline void mod_box(float x, float y, float width, float height, uint32_t colour, float opacity)
 {
