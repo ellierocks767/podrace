@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   compat:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 10
     outputs:
       emulator: ${{ steps.changes.outputs.emulator }}
@@ -65,7 +65,7 @@ jobs:
   launcher:
     needs: [compat]
     if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
@@ -76,21 +76,24 @@ jobs:
 
       - name: Packages
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pkg-config \
-            libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          (
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pkg-config \
+              libx11-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev
+          ) &
+          apt_pid=$!
+          (
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          ) &
+          rust_pid=$!
+          wait "$apt_pid"
+          wait "$rust_pid"
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          path: |
-            ~/.cargo/registry
-            Launcher/target
-          key: podrace-checks-cargo-${{ hashFiles('Launcher/Cargo.lock') }}
-          restore-keys: |
-            podrace-checks-cargo-
-            podrace-linux-cargo-
+          workspaces: Launcher
+          shared-key: podrace-checks
 
       - name: Tests
         working-directory: Launcher
@@ -103,7 +106,7 @@ jobs:
   gc:
     needs: [compat]
     if: ${{ !cancelled() && needs.compat.outputs.docs_only == '' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
@@ -131,9 +134,17 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Cache llvm-mingw and DXVK
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cache/podrace-llvm-mingw
+            ~/.cache/podrace-dxvk
+          key: podrace-pc-tools-${{ hashFiles('Tools/podrace/fetch-llvm-mingw.sh', 'Tools/podrace/fetch-dxvk.sh') }}
+
       - name: Cross-build PC runner and DLL and run unit tests
         run: |
-          export PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$RUNNER_TEMP"):$PATH"
+          export PATH="$(Tools/podrace/fetch-llvm-mingw.sh "$HOME/.cache/podrace-llvm-mingw"):$PATH"
           Launcher/pc/build.sh "$RUNNER_TEMP/pc"
           python3 Launcher/pc/mods-test.py
           # The examples and the mods for tests aren't in a release, but have to build.
@@ -143,20 +154,22 @@ jobs:
           export PATH="${PATH#*:}"
           test -s "$RUNNER_TEMP/pc/podrace-pc.exe"
           test -s "$RUNNER_TEMP/pc/podrace-pc.dll"
-          Tools/podrace/fetch-dxvk.sh "$RUNNER_TEMP/pc"
+          if [ ! -f "$HOME/.cache/podrace-dxvk/podrace-dxvk.dll" ]; then
+            Tools/podrace/fetch-dxvk.sh "$HOME/.cache/podrace-dxvk"
+          fi
+          install -m 644 "$HOME/.cache/podrace-dxvk"/podrace-dxvk* "$RUNNER_TEMP/pc/"
           test -s "$RUNNER_TEMP/pc/podrace-dxvk.dll"
-          cc -O2 -Wall -Wextra -Werror Launcher/pc/link-test.c -o "$RUNNER_TEMP/link-test"
-          "$RUNNER_TEMP/link-test"
-          cc -O2 -Wall -Wextra -Werror Launcher/pc/repair-test.c -o "$RUNNER_TEMP/repair-test"
-          "$RUNNER_TEMP/repair-test"
-          cc -O2 -Wall -Wextra -Werror Launcher/pc/pacing-test.c -lm -o "$RUNNER_TEMP/pacing-test"
-          "$RUNNER_TEMP/pacing-test"
-          cc -O2 -Wall -Wextra -Werror Launcher/pc/stats-test.c -lm -o "$RUNNER_TEMP/stats-test"
-          "$RUNNER_TEMP/stats-test"
-          cc -O2 -Wall -Wextra -Werror Launcher/pc/replay-test.c -o "$RUNNER_TEMP/replay-test"
-          "$RUNNER_TEMP/replay-test"
-          cc -O2 -Wall -Wextra -Werror Launcher/pc/code-test.c -o "$RUNNER_TEMP/code-test"
-          "$RUNNER_TEMP/code-test"
+          pids=()
+          for spec in link-test: repair-test: pacing-test:-lm stats-test:-lm replay-test: code-test:; do
+            name="${spec%%:*}"
+            libs="${spec#*:}"
+            (
+              cc -O2 -Wall -Wextra -Werror "Launcher/pc/${name}.c" $libs -o "$RUNNER_TEMP/$name"
+              "$RUNNER_TEMP/$name"
+            ) &
+            pids+=($!)
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -187,7 +200,7 @@ jobs:
   emulator:
     needs: [compat]
     if: needs.compat.outputs.emulator != ''
-    runs-on: blacksmith-4vcpu-ubuntu-2204 # the release's runner and compiler, for cache hits
+    runs-on: blacksmith-16vcpu-ubuntu-2204 # the release's OS and compiler, scaled for C++ build speed
     timeout-minutes: 120
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
@@ -195,6 +208,17 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
+
+      - name: Submodule cache key
+        id: submod_key
+        run: echo "hash=$(git ls-tree -r HEAD Externals | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache submodule git objects
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .git/modules
+          key: podrace-submodules-${{ steps.submod_key.outputs.hash }}
+          restore-keys: podrace-submodules-
 
       - name: Submodules (all but Qt and FFmpeg-bin)
         run: Tools/podrace/fetch-submodules.sh Externals/Qt Externals/FFmpeg-bin
@@ -221,6 +245,10 @@ jobs:
           CC: gcc-12
           CXX: g++-12
           CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: "true"
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: pch_defines,time_macros,locale
         run: |
           ccache --zero-stats
           cmake -S . -B build -G Ninja \
@@ -242,4 +270,53 @@ jobs:
           ccache --show-stats
 
       - name: Unit tests
-        run: build/Binaries/Tests/tests --gtest_brief=1
+        run: |
+          # Shard by test suite (not individual test) so intra-suite state dependencies
+          # such as CoreTiming.BasicOrder -> CoreTiming.SharedSlot stay in one process.
+          python3 - <<'PY'
+          import os, subprocess, sys, concurrent.futures
+
+          exe = "build/Binaries/Tests/tests"
+          out = subprocess.check_output([exe, "--gtest_list_tests"], text=True)
+          suites = [line[:-1] for line in out.splitlines() if line and not line.startswith(" ") and line.endswith(".")]
+          shards = min(8, max(1, len(suites)))
+          buckets = [suites[i::shards] for i in range(shards)]
+          root = os.path.join(os.environ["RUNNER_TEMP"], "gtest")
+
+          def run_shard(idx: int, shard_suites: list[str]) -> tuple[int, int, str]:
+              sdir = os.path.join(root, f"shard-{idx}")
+              for sub in ("home", "config", "data", "cache", "tmp"):
+                  os.makedirs(os.path.join(sdir, sub), exist_ok=True)
+              env = dict(
+                  os.environ,
+                  HOME=os.path.join(sdir, "home"),
+                  XDG_CONFIG_HOME=os.path.join(sdir, "config"),
+                  XDG_DATA_HOME=os.path.join(sdir, "data"),
+                  XDG_CACHE_HOME=os.path.join(sdir, "cache"),
+                  TMPDIR=os.path.join(sdir, "tmp"),
+              )
+              filt = ":".join(f"{s}.*" for s in shard_suites)
+              proc = subprocess.run(
+                  [exe, "--gtest_brief=1", f"--gtest_filter={filt}"],
+                  env=env,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              return idx, proc.returncode, proc.stdout
+
+          failed = False
+          with concurrent.futures.ThreadPoolExecutor(max_workers=shards) as pool:
+              futs = [pool.submit(run_shard, i, b) for i, b in enumerate(buckets) if b]
+              for fut in concurrent.futures.as_completed(futs):
+                  idx, rc, log = fut.result()
+                  if rc != 0:
+                      print(f"=== Shard {idx}/{shards} FAILED (exit {rc}) ===", flush=True)
+                      print(log, flush=True)
+                      failed = True
+                  else:
+                      for line in log.splitlines():
+                          if "[==========]" in line or "[  PASSED  ]" in line:
+                              print(f"[shard {idx}] {line}", flush=True)
+          sys.exit(1 if failed else 0)
+          PY
