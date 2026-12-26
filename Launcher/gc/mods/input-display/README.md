@@ -6,6 +6,9 @@ The stick moves in a ring like the portrait's, in the player's colour. A, B, X a
 button prompts. Pause, L, R and Z have no prompts, so the mod draws those to match. What a player holds
 is bright and larger.
 
+While the game shows a hint at the bottom of the screen, both displays move up to clear it, and drop back
+once it has faded out. The room timer moves with them.
+
 ## Evidence
 
 | Function or data | GameCube | Confidence | What it does |
@@ -24,6 +27,8 @@ is bright and larger.
 | `fn_8000D134`, `NuCameraGetViewMtx` | `0x8000d134`, `0x80313268` | confirmed | Multiplies two matrices, and the view matrix the getter returns. |
 | `fn_800272A0` | `0x800272a0` | confirmed | Draws an object with a matrix and an opacity. |
 | `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
+| `lbl_80409570` | `0x80409570` | confirmed | The hint being shown, an entry of the table at `lbl_801DCB5C`, or null. `fn_800D875C` sets it. `fn_800D88B8` clears it once its time is up, after the half second it takes to fade out. |
+| `fn_800D8B70` | `0x800d8b70` | confirmed | Draws the hint, centred on 416 down the screen. It takes one to three lines. |
 
 ## Checked
 
@@ -39,5 +44,10 @@ Run in Podrace's headless emulator on the USA disc, silent, and judged from scre
 - Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
   and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
   screenshots from both sides.
+- All 28 hints forced on screen. The tallest are three lines, and the displays clear them with buttons held
+  and through both fades. The game's own hints in the podrace (level 27) and on foot (level 4), and a
+  forced one in the Gunship Cavalry (level 77).
+- Two linked players through the podrace's hint at the start, with the same mods and options: 4,000 frames,
+  66 matching checksums and five identical screenshots from before, during and after it.
 
-Not run on a GameCube. Other text the game shows at the bottom of the screen wasn't checked.
+Not run on a GameCube.

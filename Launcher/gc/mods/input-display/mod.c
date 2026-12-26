@@ -8,7 +8,11 @@ typedef struct {
 MOD_KEEP(State, state);
 
 // The HUD's portraits are 72 from the sides and 61 from the top. Player 2 mirrors Player 1.
-static const float STICK_X = 72, START_X = 114, BUTTONS_X = 164, CENTRE_Y = 419;
+static const float STICK_X = 72, START_X = 114, BUTTONS_X = 164, RESTING_Y = 419;
+// The game writes its hints across the same place. While one shows, everything moves clear of the tallest,
+// which has three lines. room-timer moves by the same amount.
+static const float HINT_LIFT = 80;
+#define HINT MOD_VALUE(uint32_t, 0x80409570) // The hint being shown, or null. It stays set until faded out.
 static const float RING = 0.16f; // The size of a portrait's ring.
 static const float TRAVEL = 13;
 static const uint32_t REST = MOD_RGB(140, 140, 140), HELD = MOD_RGB(255, 255, 255);
@@ -100,33 +104,33 @@ static void shoulder(float x, float y, const char *text, int held) {
 
 static void controller(int player) {
     const ModPad *pad = &state->pads[player];
-    float side = player ? -1 : 1;
+    float side = player ? -1 : 1, centre = HINT ? RESTING_Y - HINT_LIFT : RESTING_Y;
     float stick = 320 + side * (STICK_X - 320);
-    icon(player ? 200 : 201, stick, CENTRE_Y, RING, 1.001f);
+    icon(player ? 200 : 201, stick, centre, RING, 1.001f);
     if (KEPT_AS_STILL)
         return;
-    round(stick, CENTRE_Y, 19.5f, 0, 0, 0, 0.35f);
+    round(stick, centre, 19.5f, 0, 0, 0, 0.35f);
     int tilted = pad->x || pad->y;
-    float x = stick + pad->x * TRAVEL / 22, y = CENTRE_Y + pad->y * TRAVEL / 22;
+    float x = stick + pad->x * TRAVEL / 22, y = centre + pad->y * TRAVEL / 22;
     round(x, y + 1, 12, 0, 0, 0, 1);
     round(x, y, 10.5f, 0, tilted ? 255 : 170, tilted ? 160 : 90, 1);
     round(x, y, 7, 0, tilted ? 150 : 80, tilted ? 240 : 150, 1);
     round(x, y, 5.5f, 0, tilted ? 235 : 150, tilted ? 205 : 125, 1);
 
     float start = 320 + side * (START_X - 320);
-    button(start, CENTRE_Y, 8, 0, pad->buttons & MOD_PAUSE);
+    button(start, centre, 8, 0, pad->buttons & MOD_PAUSE);
     uint32_t bars = pad->buttons & MOD_PAUSE ? MOD_RGB(20, 20, 20) : MOD_RGB(190, 190, 190);
-    mod_box(start - 3.5f, CENTRE_Y - 4, 2.5f, 8, bars, 1);
-    mod_box(start + 1, CENTRE_Y - 4, 2.5f, 8, bars, 1);
+    mod_box(start - 3.5f, centre - 4, 2.5f, 8, bars, 1);
+    mod_box(start + 1, centre - 4, 2.5f, 8, bars, 1);
 
     float buttons = 320 + side * (BUTTONS_X - 320);
-    key(buttons, CENTRE_Y + 4, 0.7f, MOD_GLYPH_A, REST, pad->buttons & MOD_JUMP);
-    key(buttons - 24, CENTRE_Y + 14, 0.5f, MOD_GLYPH_B, REST_RED, pad->buttons & MOD_ATTACK);
-    key(buttons + 25, CENTRE_Y, 0.55f, MOD_GLYPH_X, REST, pad->buttons & MOD_SPECIAL);
-    key(buttons - 5, CENTRE_Y - 23, 0.55f, MOD_GLYPH_Y, REST, pad->buttons & MOD_TAG);
-    shoulder(stick, CENTRE_Y - 38, "L", pad->buttons & MOD_L);
-    shoulder(buttons - 5, CENTRE_Y - 45, "Z", pad->buttons & MOD_Z);
-    shoulder(buttons + 25, CENTRE_Y - 38, "R", pad->buttons & MOD_R);
+    key(buttons, centre + 4, 0.7f, MOD_GLYPH_A, REST, pad->buttons & MOD_JUMP);
+    key(buttons - 24, centre + 14, 0.5f, MOD_GLYPH_B, REST_RED, pad->buttons & MOD_ATTACK);
+    key(buttons + 25, centre, 0.55f, MOD_GLYPH_X, REST, pad->buttons & MOD_SPECIAL);
+    key(buttons - 5, centre - 23, 0.55f, MOD_GLYPH_Y, REST, pad->buttons & MOD_TAG);
+    shoulder(stick, centre - 38, "L", pad->buttons & MOD_L);
+    shoulder(buttons - 5, centre - 45, "Z", pad->buttons & MOD_Z);
+    shoulder(buttons + 25, centre - 38, "R", pad->buttons & MOD_R);
 }
 
 static void step(const ModStep *now) {
