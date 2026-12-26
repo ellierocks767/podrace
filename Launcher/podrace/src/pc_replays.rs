@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::pc_mods::{self, Used};
+use crate::mods::{self, Used};
 use crate::{pc, pc_saves, replays};
 
 pub const EXTENSION: &str = "podrace-pc";
@@ -554,7 +554,7 @@ pub fn create(
     }
     let mut writer = Writer::new(File::create(&path)?)?;
     let meta = PcMeta {
-        baby_menu: mods.iter().any(|m| m.id == pc_mods::BABY_MENU),
+        baby_menu: mods.iter().any(|m| m.id == mods::BABY_MENU),
         ..meta.clone()
     };
     writer.chunk(TAG_META, &serde_json::to_vec(&meta)?)?;
@@ -954,7 +954,7 @@ mod tests {
 
     fn sample_mods() -> Vec<Used> {
         vec![Used {
-            id: pc_mods::BABY_MENU.into(),
+            id: mods::BABY_MENU.into(),
             name: "Baby menu".into(),
             author: "Someone".into(),
             version: "1.0".into(),

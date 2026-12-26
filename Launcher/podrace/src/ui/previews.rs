@@ -11,7 +11,7 @@ use podrace_proto::{PlayerInfo, RoomSettings};
 const SIZES: [(u32, u32); 2] = [(1000, 680), (820, 560)];
 
 /// An app over an empty folder of its own, with the slow checks already answered.
-pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
+pub(crate) fn app(dir: &std::path::Path, ready: bool) -> App {
     let dirs = settings::Dirs {
         config: dir.join("config"),
         data: dir.join("data"),
@@ -49,7 +49,7 @@ pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
             Ok(pc::Install { exe: path.join(pc::EXE_NAME), root: path }),
         ));
     }
-    let module = |id: &str, name: &str, about: &str, changes_game| crate::pc_mods::Mod {
+    let module = |id: &str, name: &str, about: &str, changes_game| crate::mods::Mod {
         id: id.into(),
         name: name.into(),
         author: "ellierocks".into(),
@@ -59,7 +59,11 @@ pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
         hash: "0011223344556677".into(),
         ..Default::default()
     };
-    app.pc_mods = Some(Ok(vec![
+    app.gc_mods.found = Some(Ok(vec![
+        module("room-timer", "Room timer", "Shows how long the room took, and the time of the room before it.", false),
+        module("room-retry", "Room retry", "Press Z and Start to go back to the start of the room.", true),
+    ]));
+    app.pc_mods.found = Some(Ok(vec![
         module("baby-menu", "Baby menu", "Lists the developers' LEGO Options menu in the pause menu, and lets you pause during cutscenes.", true),
         module("test-hud", "Test HUD", "Draws the frame number and both players' inputs.", false),
     ]));
@@ -69,14 +73,14 @@ pub(super) fn app(dir: &std::path::Path, ready: bool) -> App {
 }
 
 /// Two mods from files, next to those that are part of Podrace.
-fn add_mods(app: &mut App) {
+fn add_mods(app: &mut App, game: RoomMode) {
     std::fs::create_dir_all(&app.dirs.data).unwrap();
-    let Some(Ok(mods)) = &mut app.pc_mods else { return };
+    let Some(Ok(mods)) = &mut app.mods_mut(game).found else { return };
     for (id, name, about, changes_game) in [
         ("moon-gravity", "Moon gravity", "Everyone falls more slowly, so jumps go higher and further.", true),
         ("test-card", "Test card", "Replaces two of the floors with a checkerboard.", false),
     ] {
-        mods.push(crate::pc_mods::Mod {
+        mods.push(crate::mods::Mod {
             id: id.into(),
             name: name.into(),
             author: "Another runner".into(),
@@ -84,11 +88,12 @@ fn add_mods(app: &mut App) {
             about: about.into(),
             changes_game,
             hash: "8899aabbccddeeff".into(),
-            file: Some(format!("/data/pc-mods/{id}.zip").into()),
+            file: Some(format!("/data/mods/{id}.zip").into()),
+            ships: false,
             code: changes_game,
         });
     }
-    app.settings.pc_mods = vec!["moon-gravity".into()];
+    *app.settings.mods_mut(game) = vec!["moon-gravity".into()];
 }
 
 fn replay_list() -> Vec<replays::Replay> {
@@ -106,6 +111,17 @@ fn replay_list() -> Vec<replays::Replay> {
                 revision: Some(1),
                 fast_loads: i == 0,
                 codes: i == 0,
+                mods: if i < 2 {
+                    let used = |id: &str, name: &str| crate::mods::Used {
+                        id: id.into(),
+                        name: name.into(),
+                        version: "1.0".into(),
+                        ..Default::default()
+                    };
+                    vec![used("room-timer", "Room timer"), used("room-retry", "Room retry")]
+                } else {
+                    Vec::new()
+                },
                 ..Default::default()
             },
             frames: if i == 2 { 60 * 73 } else { 60 * 60 * (41 + 7 * i) },
@@ -131,7 +147,7 @@ fn pc_replay_list() -> Vec<pc_replays::PcReplay> {
                 solo: i == 1,
                 ..Default::default()
             },
-            mods: if i == 1 { vec![crate::pc_mods::Used::old_baby_menu(true)] } else { Vec::new() },
+            mods: if i == 1 { vec![crate::mods::Used::old_baby_menu(true)] } else { Vec::new() },
             frames: 60 * 60 * (41 + 7 * i),
             hashes: 200,
             size: 1_420_000,
@@ -158,12 +174,12 @@ fn player(name: &str) -> PlayerInfo {
     }
 }
 
-pub(super) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool) {
+pub(crate) fn enter_room(app: &mut App, mode: RoomMode, seat: u8, partner: bool) {
     let (tx, _) = std::sync::mpsc::channel();
     let mut them = player("Partner");
+    them.mods = Some(crate::mods::game_keys(mode, app.mod_list(mode)));
     if mode == RoomMode::Pc {
         them.game = Some(podrace_proto::PC_JP_1_0.into());
-        them.mods = Some(vec!["baby-menu:0011223344556677".into()]);
     }
     app.lobby = Some(Lobby {
         mode,
@@ -216,30 +232,36 @@ fn render_page_previews() {
             a.code_open = Some(1);
         }),
         ("codes-empty", |a, _| a.page = Page::Codes),
-        ("mods", |a, _| {
+        ("mods", |a, mode| {
             a.page = Page::Mods;
-            a.settings.pc_mods = vec!["baby-menu".into(), "test-hud".into(), "old-mod".into()];
+            let mut on: Vec<_> = a.mod_list(mode).iter().map(|m| m.id.clone()).collect();
+            on.push("old-mod".into());
+            *a.settings.mods_mut(mode) = on;
         }),
         ("mods-guest", |a, mode| {
             enter_room(a, mode, 1, true);
             a.page = Page::Mods;
-            let baby = a.pc_mod_list()[0].room_mod();
-            a.lobby.as_mut().unwrap().room_settings.mods = vec![baby];
+            let picked = a.mod_list(mode)[0].room_mod();
+            a.lobby.as_mut().unwrap().room_settings.mods = vec![picked];
         }),
-        ("mods-adding", |a, _| {
-            add_mods(a);
+        ("mods-adding", |a, mode| {
+            add_mods(a, mode);
             a.page = Page::Mods;
             let file = a.dirs.data.join("moon-gravity.zip");
-            std::fs::write(&file, crate::pc_mod_files::tests::code_mod("moon-gravity", true)).unwrap();
-            a.adding_pc_mod = Some(crate::pc_mod_files::open(&file, &[]).unwrap());
+            let zip = match mode {
+                RoomMode::GameCube => crate::mod_files::tests::gc_mod("moon-gravity", true),
+                RoomMode::Pc => crate::mod_files::tests::code_mod("moon-gravity", true),
+            };
+            std::fs::write(&file, zip).unwrap();
+            a.mods_mut(mode).adding = Some(crate::mod_files::open(mode, &file, &[]).unwrap());
         }),
-        ("mods-added", |a, _| {
-            add_mods(a);
+        ("mods-added", |a, mode| {
+            add_mods(a, mode);
             a.page = Page::Mods;
             a.notice = Some("Added Test card 1.0. It's off until you turn it on.".into());
         }),
         ("mods-removing", |a, mode| {
-            add_mods(a);
+            add_mods(a, mode);
             enter_room(a, mode, 1, true);
             a.page = Page::Mods;
             a.lobby.as_mut().unwrap().room_settings.mods = vec![podrace_proto::RoomMod {
@@ -248,10 +270,13 @@ fn render_page_previews() {
                 version: "0.3".into(),
                 hash: "ffff".into(),
             }];
-            a.removing_pc_mod = a.pc_mod_list()[2].file.clone();
-            a.broken_pc_mods = vec![crate::pc_mod_files::Broken {
-                path: "/data/pc-mods/old-mod.zip".into(),
+            let removing = a.mod_list(mode)[2].file.clone();
+            let list = a.mods_mut(mode);
+            list.removing = removing;
+            list.broken = vec![crate::mod_files::Broken {
+                path: "/data/mods/old-mod.zip".into(),
                 why: "The .zip is damaged. Get it again.".into(),
+                ships: false,
             }];
         }),
         ("replays", |a, _| a.page = Page::Replays),
@@ -312,9 +337,13 @@ fn render_page_previews() {
             let settings = &mut a.lobby.as_mut().unwrap().room_settings;
             settings.nametags = false;
             settings.fast_loads = true;
+            let (id, name) = match mode {
+                RoomMode::GameCube => ("room-retry", "Room retry"),
+                RoomMode::Pc => ("baby-menu", "Baby menu"),
+            };
             settings.mods = vec![podrace_proto::RoomMod {
-                id: "baby-menu".into(),
-                name: "Baby menu".into(),
+                id: id.into(),
+                name: name.into(),
                 version: "1.1".into(),
                 hash: "ffff".into(),
             }];
@@ -361,7 +390,7 @@ fn render_page_previews() {
         for (game, mode) in [("gc", RoomMode::GameCube), ("pc", RoomMode::Pc)] {
             if match game {
                 "pc" => name.starts_with("codes") || name == "room-spectate",
-                _ => name == "playing" || name.starts_with("mods"),
+                _ => name == "playing",
             } {
                 continue;
             }

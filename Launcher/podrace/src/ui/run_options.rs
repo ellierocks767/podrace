@@ -35,8 +35,8 @@ impl App {
             });
         }
 
+        let on = self.mods_on();
         if pc {
-            let on = self.mods_on();
             if picked_row(ui, "Mods", &on, true) {
                 self.page = Page::Mods;
             }
@@ -76,6 +76,9 @@ impl App {
                 "Host plays both ports. Guest watches.",
                 "Port 2 uses the controller in adapter port 2, or your port 2 bindings. The guest watches a few frames behind, without rollback.");
             watching = host_spectator.unwrap_or(lobby.spectator);
+        }
+        if picked_row(ui, "Mods", &on, !guest) {
+            self.page = Page::Mods;
         }
         if picked_row(ui, "Gecko codes", &names, !guest) {
             self.page = Page::Codes;
@@ -312,12 +315,18 @@ mod tests {
         let lobby = app.lobby.as_mut().unwrap();
         lobby.room_settings.spectator = true;
         lobby.room_settings.code_names = vec!["Nocuts Noships 3.9".into()];
+        lobby.room_settings.mods = vec![podrace_proto::RoomMod {
+            id: "room-retry".into(),
+            name: "Room retry".into(),
+            ..Default::default()
+        }];
         let guest = render(&mut app, 820.0, true);
         for label in [
             "Player names",
             "Fast loads",
             "Spectator mode",
             "Nocuts Noships 3.9",
+            "Room retry",
             "Spectator mode has no rollback.",
             "The host picks these for both players.",
         ] {

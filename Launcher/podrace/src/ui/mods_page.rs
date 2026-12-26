@@ -1,8 +1,8 @@
-//! The PC game's Mods page.
+//! The Mods page, for the version of the game that Podrace shows.
 
 use super::*;
-use crate::pc_mod_files::{self, Package};
-use crate::pc_mods::Mod;
+use crate::mod_files::{self, Package};
+use crate::mods::Mod;
 use std::path::{Path, PathBuf};
 
 /// One mod's line on the page.
@@ -12,13 +12,16 @@ struct Row {
     version: String,
     author: String,
     about: String,
+    /// Both players of a room run it, so the host picks it.
+    shared: bool,
+    /// More than how it looks.
     changes_game: bool,
     on: bool,
     /// The host decides this one.
     host: bool,
     /// Turned on, but this Podrace doesn't have it.
     missing: bool,
-    /// The file it was added from, and its hash.
+    /// The file that the player added it from, and its hash.
     file: Option<(PathBuf, String)>,
 }
 
@@ -34,38 +37,46 @@ fn quiet(text: &str) -> egui::Button<'_> {
 }
 
 impl App {
+    /// The version of the game that the pages are about.
+    pub(super) fn shown_game(&self) -> RoomMode {
+        if self.settings.play_pc { RoomMode::Pc } else { RoomMode::GameCube }
+    }
+
     /// In someone else's room: the mods its host picked.
     fn host_mods(&self) -> Option<&[podrace_proto::RoomMod]> {
-        let lobby = self.lobby.as_ref().filter(|l| l.mode == RoomMode::Pc && l.seat != 0)?;
+        let lobby = self.lobby.as_ref().filter(|l| l.mode == self.shown_game() && l.seat != 0)?;
         Some(&lobby.room_settings.mods)
     }
 
     fn mod_rows(&self) -> Vec<Row> {
+        let game = self.shown_game();
         let host = self.host_mods();
-        let old_baby_menu = host.is_some_and(|mods| mods.is_empty())
+        let old_baby_menu = game == RoomMode::Pc
+            && host.is_some_and(|mods| mods.is_empty())
             && self.lobby.as_ref().is_some_and(|l| l.room_settings.baby_menu);
         let row = |m: &Mod| {
-            let theirs = host.filter(|_| m.changes_game);
+            let theirs = host.filter(|_| m.shared(game));
             Row {
                 id: m.id.clone(),
                 name: m.name.clone(),
                 version: m.version.clone(),
                 author: m.author.clone(),
                 about: m.about.clone(),
+                shared: m.shared(game),
                 changes_game: m.changes_game,
                 on: match theirs {
                     Some(mods) => {
                         mods.iter().any(|h| h.id == m.id)
-                            || old_baby_menu && m.id == crate::pc_mods::BABY_MENU
+                            || old_baby_menu && m.id == crate::mods::BABY_MENU
                     }
-                    None => self.settings.pc_mods.contains(&m.id),
+                    None => self.settings.mods(game).contains(&m.id),
                 },
                 host: theirs.is_some(),
                 missing: false,
-                file: m.file.clone().map(|file| (file, m.hash.clone())),
+                file: m.file.clone().filter(|_| m.added()).map(|file| (file, m.hash.clone())),
             }
         };
-        let list = self.pc_mod_list();
+        let list = self.mod_list(game);
         let mut rows: Vec<Row> = list.iter().map(row).collect();
         let here = |id: &str| list.iter().any(|m| m.id == id);
         let missing = |id: &str, name: &str, version: &str, host| Row {
@@ -74,6 +85,7 @@ impl App {
             version: version.into(),
             author: String::new(),
             about: String::new(),
+            shared: true,
             changes_game: true,
             on: true,
             host,
@@ -83,7 +95,9 @@ impl App {
         for m in host.unwrap_or_default().iter().filter(|m| !here(&m.id)) {
             rows.push(missing(&m.id, &m.name, &m.version, true));
         }
-        for id in self.settings.pc_mods.iter().filter(|id| !here(id)) {
+        // A guest's own don't run in a GameCube room.
+        let mine = self.settings.mods(game).iter().filter(|_| game == RoomMode::Pc || host.is_none());
+        for id in mine.filter(|id| !here(id)) {
             rows.push(missing(id, id, "", false));
         }
         rows
@@ -95,7 +109,18 @@ impl App {
     }
 
     pub(super) fn mods_page(&mut self, ui: &mut egui::Ui) {
-        let in_run = self.run.as_ref().is_some_and(|r| r.mode == RoomMode::Pc);
+        let game = self.shown_game();
+        let in_run = self.run.as_ref().is_some_and(|r| r.mode == game);
+        let (about, guest) = match game {
+            RoomMode::GameCube => (
+                "Mods you turn on run in every game. In a room, both players run the ones that the host has on.",
+                "You're a guest in a room: the host picks the mods.",
+            ),
+            RoomMode::Pc => (
+                "Mods you turn on run in every game. In a room, the host picks the ones that change the game.",
+                "You're a guest in a room: the host's choice applies to mods that change the game.",
+            ),
+        };
         let mut rows = self.mod_rows();
         let before: Vec<bool> = rows.iter().map(|r| r.on).collect();
         let mut action = None;
@@ -108,20 +133,16 @@ impl App {
                 page_header(
                     ui,
                     "Mods",
-                    "Mods you turn on run in every game. In a room, the host picks the ones that change the game.",
+                    about,
                     [Face::Maul, Face::Sidious],
                 );
                 self.banners(ui);
                 if in_run {
                     banner_fixed(ui, "Stop the game first to change your mods.", ACCENT);
                 } else if self.host_mods().is_some() {
-                    banner_fixed(
-                        ui,
-                        "You're a guest in a room: the host's choice applies to mods that change the game.",
-                        ACCENT,
-                    );
+                    banner_fixed(ui, guest, ACCENT);
                 }
-                if let Some(Err(why)) = &self.pc_mods {
+                if let Some(Err(why)) = &self.mods(game).found {
                     banner_fixed(ui, why, BAD);
                 }
                 ui.horizontal(|ui| {
@@ -151,7 +172,7 @@ impl App {
                 });
                 self.adding_mod(ui, in_run);
                 if !rows.is_empty() {
-                    let removing = self.removing_pc_mod.as_deref();
+                    let removing = self.mods(game).removing.as_deref();
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 6.0;
@@ -163,16 +184,19 @@ impl App {
                         }
                     });
                 }
-                if !self.broken_pc_mods.is_empty() {
-                    let removing = self.removing_pc_mod.as_deref();
+                if !self.mods(game).broken.is_empty() {
+                    let removing = self.mods(game).removing.as_deref();
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 6.0;
                         heading(ui, "Files Podrace can't use");
-                        for file in &self.broken_pc_mods {
+                        for file in &self.mods(game).broken {
                             let name = file.path.file_name().unwrap_or_default().to_string_lossy();
                             ui.add(egui::Label::new(RichText::new(name).color(TEXT)).truncate());
                             ui.add(egui::Label::new(RichText::new(&file.why).small().color(BAD)).wrap());
+                            if file.ships {
+                                continue;
+                            }
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().button_padding.x = 0.0;
                                 ui.spacing_mut().item_spacing.x = 14.0;
@@ -191,9 +215,10 @@ impl App {
         // Only what the player clicked: a file added above can have changed the rest.
         let clicked: Vec<_> = rows.iter().zip(before).filter(|(r, was)| !r.host && r.on != *was).collect();
         for (row, _) in &clicked {
-            self.settings.pc_mods.retain(|id| *id != row.id);
+            let ids = self.settings.mods_mut(game);
+            ids.retain(|id| *id != row.id);
             if row.on {
-                self.settings.pc_mods.push(row.id.clone());
+                ids.push(row.id.clone());
             }
         }
         if !clicked.is_empty() {
@@ -203,7 +228,7 @@ impl App {
         }
         match action {
             Some(Action::Folder(path)) => crate::open_path(&path),
-            Some(Action::AskRemove(path)) => self.removing_pc_mod = path,
+            Some(Action::AskRemove(path)) => self.mods_mut(game).removing = path,
             Some(Action::Remove(path)) => self.remove_mod(&path),
             None => {}
         }
@@ -212,21 +237,23 @@ impl App {
     /// Adds the mod in the file that the player picked. One with code waits for them to say that they
     /// trust it.
     fn open_mod_file(&mut self, path: &Path) {
-        (self.error, self.notice, self.adding_pc_mod) = (None, None, None);
-        match pc_mod_files::open(path, self.pc_mod_list()) {
+        let game = self.shown_game();
+        (self.error, self.notice, self.mods_mut(game).adding) = (None, None, None);
+        match mod_files::open(game, path, self.mod_list(game)) {
             Err(why) => self.error = Some(why),
-            Ok(package) if self.pc_mod_list().iter().any(|m| m.hash == package.info.hash) => {
+            Ok(package) if self.mod_list(game).iter().any(|m| m.hash == package.info.hash) => {
                 self.notice = Some(format!("You already have {} {}.", package.info.name, package.info.version));
             }
-            Ok(package) if package.info.code => self.adding_pc_mod = Some(package),
+            Ok(package) if package.info.code => self.mods_mut(game).adding = Some(package),
             Ok(package) => self.add_mod(&package),
         }
     }
 
     fn add_mod(&mut self, package: &Package) {
+        let game = self.shown_game();
         let new = &package.info;
-        let update = self.pc_mod_list().iter().any(|m| m.id == new.id);
-        if let Err(why) = pc_mod_files::add(&self.dirs.data, package) {
+        let update = self.mod_list(game).iter().any(|m| m.id == new.id);
+        if let Err(why) = mod_files::add(game, &self.dirs.data, package) {
             self.error = Some(why);
             return;
         }
@@ -235,8 +262,8 @@ impl App {
             self.notice = Some(format!("Updated {name}."));
         } else {
             // Its id can still be there from before it was removed by hand.
-            self.settings.pc_mods.retain(|id| *id != new.id);
-            let host = new.changes_game && self.host_mods().is_some_and(|mods| mods.iter().any(|m| m.id == new.id));
+            self.settings.mods_mut(game).retain(|id| *id != new.id);
+            let host = new.shared(game) && self.host_mods().is_some_and(|mods| mods.iter().any(|m| m.id == new.id));
             let state = if host { "The host has it on." } else { "It's off until you turn it on." };
             self.notice = Some(format!("Added {name}. {state}"));
         }
@@ -244,16 +271,17 @@ impl App {
     }
 
     fn remove_mod(&mut self, file: &Path) {
-        self.removing_pc_mod = None;
-        let removed = pc_mod_files::remove(file);
-        self.load_pc_mods();
+        let game = self.shown_game();
+        self.mods_mut(game).removing = None;
+        let removed = mod_files::remove(file);
+        self.load_mods(game);
         match removed {
             Err(why) => self.error = Some(why),
             Ok(()) => {
                 // One that Podrace has itself by now stays as it was.
                 let id = file.file_stem().unwrap_or_default();
-                if !self.pc_mod_list().iter().any(|m| *id == *m.id) {
-                    self.settings.pc_mods.retain(|on| *id != **on);
+                if !self.mod_list(game).iter().any(|m| *id == *m.id) {
+                    self.settings.mods_mut(game).retain(|on| *id != **on);
                 }
             }
         }
@@ -261,7 +289,7 @@ impl App {
     }
 
     fn mod_files_changed(&mut self) {
-        self.load_pc_mods();
+        self.load_mods(self.shown_game());
         self.settings.save(&self.dirs);
         self.sync_host_room_settings();
         self.tell_mods();
@@ -269,9 +297,23 @@ impl App {
 
     /// Asks whether to add a mod that has code.
     fn adding_mod(&mut self, ui: &mut egui::Ui, locked: bool) {
-        let Some(package) = &self.adding_pc_mod else { return };
+        let game = self.shown_game();
+        let Some(package) = &self.mods(game).adding else { return };
+        let risk = match game {
+            RoomMode::GameCube => {
+                "This mod has code, and Podrace can't check what it does. It runs inside the emulated GameCube, \
+                 so it isn't meant to reach the rest of your PC, but it can crash the game, damage your save \
+                 files, or misuse a mistake in the emulator. Only add it if you trust whoever made it and whoever sent \
+                 it to you."
+            }
+            RoomMode::Pc => {
+                "This mod has code, and Podrace can't check what it does. A mod made to do harm could \
+                 take over your PC, so only add it if you trust whoever made it and whoever sent it \
+                 to you."
+            }
+        };
         let new = &package.info;
-        let old = self.pc_mod_list().iter().find(|m| m.id == new.id);
+        let old = self.mod_list(game).iter().find(|m| m.id == new.id);
         let mut choice = None;
         banner_frame(ACCENT).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -284,17 +326,7 @@ impl App {
             };
             ui.add(egui::Label::new(RichText::new(title).strong().color(TEXT)).wrap());
             ui.add(egui::Label::new(RichText::new(format!("by {} · {}", new.author, new.about)).color(WEAK)).wrap());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "This mod has code, and Podrace can't check what it does. A mod made to do harm could \
-                         take over your PC, so only add it if you trust whoever made it and whoever sent it \
-                         to you.",
-                    )
-                    .color(ACCENT),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(risk).color(ACCENT)).wrap());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let add = egui::Button::new(RichText::new("I trust it, add it").color(INK))
@@ -309,7 +341,7 @@ impl App {
             });
         });
         if let Some(add) = choice {
-            let package = self.adding_pc_mod.take().unwrap();
+            let package = self.mods_mut(game).adding.take().unwrap();
             if add {
                 self.add_mod(&package);
             }
@@ -360,10 +392,11 @@ fn mod_row(
             });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !row.missing {
-                let (kind, tip) = if row.changes_game {
-                    ("Changes the game", "In a room both games run it, and the host picks it.")
+                let kind = if row.changes_game { "Changes the game" } else { "Looks only" };
+                let tip = if row.shared {
+                    "In a room both games run it, and the host picks it."
                 } else {
-                    ("Looks only", "Only you see it. In a room each player picks their own.")
+                    "Only you see it. In a room each player picks their own."
                 };
                 ui.label(RichText::new(kind).small().color(FAINT)).on_hover_text(tip);
             }
@@ -407,6 +440,12 @@ mod tests {
     use super::*;
     use crate::ui::previews;
 
+    fn app(dir: &Path, game: RoomMode) -> App {
+        let mut app = previews::app(dir, true);
+        app.settings.play_pc = game == RoomMode::Pc;
+        app
+    }
+
     fn on(app: &App) -> Vec<(String, bool, bool)> {
         app.mod_rows().into_iter().map(|r| (r.id, r.on, r.missing)).collect()
     }
@@ -414,7 +453,7 @@ mod tests {
     #[test]
     fn a_guest_sees_the_hosts_choice_and_keeps_their_own() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
+        let mut app = app(dir.path(), RoomMode::Pc);
         app.settings.pc_mods = vec!["baby-menu".into(), "gone".into()];
         let row = |id: &str, on, missing| (id.to_string(), on, missing);
         let [baby, hud] = ["baby-menu", "test-hud"];
@@ -437,6 +476,53 @@ mod tests {
         assert!(on(&app)[0].1);
     }
 
+    #[test]
+    fn the_gamecube_host_picks_every_mod() {
+        let game = RoomMode::GameCube;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), game);
+        app.settings.gc_mods = vec!["room-timer".into(), "gone".into()];
+        app.settings.pc_mods = vec!["test-hud".into()];
+        let row = |id: &str, on, missing| (id.to_string(), on, missing);
+        let [timer, retry] = ["room-timer", "room-retry"];
+        assert_eq!(on(&app), [row(timer, true, false), row(retry, false, false), row("gone", true, true)]);
+
+        // The timer changes only what's drawn, and still follows the host.
+        previews::enter_room(&mut app, game, 1, true);
+        assert_eq!(on(&app), [row(timer, false, false), row(retry, false, false)]);
+        let picked = app.mod_list(game)[0].room_mod();
+        app.lobby.as_mut().unwrap().room_settings.mods = vec![picked];
+        assert_eq!(app.mods_on(), ["Room timer"]);
+        assert!(app.mod_rows().iter().all(|r| r.shared));
+        assert_eq!(app.settings.gc_mods, [timer, "gone"], "their own choice stays");
+    }
+
+    #[test]
+    fn each_page_adds_only_mods_for_its_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), RoomMode::GameCube);
+        let file = dir.path().join("moon.zip");
+        std::fs::write(&file, mod_files::tests::code_mod("moon", true)).unwrap();
+        app.open_mod_file(&file);
+        assert!(app.gc_mods.adding.is_none());
+        assert!(app.error.take().unwrap().contains("a mod for the PC version"));
+
+        std::fs::write(&file, mod_files::tests::gc_mod("moon", true)).unwrap();
+        app.open_mod_file(&file);
+        let package = app.gc_mods.adding.take().unwrap();
+        app.add_mod(&package);
+        assert_eq!(app.error, None);
+        let ids = |game| mod_files::list(game, &app.dirs.data).0.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(RoomMode::GameCube), ["moon"]);
+        assert!(ids(RoomMode::Pc).is_empty());
+        assert!(app.settings.gc_mods.is_empty(), "it starts off");
+
+        app.settings.play_pc = true;
+        app.open_mod_file(&file);
+        assert!(app.pc_mods.adding.is_none());
+        assert!(app.error.unwrap().contains("a mod for the GameCube version"));
+    }
+
     #[derive(Debug)]
     struct Dropped(PathBuf);
 
@@ -453,10 +539,10 @@ mod tests {
     #[test]
     fn a_dropped_file_starts_off_even_if_its_id_was_on_before() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
+        let mut app = app(dir.path(), RoomMode::Pc);
         app.settings.pc_mods = vec!["looks".into(), "gone".into()];
         let file = dir.path().join("looks.zip");
-        std::fs::write(&file, pc_mod_files::tests::texture_mod("looks")).unwrap();
+        std::fs::write(&file, mod_files::tests::texture_mod("looks")).unwrap();
         let input = egui::RawInput {
             dropped_files: vec![std::sync::Arc::new(Dropped(file))],
             ..Default::default()
@@ -471,29 +557,29 @@ mod tests {
     #[test]
     fn a_mod_with_code_waits_for_the_player_and_starts_off() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = previews::app(dir.path(), true);
+        let mut app = app(dir.path(), RoomMode::Pc);
         let file = dir.path().join("Moon (2).zip");
-        std::fs::write(&file, pc_mod_files::tests::code_mod("moon", true)).unwrap();
+        std::fs::write(&file, mod_files::tests::code_mod("moon", true)).unwrap();
         app.open_mod_file(&file);
-        let list = || pc_mod_files::list(&dir.path().join("data")).0;
+        let list = || mod_files::list(RoomMode::Pc, &dir.path().join("data")).0;
         assert_eq!(list(), [], "not before they say so");
-        let package = app.adding_pc_mod.take().unwrap();
+        let package = app.pc_mods.adding.take().unwrap();
         app.settings.pc_mods = vec!["moon".into()];
         app.add_mod(&package);
         let added = list().pop().unwrap();
         assert_eq!((added.id.as_str(), app.settings.pc_mods.len()), ("moon", 0));
 
         // Another file for it keeps it on, and removing it turns it off.
-        app.pc_mods = Some(Ok(vec![added.clone()]));
+        app.pc_mods.found = Some(Ok(vec![added.clone()]));
         app.settings.pc_mods = vec!["moon".into()];
         app.open_mod_file(&file);
-        assert!(app.adding_pc_mod.is_none() && app.notice.take().unwrap().contains("already have"));
-        std::fs::write(&file, pc_mod_files::tests::code_mod("moon", false)).unwrap();
+        assert!(app.pc_mods.adding.is_none() && app.notice.take().unwrap().contains("already have"));
+        std::fs::write(&file, mod_files::tests::code_mod("moon", false)).unwrap();
         app.open_mod_file(&file);
-        let package = app.adding_pc_mod.take().unwrap();
+        let package = app.pc_mods.adding.take().unwrap();
         app.add_mod(&package);
         assert_eq!(app.settings.pc_mods, ["moon"]);
-        app.pc_mods = Some(Ok(vec![added.clone()]));
+        app.pc_mods.found = Some(Ok(vec![added.clone()]));
         app.remove_mod(added.file.as_deref().unwrap());
         assert!(app.settings.pc_mods.is_empty() && list().is_empty());
 

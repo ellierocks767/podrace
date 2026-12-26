@@ -24,20 +24,18 @@ impl App {
         };
         let replays = (self.playback.is_some() || self.pc_playback.is_some())
             .then(|| "playing".to_string());
-        let mods = if self.settings.play_pc { self.mods_on().len() } else { 0 };
+        let mods = self.mods_on().len();
         let on = |n: usize| (n > 0).then(|| format!("{n} on"));
-        let runs = if self.settings.play_pc {
-            (Page::Mods, "Mods", on(mods))
-        } else {
-            (Page::Codes, "Gecko codes", on(active))
-        };
+        let codes = (!self.settings.play_pc).then(|| (Page::Codes, "Gecko codes", on(active)));
         let pages = [
             (Page::Play, "Play", play),
             (Page::Replays, "Replays", replays),
-            runs,
+            (Page::Mods, "Mods", on(mods)),
+        ];
+        let pages = pages.into_iter().chain(codes).chain([
             (Page::Controls, "Controls", None),
             (Page::Settings, "Settings", None),
-        ];
+        ]);
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, label, badge) in pages {
             if nav_item(ui, label, self.page == page, badge.as_deref()).clicked() {

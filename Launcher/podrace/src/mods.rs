@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The PC game's mods. Those that are part of Podrace are built into `podrace-pc.dll` from
-//! `Launcher/pc/mods`, and `Launcher/pc/mods.py` puts the list of them in the DLL. The player can add
-//! others from files (`pc_mod_files`). All stay off until the launcher names them to the game.
+//! Mods for both versions of the game. The PC's that are part of Podrace are built into `podrace-pc.dll`
+//! from `Launcher/pc/mods`, and `Launcher/pc/mods.py` puts the list of them in the DLL. The GameCube's
+//! come as files in the emulator's Sys folder (`gc_mods`). The player can add others from files
+//! (`mod_files`). All stay off until the launcher names them to the game.
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::pc;
+use crate::RoomMode;
 
 /// Comes before the list in the DLL. `mods.py` has the same line.
 const MARKER: &[u8] = b"PODRACE-PC-MODS\n";
@@ -26,12 +28,15 @@ pub struct Mod {
     pub about: String,
     /// Off for one that only changes how the game looks.
     pub changes_game: bool,
-    /// Of its source, or of the file that the player added, so that two builds with the same version
-    /// but different code aren't taken for the same mod.
+    /// Of its source, or of its file, so that two builds with the same version but different code aren't
+    /// taken for the same mod.
     pub hash: String,
-    /// The file it came from. None for one that is part of Podrace.
+    /// The file it came from. None for one that is built into Podrace's DLL.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    /// The file came with Podrace.
+    #[serde(skip)]
+    pub ships: bool,
     /// It has code. Not known for one that is part of Podrace.
     #[serde(skip)]
     pub code: bool,
@@ -39,7 +44,13 @@ pub struct Mod {
 
 impl Mod {
     pub fn added(&self) -> bool {
-        self.file.is_some()
+        self.file.is_some() && !self.ships
+    }
+
+    /// Whether both players of a room need it, so the host picks it. The GameCube game compares all of
+    /// its memory between the two, where each mod has its code.
+    pub fn shared(&self, game: RoomMode) -> bool {
+        needed(game, self.changes_game)
     }
 
     pub fn room_mod(&self) -> RoomMod {
@@ -50,6 +61,10 @@ impl Mod {
             hash: self.hash.clone(),
         }
     }
+}
+
+fn needed(game: RoomMode, changes_game: bool) -> bool {
+    game == RoomMode::GameCube || changes_game
 }
 
 /// A mod that was on in a replay. A field missing from the file is empty.
@@ -130,13 +145,13 @@ fn read(dll: &Path) -> Result<Vec<Mod>, String> {
     })
 }
 
-/// The mods in this Podrace, then those in `added`. One that has become part of Podrace since it was
+/// The PC mods in this Podrace, then those in `added`. One that has become part of Podrace since it was
 /// added is only listed as that.
 pub fn all(added: Vec<Mod>) -> Result<Vec<Mod>, String> {
     Ok(join(read(&pc::find_runner()?.with_extension("dll"))?, added))
 }
 
-fn join(mut mods: Vec<Mod>, added: Vec<Mod>) -> Vec<Mod> {
+pub fn join(mut mods: Vec<Mod>, added: Vec<Mod>) -> Vec<Mod> {
     let ships = mods.len();
     for module in added {
         if !mods[..ships].iter().any(|m| m.id == module.id) {
@@ -160,15 +175,16 @@ pub fn pick(all: &[Mod], ids: &[String]) -> Result<Vec<Mod>, String> {
         .collect()
 }
 
-/// The mods that change the game in a room, or why its two players can't run them. Each player's own
+/// The mods that both players of a room run, or why its two players can't run them. Each player's own
 /// Podrace checks this, before it is ready and again when the run starts.
 pub fn for_room(
+    game: RoomMode,
     all: &[Mod],
     settings: &RoomSettings,
     peer: &PlayerInfo,
 ) -> Result<Vec<Mod>, String> {
     let mut wanted = settings.mods.clone();
-    if wanted.is_empty() && settings.baby_menu {
+    if game == RoomMode::Pc && wanted.is_empty() && settings.baby_menu {
         // All that a Podrace or room server from before 0.9.0 passes on.
         wanted = pick(all, &[BABY_MENU.into()])?.iter().map(Mod::room_mod).collect();
     }
@@ -189,7 +205,7 @@ pub fn for_room(
             };
             format!("{who} another build of the mod {label}. Both players need the same one: {fix}.")
         };
-        if here.hash != wanted.hash || !here.changes_game {
+        if here.hash != wanted.hash || !here.shared(game) {
             return Err(other_build("You have"));
         }
         let start = format!("{}:", wanted.id);
@@ -209,7 +225,7 @@ pub fn for_room(
                     peer.name
                 ));
             }
-            None if wanted.id == BABY_MENU => {}
+            None if game == RoomMode::Pc && wanted.id == BABY_MENU => {}
             None => {
                 return Err(format!(
                     "The mod {label} needs a newer Podrace for {} or a newer room server. Turn it off to play here.",
@@ -244,22 +260,22 @@ const GAME: &str = "pc_mods_game";
 pub struct Told {
     /// Those that change only what they see, for the replay.
     pub looks: Vec<Used>,
-    /// The keys of those they have that change the game, if they have changed since they joined. None
+    /// The keys of those they have that a room can run, if they have changed since they joined. None
     /// from a Podrace that couldn't add mods.
     pub have: Option<Vec<String>>,
 }
 
 /// The keys of the mods in `all` that a room can run.
-pub fn game_keys(all: &[Mod]) -> Vec<String> {
-    all.iter().filter(|m| m.changes_game).map(|m| m.room_mod().key()).collect()
+pub fn game_keys(game: RoomMode, all: &[Mod]) -> Vec<String> {
+    all.iter().filter(|m| m.shared(game)).map(|m| m.room_mod().key()).collect()
 }
 
-/// Tells the partner which mods change only what this player sees, and which that change the game this
+/// Tells the partner which mods change only what this player sees, and which ones for both players this
 /// player has now: one can be added while in a room.
-pub fn to_message(looks: &[Mod], all: &[Mod]) -> Value {
+pub fn to_message(game: RoomMode, looks: &[Mod], all: &[Mod]) -> Value {
     json!({
         MESSAGE: looks.iter().map(|m| Used::new(m, &[])).collect::<Vec<_>>(),
-        GAME: game_keys(all),
+        GAME: game_keys(game, all),
     })
 }
 
@@ -285,36 +301,38 @@ pub fn from_message(data: &Value) -> Option<Told> {
 }
 
 /// What to turn on to play back a replay recorded in `seat`, and what to tell the player about it.
-/// One that changes the game has to be in `all`. One that doesn't can be left out.
+/// One that both players needed has to be in `all`. One that didn't change the PC game can be left out.
 pub fn for_playback(
+    game: RoomMode,
     all: Result<&[Mod], String>,
     used: &[Used],
     seat: u8,
 ) -> Result<(Vec<Mod>, Option<String>), String> {
     let used: Vec<&Used> =
-        used.iter().filter(|m| m.changes_game || m.seats.contains(&seat)).collect();
+        used.iter().filter(|m| needed(game, m.changes_game) || m.seats.contains(&seat)).collect();
     if used.is_empty() {
         return Ok((Vec::new(), None));
     }
-    match_up(all?, &used)
+    match_up(game, all?, &used)
 }
 
-fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
+fn match_up(game: RoomMode, all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), String> {
     let mut mods = Vec::new();
     let mut notes = Vec::new();
     for used in used {
+        let needed = needed(game, used.changes_game);
         let label = used.label();
         let added = if used.added { format!(", which a player added from a file ({})", used.hash) } else { String::new() };
         let here = all.iter().find(|m| m.id == used.id);
         // Older files don't say which version it was.
         let other = here.filter(|here| !used.hash.is_empty() && used.hash != here.hash);
         match here {
-            Some(here) if here.changes_game && !used.changes_game => notes.push(format!(
+            Some(here) if here.shared(game) && !needed => notes.push(format!(
                 "It used the mod {label}, which only changed how the game looked. Your {} changes the \
                  game, so the replay plays without it.",
                 here.version
             )),
-            Some(here) if other.is_some() && used.changes_game && used.added && here.added() => {
+            Some(here) if other.is_some() && needed && used.added && here.added() => {
                 return Err(format!(
                     "This replay used the mod {label}{added}, and you have another build of it ({}). To \
                      watch it, ask for that file and add it on the Mods page.",
@@ -323,7 +341,7 @@ fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), S
             }
             Some(here) => {
                 mods.push(here.clone());
-                if other.is_some() && used.changes_game {
+                if other.is_some() && needed {
                     notes.push(format!(
                         "It used the mod {label}{added}, and you have another build of it ({}), so it \
                          may play differently.",
@@ -331,13 +349,13 @@ fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), S
                     ));
                 }
             }
-            None if used.changes_game && used.added => {
+            None if needed && used.added => {
                 return Err(format!(
                     "This replay used the mod {label}{added}. To watch it, ask for that file and add \
                      it on the Mods page."
                 ));
             }
-            None if used.changes_game => {
+            None if needed => {
                 return Err(format!(
                     "This replay used the mod {label}, which this Podrace doesn't have. To watch \
                      it, use the Podrace that made it."
@@ -355,6 +373,9 @@ fn match_up(all: &[Mod], used: &[&Used]) -> Result<(Vec<Mod>, Option<String>), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GC: RoomMode = RoomMode::GameCube;
+    const PC: RoomMode = RoomMode::Pc;
 
     fn list() -> Vec<Mod> {
         let mut dll = b"MZ something PODRACE-PC-MODS".to_vec();
@@ -400,30 +421,30 @@ mod tests {
         let all = list();
         let room = RoomSettings { mods: vec![all[0].room_mod()], ..Default::default() };
         let both = partner(Some(&["baby-menu:0011"]));
-        assert_eq!(for_room(&all, &room, &both), Ok(vec![all[0].clone()]));
-        assert_eq!(for_room(&all, &RoomSettings::default(), &partner(Some(&[]))), Ok(vec![]));
+        assert_eq!(for_room(PC, &all, &room, &both), Ok(vec![all[0].clone()]));
+        assert_eq!(for_room(PC, &all, &RoomSettings::default(), &partner(Some(&[]))), Ok(vec![]));
 
         for (mods, why) in [
             (&["baby-menu:ffff"][..], "Bea has another build of the mod Baby menu 1.0."),
             (&["baby-menus:0011"], "Bea doesn't have the mod Baby menu 1.0. They need to update"),
         ] {
-            let error = for_room(&all, &room, &partner(Some(mods))).unwrap_err();
+            let error = for_room(PC, &all, &room, &partner(Some(mods))).unwrap_err();
             assert!(error.starts_with(why), "{error}");
         }
-        let error = for_room(&all[1..], &room, &both).unwrap_err();
+        let error = for_room(PC, &all[1..], &room, &both).unwrap_err();
         assert!(error.contains("Baby menu 1.0, which you don't have. Ask Bea"), "{error}");
         let mut other = all.clone();
         other[0].hash = "ffff".into();
-        assert!(for_room(&other, &room, &both).unwrap_err().starts_with("You have another build"));
+        assert!(for_room(PC, &other, &room, &both).unwrap_err().starts_with("You have another build"));
 
         // One that a player added.
         other[0].file = Some("baby-menu.zip".into());
-        let error = for_room(&other, &room, &both).unwrap_err();
+        let error = for_room(PC, &other, &room, &both).unwrap_err();
         assert!(error.contains("one of you sends their file"), "{error}");
         let room = RoomSettings { mods: vec![other[0].room_mod()], ..Default::default() };
-        let error = for_room(&other, &room, &partner(Some(&[]))).unwrap_err();
+        let error = for_room(PC, &other, &room, &partner(Some(&[]))).unwrap_err();
         assert!(error.contains("Send them its file"), "{error}");
-        assert_eq!(for_room(&other, &room, &partner(Some(&["baby-menu:ffff"]))), Ok(vec![other[0].clone()]));
+        assert_eq!(for_room(PC, &other, &room, &partner(Some(&["baby-menu:ffff"]))), Ok(vec![other[0].clone()]));
     }
 
     #[test]
@@ -439,17 +460,17 @@ mod tests {
     fn only_the_baby_menu_works_with_a_podrace_or_server_from_before_the_list() {
         let mut all = list();
         let old = RoomSettings { baby_menu: true, ..Default::default() };
-        assert_eq!(for_room(&all, &old, &partner(None)), Ok(vec![all[0].clone()]));
+        assert_eq!(for_room(PC, &all, &old, &partner(None)), Ok(vec![all[0].clone()]));
         all[1].changes_game = true;
         let room = RoomSettings { mods: vec![all[1].room_mod()], ..Default::default() };
-        let error = for_room(&all, &room, &partner(None)).unwrap_err();
+        let error = for_room(PC, &all, &room, &partner(None)).unwrap_err();
         assert!(error.starts_with("The mod Café 1.2 needs a newer Podrace for Bea"), "{error}");
     }
 
     #[test]
     fn a_room_replay_lists_the_mods_of_both_players() {
         let all = list();
-        let told = from_message(&to_message(&all[1..], &all)).unwrap();
+        let told = from_message(&to_message(PC, &all[1..], &all)).unwrap();
         assert_eq!(told.have, Some(vec!["baby-menu:0011".to_string()]));
         let theirs = told.looks;
         assert!(from_message(&json!({"ice": 1})).is_none());
@@ -474,7 +495,7 @@ mod tests {
         let baby = Used::new(&all[0], &[0, 1]);
         let looks = Used::new(&all[1], &[1]);
         assert_eq!(
-            match_up(&all, &[&baby, &looks]),
+            match_up(PC, &all, &[&baby, &looks]),
             Ok((all.clone(), None))
         );
         // From before replays had versions of mods.
@@ -483,16 +504,16 @@ mod tests {
         let guests = Used { version: "1.0".into(), seats: vec![1], ..old.clone() };
         assert_eq!(guests.label_in(false), "Baby menu 1.0 (Player 2)");
         assert_eq!(Used::old_baby_menu(true).label_in(true), "Baby menu");
-        assert_eq!(match_up(&all, &[&old]), Ok((vec![all[0].clone()], None)));
+        assert_eq!(match_up(PC, &all, &[&old]), Ok((vec![all[0].clone()], None)));
 
         let other = Used { hash: "ffff".into(), version: "0.9".into(), ..baby.clone() };
-        let (mods, note) = match_up(&all, &[&other]).unwrap();
+        let (mods, note) = match_up(PC, &all, &[&other]).unwrap();
         assert_eq!(mods, all[..1]);
         assert!(note.unwrap().contains("Baby menu 0.9"));
 
-        assert!(match_up(&all[1..], &[&baby]).unwrap_err().contains("Baby menu 1.0"));
+        assert!(match_up(PC, &all[1..], &[&baby]).unwrap_err().contains("Baby menu 1.0"));
         let added = Used { added: true, ..baby.clone() };
-        let error = match_up(&all[1..], &[&added]).unwrap_err();
+        let error = match_up(PC, &all[1..], &[&added]).unwrap_err();
         assert!(error.contains("added from a file (0011). To watch it, ask for that file"), "{error}");
         assert_eq!(added.label_in(true), "Baby menu 1.0 (added from a file, 0011)");
         assert_eq!(
@@ -502,22 +523,53 @@ mod tests {
         // Both have it from a file, so the right one can be added.
         let mut mine = all[0].clone();
         mine.file = Some("baby-menu.zip".into());
-        assert_eq!(match_up(&[mine.clone()], &[&Used { added: true, ..baby.clone() }]), Ok((vec![mine.clone()], None)));
-        let error = match_up(&[mine], &[&Used { added: true, ..other.clone() }]).unwrap_err();
+        assert_eq!(match_up(PC, &[mine.clone()], &[&Used { added: true, ..baby.clone() }]), Ok((vec![mine.clone()], None)));
+        let error = match_up(PC, &[mine], &[&Used { added: true, ..other.clone() }]).unwrap_err();
         assert!(error.contains("another build of it (1.0)") && error.contains("ask for that file"), "{error}");
         // It has become part of Podrace since.
-        assert_eq!(match_up(&all, &[&Used { added: true, ..other }]).unwrap().0, all[..1]);
+        assert_eq!(match_up(PC, &all, &[&Used { added: true, ..other }]).unwrap().0, all[..1]);
         // A later version changes the game, and the one in the replay didn't.
         let mut later = all[1].clone();
         (later.changes_game, later.version) = (true, "2.0".into());
-        let (mods, note) = match_up(&[later], &[&looks]).unwrap();
+        let (mods, note) = match_up(PC, &[later], &[&looks]).unwrap();
         assert!(mods.is_empty() && note.unwrap().contains("Your 2.0 changes the game"));
 
-        let (mods, note) = match_up(&all[..1], &[&looks]).unwrap();
+        let (mods, note) = match_up(PC, &all[..1], &[&looks]).unwrap();
         assert!(mods.is_empty());
         assert!(note.unwrap().contains("Café 1.2"));
 
         // The other player's own choice of looks isn't turned on, so nothing has to be here.
-        assert_eq!(for_playback(Err("not read".into()), &[looks], 0), Ok((Vec::new(), None)));
+        assert_eq!(for_playback(PC, Err("not read".into()), &[looks], 0), Ok((Vec::new(), None)));
+    }
+
+    #[test]
+    fn both_gamecube_players_need_every_mod() {
+        let all = list();
+        let looks = RoomSettings { mods: vec![all[1].room_mod()], ..Default::default() };
+        let both = partner(Some(&["baby-menu:0011", "caf:2233"]));
+        assert_eq!(game_keys(GC, &all), ["baby-menu:0011", "caf:2233"]);
+        assert_eq!(for_room(GC, &all, &looks, &both), Ok(vec![all[1].clone()]));
+        assert!(for_room(PC, &all, &looks, &both).is_err());
+        let error = for_room(GC, &all, &looks, &partner(Some(&[]))).unwrap_err();
+        assert!(error.starts_with("Bea doesn't have the mod Caf\u{e9} 1.2."), "{error}");
+        // The Baby menu is a mod for the PC game, so nothing older knew it here.
+        let old = RoomSettings { baby_menu: true, ..Default::default() };
+        assert_eq!(for_room(GC, &all, &old, &partner(None)), Ok(vec![]));
+        let room = RoomSettings { mods: vec![all[0].room_mod()], ..Default::default() };
+        assert!(for_room(GC, &all, &room, &partner(None)).unwrap_err().contains("newer room server"));
+
+        let told = from_message(&to_message(GC, &[], &all)).unwrap();
+        assert_eq!((told.looks, told.have), (vec![], Some(game_keys(GC, &all))));
+
+        let used = Used::new(&all[1], &[0, 1]);
+        let replay = |all: &[Mod], used: &Used| for_playback(GC, Ok(all), &[used.clone()], 0);
+        assert_eq!(replay(&all, &used), Ok((vec![all[1].clone()], None)));
+        let error = replay(&all[..1], &used).unwrap_err();
+        assert!(error.contains("which this Podrace doesn't have"), "{error}");
+        let error = replay(&all[..1], &Used { added: true, ..used.clone() }).unwrap_err();
+        assert!(error.contains("ask for that file and add it"), "{error}");
+        let (mods, note) = replay(&all, &Used { hash: "ffff".into(), ..used }).unwrap();
+        assert_eq!(mods, all[1..]);
+        assert!(note.unwrap().contains("it may play differently"));
     }
 }

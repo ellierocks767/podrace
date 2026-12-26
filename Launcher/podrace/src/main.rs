@@ -13,12 +13,13 @@ mod disc;
 mod export;
 mod game;
 mod game_art;
+mod gc_mods;
+mod mod_files;
+mod mods;
 mod net;
 mod pc;
 mod pc_input;
 mod pc_linux;
-mod pc_mod_files;
-mod pc_mods;
 mod pc_pads;
 mod pc_replays;
 mod pc_saves;
@@ -82,8 +83,9 @@ pub enum Event {
     PcReplayExited(Option<i32>),
 }
 
+/// The two versions of the game. A room is for one of them, and so are its mods.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum RoomMode {
+pub enum RoomMode {
     GameCube,
     Pc,
 }
@@ -121,8 +123,8 @@ struct Peer {
     id: String,
     player: PlayerInfo,
     ready: bool,
-    /// PC: the mods that change only what this player sees.
-    looks: Vec<pc_mods::Used>,
+    /// PC: the mods that change only what this player sees. A GameCube room has none.
+    looks: Vec<mods::Used>,
 }
 
 struct Lobby {
@@ -302,6 +304,9 @@ const NEVER_LINKED: &str = "couldn't connect. ";
 fn reason_for_partner(detail: &str) -> &str {
     if detail.starts_with(NEVER_LINKED) {
         "couldn't connect"
+    } else if detail.starts_with(game::MODS_FAILED) {
+        // The rest is about a file on this PC.
+        "the emulator couldn't start the mods"
     } else {
         detail
     }
@@ -500,6 +505,19 @@ struct CombinedPlayback {
     trusted: bool,
 }
 
+/// The mods for one version of the game, and what the player is doing with them on the Mods page.
+#[derive(Default)]
+struct ModList {
+    /// Those in this Podrace and those the player added. None until something needs them (`load_mods`).
+    found: Option<Result<Vec<mods::Mod>, String>>,
+    /// Files among them that can't be used.
+    broken: Vec<mod_files::Broken>,
+    /// A mod's file that the player picked, until they say whether to add it.
+    adding: Option<mod_files::Package>,
+    /// The added mod whose Remove button was clicked, until they say whether to.
+    removing: Option<std::path::PathBuf>,
+}
+
 struct App {
     dirs: Dirs,
     settings: Settings,
@@ -507,15 +525,8 @@ struct App {
     saved: Settings,
     codes: Codes,
     page: Page,
-    /// The PC game's mods in this Podrace and those the player added. None until a page needs them
-    /// (`load_pc_mods`).
-    pc_mods: Option<Result<Vec<pc_mods::Mod>, String>>,
-    /// Files among the added mods that can't be used.
-    broken_pc_mods: Vec<pc_mod_files::Broken>,
-    /// A mod's file that the player picked, until they say whether to add it.
-    adding_pc_mod: Option<pc_mod_files::Package>,
-    /// The added mod whose Remove button was clicked, until they say whether to.
-    removing_pc_mod: Option<std::path::PathBuf>,
+    gc_mods: ModList,
+    pc_mods: ModList,
     /// The code open in the editor.
     code_open: Option<usize>,
     /// Codes being pasted in, while that box is open.
@@ -649,10 +660,8 @@ impl App {
             settings,
             codes,
             page: Page::Play,
-            pc_mods: None,
-            broken_pc_mods: Vec::new(),
-            adding_pc_mod: None,
-            removing_pc_mod: None,
+            gc_mods: ModList::default(),
+            pc_mods: ModList::default(),
             code_open: None,
             paste: None,
             events_tx,
@@ -924,15 +933,15 @@ impl App {
             self.error = Some(why);
             return;
         }
-        self.load_pc_mods();
-        let mods = match self.picked_pc_mods() {
+        self.load_mods(RoomMode::Pc);
+        let mods = match self.picked_mods(RoomMode::Pc) {
             Ok(mods) => mods,
             Err(why) => {
                 self.error = Some(why);
                 return;
             }
         };
-        let used: Vec<_> = mods.iter().map(|m| pc_mods::Used::new(m, &[0])).collect();
+        let used: Vec<_> = mods.iter().map(|m| mods::Used::new(m, &[0])).collect();
         self.pc_starting = true;
         self.settings.save(&self.dirs);
         let display = self.settings.pc_display();
@@ -1014,7 +1023,7 @@ impl App {
                 link: Some(podrace_proto::LINK_COMPAT),
                 player_ports: true,
                 room_settings: true,
-                mods: None,
+                mods: Some(mods::game_keys(mode, self.mod_list(mode))),
             },
             RoomMode::Pc => PlayerInfo {
                 name: self.settings.name.trim().to_string(),
@@ -1025,41 +1034,70 @@ impl App {
                 link: Some(podrace_proto::LINK_COMPAT),
                 player_ports: false,
                 room_settings: true,
-                mods: Some(pc_mods::game_keys(self.pc_mod_list())),
+                mods: Some(mods::game_keys(mode, self.mod_list(mode))),
             },
         }
     }
 
-    /// Reads the PC game's mods again: someone writing one rebuilds them while Podrace is open.
-    fn load_pc_mods(&mut self) {
-        let (added, broken) = pc_mod_files::list(&self.dirs.data);
-        self.pc_mods = Some(pc_mods::all(added));
-        self.broken_pc_mods = broken;
+    fn mods(&self, game: RoomMode) -> &ModList {
+        match game {
+            RoomMode::GameCube => &self.gc_mods,
+            RoomMode::Pc => &self.pc_mods,
+        }
     }
 
-    fn pc_mod_list(&self) -> &[pc_mods::Mod] {
-        match &self.pc_mods {
+    fn mods_mut(&mut self, game: RoomMode) -> &mut ModList {
+        match game {
+            RoomMode::GameCube => &mut self.gc_mods,
+            RoomMode::Pc => &mut self.pc_mods,
+        }
+    }
+
+    /// Reads this game's mods again: someone writing one rebuilds them while Podrace is open.
+    fn load_mods(&mut self, game: RoomMode) {
+        let (found, broken) = match game {
+            RoomMode::GameCube => {
+                let (all, broken) = gc_mods::list(&self.settings, &self.dirs.data);
+                (Ok(all), broken)
+            }
+            RoomMode::Pc => {
+                let (added, broken) = mod_files::list(game, &self.dirs.data);
+                (mods::all(added), broken)
+            }
+        };
+        let list = self.mods_mut(game);
+        (list.found, list.broken) = (Some(found), broken);
+    }
+
+    fn mod_list(&self, game: RoomMode) -> &[mods::Mod] {
+        match &self.mods(game).found {
             Some(Ok(mods)) => mods,
             _ => &[],
         }
     }
 
     /// The mods this player turned on. With none on, it doesn't matter whether the list can be read.
-    fn picked_pc_mods(&self) -> Result<Vec<pc_mods::Mod>, String> {
-        match &self.pc_mods {
-            Some(Err(why)) if !self.settings.pc_mods.is_empty() => Err(why.clone()),
-            _ => pc_mods::pick(self.pc_mod_list(), &self.settings.pc_mods),
+    fn picked_mods(&self, game: RoomMode) -> Result<Vec<mods::Mod>, String> {
+        let on = self.settings.mods(game);
+        match &self.mods(game).found {
+            Some(Err(why)) if !on.is_empty() => Err(why.clone()),
+            _ => mods::pick(self.mod_list(game), on),
         }
     }
 
-    /// The mods a PC room runs in both games and those only this player sees, or why it can't start.
-    fn room_pc_mods(
+    /// The mods a room runs in both games and those only this player sees, or why it can't start.
+    fn room_mods(
         &self,
         peer: &PlayerInfo,
-    ) -> Result<(Vec<pc_mods::Mod>, Vec<pc_mods::Mod>), String> {
+    ) -> Result<(Vec<mods::Mod>, Vec<mods::Mod>), String> {
         let Some(lobby) = &self.lobby else { return Ok(Default::default()) };
-        let (mine, looks): (Vec<_>, Vec<_>) =
-            self.picked_pc_mods()?.into_iter().partition(|m| m.changes_game);
+        let game = lobby.mode;
+        // None of what a GameCube guest has on runs here, so it doesn't matter if they have it.
+        let picked = match game {
+            RoomMode::GameCube if lobby.seat != 0 => Vec::new(),
+            _ => self.picked_mods(game)?,
+        };
+        let (mine, looks): (Vec<_>, Vec<_>) = picked.into_iter().partition(|m| m.shared(game));
         if !lobby.room_settings_sync {
             return match mine.first().filter(|_| lobby.seat == 0) {
                 Some(m) => Err(format!(
@@ -1069,25 +1107,26 @@ impl App {
                 None => Ok((Vec::new(), looks)),
             };
         }
-        let shared = pc_mods::for_room(self.pc_mod_list(), &lobby.room_settings, peer)?;
+        let shared = mods::for_room(game, self.mod_list(game), &lobby.room_settings, peer)?;
         Ok((shared, looks))
     }
 
     /// Tells the partner which mods change only what we see and which others we have, once they are
     /// here and whenever it changes. Both ready up after that, so both replays have the same list.
     fn tell_mods(&mut self) {
+        let Some(game) = self.lobby.as_ref().map(|l| l.mode) else { return };
         let looks: Vec<_> = self
-            .picked_pc_mods()
+            .picked_mods(game)
             .unwrap_or_default()
             .into_iter()
-            .filter(|m| !m.changes_game)
+            .filter(|m| !m.shared(game))
             .collect();
-        let message = pc_mods::to_message(&looks, self.pc_mod_list());
+        let message = mods::to_message(game, &looks, self.mod_list(game));
         let Some(lobby) = &mut self.lobby else { return };
         // An older Podrace would hand the message to its game.
         let knows = lobby.peer.as_ref().is_some_and(|p| p.player.mods.is_some());
         let told = lobby.told_mods.as_ref() == Some(&message);
-        if lobby.mode != RoomMode::Pc || self.run.is_some() || !knows || told {
+        if self.run.is_some() || !knows || told {
             return;
         }
         if lobby.ready {
@@ -1098,18 +1137,18 @@ impl App {
         lobby.told_mods = Some(message);
     }
 
-    fn local_room_settings(&self) -> RoomSettings {
-        if self.lobby.as_ref().is_some_and(|lobby| lobby.mode == RoomMode::Pc) {
+    fn local_room_settings(&self, game: RoomMode) -> RoomSettings {
+        // A mod this Podrace doesn't have stops the run before it starts (room_mods).
+        let mods: Vec<_> = self
+            .mod_list(game)
+            .iter()
+            .filter(|m| m.shared(game) && self.settings.mods(game).contains(&m.id))
+            .map(mods::Mod::room_mod)
+            .collect();
+        if game == RoomMode::Pc {
             // A PC room only carries the PC game's own options.
-            // A mod this Podrace doesn't have stops the run before it starts (room_pc_mods).
-            let mods: Vec<_> = self
-                .pc_mod_list()
-                .iter()
-                .filter(|m| m.changes_game && self.settings.pc_mods.contains(&m.id))
-                .map(pc_mods::Mod::room_mod)
-                .collect();
             return RoomSettings {
-                baby_menu: mods.iter().any(|m| m.id == pc_mods::BABY_MENU),
+                baby_menu: mods.iter().any(|m| m.id == mods::BABY_MENU),
                 mods,
                 ..RoomSettings::default()
             };
@@ -1128,15 +1167,16 @@ impl App {
                 .as_ref()
                 .is_some_and(|lobby| lobby.seat == 0 && lobby.spectator),
             baby_menu: false,
-            mods: Vec::new(),
+            mods,
         }
     }
 
     fn sync_host_room_settings(&mut self) {
-        if self.run.is_some() || self.lobby.is_none() {
+        let Some(game) = self.lobby.as_ref().map(|l| l.mode) else { return };
+        if self.run.is_some() {
             return;
         }
-        let next = self.local_room_settings();
+        let next = self.local_room_settings(game);
         if let Some(lobby) = &mut self.lobby {
             if lobby.seat == 0 && lobby.room_settings_sync && lobby.room_settings != next {
                 lobby.ready = false;
@@ -1238,9 +1278,7 @@ impl App {
         } else {
             None
         };
-        if mode == RoomMode::Pc {
-            self.load_pc_mods();
-        }
+        self.load_mods(mode);
         self.settings.save(&self.dirs);
         let url = if self.host_here && room.is_none() {
             if let Err(e) = self.start_hosting() {
@@ -1263,7 +1301,7 @@ impl App {
             move || wake(),
         );
         self.log.clear();
-        let initial_settings = self.local_room_settings();
+        let initial_settings = self.local_room_settings(mode);
         self.lobby = Some(Lobby {
             mode,
             room: room_conn,
@@ -1375,10 +1413,7 @@ impl App {
         let mine = self.player_for(mode);
         let sync = self.lobby.as_ref().is_some_and(|l| l.room_settings_sync);
         compatible_players(&mine, peer, sync)?;
-        if mode == RoomMode::Pc {
-            self.room_pc_mods(peer)?;
-        }
-        Ok(())
+        self.room_mods(peer).map(|_| ())
     }
 
     fn load_pc_replays(&mut self) {
@@ -1780,6 +1815,13 @@ impl App {
                     match code {
                         _ if solo.stopping => {}
                         Some(0) => {}
+                        _ if solo.detail.starts_with(game::MODS_FAILED) => {
+                            self.error = Some(format!(
+                                "The solo run stopped: {}. Log: {}",
+                                solo.detail,
+                                solo.game.log.display()
+                            ))
+                        }
                         Some(code) => {
                             self.error = Some(format!(
                                 "The solo run ended unexpectedly (code {code}). Log: {}",
@@ -1889,6 +1931,14 @@ impl App {
                             RoomMode::Pc => self.finish_pc_replay(path, code == Some(0)),
                         }
                     }
+                    if run.detail.starts_with(game::MODS_FAILED) {
+                        let log = run.game.as_ref().map(|game| game.log().display().to_string());
+                        self.error = Some(format!(
+                            "The run stopped: {}. Log: {}",
+                            run.detail,
+                            log.unwrap_or_default()
+                        ));
+                    }
                     if pc::WINE && pc_run && !run.stopping && code != Some(0) {
                         let log = run.game.as_ref().map(|game| game.log().to_path_buf())
                             .unwrap_or_else(|| self.dirs.data.join("pc-run.log"));
@@ -1944,7 +1994,8 @@ impl App {
     }
 
     fn on_server(&mut self, msg: ServerMsg) {
-        let local_settings = self.local_room_settings();
+        let Some(game) = self.lobby.as_ref().map(|l| l.mode) else { return };
+        let local_settings = self.local_room_settings(game);
         let Some(lobby) = &mut self.lobby else { return };
         match msg {
             ServerMsg::Joined {
@@ -2136,7 +2187,7 @@ impl App {
                 }
             }
             ServerMsg::Signal { data } => {
-                if let Some(told) = pc_mods::from_message(&data) {
+                if let Some(told) = mods::from_message(&data) {
                     if let Some(peer) = &mut lobby.peer {
                         peer.looks = told.looks;
                         // They can add one while in the room.
@@ -2182,9 +2233,7 @@ impl App {
         if self.run.is_some() {
             return;
         }
-        if mode == RoomMode::Pc {
-            self.load_pc_mods();
-        }
+        self.load_mods(mode);
         if let Err(why) = self.compatible(&peer_player) {
             if let Some(lobby) = &self.lobby {
                 lobby.room.send(ClientMsg::Ended {
@@ -2214,6 +2263,20 @@ impl App {
             });
             self.error = Some("The emulator isn't beside Podrace.".into());
             return;
+        };
+        let staged = self.room_mods(&peer_player).and_then(|(mods, _)| {
+            let used = mods::used_in_room(&mods, &[], lobby.seat, &[]);
+            Ok((gc_mods::stage(&self.dirs.data, &mods)?, used))
+        });
+        let (mods, used_mods) = match staged {
+            Ok(staged) => staged,
+            Err(why) => {
+                lobby.room.send(ClientMsg::Ended {
+                    reason: "couldn't turn on the mods".into(),
+                });
+                self.error = Some(why);
+                return;
+            }
         };
         let pause_rollback_on_dropout = if synced {
             lobby.room_settings.pause_rollback_on_dropout
@@ -2264,6 +2327,7 @@ impl App {
                 fast_loads,
                 spectator: spectate,
                 nametags,
+                mods: used_mods,
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
                 Ok(path) => Some(path),
@@ -2289,6 +2353,7 @@ impl App {
             fast_loads,
             nametags,
             codes,
+            mods,
             record: record.clone(),
             spectate,
         };
@@ -2461,10 +2526,10 @@ impl App {
         };
         let Some(lobby) = &self.lobby else { return };
         let Some(peer) = &lobby.peer else { return };
-        let (mods, used) = match self.room_pc_mods(&peer.player) {
+        let (mods, used) = match self.room_mods(&peer.player) {
             Ok((shared, looks)) => (
                 shared.iter().chain(&looks).cloned().collect(),
-                pc_mods::used_in_room(&shared, &looks, lobby.seat, &peer.looks),
+                mods::used_in_room(&shared, &looks, lobby.seat, &peer.looks),
             ),
             Err(why) => {
                 lobby.room.send(ClientMsg::Ended {
@@ -2661,6 +2726,7 @@ impl App {
 
     fn play_gc_file(&mut self, path: &std::path::Path, title: String, from_frame: u32) -> bool {
         self.error = None;
+        self.notice = None;
         if self.run.is_some() || self.lobby.is_some() {
             self.error = Some("Leave the room to watch a replay.".into());
             return false;
@@ -2676,8 +2742,23 @@ impl App {
             self.error = Some("Couldn't open that GameCube replay file.".into());
             return false;
         };
+        let game = RoomMode::GameCube;
+        self.load_mods(game);
+        let mods = mods::for_playback(game, Ok(self.mod_list(game)), &replay.meta.mods, replay.meta.seat)
+            .and_then(|(mods, note)| Ok((gc_mods::stage(&self.dirs.data, &mods)?, note)));
+        let mods = match mods {
+            Ok((mods, note)) => {
+                self.notice = note;
+                mods
+            }
+            Err(why) => {
+                self.error = Some(why);
+                return false;
+            }
+        };
         let plan = game::ReplayPlan {
             path: replay.path.clone(),
+            mods,
             seat_names: if replay.meta.spectator {
                 let host = if replay.meta.seat == 0 { &replay.meta.me } else { &replay.meta.partner };
                 game::spectate_names(host)
@@ -2783,12 +2864,12 @@ impl App {
                 return false;
             }
         };
-        self.load_pc_mods();
-        let all = match &self.pc_mods {
+        self.load_mods(RoomMode::Pc);
+        let all = match &self.pc_mods.found {
             Some(Err(why)) => Err(why.clone()),
-            _ => Ok(self.pc_mod_list()),
+            _ => Ok(self.mod_list(RoomMode::Pc)),
         };
-        let mods = match pc_mods::for_playback(all, &opened.mods, opened.meta.seat) {
+        let mods = match mods::for_playback(RoomMode::Pc, all, &opened.mods, opened.meta.seat) {
             Ok((mods, note)) => {
                 self.notice = note;
                 mods
@@ -3176,6 +3257,18 @@ impl App {
                 return;
             }
         };
+        self.load_mods(RoomMode::GameCube);
+        let staged = self.picked_mods(RoomMode::GameCube).and_then(|mods| {
+            let used = mods.iter().map(|m| mods::Used::new(m, &[0])).collect();
+            Ok((gc_mods::stage(&self.dirs.data, &mods)?, used))
+        });
+        let (mods, used_mods): (_, Vec<_>) = match staged {
+            Ok(staged) => staged,
+            Err(why) => {
+                self.error = Some(why);
+                return;
+            }
+        };
         let record = if self.settings.gc_records_solo() {
             let meta = replays::Meta {
                 version: VERSION.to_string(),
@@ -3188,6 +3281,7 @@ impl App {
                 dual_core: self.settings.dual_core,
                 fast_loads: self.solo_fast_loads,
                 nametags: self.settings.nametags,
+                mods: used_mods,
                 ..Default::default()
             };
             match replays::create(&replays::root(&self.dirs.data), &meta, codes.as_deref()) {
@@ -3209,6 +3303,7 @@ impl App {
             &self.dirs.user,
             game::Launch::Solo {
                 codes: codes.as_deref(),
+                mods: mods.as_deref(),
                 record: record.as_deref(),
                 fast_loads: self.solo_fast_loads,
             },
@@ -3568,6 +3663,8 @@ mod tests {
         assert_eq!(why, "couldn't connect. Your network blocks it");
         assert_eq!(super::reason_for_partner(&why), "couldn't connect");
         assert_eq!(super::reason_for_partner("stopped"), "stopped");
+        let why = format!("{}The mod moon is damaged", super::game::MODS_FAILED);
+        assert_eq!(super::reason_for_partner(&why), "the emulator couldn't start the mods");
 
         // The runner doesn't repeat why Podrace stopped it.
         assert_eq!(run.ended_detail("Game closed".into()), "Game closed");
@@ -3633,5 +3730,114 @@ mod tests {
         assert!(super::desync_notice("frame 1200").contains("Ctrl+Shift+R"));
         assert!(super::desync_notice("frame 1200").contains("no longer match"));
         assert!(super::desync_notice("").contains("Ctrl+Shift+R"));
+    }
+
+    /// Podrace with a GameCube mod from a file, called moon.
+    fn with_gc_mod(dir: &std::path::Path) -> super::App {
+        use super::{mod_files, RoomMode};
+        let mut app = super::ui::previews::app(dir, true);
+        let folder = mod_files::root(RoomMode::GameCube, &app.dirs.data);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("moon.zip"), mod_files::tests::gc_mod("moon", false)).unwrap();
+        // A file that can't run, so no test finds and starts a real emulator.
+        let emulator = dir.join("emulator");
+        std::fs::write(&emulator, b"").unwrap();
+        app.settings.emulator = Some(emulator);
+        app.load_mods(RoomMode::GameCube);
+        app
+    }
+
+    #[test]
+    fn a_gamecube_room_runs_what_the_host_has_on() {
+        use super::RoomMode::GameCube;
+        let enter = super::ui::previews::enter_room;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = with_gc_mod(dir.path());
+        app.settings.gc_mods = vec!["moon".into()];
+        enter(&mut app, GameCube, 0, true);
+        let picked = app.local_room_settings(GameCube);
+        assert_eq!(picked.mods.len(), 1, "though it only changes how the game looks");
+        let mut peer = app.lobby.as_ref().unwrap().peer.as_ref().unwrap().player.clone();
+        assert_eq!(app.player_for(GameCube).mods, peer.mods);
+
+        let run = |app: &super::App, peer: &super::PlayerInfo| {
+            app.room_mods(peer).map(|(shared, looks)| (shared.len(), looks.len()))
+        };
+        app.lobby.as_mut().unwrap().room_settings = picked.clone();
+        assert_eq!(run(&app, &peer), Ok((1, 0)));
+        let key = peer.mods.replace(Vec::new()).unwrap().remove(0);
+        assert!(run(&app, &peer).unwrap_err().contains("Partner doesn't have the mod"));
+        peer.mods = Some(vec!["moon:ffff".into()]);
+        assert!(run(&app, &peer).unwrap_err().contains("Partner has another build"));
+        peer.mods = None;
+        assert!(run(&app, &peer).unwrap_err().contains("needs a newer Podrace"));
+
+        // A server from before the room's settings can't tell the guest.
+        app.lobby.as_mut().unwrap().room_settings_sync = false;
+        assert!(run(&app, &peer).unwrap_err().contains("room server is too old for mods"));
+
+        // The guest runs the host's mods, whatever their own page says.
+        peer.mods = Some(vec![key]);
+        enter(&mut app, GameCube, 1, true);
+        app.settings.gc_mods = vec!["gone".into()];
+        assert_eq!(run(&app, &peer), Ok((0, 0)));
+        app.lobby.as_mut().unwrap().room_settings = picked;
+        assert_eq!(run(&app, &peer), Ok((1, 0)));
+        app.lobby.as_mut().unwrap().room_settings.mods[0].hash = "ffff".into();
+        assert!(run(&app, &peer).unwrap_err().contains("You have another build"));
+        app.gc_mods.found = Some(Ok(Vec::new()));
+        assert!(run(&app, &peer).unwrap_err().contains("which you don't have"));
+    }
+
+    #[test]
+    fn rooms_for_the_two_games_keep_their_mods_apart() {
+        use super::RoomMode::{GameCube, Pc};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = with_gc_mod(dir.path());
+        app.settings.gc_mods = vec!["moon".into()];
+        app.settings.pc_mods = vec!["baby-menu".into()];
+        for (game, id) in [(GameCube, "moon"), (Pc, "baby-menu"), (GameCube, "moon")] {
+            super::ui::previews::enter_room(&mut app, game, 0, true);
+            let settings = app.local_room_settings(game);
+            assert_eq!(settings.mods.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [id]);
+            assert_eq!(settings.baby_menu, game == Pc);
+            assert!(app.player_for(game).mods.unwrap()[0].starts_with(&format!("{id}:")));
+            app.tell_mods();
+            let told = app.lobby.as_ref().unwrap().told_mods.as_ref().unwrap();
+            let told = super::mods::from_message(told).unwrap();
+            assert!(told.have.unwrap()[0].starts_with(id));
+        }
+    }
+
+    #[test]
+    fn a_replay_needs_the_gamecube_mods_it_was_recorded_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = with_gc_mod(dir.path());
+        let used = |app: &super::App, hash: Option<&str>| {
+            let mut used = super::mods::Used::new(&app.mod_list(super::RoomMode::GameCube)[0], &[0]);
+            if let Some(hash) = hash {
+                (used.id, used.hash) = ("gone".into(), hash.into());
+            }
+            used
+        };
+        let play = |app: &mut super::App, used| {
+            let meta = super::replays::Meta { solo: true, mods: vec![used], ..Default::default() };
+            let path = super::replays::create(dir.path(), &meta, None).unwrap();
+            // Its frames: a chunk (3) of 8 bytes, from frame 0, with 60 of them.
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            std::io::Write::write_all(&mut file, &[3, 8, 0, 0, 0, 0, 0, 0, 0, 60, 0, 1, 0]).unwrap();
+            assert_eq!(super::replays::load(&path).unwrap().meta.mods, meta.mods);
+            app.play_gc_file(&path, "a run".into(), 0);
+            app.error.take().unwrap()
+        };
+        let gone = used(&app, Some("ffff"));
+        let why = play(&mut app, gone);
+        assert!(why.contains("Café mod") && why.contains("ffff"), "{why}");
+        // With the mod, it gets as far as the emulator.
+        let here = used(&app, None);
+        let why = play(&mut app, here);
+        assert!(!why.contains("Café mod"), "{why}");
+        let list = super::mod_files::root(super::RoomMode::GameCube, &app.dirs.data).join("run-mods.txt");
+        assert!(std::fs::read_to_string(list).unwrap().starts_with("moon "));
     }
 }

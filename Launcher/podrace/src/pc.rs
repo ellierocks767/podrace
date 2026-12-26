@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::pc_mods::Mod;
-use crate::{game, pc_mod_files, Event};
+use crate::mods::Mod;
+use crate::{game, mod_files, Event};
 
 /// Cap per-run PC logs on disk so repeated Wine/Xlib/trace errors cannot fill the drive.
 const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
@@ -827,7 +827,7 @@ fn configure_env(
     display: Display,
     players: Option<[crate::pc_input::Player; 2]>,
     mods: &[Mod],
-    // What pc_mod_files::stage made for those that the player added.
+    // What mod_files::stage made for those that the player added.
     mod_files: Option<&Path>,
     link: Option<&LinkPlan>,
     replay: Option<&ReplayPlan>,
@@ -863,7 +863,7 @@ fn configure_env(
     if mods.is_empty() {
         command.env_remove("PODRACE_PC_MODS");
     } else {
-        let name = |m: &Mod| if m.added() { pc_mod_files::staged_name(m) } else { m.id.clone() };
+        let name = |m: &Mod| if m.added() { mod_files::staged_name(m) } else { m.id.clone() };
         command.env("PODRACE_PC_MODS", mods.iter().map(name).collect::<Vec<_>>().join(","));
     }
     match mod_files {
@@ -951,7 +951,7 @@ fn prepare_command(
         Command::new(&runner)
     };
     let added: Vec<&Mod> = mods.iter().filter(|m| m.added()).collect();
-    let mod_files = pc_mod_files::stage(&added).map_err(|why| launch_error(log, why))?;
+    let mod_files = mod_files::stage(&added).map_err(|why| launch_error(log, why))?;
     configure_env(
         &mut command,
         wine,
