@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 from game import branch, function
 
+RUNTIME = {0x800a137c: "step", 0x800a1464: "draw"}
+
 
 class Section(NamedTuple):
     name: str
@@ -83,11 +85,12 @@ def changes(data, mod, pointers, game):
         raise ValueError("set .made_for = MOD_INTERFACE in const Mod mod")
     if size > 65536 or bool(size) != (mod + 12 in pointers) or (memory and not size):
         raise ValueError("use MOD_MEMORY for up to 65536 bytes")
-    if table + count * 32 > len(data) or bool(count) != (mod + 4 in pointers):
+    if table + count * 32 > len(data) or bool(count) != (mod + 4 in pointers) or (table and not count):
         raise ValueError("use MOD_CHANGES for the changes array")
     for i, callback in enumerate(callbacks):
         if callback and mod + 20 + 4 * i not in pointers:
             raise ValueError("start, step and draw must be functions of the mod")
+    seen = set()
     for i in range(count):
         p = table + 32 * i
         kind, at, target, stock, words, length, _hook, original = struct.unpack_from(">8I", data, p)
@@ -106,24 +109,36 @@ def changes(data, mod, pointers, game):
                     raise ValueError("use &original from MOD_ORIGINAL, or NULL")
             expected = data[stock:stock + length]
         elif kind == 2:
+            if length:
+                raise ValueError(f"invalid MOD_CALL at {at:#x}")
             function(target)
             expected = struct.pack(">I", 0x48000001 | ((target - at) & 0x03fffffc))
         elif kind == 4:
+            if length != 4:
+                raise ValueError(f"invalid MOD_POINTER at {at:#x}")
             expected = struct.pack(">I", target)
         else:
             raise ValueError(f"unknown change at {at:#x}. Use a macro from mod.h.")
         if kind != 1 and p + 24 not in pointers:
             raise ValueError(f"{at:#x} needs a hook or data in the mod")
         for j in range(0, len(expected), 4):
+            word_at = at + j
+            if word_at in RUNTIME:
+                raise ValueError(
+                    f"{word_at:#x} is used by Podrace's runtime. Use {RUNTIME[word_at]}() in Mod instead."
+                )
+            if word_at in seen:
+                raise ValueError(f"changes {word_at:#x} more than once")
+            seen.add(word_at)
             word = expected[j:j + 4]
             if game:
-                actual = game.read(at + j, 4)
+                actual = game.read(word_at, 4)
                 if kind == 2 and actual:
                     actual = actual[:3] + bytes([actual[3] | 1])  # A tail jump is fine too.
                 if actual != word:
-                    raise ValueError(f"stock word 0x{word.hex()} doesn't match main.dol at {at + j:#x}. "
+                    raise ValueError(f"stock word 0x{word.hex()} doesn't match main.dol at {word_at:#x}. "
                                      "Check it with modkit.py code or data.")
-            yield at + j
+            yield word_at
 
 
 def build(path, game):
