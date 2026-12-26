@@ -78,14 +78,13 @@ jobs:
         id: week
         run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
 
-      # Renewed weekly, starting from the last one. Pull requests start from main's, so this
-      # job uses the release's Ubuntu and package list.
+      # Downloaded again each week. Pull requests start from main's, so this job uses the
+      # release's Ubuntu and package list.
       - name: Cache Ubuntu packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-apt
           key: podrace-apt-launcher-2204-${{ steps.week.outputs.week }}
-          restore-keys: podrace-apt-launcher-2204-
 
       - name: Packages
         run: |
@@ -237,14 +236,13 @@ jobs:
         id: week
         run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
 
-      # Renewed weekly, starting from the last one. Pull requests start from main's, so this
-      # job uses the release's Ubuntu and package list.
+      # Downloaded again each week. Pull requests start from main's, so this job uses the
+      # release's Ubuntu and package list.
       - name: Cache Ubuntu packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/podrace-apt
           key: podrace-apt-full-2204-${{ steps.week.outputs.week }}
-          restore-keys: podrace-apt-full-2204-
 
       - name: Packages
         run: |
