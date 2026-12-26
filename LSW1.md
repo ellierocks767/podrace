@@ -221,6 +221,51 @@ value at the one value the clamp turns into the same result (`Orca/Games/Lsw1/Pa
   recording made with the raw pads, and replays and the link run the pads as sent.
 - A two-machine link run over fuzzed co-op ends with the same RAM on both.
 
+### Early corrections: rollbacks run in the time a frame would sleep
+
+A frame of a link run is a few milliseconds of work and then the throttle's sleep, to the pad read.
+The partner's packets were only looked at after that sleep. One that proved a guess wrong started
+its rollback there, and the re-run came on top of the next frame: 3 frames of the Diner, or of a
+heavier level, are 8 to 20 ms, so the picture stopped for a frame.
+
+The frame boundary now does the sleeping (`HoldForSample` in `Rollback/LinkMatch.cpp`,
+`CoreTimingManager::LeaveSleepToBoundary`). It waits on the network until the frame is due, and
+starts the rollback as soon as the packet is in (`Session::CorrectEarly`), in time the machine would
+have slept.
+
+- The local pad is still read when the frame is due. If a re-run is still going then, the pad is
+  read and sent at that re-run's next boundary (`Session::SampleInRerun`), so the partner doesn't
+  get it a whole re-run late.
+- If a re-run ends late and another wrong guess has turned up meanwhile, the new frame is shown
+  first and corrected at the next boundary (`Session::ShowFrameFirst`), so a stick that never rests
+  doesn't chain re-runs with no picture between them.
+- The boundary goes by its own emulated time, not the throttle's last target: it drifts across the
+  throttle's points, and a frame can have two of them or none.
+- It is off while a player is parked or catching up, where nothing is guessed.
+
+Host timing only: the same inputs give the same RAM with it on or off. `ORCA_LINK_EARLY=0` turns it
+off, to compare. Pictures more than 25 ms after the one before, both players together, on a
+Ryzen 7 3700X (Null backend, linked with `Tools/podrace/rollback-benchmark.py`):
+
+| Scene and link | Pictures | Before | Now |
+|---|---:|---:|---:|
+| Diner, 28 ms hold, 10 ms jitter, 3% loss | 2,300 | 286 | 2 |
+| Level 20, same link | 825 | 14 | 0 |
+| Level 73 (heavy), same link | 1,305 | 123 | 13 |
+| Level 73, both games on one CPU core | 1,305 | 157 | 87 |
+| Level 73, 45 ms hold, 20 ms jitter, 10% loss | 1,305 | 160 | 150 |
+| Level 101, sticks that never rest | 1,300 | 256 | 47 |
+
+On the bad link the re-runs are too long to fit in the sleep, but shorter stops remain: over 33 ms
+went from 150 to 97. With no delay on the link nothing is guessed, and nothing changes.
+
+A re-run frame costs 2.3 to 3.1 ms in the Diner and 4.5 to 6.6 ms in the heaviest levels (53, 55,
+73, 101), all of it spread thin over game code and the emulator. To measure pacing, use the run
+profile's `shown_us` (`Orca/RunProfile.h`), the time between two new pictures. The time between two
+boundaries (`wall_us`) also jumps when a boundary drifts past the throttle's sleep, which no player
+sees. Don't time Vulkan with `-p headless`: it never presents, so the GPU gets no work submitted and
+the CPU stalls on full vertex buffers.
+
 ## First-run shaders and JIT warm-up
 
 The GL5E4F pipeline UID seeds in `Data/Sys/Orca/ShaderUIDs` were recorded from a solo run

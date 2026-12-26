@@ -215,6 +215,33 @@ public:
   std::optional<int> m_corrupt_at;
 };
 
+// What LinkMatch's HoldForSample does before a boundary samples: re-runs what the packets here
+// already correct. With `sample_after` at least 0, the hold ends after that many re-run frames, and
+// the pad is sampled inside the re-run if it still goes on.
+void CorrectEarlyIn(Session& session, FakeGame& game, int* completed, const Pad& pad,
+                    int sample_after = -1)
+{
+  const int frame = session.CurrentFrame();
+  while (const auto rollback = session.CorrectEarly(*completed))
+  {
+    ASSERT_EQ(rollback->kind, StepKind::Rollback) << session.Error();
+    *completed = game.Run();
+    for (int run = 1; !session.AtNewestFrame(*completed); ++run)
+    {
+      EXPECT_FALSE(session.AwaitsSample(*completed));
+      if (run > sample_after && sample_after >= 0)
+        session.SampleInRerun(pad);
+      // A pad read inside a re-run must not count.
+      Pad ignored;
+      ignored.fill(0xee);
+      ASSERT_EQ(session.OnBoundary(*completed, ignored).kind, StepKind::Run) << session.Error();
+      *completed = game.Run();
+    }
+    EXPECT_EQ(session.CurrentFrame(), frame);
+    EXPECT_EQ(*completed, frame - 1);
+  }
+}
+
 // Both directions of a link, with latency and jitter counted in ticks (one tick = one frame).
 struct FakeNet
 {
@@ -377,8 +404,12 @@ struct Player
     // The model applies to the tick's first boundary, which samples unless it is a Wait.
     const int frame = session.CurrentFrame();
     const int delay = session.Delay();
+    if (early && Uniform(early_rng, 0, 3) != 0)
+      CorrectEarlyIn(session, game, &completed, LocalPad(tick), Uniform(early_rng, -1, 3));
     for (int guard = 0; guard < 64; ++guard)
     {
+      if (early && Uniform(early_rng, 0, 1) != 0)
+        session.ShowFrameFirst();
       const Step step = session.OnBoundary(completed, LocalPad(tick));
       if (guard == 0)
       {
@@ -405,6 +436,9 @@ struct Player
   bool tag_ticks = false;
   // Never touch the controller: every guess is right, so nothing rolls back.
   bool still = false;
+  // Correct before sampling on most ticks, and put some corrections off by a frame.
+  bool early = false;
+  std::mt19937 early_rng{77};
   // >= 0: track `expected` (the session's input_delay).
   int model_input_delay = -1;
   std::map<int, Pad> expected;
@@ -462,8 +496,7 @@ struct Match
   // Frames both players have confirmed must have identical saved states.
   int CompareConfirmed() const
   {
-    const int confirmed = std::min(a->session.GetStats().confirmed_frame,
-                                   b->session.GetStats().confirmed_frame);
+    const int confirmed = std::min(a->session.FinalFrame(), b->session.FinalFrame()) - 1;
     int compared = 0;
     for (const auto& [frame, state] : a->game.m_history)
     {
@@ -482,7 +515,7 @@ struct Match
   // Returns the frames checked.
   static int CheckSamples(const Player& from, const Player& to)
   {
-    const int confirmed = to.session.GetStats().confirmed_frame;
+    const int confirmed = to.session.FinalFrame() - 1;
     int checked = 0;
     for (const auto& [frame, pad] : from.expected)
     {
@@ -506,10 +539,11 @@ struct Match
   int played = 0;
 };
 
-// The newest frame this player ran with confirmed inputs (confirmed_frame may run ahead of it).
+// The newest frame this player ran with confirmed inputs (confirmed_frame may run ahead of it, or
+// past a correction still to be made).
 int Settled(const Player& p)
 {
-  return std::min(p.session.GetStats().confirmed_frame, p.session.CurrentFrame() - 1);
+  return p.session.FinalFrame() - 1;
 }
 
 void ExpectClean(const Match& match)
@@ -1187,6 +1221,87 @@ TEST(OrcaSession, LatencyRollsBackAndStaysInSync)
     EXPECT_GT(p->session.GetStats().checksums_matched, 10);
   }
   EXPECT_GT(match.CompareConfirmed(), 1000);
+}
+
+// Rollbacks started while the boundary still waits to sample: the same frames, with the same inputs
+// from both players, as without them.
+TEST(OrcaSession, EarlyCorrectionsChangeNoFrame)
+{
+  for (const int latency : {3, 5, 8})
+  {
+    SCOPED_TRACE(latency);
+    Match plain(Config{}, latency, 3);
+    Match match(Config{}, latency, 3);
+    match.a->early = true;
+    match.b->early = true;
+    match.b->early_rng.seed(78);
+    for (Match* m : {&plain, &match})
+    {
+      for (Player* p : {m->a.get(), m->b.get()})
+      {
+        p->tag_ticks = true;
+        p->model_input_delay = Config{}.input_delay;
+      }
+      m->Play(1200);
+      ExpectClean(*m);
+      EXPECT_GT(m->CompareConfirmed(), 1000);
+      EXPECT_GT(Match::CheckSamples(*m->a, *m->b), 1000);
+      EXPECT_GT(Match::CheckSamples(*m->b, *m->a), 1000);
+    }
+    for (const Player* p : {match.a.get(), match.b.get()})
+    {
+      EXPECT_GT(p->session.GetStats().early_rollbacks, 100);
+      EXPECT_GT(p->session.GetStats().rollbacks, p->session.GetStats().early_rollbacks);
+      EXPECT_LE(p->session.GetStats().deepest_rollback, Config{}.max_rollback);
+      EXPECT_GT(p->session.GetStats().checksums_matched, 10);
+      EXPECT_EQ(p->game.m_double_saves, 0);
+    }
+    // No stalls or waits here, so both matches sample each frame on the same tick.
+    if (latency > 3)
+      continue;
+    const int confirmed = std::min(Settled(*plain.a), Settled(*match.a));
+    for (int f = 0; f <= confirmed; ++f)
+      ASSERT_EQ(plain.a->game.m_ran_pads[f], match.a->game.m_ran_pads[f]) << "frame " << f;
+  }
+}
+
+// A re-run that outlasts the hold sends the local input from inside it, once.
+TEST(OrcaSession, SampleInRerunSendsOnceBeforeItEnds)
+{
+  Match match(Config{}, 5, 0);
+  match.a->tag_ticks = match.b->tag_ticks = true;
+  match.Play(100);
+  Player& a = *match.a;
+  for (int tick = 100; tick < 200; ++tick)
+  {
+    match.net.now = tick;
+    const auto rollback = a.session.CorrectEarly(a.completed);
+    if (!rollback)
+    {
+      a.Tick(tick);
+      match.b->Tick(tick);
+      match.played = tick + 1;
+      continue;
+    }
+    EXPECT_TRUE(a.session.SampleOwed());
+    a.completed = a.game.Run();
+    ASSERT_FALSE(a.session.AtNewestFrame(a.completed));
+    const size_t sent = match.net.queues[1].size();
+    a.session.SampleInRerun(a.LocalPad(tick));
+    EXPECT_FALSE(a.session.SampleOwed());
+    EXPECT_EQ(match.net.queues[1].size(), sent + 1);
+    a.session.SampleInRerun(a.LocalPad(tick + 1));
+    EXPECT_EQ(match.net.queues[1].size(), sent + 1);
+    while (!a.session.AtNewestFrame(a.completed))
+    {
+      ASSERT_EQ(a.session.OnBoundary(a.completed, Pad{}).kind, StepKind::Run);
+      a.completed = a.game.Run();
+    }
+    EXPECT_FALSE(a.session.AwaitsSample(a.completed));
+    EXPECT_FALSE(a.session.CorrectEarly(a.completed));
+    return;
+  }
+  FAIL() << "nothing was corrected";
 }
 
 TEST(OrcaSession, LatencyBeyondTheWindowStalls)
@@ -3051,7 +3166,7 @@ TEST(OrcaSessionRelay, StallsSetOffByTheOtherSidesStallCountForNothing)
 // machines must run every confirmed frame with identical inputs and states.
 namespace
 {
-void FuzzDelaySwings(int snapshot_every)
+void FuzzDelaySwings(int snapshot_every, bool early = false)
 {
   for (u32 seed = 1; seed <= 60; ++seed)
   {
@@ -3063,11 +3178,15 @@ void FuzzDelaySwings(int snapshot_every)
     config.snapshot_every = snapshot_every;
     config.input_delay = pick(0, 3);
     config.max_delay = config.input_delay + pick(0, 5);
+    config.skip_save_before_rollback = early && seed % 2 == 0;
     Match match(config, pick(0, 8), pick(0, 6));
     match.net.extra = {pick(0, 4), pick(0, 4)};
     match.a_extra_every = pick(0, 1) ? pick(20, 200) : 0;
     match.a->tag_ticks = true;
     match.b->tag_ticks = true;
+    match.a->early = match.b->early = early;
+    match.a->early_rng.seed(seed);
+    match.b->early_rng.seed(seed + 1000);
     for (int chunk = 0; chunk < 60; ++chunk)
     {
       // Round trips from LAN to intercontinental, at random moments.
@@ -3112,6 +3231,13 @@ void FuzzDelaySwings(int snapshot_every)
 TEST(OrcaSessionFuzz, BothSidesRunIdenticalInputsUnderDelaySwings)
 {
   FuzzDelaySwings(0);
+}
+
+// The same with corrections started before the boundary samples, and some put off by a frame.
+TEST(OrcaSessionFuzz, EarlyCorrectionsKeepBothSidesIdentical)
+{
+  for (int k = 0; k <= MAX_SNAPSHOT_EVERY; ++k)
+    FuzzDelaySwings(k, true);
 }
 
 // The same with sparse snapshots: rollbacks load a snapshot up to k - 1 frames before the first
@@ -7502,6 +7628,8 @@ struct ParkLinkHarness
 
   Peer p[2];
   int tick = 0;
+  // Correct before each boundary samples, as LinkMatch does.
+  bool early = false;
 
   ParkLinkHarness(int latency = 2, int drop_pct = 0)
   {
@@ -7561,6 +7689,8 @@ struct ParkLinkHarness
       return;
     }
     Deliver(s);
+    if (early)
+      CorrectEarlyIn(*p[s].session, p[s].game, &p[s].completed, pad, tick % 3);
     for (int guard = 0; guard < 32; ++guard)
     {
       const Step step = p[s].session->OnBoundary(p[s].completed, pad);
@@ -7688,9 +7818,12 @@ TEST(OrcaSessionPark, PausesSnapshotsRollbacksAndStallsWhilePeerDroppedOut)
   h.ExpectIdenticalHistory(both_final);
 }
 
-TEST(OrcaSessionPark, HandlesInFlightStartRaceAndSeatSwapUnderPacketLoss)
+namespace
+{
+void StartRaceAndSeatSwap(bool early)
 {
   ParkLinkHarness h(/*latency=*/3, /*drop_pct=*/15);
+  h.early = early;
   auto pad_for = [](int s, int t) {
     return Pad{0, static_cast<u8>((t + s * 37) & 0xFF), 0, 0, 0, 0, 0, 0};
   };
@@ -7749,6 +7882,18 @@ TEST(OrcaSessionPark, HandlesInFlightStartRaceAndSeatSwapUnderPacketLoss)
       std::min(h.p[0].session->FinalFrame(), h.p[1].session->FinalFrame());
   EXPECT_GT(both_final, 160);
   h.ExpectIdenticalHistory(both_final);
+  EXPECT_EQ(h.p[0].session->GetStats().early_rollbacks > 0, early);
+}
+}  // namespace
+
+TEST(OrcaSessionPark, HandlesInFlightStartRaceAndSeatSwapUnderPacketLoss)
+{
+  StartRaceAndSeatSwap(false);
+}
+
+TEST(OrcaSessionPark, EarlyCorrectionsStayInSyncThroughParks)
+{
+  StartRaceAndSeatSwap(true);
 }
 
 TEST(OrcaSessionPark, OneWayWakePadDropsInWithoutExtraRoundTripOrRollback)

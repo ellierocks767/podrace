@@ -1226,6 +1226,8 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   if (!m_transport.Connected() && m_resim_until < 0)
     return Fail("Connection lost");
 
+  const bool show_frame_first = std::exchange(m_show_frame_first, false);
+  bool new_boundary = true;
   // A re-run frame just completed.
   if (m_resim_until >= 0)
   {
@@ -1240,17 +1242,19 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
       return {StepKind::Run, next};
     }
     // Caught up with the newest frame already run: back to normal flow. This boundary's local input
-    // was sampled and sent before the rollback started.
+    // was sampled and sent before the rollback started, unless CorrectEarly started it.
     m_resim_until = -1;
     m_game.SetResimulating(false);
+    new_boundary = std::exchange(m_sample_owed, false);
   }
-  else
+  else if (completed_frame != m_frame - 1)
   {
-    if (completed_frame != m_frame - 1)
-    {
-      return Fail(fmt::format("Frame alignment lost: frame {} ended, expected {}", completed_frame,
-                              m_frame - 1));
-    }
+    return Fail(fmt::format("Frame alignment lost: frame {} ended, expected {}", completed_frame,
+                            m_frame - 1));
+  }
+
+  if (new_boundary)
+  {
     if (!m_wait_pending && !m_stalling && m_park_rebalance_waits > 0 &&
         m_frame >= m_park_rebalance_next)
     {
@@ -1300,34 +1304,8 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
   // A frame already ran with a wrong guess: load the newest snapshot at or before it and re-run to
   // the newest frame. Frames before the wrong one re-run with the same inputs, so they come out the
   // same.
-  if (m_dirty < m_frame)
-  {
-    const int dirty = m_dirty;
-    m_dirty = INT_MAX;
-    if (m_frame - dirty > m_config.max_rollback)
-      return Fail(fmt::format("Rollback of {} frames exceeds the limit", m_frame - dirty));
-    // There is always a snapshot at most k - 1 frames before any rollback target (NeedsSnapshot).
-    const auto after = m_saved.upper_bound(dirty);
-    const int from = after == m_saved.begin() ? -1 : *std::prev(after);
-    const int depth = m_frame - from;
-    if (from < 0 || depth > m_config.max_rollback + MAX_SNAPSHOT_EVERY - 1)
-      return Fail(fmt::format("No snapshot to roll back to frame {} from", dirty));
-    m_last_saved = -1;
-    if (!m_game.Load(from))
-      return Fail(fmt::format("Loading frame {} failed", from));
-    // Snapshots after the loaded frame belong to the history being replaced.
-    m_saved.erase(m_saved.upper_bound(from), m_saved.end());
-    ++m_stats.rollbacks;
-    m_stats.resimulated_frames += depth;
-    m_stats.deepest_rollback = std::max(m_stats.deepest_rollback, depth);
-    m_guessed_frames += m_frame - dirty;
-    m_resim_until = m_frame - 1;
-    m_game.SetResimulating(true);
-    const Pads pads = PadsFor(from);
-    m_used[from] = pads;
-    m_game.SetPads(from, pads);
-    return {StepKind::Rollback, from};
-  }
+  if (m_dirty < m_frame && !(show_frame_first && m_frame + 1 - m_dirty <= m_config.max_rollback))
+    return StartRollback();
 
   // Parked spectator (including deterministic wake frames): wait for the active seat's confirmed
   // pad before running `m_frame`, so we never speculate, roll back, or count pacing waits as stalls.
@@ -1485,6 +1463,63 @@ Step Session::OnBoundary(int completed_frame, const Pad& local_pad, const Pads* 
 
   m_stats.confirmed_frame = ConfirmedFrame();
   return {StepKind::Run, run};
+}
+
+std::optional<Step> Session::CorrectEarly(int completed_frame)
+{
+  if (!m_error.empty() || !m_transport.Connected() || completed_frame != m_frame - 1 ||
+      !AwaitsSample(completed_frame) || m_stalling || m_waiting || CatchingUp() ||
+      AnySeatParked() || ParkUnparking())
+  {
+    return std::nullopt;
+  }
+  ReceivePackets();
+  // OnBoundary reports an error, and handles a park plan that just arrived.
+  if (!m_error.empty() || m_dirty >= m_frame || AnySeatParked())
+    return std::nullopt;
+  const Step step = StartRollback();
+  m_sample_owed = step.kind == StepKind::Rollback;
+  ++m_stats.early_rollbacks;
+  return step;
+}
+
+void Session::SampleInRerun(const Pad& local_pad)
+{
+  // A time-sync wait is decided before sampling, so it stays with the end of the re-run.
+  if (!m_sample_owed || m_wait_pending || !m_error.empty() || !m_transport.Connected())
+    return;
+  m_sample_owed = false;
+  SampleLocal(local_pad, nullptr);
+  SendPacket();
+}
+
+Step Session::StartRollback()
+{
+  const int dirty = m_dirty;
+  m_dirty = INT_MAX;
+  if (m_frame - dirty > m_config.max_rollback)
+    return Fail(fmt::format("Rollback of {} frames exceeds the limit", m_frame - dirty));
+  // There is always a snapshot at most k - 1 frames before any rollback target (NeedsSnapshot).
+  const auto after = m_saved.upper_bound(dirty);
+  const int from = after == m_saved.begin() ? -1 : *std::prev(after);
+  const int depth = m_frame - from;
+  if (from < 0 || depth > m_config.max_rollback + MAX_SNAPSHOT_EVERY - 1)
+    return Fail(fmt::format("No snapshot to roll back to frame {} from", dirty));
+  m_last_saved = -1;
+  if (!m_game.Load(from))
+    return Fail(fmt::format("Loading frame {} failed", from));
+  // Snapshots after the loaded frame belong to the history being replaced.
+  m_saved.erase(m_saved.upper_bound(from), m_saved.end());
+  ++m_stats.rollbacks;
+  m_stats.resimulated_frames += depth;
+  m_stats.deepest_rollback = std::max(m_stats.deepest_rollback, depth);
+  m_guessed_frames += m_frame - dirty;
+  m_resim_until = m_frame - 1;
+  m_game.SetResimulating(true);
+  const Pads pads = PadsFor(from);
+  m_used[from] = pads;
+  m_game.SetPads(from, pads);
+  return {StepKind::Rollback, from};
 }
 
 bool Session::SaveOnce(int frame)

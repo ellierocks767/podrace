@@ -542,7 +542,23 @@ void CoreTimingManager::Throttle(const s64 target_cycle)
 
   UpdateVISkip(time, target_time);
 
+  if (m_boundary_sleeps_until && Core::IsCPUThread() && target_cycle < *m_boundary_sleeps_until)
+    return;
+
   SleepUntil(target_time);
+}
+
+void CoreTimingManager::LeaveSleepToBoundary()
+{
+  // One and a half frames at 60 Hz.
+  m_boundary_sleeps_until = GetTicks() + m_system.GetSystemTimers().GetTicksPerSecond() / 40;
+}
+
+std::optional<TimePoint> CoreTimingManager::TakeBoundarySleep()
+{
+  if (!std::exchange(m_boundary_sleeps_until, std::nullopt) || IsSpeedUnlimited())
+    return std::nullopt;
+  return GetTargetHostTime(GetTicks());
 }
 
 void CoreTimingManager::UpdateSpeedLimit(s64 cycle, double new_speed)

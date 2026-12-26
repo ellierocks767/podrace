@@ -18,12 +18,14 @@ class System;
 //
 //   <path>          CSV, one row per forward frame:
 //                   frame,level,pending,wall_us,blocks,flushes,new_pipelines,sync_compiles,
-//                   sync_compile_us,new_efb_copies
+//                   sync_compile_us,new_efb_copies,game_us,busy_us,shown_us
 //                   wall_us is the time since the previous forward boundary; under an unthrottled
 //                   replay it is what the frame cost this machine. blocks are JIT blocks
 //                   finalized, flushes full JIT cache clears, new_pipelines GX pipeline UIDs the
 //                   shader cache didn't know, sync_compiles on-demand pipeline compiles that
-//                   blocked the frame.
+//                   blocked the frame. game_us is the frame's emulated time (16683 at 60 fps) and
+//                   busy_us the part of it the game's CPU wasn't idle. shown_us is the time
+//                   between the last two new pictures, or 0 if the frame showed none.
 //   <path>.blocks   CSV of each JIT block's first compile: effective,physical,frame,level
 //
 // Observation only: host time and counters, never read by emulation.
@@ -38,6 +40,8 @@ void NoteFlush();
 void NoteNewPipeline();
 void NoteSyncCompile(std::chrono::nanoseconds time);
 void NoteNewEFBCopy();
+// A new picture was shown (not a repeat of the last one).
+void NoteShown();
 
 // A forward frame boundary (not a re-run).
 void OnBoundary(Core::System& system);

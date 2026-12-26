@@ -29,6 +29,7 @@
 
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
+#include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
 #include "Core/Orca/Games/Lsw1/DropOut.h"
 #include "Core/Orca/Games/Lsw1/GameMods.h"
@@ -46,6 +47,7 @@
 #include "Core/Rollback/SessionPort.h"
 #include "Core/Rollback/SoloRun.h"
 #include "Core/System.h"
+#include "VideoCommon/PerformanceMetrics.h"
 
 namespace Rollback::LinkMatch
 {
@@ -332,6 +334,11 @@ struct Match
   bool ended = false;
   bool heard_peer = false;
   int running = -1;
+  // When this boundary may sample its pad and go on, while it holds the throttle's sleep
+  // (HoldForSample).
+  std::optional<Clock::time_point> hold_until;
+  // The frame the drop-out policy last ran for: once a frame, whatever is re-run.
+  int park_policy_frame = -1;
   // ORCA_LINK_RECORD=<file>: the run's final pads, for replaying it offline (Record).
   PodraceReplay::Writer record;
   int recorded = 0;
@@ -841,6 +848,87 @@ void PerfBoundary(const Match& match)
   Orca::Perf::OnBoundary(boundary);
 }
 
+// ---- Early corrections ----
+//
+// Each frame ends in the throttle's sleep, around the boundary that reads the pads. A packet
+// that proves a guess wrong used to wait out that sleep, and the re-run then came on top of the
+// next frame: 3 frames of a heavy level are 15 ms or more, so that frame was a frame late. The
+// boundary now holds the sleep itself (CoreTimingManager::LeaveSleepToBoundary) and starts the
+// rollback as soon as the packet is here, so the re-run runs in time the machine would have slept.
+//
+// The pad is still read when the sleep ends. If a re-run is still going then, it is read and sent
+// at the re-run's next boundary, so the other player gets it as soon as before.
+//
+// Host timing only: a rollback gives the same frames whenever it runs.
+
+// How long before the end of a hold to stop waiting on the network, whose waits can end late, and
+// sleep precisely instead. A packet that comes in this time is handled right after. Windows rounds
+// a wait up to a whole millisecond and can wake about another late.
+#ifdef _WIN32
+constexpr std::chrono::microseconds HOLD_PRECISE{2500};
+#else
+constexpr std::chrono::microseconds HOLD_PRECISE{1500};
+#endif
+
+bool EarlyCorrections()
+{
+  // ORCA_LINK_EARLY=0 turns them off, to compare.
+  static const bool enabled = Orca::GetEnv("ORCA_LINK_EARLY") != "0";
+  return enabled;
+}
+
+// Holds a boundary that is about to sample until its target host time. Returns the Rollback step
+// if a correction started instead; the re-run then ends at this boundary again, to hold what is
+// left.
+std::optional<Orca::Net::Step>
+HoldForSample(Core::System& system, Match& match,
+              const std::function<Orca::Net::Pad(int local_seat)>& local_pad)
+{
+  auto& timing = system.GetCoreTiming();
+  auto& session = *match.session;
+  if (!session.Resimulating())
+    match.hold_until = timing.TakeBoundarySleep();
+  // A re-run that ends past the hold, or that began after it, has made this frame late already.
+  const bool late = session.Resimulating() && session.AtNewestFrame(match.running) &&
+                    (!match.hold_until || Clock::now() > *match.hold_until);
+  if (!match.hold_until)
+  {
+    if (late && EarlyCorrections())
+      session.ShowFrameFirst();
+    return std::nullopt;
+  }
+  if (!session.AtNewestFrame(match.running))
+  {
+    if (session.SampleOwed() && Clock::now() >= *match.hold_until)
+      session.SampleInRerun(local_pad(TheSettings()->seat));
+    return std::nullopt;
+  }
+  if (session.AwaitsSample(match.running))
+  {
+    while (Clock::now() < *match.hold_until)
+    {
+      if (auto step = session.CorrectEarly(match.running))
+        return step;
+      const auto left = *match.hold_until - HOLD_PRECISE - Clock::now();
+      if (left <= Clock::duration::zero() || s_stop_requested ||
+          Core::GetState(system) == Core::State::Stopping)
+      {
+        break;
+      }
+      const auto wait_start = Clock::now();
+      match.link.WaitForPacket(std::chrono::ceil<std::chrono::microseconds>(left));
+      const auto waited = Clock::now() - wait_start;
+      Orca::Perf::AddSleep(waited);
+      system.GetPerfMetrics().CountThrottleSleep(waited);
+    }
+    timing.SleepUntil(*match.hold_until);
+  }
+  if (late)
+    session.ShowFrameFirst();
+  match.hold_until.reset();
+  return std::nullopt;
+}
+
 // ---- Spectator mode (ORCA_LINK_SPECTATE=1) ----
 //
 // Seat 0 plays both of the game's ports as a solo run does (SoloRun.h): its own controller on
@@ -1273,6 +1361,8 @@ std::optional<int> OnBoundary(Core::System& system,
       match.session->OnLoadHitch();
   }
 
+  const std::optional<Orca::Net::Step> early = HoldForSample(system, match, local_pad);
+
   const int seat = TheSettings()->seat;
   if (match.park_enabled && match.heard_peer && match.session->PeerSeatParked())
   {
@@ -1283,8 +1373,10 @@ std::optional<int> OnBoundary(Core::System& system,
       return std::nullopt;
     }
   }
-  if (match.park_enabled && !match.session->Resimulating())
+  if (match.park_enabled && !early && match.session->AtNewestFrame(match.running) &&
+      match.park_policy_frame != match.session->CurrentFrame())
   {
+    match.park_policy_frame = match.session->CurrentFrame();
     const std::optional<int> dropped = Orca::Lsw1::DroppedOutSeat(system);
     if (dropped && *dropped == match.last_dropped_seat)
     {
@@ -1324,46 +1416,51 @@ std::optional<int> OnBoundary(Core::System& system,
   const int running_before = match.running;
   bool gave_up = false;
   bool stall_shown = false;
-  const auto step_start = now;
+  const auto step_start = Clock::now();
   auto stall_published = step_start;
   std::chrono::nanoseconds waited{};
   std::optional<Orca::Perf::StepScope> perf_scope;
   perf_scope.emplace();
-  const Orca::Net::Step step = StepSessionWithWait(
-      *match.session, *match.port, match.running, [&] { return local_pad(seat); },
-      [&] {
-        const auto poll_time = Clock::now();
-        if (match.park_enabled && match.session->LocalSeatParked())
-        {
-          const Orca::Net::Pad poll_pad = local_pad(seat);
-          if ((poll_pad[0] & WAKE_BUTTONS_HI) != 0)
-          {
-            Orca::Net::Pad merged = poll_pad;
-            if (match.latched_wake_pad)
-              merged[0] |= (*match.latched_wake_pad)[0] & WAKE_BUTTONS_HI;
-            match.latched_wake_pad = merged;
-            match.wake_cooldown_until = std::max(
-                match.wake_cooldown_until, match.session->CurrentFrame() + PARK_WAKE_COOLDOWN_FRAMES);
-            match.session->SetParkPolicy(false, false, true, match.latched_wake_pad);
-          }
-        }
-        const bool suppress_park_banner =
-            match.session->ParkWaiting() && poll_time - step_start < PARK_WAIT_BANNER_DELAY;
-        if (!suppress_park_banner && poll_time - stall_published > std::chrono::milliseconds(10))
-        {
-          stall_published = poll_time;
-          stall_shown = true;
-          const int stalled_ms = static_cast<int>(
-              std::chrono::duration_cast<std::chrono::milliseconds>(poll_time - step_start)
-                  .count());
-          PublishLinkStats(match, stalled_ms);
-          Orca::Events::NotifyStall(stalled_ms);
-        }
-        return s_stop_requested || Core::GetState(system) == Core::State::Stopping;
-      },
-      std::chrono::microseconds{1000},
-      [&](std::chrono::microseconds wait) { match.link.WaitForPacket(wait); },
-      match.heard_peer ? PEER_SILENCE : FIRST_INPUT_WAIT, &gave_up, &waited);
+  const Orca::Net::Step step =
+      early ?
+          *early :
+          StepSessionWithWait(
+              *match.session, *match.port, match.running, [&] { return local_pad(seat); },
+              [&] {
+                const auto poll_time = Clock::now();
+                if (match.park_enabled && match.session->LocalSeatParked())
+                {
+                  const Orca::Net::Pad poll_pad = local_pad(seat);
+                  if ((poll_pad[0] & WAKE_BUTTONS_HI) != 0)
+                  {
+                    Orca::Net::Pad merged = poll_pad;
+                    if (match.latched_wake_pad)
+                      merged[0] |= (*match.latched_wake_pad)[0] & WAKE_BUTTONS_HI;
+                    match.latched_wake_pad = merged;
+                    match.wake_cooldown_until =
+                        std::max(match.wake_cooldown_until,
+                                 match.session->CurrentFrame() + PARK_WAKE_COOLDOWN_FRAMES);
+                    match.session->SetParkPolicy(false, false, true, match.latched_wake_pad);
+                  }
+                }
+                const bool suppress_park_banner =
+                    match.session->ParkWaiting() && poll_time - step_start < PARK_WAIT_BANNER_DELAY;
+                if (!suppress_park_banner &&
+                    poll_time - stall_published > std::chrono::milliseconds(10))
+                {
+                  stall_published = poll_time;
+                  stall_shown = true;
+                  const int stalled_ms = static_cast<int>(
+                      std::chrono::duration_cast<std::chrono::milliseconds>(poll_time - step_start)
+                          .count());
+                  PublishLinkStats(match, stalled_ms);
+                  Orca::Events::NotifyStall(stalled_ms);
+                }
+                return s_stop_requested || Core::GetState(system) == Core::State::Stopping;
+              },
+              std::chrono::microseconds{1000},
+              [&](std::chrono::microseconds wait) { match.link.WaitForPacket(wait); },
+              match.heard_peer ? PEER_SILENCE : FIRST_INPUT_WAIT, &gave_up, &waited);
   perf_scope.reset();
   Orca::Perf::AddWait(waited);
   match.last_return = Clock::now();
@@ -1484,14 +1581,22 @@ std::optional<int> OnBoundary(Core::System& system,
     {
       const Orca::Net::Stats& stats = match.session->GetStats();
       NOTICE_LOG_FMT(ROLLBACK,
-                     "Link: frame {}: {} rollbacks, {} re-run frames, deepest {}, {} stalls, {} "
-                     "checksums matched, round trip median {} ms",
-                     step.frame, stats.rollbacks, stats.resimulated_frames, stats.deepest_rollback,
-                     stats.stalls, stats.checksums_matched, stats.rtt_median);
+                     "Link: frame {}: {} rollbacks ({} early), {} re-run frames, deepest {}, "
+                     "{} stalls, {} checksums matched, round trip median {} ms",
+                     step.frame, stats.rollbacks, stats.early_rollbacks, stats.resimulated_frames,
+                     stats.deepest_rollback, stats.stalls, stats.checksums_matched,
+                     stats.rtt_median);
     }
   }
   if (step.kind == Orca::Net::StepKind::Rollback)
     return step.frame;
+  // A new frame: its sleep waits at the boundary it ends at, where a packet can be acted on. Not
+  // where nothing is guessed (a player parked, a catch-up) or before the other player is here.
+  if (EarlyCorrections() && match.heard_peer && !match.session->Resimulating() &&
+      !match.session->AnySeatParked() && !match.port->CatchingUp())
+  {
+    system.GetCoreTiming().LeaveSleepToBoundary();
+  }
   return std::nullopt;
 }
 

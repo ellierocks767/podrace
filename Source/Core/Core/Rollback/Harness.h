@@ -70,7 +70,9 @@ class CPUThreadGuard;
 namespace Rollback::Harness
 {
 bool Active();
-std::optional<GCPadStatus> InputOverride(int port);
+// The script's pad for the frame at hand, which on a re-run is the pad its first run had. `live`
+// gives the newest frame's even inside a re-run, as a controller read there would.
+std::optional<GCPadStatus> InputOverride(int port, bool live = false);
 // Isolated command harness only: replace the per-port script from stdin; empty resets it.
 bool SetInputScriptForTest(const std::string& path);
 // Tells the harness a session rolled back to the start of `frame` at this boundary.

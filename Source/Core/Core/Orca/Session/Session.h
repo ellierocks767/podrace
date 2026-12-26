@@ -312,6 +312,8 @@ struct Step
 struct Stats
 {
   int rollbacks = 0;
+  // Those of them CorrectEarly started.
+  int early_rollbacks = 0;
   // Frames re-run, and the most in one rollback, counted from the loaded snapshot, so sparse
   // snapshots' extra frames are included.
   int resimulated_frames = 0;
@@ -368,6 +370,33 @@ public:
   // Delay()). Re-run boundaries also call this; the pad is ignored there.
   Step OnBoundary(int completed_frame, const Pad& local_pad);
   Step OnBoundary(int completed_frame, const Pad& local_pad, const Pads* co_pads);
+  // True at a boundary whose OnBoundary call will sample the local pad for a new frame: neither a
+  // re-run still under way nor the end of one that a sample had already gone into.
+  bool AwaitsSample(int completed_frame) const
+  {
+    return m_resim_until < 0 || (m_sample_owed && completed_frame >= m_resim_until);
+  }
+  // True where no more frames of a re-run follow: normal flow, or the end of a re-run.
+  bool AtNewestFrame(int completed_frame) const
+  {
+    return m_resim_until < 0 || completed_frame >= m_resim_until;
+  }
+  // For a caller that waits at the boundary before it samples: takes in the packets that have
+  // arrived and, if they show a wrong guess, starts the rollback now instead of after the wait.
+  // Returns its Rollback step, to be run like OnBoundary's; the boundary the re-run ends at awaits
+  // its sample again. nullopt: nothing to correct, so wait on, then call OnBoundary. Does nothing
+  // where AwaitsSample is false, during a stall or a time-sync wait, or while a seat is parked.
+  std::optional<Step> CorrectEarly(int completed_frame);
+  // At a boundary inside a re-run CorrectEarly started: samples the local pad for the new frame and
+  // sends it now, because the wait it was started in is over. The other players then get this
+  // player's input on time however long the re-run takes. Does nothing if it was already sampled.
+  void SampleInRerun(const Pad& local_pad);
+  bool SampleOwed() const { return m_sample_owed; }
+  // For the next OnBoundary only: a re-run just ended past the time its new frame was due. If a
+  // packet that came meanwhile shows another wrong guess, run the new frame first and correct at
+  // the boundary after it, while the depth limit allows, so re-runs don't follow one another with
+  // no frame shown between them.
+  void ShowFrameFirst() { m_show_frame_first = true; }
   // A measured relay round trip, from the transport's pings. Call on the OnBoundary thread once per
   // new measurement (YouGameRoom::RoundTripMs gives a sequence number; feed only when it changes,
   // or one ping counts many times). A new session may take the room's recent ones at once, oldest
@@ -558,6 +587,8 @@ private:
   bool InPlay(int seat) const;
   int SettleFrom() const;
   int StallLimit() const;
+  // Loads the newest snapshot at or before the first wrong frame and starts the re-run.
+  Step StartRollback();
   void AdvanceReceived(int seat);
   void ApplyRoster(const std::array<SeatPlan, MAX_SEATS>& roster);
   void ReceiveHistory(const Packet& packet);
@@ -580,6 +611,9 @@ private:
   int m_frame = 0;
   // While re-running: the last frame of the re-run (the newest frame run before it).
   int m_resim_until = -1;
+  // The re-run came from CorrectEarly, so the boundary it ends at hasn't sampled the local pad.
+  bool m_sample_owed = false;
+  bool m_show_frame_first = false;
   // Earliest frame that ran with a wrong guess (INT_MAX: none).
   int m_dirty;
 
