@@ -68,6 +68,63 @@ void pin_fpu(void) {
     }
 }
 
+// JP reloads the same character animations when leaving the diner. Keep only
+// raw bytes: the caller still builds each instance in its own game heap.
+// With the worker disabled these calls run serially on the game thread.
+static BYTE animation_bytes[2 * 1024 * 1024];
+static struct {
+    char path[96];
+    int offset, size;
+} animations[512];
+static unsigned animation_count;
+static int animation_used;
+
+// NuFileLoadBuffer reports the file size even after a short read. Only keep
+// loose assets that NuFileRead actually filled in full.
+static _Thread_local void *read_destination;
+static _Thread_local int read_size;
+static int read_buffer(int file, void *dst, int size) {
+    int n = ((int (*)(int, void *, int))0x4c1820)(file, dst, size);
+    read_destination = dst;
+    read_size = n == size ? n : 0;
+    return n;
+}
+
+static int load_animation(const char *path, void *dst, int capacity) {
+    int (*load)(const char *, void *, int) = (void *)0x4c1510;
+    // Leave archive and alternate loader modes to JP.
+    if (*(DWORD *)0x2c1b560 || *(DWORD *)0x2c1b56c || strncmp(path, "chars\\", 6))
+        return load(path, dst, capacity);
+
+    for (unsigned i = 0; i < animation_count; ++i) {
+        if (strcmp(animations[i].path, path) == 0) {
+            if (capacity < animations[i].size)
+                return load(path, dst, capacity);
+            memcpy(dst, animation_bytes + animations[i].offset, animations[i].size);
+            return animations[i].size;
+        }
+    }
+
+    read_destination = NULL;
+    int size = load(path, dst, capacity);
+    if (size <= 0 || size > capacity || read_destination != dst || read_size != size ||
+        (size_t)size > sizeof(animation_bytes) || strlen(path) >= sizeof(animations[0].path))
+        return size;
+
+    if (animation_count == ARRAYSIZE(animations) ||
+        animation_used + size > (int)sizeof(animation_bytes)) {
+        animation_count = 0;
+        animation_used = 0;
+    }
+    unsigned i = animation_count++;
+    strcpy(animations[i].path, path);
+    animations[i].offset = animation_used;
+    animations[i].size = size;
+    memcpy(animation_bytes + animation_used, dst, size);
+    animation_used += size;
+    return size;
+}
+
 typedef void (*Load)(void);
 static void load_now(Load load, Load done, void *data, DWORD size) {
     (void)data;
@@ -622,6 +679,8 @@ static BOOL install(void) {
          !redirect((BYTE *)0x53cee1, 0x53e4d0, skip_movie) ||
          !redirect((BYTE *)0x457fb2, 0x401190, skip_worker) ||
          !redirect((BYTE *)0x480e65, 0x453f00, build_room) ||
+         !redirect((BYTE *)0x4f5480, 0x4c1510, load_animation) ||
+         !redirect((BYTE *)0x4c15ca, 0x4c1820, read_buffer) ||
          !redirect((BYTE *)0x4188c5, 0x401010, load_now) ||
          !redirect((BYTE *)0x41df4a, 0x401010, load_now) ||
          !redirect((BYTE *)0x451c63, 0x401010, load_now) ||

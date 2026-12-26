@@ -20,6 +20,7 @@ map in lsw1-decomp (`build/pc_analysis/pc_jp_symbols.tsv`). A list made from the
 | Random numbers | Six seeds: `76b024`, `77a51c`, `77a624`, `789db0`, `798d5c`, `2c1b588` | Same start, and all saved for rollback |
 | Controllers | `read_pad` | Both games get the pads they agreed on. Direct key reads at `41e7b2` and `45dbc0` are off |
 | Loads in the background | One worker thread (`40120e`); `4188c5`, `41df4a`, `451c63`, `45382d` ask for files | Loaded on the frame that asks (`load_now`, `skip_worker`) |
+| Character animation bytes | `4f5480` calls `NuFileLoadBuffer` | Reuse complete loose-file reads by exact path for this game process. Each load still fills the game’s own buffer on the requesting frame. As with rollback, keep the installed assets unchanged during play. |
 | Whether a sound has loaded | `4e63e0` | Always yes (`stream_ready`). Level music doesn't open |
 | Movies | `53cee1` | Skipped |
 | Whether the window is active | `775aa0` | Always active (`keep_active`), because drawing uses random numbers |

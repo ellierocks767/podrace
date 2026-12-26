@@ -484,3 +484,26 @@ main-risk fallback, PC cross-room seeking therefore plays fast and unseen across
 teleporting across intermediate rooms via their saved `STATE_LEAVING` states (~3 ms per room),
 and backward cross-room seeks seamlessly restart `LegoStarwars.exe` inside `podrace-pc.exe` to
 the target frame while preserving pause state and speed.
+
+## PC character animation loads
+
+JP 1.0, Wine 11.23 with DXVK on Star, 640×480 windowed, silent audio. One paced
+4,200-frame pair tour per build. Seat 0 recorded both runs. The table measures
+`EVENT_LOAD` through `EVENT_LOADED` in the recording, including any completion
+callback. The baseline also logged the job address and separate callback time.
+
+| Request | Job | Frame | Before (ms) | Cached (ms) |
+|---|---|---|---:|---:|
+| 4188c5 | 4187b0 | 636, 637, 638 | 5, 7, 3 | 4, 5, 2 |
+| 45382d | 453520 | 1650 | 245 | 64 |
+| 451c63 | 480e00 | 2763, 3751 | 38, 39 | 35, 18 |
+| 41df4a | 41dee0, then 41ded0 | Outside this tour | — | — |
+
+A separate replay trace counted 609 animation requests at `4f5480`. Of those,
+340 reused bytes, including 164 during frame 1650. The 269 distinct files took
+1,714,507 bytes. The cache clears when the next entry would exceed 512 paths or
+2 MiB of data. Timing varies with host load and filesystem performance.
+
+Both pairs checked 4,200 frames with zero differences. The cached build also
+played the baseline recording with file states untrusted and matched all 150
+hashes without corrections or skips.
