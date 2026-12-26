@@ -37,6 +37,7 @@ typedef struct {
     uint8_t minikits;            // The chapter's, in the save.
     Member party[SLOTS];         // As the room began, but with the studs from when the level loaded.
     uint8_t fresh;               // The level has loaded and its party isn't noted yet.
+    uint8_t noted;               // Whether `party` is noted since the last door.
     uint8_t settled;             // Whether the room has begun: nothing is asked for.
     uint8_t retrying;
 } State;
@@ -99,6 +100,7 @@ static void note_party(void) {
         member->armed = more[0x7b0];
     }
     state->fresh = 0;
+    state->noted = 1;
 }
 
 // The game got a new press of Pause and would pause now.
@@ -162,13 +164,16 @@ static void loaded(void) {
     state->level = LEVEL;
     state->settled = 0;
     state->fresh = 1;
+    state->noted = 0;
     MOD_GAME(void, 0x4124a0, (void))();
 }
 
-// The level starts, after it loaded or at a door inside it. That can be over before `step` sees the restart.
-static void starting(void) {
+// A door inside the level starts it again. That can be over before `step` sees RESTART. Losing the last player can
+// start it again too, but not from here, so a retry after that still brings back the party as it came in.
+static void inner_door(int door) {
+    MOD_GAME(void, 0x425b60, (int))(door);
+    state->noted = 0;
     state->settled = 0;
-    MOD_GAME(void, 0x455920, (void))();
 }
 
 static void step(const ModStep *now) {
@@ -178,7 +183,7 @@ static void step(const ModStep *now) {
         state->settled = 0;
         return;
     }
-    if (!state->settled)
+    if (!state->noted)
         note_party();
     state->settled = 1;
     state->retrying = 0;
@@ -188,7 +193,7 @@ static const ModChange changes[] = {
     MOD_CALL(0x456fa1, 0x456210, pause_or_retry), MOD_CALL(0x450bdd, 0x4954e0, left),
     MOD_CALL(0x458d43, 0x4138c0, party_noted),    MOD_CALL(0x458d6d, 0x4138c0, party_noted),
     MOD_CALL(0x458d8e, 0x4138c0, party_noted),    MOD_CALL(0x45842a, 0x4124a0, loaded),
-    MOD_CALL(0x458f91, 0x4fb7b0, about_to_load),  MOD_CALL(0x458bb3, 0x455920, starting),
+    MOD_CALL(0x458f91, 0x4fb7b0, about_to_load),  MOD_CALL(0x45120c, 0x425b60, inner_door),
 };
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step};

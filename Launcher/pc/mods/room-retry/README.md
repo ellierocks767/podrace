@@ -42,7 +42,7 @@ match there, so the code was read in the PC version.
 | Loaded ahead | `0x799388` | read | 1 once the next level has loaded behind the one you play. The main loop then takes that one, whatever level was asked for (`0x458348`). The GameCube version's is `0x804093bc`. |
 | Chapter flags | `0x7728ea` | read | A byte for each chapter, 0x68 apart. 8 for a chapter that holds one level at a time and uses the first place for it (`0x458fe8`). |
 | Chapter number | `0x7731a8` | read | The chapter of the level asked for, or -1. |
-| `fn_8009E620` | `0x455920` | strong | The main loop calls it at `0x458bb3` each time the level starts, after a load and at a door inside the level alike. The mod notes the party again after it. |
+| `fn_800B9D2C` | `0x425b60` | unverified | Asks to start this level again from a door. Its call at `0x45120c`, in `fn_800C9648` (`0x4510b0`, strong), is for a door that leads back into its own level, and the mod notes the party again after it. The calls at `0x42fe2f` and `0x42fe79` are for a death, and stay. |
 | `0x4124a0` | `0x45842a` | read | The main loop's call once a level has loaded and before it starts, but not when it starts again. A new chapter has been reset by then (`0x450bf0`). The mod notes the record, or puts it back, then makes the call. |
 | Scenes played | `0x32956e0` | read | 0x60 bytes. `0x41df80` plays a level's opening scene unless it's marked here. |
 | True Jedi | `0x3293b14` | read | 1 once the players had enough studs together (`0x47e728`). |
@@ -59,7 +59,8 @@ with the way the room was first: the level, where you stand, characters, hearts,
 of the room. Nine of those were after a door inside the level, and it came back to that door each time. In four of
 them a test mod had also given a minikit and True Jedi and changed the record, and the retry took all of it back. In
 rooms 45, 46, 48 and 114, studs and hearts were changed before the door inside and again after it: the hearts came
-back as at the door and the studs as the level loaded. Also with the next level already loaded behind, after a change
+back as at the door and the studs as the level loaded. In 45 and 114 the level was also started again
+as a death does it, and the retry gave back the party as it came in. Also with the next level already loaded behind, after a change
 of level, with Nocuts Noships, and in rooms of two with a slow or lossy connection, retried by either player and by
 both at once.
 
