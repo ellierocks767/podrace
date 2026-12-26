@@ -54,6 +54,7 @@
 #include "Core/Orca/Mod.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Sandbox.h"
 #include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Status.h"
@@ -747,6 +748,17 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
     UICommon::ShutdownControllers();
     UICommon::Shutdown();
   });
+
+  if (Orca::SessionActive())
+  {
+    const auto* disc = boot ? std::get_if<BootParameters::Disc>(&boot->parameters) : nullptr;
+    const std::string error = Orca::Lsw1::GameMods::Prepare(disc ? disc->volume.get() : nullptr);
+    if (!error.empty())
+    {
+      Orca::Status::Error("mods", error);
+      return Orca::Status::Finish();
+    }
+  }
 
   if (save_state_path && !game_specified)
   {

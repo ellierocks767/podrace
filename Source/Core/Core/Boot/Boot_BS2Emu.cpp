@@ -32,6 +32,7 @@
 #include "Core/IOS/IOS.h"
 #include "Core/IOS/IOSC.h"
 #include "Core/IOS/Uids.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
@@ -340,7 +341,8 @@ bool CBoot::EmulatedBS2_GC(Core::System& system, const Core::CPUThreadGuard& gua
   // Global pointer to Small Data Area Base (Luigi's Mansion's apploader uses it)
   ppc_state.gpr[13] = ntsc ? 0x81465320 : 0x814b4fc0;
 
-  return RunApploader(system, guard, /*is_wii*/ false, volume, riivolution_patches);
+  return RunApploader(system, guard, /*is_wii*/ false, volume, riivolution_patches) &&
+         Orca::Lsw1::GameMods::Install(guard);
 }
 
 static DiscIO::Region CodeRegion(char c)
