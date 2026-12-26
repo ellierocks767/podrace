@@ -6,8 +6,9 @@ this does what version 3.9 of that code does.
 
 - Cutscenes end at once. The game puts everyone where the scene would have left them and carries on.
 - The opening crawl and the intros of the chapters are never loaded.
-- In Story, *Mos Espa Podrace*, *Gunship Cavalry* and *Battle over Coruscant* are completed when you would start them. You get
-  75,000 studs for the first and 70,000 for each of the others, once. In Free Play they end as soon as they load.
+- *Mos Espa Podrace*, *Gunship Cavalry* and *Battle over Coruscant* are skipped entirely: none of their rooms loads. They're
+  completed when you would start them, and you go straight on to the next chapter. You get 75,000 studs for the first
+  and 70,000 for each of the others, once. The game has no Free Play for them.
 - In Story, the end of a chapter goes straight to the next one, without the outro and the status screen. Studs, minikits,
   characters and progress count as usual. After *Darth Maul*, *Count Dooku* and *Darth Vader* you're in the diner.
 - **Nothing asks you to save in between.** The diner's shop asks on the way out, as it always has.
@@ -52,9 +53,7 @@ match there, so the code was read in the PC version.
 | Chapter | `0x7731a8` | read | From the level table, for the room in area. -1 for none. The switch keeps the old one, and the diner puts you at that chapter's door. |
 | `lbl_8040913C` | `0x76b028` | confirmed | The door to restart the room from, or -1. |
 | `lbl_8040912C` | `0x78b348` | confirmed | 0 when the game isn't paused. |
-| Free Play | `0x7992f8` | read | 0 in Story, 1 in Free Play. |
-| Free Play for a new start | `0x7992fc` | read | The switch copies it to Free Play when the next flag is set. |
-| `lbl_804090E0` | `0x79a038` | read | 1 while a chapter is started afresh, from a door in the diner. |
+| Free Play | `0x7992f8` | read | 0 in Story, 1 in Free Play. The diner sets it when a chapter is picked, before the switch. |
 | Status init, `fn_800D9BB8` | `0x48f300` | read | Takes the chapter and 0. Writes the chapter's progress, opens the next one and lists the steps of the screen. The switch calls it at `0x458d1d` for rooms that are status screens. |
 | Status state, `lbl_801DCF5C` | `0x79b070` | read | Players, a byte, 0 if there are fewer than two. The rows below are parts of it. |
 | Its chapter | `0x79b075` | read | A byte. 20 is the bonus level. |
