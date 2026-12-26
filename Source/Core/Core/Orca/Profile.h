@@ -231,6 +231,10 @@ struct TestNetUplink
   int to_s = 0x3fffffff;
 };
 std::optional<TestNetUplink> TestNetUplinkConfig();
+// Fast loads as runs have them now (PODRACE_FAST_LOADS=2): the disc drive answers at once
+// (HW/DVD/DVDInterface.cpp) and <game>.quickloads.patches applies. A replay recorded before that
+// plays with 1, which only turns off Emulate Disc Speed and applies <game>.fastloads.patches.
+bool QuickLoads();
 int TestSnapshotEvery();  // 0: unset
 bool TestFullSnapshots();
 bool TestNoAfp();

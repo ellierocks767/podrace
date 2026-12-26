@@ -1,0 +1,52 @@
+# Podrace's quick loads patches for LEGO Star Wars: The Video Game (GameCube, NTSC-U), on in a run
+# with Fast loads (PODRACE_FAST_LOADS=2, Orca/UX/GamePatches.cpp) on top of the two other files. Not
+# in a replay from before them. Same format, and hashed into the lobby key. Addresses from
+# lsw1-decomp.
+
+# --- A quicker NuStrIStr (LSW1.md, "Loading screens") --------------------------------------------
+# The config parsers look for every keyword in every line with NuStrIStr, which upper-cased both
+# characters with a call for each one it compared: 1.2 s setting up the characters and 0.5 s a
+# level. This finds the same place and touches nothing else: it folds the first character it looks
+# for once, scans for it, and compares the rest only there. Letters are NuToUpper's (fn_80008074):
+# a-z and 0xE0-0xFF. It goes in at the first boundary, before the loader thread has work, so nothing
+# is inside the old one.
+80007CA8 9421FFE0 88A30000    # lbz r5,0(r3)             (the text)
+80007CAC 7C0802A6 88C40000    # lbz r6,0(r4)             (what to find)
+80007CB0 BF61000C 2C050000    # cmpwi r5,0
+80007CB4 90010024 41820048    # beq 0x80007CFC
+80007CB8 7C7C1B78 2C060000    # cmpwi r6,0
+80007CBC 7C9B2378 4D820020    # beqlr                    (nothing to find: at the start)
+80007CC0 881C0000 60C70020    # ori r7,r6,32
+80007CC4 2C000000 39400020    # li r10,32                (the bit between cases)
+80007CC8 41820068 3907FF9F    # addi r8,r7,-97
+80007CCC 7F9DE378 28080019    # cmplwi r8,25
+80007CD0 7F7FDB78 40810010    # ble 0x80007CE0
+80007CD4 4800000C 280700E0    # cmplwi r7,224
+80007CD8 3BBD0001 40800008    # bge 0x80007CE0
+80007CDC 3BFF0001 39400000    # li r10,0                 (not a letter: compare exactly)
+80007CE0 881F0000 7CC65378    # or r6,r6,r10
+80007CE4 2C000000 7CA75378    # or r7,r5,r10             (scan: a character of the text)
+80007CE8 41820034 7C073000    # cmpw r7,r6
+80007CEC 887D0000 41820018    # beq 0x80007D04
+80007CF0 2C030000 8CA30001    # lbzu r5,1(r3)            (next)
+80007CF4 4182001C 2C050000    # cmpwi r5,0
+80007CF8 4800037D 4082FFEC    # bne 0x80007CE4
+80007CFC 7C7E1B78 38600000    # li r3,0                  (not there)
+80007D00 887F0000 4E800020    # blr
+80007D04 48000371 39600001    # li r11,1                 (the first character matched)
+80007D08 7C1E1800 7D0458AE    # lbzx r8,r4,r11
+80007D0C 4182FFCC 7D2358AE    # lbzx r9,r3,r11
+80007D10 881F0000 2C080000    # cmpwi r8,0
+80007D14 2C000000 4D820020    # beqlr                    (all of it did)
+80007D18 4082000C 396B0001    # addi r11,r11,1
+80007D1C 7F83E378 7D004A79    # xor. r0,r8,r9
+80007D20 48000014 4182FFE8    # beq 0x80007D08
+80007D24 8C1C0001 2C000020    # cmpwi r0,32
+80007D28 2C000000 4082FFC8    # bne 0x80007CF0
+80007D2C 4082FFA0 61080020    # ori r8,r8,32             (the same letter in the other case?)
+80007D30 38600000 280800E0    # cmplwi r8,224
+80007D34 80010024 4080FFD4    # bge 0x80007D08
+80007D38 7C0803A6 3908FF9F    # addi r8,r8,-97
+80007D3C BB61000C 28080019    # cmplwi r8,25
+80007D40 38210020 4081FFC8    # ble 0x80007D08
+80007D44 4E800020 4BFFFFAC    # b 0x80007CF0

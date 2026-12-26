@@ -34,6 +34,8 @@
 //   YG_SYNCTEST_CLEARJIT=1  clear the JIT after each load, so re-runs compile different blocks
 //   YG_BENCH=<k>          save every frame and load k back every 60th; logs frame, save and load
 //                         timings
+//   YG_BENCH_EVERY=<n>    with YG_BENCH, rewind every n new frames instead of every 60
+//   YG_BENCH_FROM=<n>     with YG_BENCH, the first frame it times (default 300, past boot)
 //   YG_DUMP_FRAMES_FROM=<n> / _TO=<m>  Dolphin frame dump for first-pass frames n..m (add
 //                         -C Graphics.Settings.DumpFramesAsImages=True; note Graphics, not GFX).
 //                         Re-runs present nothing, so dumps pair 1:1 with a plain run's.

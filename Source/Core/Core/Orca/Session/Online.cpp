@@ -185,6 +185,8 @@ std::string CompatibilityKeyParts()
     // keys stay as they were)
     if (const std::string fast = UX::FastLoadsPatchesPath(profile->game_id); File::Exists(fast))
       files.push_back(fast);
+    if (const std::string quick = UX::QuickLoadsPatchesPath(profile->game_id); File::Exists(quick))
+      files.push_back(quick);
     // A launcher profile runs under two game IDs: its loader's, then the disc's.
     std::vector<std::pair<std::string, u16>> ini_games{{profile->game_id, profile->revision}};
     if (profile->IsLauncher())

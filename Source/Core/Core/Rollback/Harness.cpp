@@ -95,6 +95,8 @@ const std::vector<int> s_shot_at = [] {
 const int s_diag = EnvInt("YG_SYNCTEST_DIAG", 0);
 const int s_sections = EnvInt("YG_SYNCTEST_SECTIONS", 0);
 const int s_bench_k = EnvInt("YG_BENCH", 0);
+const int s_bench_every = std::max(1, EnvInt("YG_BENCH_EVERY", 60));
+const int s_bench_from = EnvInt("YG_BENCH_FROM", 300);
 const int s_render_reruns = EnvInt("YG_SYNCTEST_RENDER", 0);
 // Clearing the JIT after each load makes re-runs compile blocks with different boundaries, as a
 // peer with another rollback history would.
@@ -812,7 +814,7 @@ void Bench(Core::System& system, bool first_pass)
 
   // Time for the frame that just ended, excluding save and load.
   const double frame = ms(clock::now() - s_last);
-  if (s_frame >= 300)  // skip boot
+  if (s_frame >= s_bench_from)  // skip boot
   {
     double& total = first_pass ? s_first_ms : s_rerun_ms;
     double& max = first_pass ? s_first_max : s_rerun_max;
@@ -825,8 +827,9 @@ void Bench(Core::System& system, bool first_pass)
     ring.Save(system, s_frame);
     s_save_ms += ms(clock::now() - t0);
     ++s_saves;
-    // Rewind once per 60 new frames; the re-run reaches this frame again without rewinding.
-    if (first_pass && s_frame % 60 == 0 && ring.Has(s_frame - s_bench_k))
+    // Rewind once per 60 new frames (YG_BENCH_EVERY); the re-run reaches this frame again without
+    // rewinding.
+    if (first_pass && s_frame % s_bench_every == 0 && ring.Has(s_frame - s_bench_k))
     {
       t0 = clock::now();
       if (ring.Load(system, s_frame - s_bench_k))

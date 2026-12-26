@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -17,18 +18,23 @@
 #include <unordered_map>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #if defined(_M_X86_64)
 #include <emmintrin.h>
 #endif
 
+#include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
 #include "Common/Swap.h"
 #include "Core/Core.h"
+#include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/SystemTimers.h"
 #include "Core/Orca/Profile.h"
 #include "Core/PowerPC/JitCommon/JitCache.h"
 #include "Core/PowerPC/JitInterface.h"
+#include "Core/PowerPC/PowerPC.h"
 #include "Core/Rollback/Cow.h"
 #include "Core/System.h"
 
@@ -49,6 +55,7 @@ const bool s_keep_throttle = EnvInt("YG_THROTTLE", 0) != 0;
 const bool s_snaptime = EnvInt("YG_SNAPTIME", 0) != 0;
 const bool s_ntcopy = EnvInt("YG_NTCOPY", 0) != 0;
 const int s_pagediff_from = EnvInt("YG_PAGEDIFF", -1);
+const bool s_loadtime = EnvInt("YG_LOADTIME", 0) != 0;
 
 constexpr std::size_t PAGE = 4096;
 constexpr std::size_t BUCKET = 1024 * 1024;
@@ -73,6 +80,74 @@ std::string Describe(std::vector<T> v)
   return fmt::format("mean {:.2f} p50 {:.1f} p90 {:.1f} p99 {:.1f} max {:.1f}", sum / v.size(),
                      at(v.size() / 2), at(v.size() * 9 / 10), at(v.size() * 99 / 100),
                      at(v.size() - 1));
+}
+
+// YG_GUESTPROF: samples the guest's call stack every GUEST_SAMPLE_TICKS emulated ticks, so the
+// counts are shares of emulated time whatever the host does. The extra event splits JIT slices, so
+// a profiled run computes a slightly different game than one without.
+constexpr s64 GUEST_SAMPLE_TICKS = 10007;
+const std::string s_guestprof_path = Orca::GetEnv("YG_GUESTPROF");
+const int s_guestprof_from = EnvInt("YG_GUESTPROF_FROM", 0);
+CoreTiming::EventType* s_guest_event = nullptr;
+std::map<std::vector<u32>, u64> s_guest_stacks;
+
+void SampleGuest(Core::System& system, u64, s64 late)
+{
+  const auto& ppc = system.GetPPCState();
+  auto& memory = system.GetMemory();
+  const auto read = [&memory](u32 address) -> u32 {
+    const u32 offset = address & 0x3FFFFFFF;
+    if (address < 0x80000000 || address % 4 != 0 || offset + 4 > memory.GetRamSize())
+      return 0;
+    return Common::swap32(memory.GetRAM() + offset);
+  };
+  // The leaf, its link register (the caller, unless it has made calls of its own), then each
+  // frame's saved one.
+  std::vector<u32> stack{ppc.pc, LR(ppc)};
+  for (u32 sp = read(ppc.gpr[1]); sp != 0 && stack.size() < 40; sp = read(sp))
+    stack.push_back(read(sp + 4));
+  ++s_guest_stacks[stack];
+  system.GetCoreTiming().ScheduleEvent(std::max<s64>(1, GUEST_SAMPLE_TICKS - late), s_guest_event);
+}
+
+// YG_LOADTIME: disc reads since the last boundary, and all the loads so far.
+struct Loads
+{
+  u64 last_ticks = 0;
+  Clock::time_point last{};
+  u64 reads = 0, bytes = 0, read_ticks = 0;
+  int count = 0;
+  double emulated_ms = 0, host_ms = 0;
+  // Every read of the run, and how many there were by size, in powers of two.
+  u64 all_reads = 0, all_bytes = 0, all_read_ticks = 0;
+  std::array<u32, 32> sizes{};
+} s_loads;
+
+// No boundary fires while the game loads, so a load is a long gap between two of them.
+void TimeLoad(Core::System& system, int frame)
+{
+  constexpr double LOAD_MS = 100;
+  const u64 ticks = system.GetCoreTiming().GetTicks();
+  const auto now = Clock::now();
+  const double per_ms = system.GetSystemTimers().GetTicksPerSecond() / 1000.0;
+  const double emulated = static_cast<double>(ticks - s_loads.last_ticks) / per_ms;
+  if (s_loads.last_ticks != 0 && emulated > LOAD_MS)
+  {
+    const double host = Ms(s_loads.last, now);
+    ++s_loads.count;
+    s_loads.emulated_ms += emulated;
+    s_loads.host_ms += host;
+    NOTICE_LOG_FMT(ROLLBACK,
+                   "Diag load before frame {}: {:.1f} ms emulated, {:.1f} ms host, {} disc reads, "
+                   "{} KB, {:.1f} ms of drive time; {} loads so far, {:.1f} ms emulated, {:.1f} ms "
+                   "host",
+                   frame, emulated, host, s_loads.reads, s_loads.bytes / 1024,
+                   s_loads.read_ticks / per_ms, s_loads.count, s_loads.emulated_ms,
+                   s_loads.host_ms);
+  }
+  s_loads.last_ticks = ticks;
+  s_loads.last = now;
+  s_loads.reads = s_loads.bytes = s_loads.read_ticks = 0;
 }
 
 struct FrameTimes
@@ -195,8 +270,26 @@ bool SnapTime()
   return s_snaptime;
 }
 
+void AddDiscRead(u32 bytes, u64 ticks)
+{
+  ++s_loads.reads;
+  s_loads.bytes += bytes;
+  s_loads.read_ticks += ticks;
+  ++s_loads.all_reads;
+  s_loads.all_bytes += bytes;
+  s_loads.all_read_ticks += ticks;
+  ++s_loads.sizes[std::bit_width(bytes | 1) - 1];
+}
+
 void OnFirstPassBoundary(Core::System& system, int frame)
 {
+  if (s_loadtime)
+    TimeLoad(system, frame);
+  if (!s_guestprof_path.empty() && !s_guest_event && frame >= s_guestprof_from)
+  {
+    s_guest_event = system.GetCoreTiming().RegisterEvent("YGGuestProfile", SampleGuest);
+    system.GetCoreTiming().ScheduleEvent(GUEST_SAMPLE_TICKS, s_guest_event);
+  }
   if (s_frametime_from >= 0 && frame >= s_frametime_from)
   {
     const auto now = Clock::now();
@@ -226,6 +319,28 @@ void OnFirstPassBoundary(Core::System& system, int frame)
 
 void LogSummary()
 {
+  if (s_guest_event)
+  {
+    File::IOFile file(s_guestprof_path, "w");
+    for (const auto& [stack, count] : s_guest_stacks)
+    {
+      file.WriteString(fmt::format("{} {:08x}\n", count, fmt::join(stack, " ")));
+    }
+  }
+  if (s_loadtime)
+  {
+    std::string sizes;
+    for (std::size_t i = 0; i < s_loads.sizes.size(); ++i)
+    {
+      if (s_loads.sizes[i] != 0)
+        sizes += fmt::format(" {}B:{}", u64{1} << i, s_loads.sizes[i]);
+    }
+    const double per_ms =
+        Core::System::GetInstance().GetSystemTimers().GetTicksPerSecond() / 1000.0;
+    NOTICE_LOG_FMT(ROLLBACK, "Diag disc: {} reads, {} KB, {:.1f} ms of drive time; by size{}",
+                   s_loads.all_reads, s_loads.all_bytes / 1024, s_loads.all_read_ticks / per_ms,
+                   sizes);
+  }
   if (!s_frames.ms.empty())
   {
     const auto& v = s_frames.ms;
