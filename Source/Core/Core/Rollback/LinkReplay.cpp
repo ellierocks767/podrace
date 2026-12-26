@@ -364,6 +364,8 @@ struct Player
   std::unique_ptr<RingPort> port;
   SnapshotRing restore_ring{1};
   ReplayCache cache;
+  // Kept between step frames so each capture reuses its buffers.
+  Rollback::MachineImage step_image;
   int last = -1;
   int target = 0;
   int seek_begin = 0;
@@ -537,6 +539,7 @@ void End(Core::System& system, Player& player, const std::string& reason, bool e
                  player.running, reason, player.checked, player.seeked);
   player.watch.Close();
   player.cache.Close();
+  player.step_image = {};
   player.restore_ring.Reset(system);
   if (player.port)
   {
@@ -1350,9 +1353,8 @@ std::optional<int> OnBoundary(Core::System& system,
     // Keep the current state in StepRing so stepping back immediately afterwards is instant.
     if (!player.watch.IsOpen() && !player.cache.HasStepFrame(frame))
     {
-      Rollback::MachineImage step_img;
-      if (PodraceReplay::CaptureState(system, &step_img))
-        player.cache.StoreStepFrame(frame, step_img);
+      if (PodraceReplay::CaptureState(system, &player.step_image))
+        player.cache.StoreStepFrame(frame, player.step_image);
     }
     player.target = frame;
   }
@@ -1485,9 +1487,8 @@ std::optional<int> OnBoundary(Core::System& system,
     if (s_paused.load(std::memory_order_relaxed) && frame <= player.target &&
         player.target - frame < STEP_BACK_PRECAPTURE && !player.cache.HasStepFrame(frame))
     {
-      Rollback::MachineImage step_img;
-      if (PodraceReplay::CaptureState(system, &step_img))
-        player.cache.StoreStepFrame(frame, step_img);
+      if (PodraceReplay::CaptureState(system, &player.step_image))
+        player.cache.StoreStepFrame(frame, player.step_image);
     }
   }
 

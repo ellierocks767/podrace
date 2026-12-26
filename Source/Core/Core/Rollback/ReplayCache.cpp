@@ -3,9 +3,16 @@
 #include "Core/Rollback/ReplayCache.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -33,6 +40,10 @@ constexpr int kZstdFastLevel = 1;
 constexpr size_t kMaxWorkerQueue = 3;
 constexpr size_t kMaxRawKeyframes = 2;
 constexpr size_t kMaxImageBytes = 256ull << 20;
+constexpr size_t kChunkSize = 16 << 10;
+constexpr size_t kStepPageSize = 4096;
+// How many pages in a row may fail to turn up elsewhere in the anchor before the search stops.
+constexpr int kMaxFailedShiftSearches = 64;
 
 void PutU16(u8* p, u16 v)
 {
@@ -68,35 +79,232 @@ u64 GetU64(const u8* p)
   return v;
 }
 
-void XorSection(u8* dst, const u8* src, size_t src_len, const u8* base, size_t base_len)
+// dst = src ^ base. Bytes past the end of `base` are copied. The buffers must not overlap.
+void XorSection(u8* __restrict dst, const u8* __restrict src, size_t src_len,
+                const u8* __restrict base, size_t base_len)
 {
-  if (!base || base_len == 0)
-  {
-    if (src_len > 0)
-      std::memcpy(dst, src, src_len);
-    return;
-  }
   const size_t overlap = std::min(src_len, base_len);
-  for (size_t i = 0; i < overlap; ++i)
+  size_t i = 0;
+  for (; i + sizeof(u64) <= overlap; i += sizeof(u64))
+  {
+    u64 a, b;
+    std::memcpy(&a, src + i, sizeof(a));
+    std::memcpy(&b, base + i, sizeof(b));
+    a ^= b;
+    std::memcpy(dst + i, &a, sizeof(a));
+  }
+  for (; i < overlap; ++i)
     dst[i] = src[i] ^ base[i];
   if (src_len > overlap)
     std::memcpy(dst + overlap, src + overlap, src_len - overlap);
 }
 
-bool CompressFast(const std::vector<u8>& raw, std::vector<u8>* out)
+// The sections of an image, in the order they are stored.
+std::array<const std::vector<u8>*, 4> Sections(const Rollback::MachineImage& image)
 {
-  const size_t bound = ZSTD_compressBound(raw.size());
-  out->resize(bound);
-  const size_t written = ZSTD_compress(out->data(), bound, raw.data(), raw.size(), kZstdFastLevel);
-  if (ZSTD_isError(written))
+  return {&image.state, &image.mem1, &image.mem2, &image.l1_cache};
+}
+
+std::array<std::vector<u8>*, 4> Sections(Rollback::MachineImage& image)
+{
+  return {&image.state, &image.mem1, &image.mem2, &image.l1_cache};
+}
+
+// Compresses `total` bytes, written in any number of pieces, into one zstd frame.
+class ZstdWriter
+{
+public:
+  ZstdWriter(ZSTD_CCtx* ctx, u64 total, std::vector<u8>* out) : m_ctx(ctx), m_out(out)
   {
-    out->clear();
-    return false;
+    m_out->clear();
+    m_ok = m_ctx && !ZSTD_isError(ZSTD_CCtx_reset(m_ctx, ZSTD_reset_session_and_parameters)) &&
+           !ZSTD_isError(ZSTD_CCtx_setParameter(m_ctx, ZSTD_c_compressionLevel, kZstdFastLevel)) &&
+           !ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(m_ctx, total));
   }
-  out->resize(written);
-  return true;
+
+  void Write(const u8* data, size_t size)
+  {
+    ZSTD_inBuffer in{data, size, 0};
+    while (m_ok && in.pos < in.size)
+      Run(&in, ZSTD_e_continue);
+  }
+
+  // False if anything failed, including fewer or more bytes than `total`.
+  bool Finish()
+  {
+    ZSTD_inBuffer in{nullptr, 0, 0};
+    while (m_ok && Run(&in, ZSTD_e_end) != 0)
+    {
+    }
+    if (!m_ok)
+      m_out->clear();
+    // What's kept counts against a RAM budget by size, so don't hold spare capacity.
+    m_out->shrink_to_fit();
+    return m_ok;
+  }
+
+private:
+  size_t Run(ZSTD_inBuffer* in, ZSTD_EndDirective directive)
+  {
+    ZSTD_outBuffer out{m_buffer.data(), m_buffer.size(), 0};
+    const size_t left = ZSTD_compressStream2(m_ctx, &out, in, directive);
+    m_ok = !ZSTD_isError(left);
+    if (m_ok)
+      m_out->insert(m_out->end(), m_buffer.data(), m_buffer.data() + out.pos);
+    return left;
+  }
+
+  ZSTD_CCtx* m_ctx;
+  std::vector<u8>* m_out;
+  bool m_ok = false;
+  std::array<u8, kChunkSize> m_buffer;
+};
+
+// Reads one zstd frame back in any number of pieces.
+class ZstdReader
+{
+public:
+  ZstdReader(ZSTD_DCtx* ctx, const std::vector<u8>& blob)
+      : m_ctx(ctx), m_in{blob.data(), blob.size(), 0}
+  {
+    m_ok = m_ctx && !ZSTD_isError(ZSTD_DCtx_reset(m_ctx, ZSTD_reset_session_only));
+  }
+
+  bool Read(u8* dst, size_t size)
+  {
+    ZSTD_outBuffer out{dst, size, 0};
+    while (m_ok && out.pos < out.size)
+    {
+      const size_t in_before = m_in.pos;
+      const size_t out_before = out.pos;
+      m_left = ZSTD_decompressStream(m_ctx, &out, &m_in);
+      // No progress means the blob is cut short.
+      m_ok = !ZSTD_isError(m_left) && (m_in.pos != in_before || out.pos != out_before);
+      if (m_left == 0)
+        break;
+    }
+    m_ok = m_ok && out.pos == out.size;
+    return m_ok;
+  }
+
+  // True if the frame held exactly the bytes that were read.
+  bool Finish()
+  {
+    if (m_ok && m_left != 0)
+    {
+      ZSTD_outBuffer out{nullptr, 0, 0};
+      m_left = ZSTD_decompressStream(m_ctx, &out, &m_in);
+    }
+    return m_ok && m_left == 0;
+  }
+
+private:
+  ZSTD_DCtx* m_ctx;
+  ZSTD_inBuffer m_in;
+  size_t m_left = 1;
+  bool m_ok = false;
+};
+
+// Compresses the image's sections back to back, XOR'd with those of `base` if there is one.
+bool CompressImage(ZSTD_CCtx* ctx, const Rollback::MachineImage& image,
+                   const Rollback::MachineImage* base, std::vector<u8>* out)
+{
+  const auto sections = Sections(image);
+  u64 total = 0;
+  for (const auto* section : sections)
+    total += section->size();
+  ZstdWriter writer(ctx, total, out);
+  std::array<u8, kChunkSize> chunk;
+  for (size_t s = 0; s < sections.size(); ++s)
+  {
+    const std::span<const u8> src = *sections[s];
+    const std::span<const u8> ref = base ? *Sections(*base)[s] : std::span<const u8>{};
+    const size_t overlap = std::min(src.size(), ref.size());
+    for (size_t pos = 0; pos < overlap; pos += kChunkSize)
+    {
+      const size_t len = std::min(kChunkSize, overlap - pos);
+      XorSection(chunk.data(), src.data() + pos, len, ref.data() + pos, len);
+      writer.Write(chunk.data(), len);
+    }
+    writer.Write(src.data() + overlap, src.size() - overlap);
+  }
+  return writer.Finish();
+}
+
+// Undoes CompressImage. The sections of `out` must already have their sizes.
+bool DecompressImage(ZSTD_DCtx* ctx, const std::vector<u8>& blob,
+                     const Rollback::MachineImage* base, Rollback::MachineImage* out)
+{
+  ZstdReader reader(ctx, blob);
+  const auto sections = Sections(*out);
+  std::array<u8, kChunkSize> chunk;
+  for (size_t s = 0; s < sections.size(); ++s)
+  {
+    const std::span<u8> dst = *sections[s];
+    const std::span<const u8> ref = base ? *Sections(*base)[s] : std::span<const u8>{};
+    const size_t overlap = std::min(dst.size(), ref.size());
+    for (size_t pos = 0; pos < overlap; pos += kChunkSize)
+    {
+      const size_t len = std::min(kChunkSize, overlap - pos);
+      if (!reader.Read(chunk.data(), len))
+        return false;
+      XorSection(dst.data() + pos, chunk.data(), len, ref.data() + pos, len);
+    }
+    if (!reader.Read(dst.data() + overlap, dst.size() - overlap))
+      return false;
+  }
+  return reader.Finish();
+}
+
+// The anchor's bytes from `pos` on, or nothing if that is outside it.
+std::span<const u8> AnchorFrom(const std::vector<u8>& anchor, s64 pos)
+{
+  if (pos < 0 || pos >= static_cast<s64>(anchor.size()))
+    return {};
+  return std::span<const u8>(anchor).subspan(static_cast<size_t>(pos));
+}
+
+bool MatchesAnchor(std::span<const u8> page, const std::vector<u8>& anchor, s64 pos)
+{
+  const std::span<const u8> ref = AnchorFrom(anchor, pos);
+  return ref.size() >= page.size() && std::memcmp(page.data(), ref.data(), page.size()) == 0;
+}
+
+// Looks for `page` within a page's distance of `offset` in the anchor.
+std::optional<s32> FindShift(std::span<const u8> page, const std::vector<u8>& anchor, size_t offset)
+{
+  constexpr size_t kProbeSize = 32;
+  // Search for a piece that starts where the bytes change: a run of equal bytes is everywhere.
+  const auto change = std::adjacent_find(page.begin(), page.end(), std::not_equal_to<>());
+  const size_t probe = static_cast<size_t>(change - page.begin());
+  if (probe + kProbeSize > page.size())
+    return std::nullopt;
+  const size_t begin = std::min(anchor.size(), offset - std::min(offset, kStepPageSize));
+  const size_t end = std::min(anchor.size(), offset + page.size() + kStepPageSize);
+  const std::string_view window(reinterpret_cast<const char*>(anchor.data()) + begin, end - begin);
+  const std::string_view needle(reinterpret_cast<const char*>(page.data()) + probe, kProbeSize);
+  // The first few places are enough. More means repetitive data.
+  size_t at = window.find(needle);
+  for (int tries = 0; at != std::string_view::npos && tries < 8; ++tries)
+  {
+    const s64 pos = static_cast<s64>(begin + at) - static_cast<s64>(probe);
+    if (MatchesAnchor(page, anchor, pos))
+      return static_cast<s32>(pos - static_cast<s64>(offset));
+    at = window.find(needle, at + 1);
+  }
+  return std::nullopt;
 }
 }  // namespace
+
+void ReplayCache::ZstdDeleter::operator()(ZSTD_CCtx* ctx) const
+{
+  ZSTD_freeCCtx(ctx);
+}
+
+void ReplayCache::ZstdDeleter::operator()(ZSTD_DCtx* ctx) const
+{
+  ZSTD_freeDCtx(ctx);
+}
 
 ReplayCache::~ReplayCache()
 {
@@ -184,6 +392,8 @@ void ReplayCache::Close()
   m_markers.clear();
   m_ram_bytes = 0;
   m_max_cached_frame = -1;
+  m_worker_cctx.reset();
+  m_load_dctx.reset();
   ClearStepFrames();
 }
 
@@ -465,53 +675,6 @@ size_t ReplayCache::RamBytes() const
   return m_ram_bytes;
 }
 
-std::vector<u8> ReplayCache::FlattenAndXor(const Rollback::MachineImage& image,
-                                           const Rollback::MachineImage* base)
-{
-  const size_t total =
-      image.state.size() + image.mem1.size() + image.mem2.size() + image.l1_cache.size();
-  std::vector<u8> out(total);
-  u8* cursor = out.data();
-  XorSection(cursor, image.state.data(), image.state.size(),
-             base ? base->state.data() : nullptr, base ? base->state.size() : 0);
-  cursor += image.state.size();
-  XorSection(cursor, image.mem1.data(), image.mem1.size(),
-             base ? base->mem1.data() : nullptr, base ? base->mem1.size() : 0);
-  cursor += image.mem1.size();
-  XorSection(cursor, image.mem2.data(), image.mem2.size(),
-             base ? base->mem2.data() : nullptr, base ? base->mem2.size() : 0);
-  cursor += image.mem2.size();
-  XorSection(cursor, image.l1_cache.data(), image.l1_cache.size(),
-             base ? base->l1_cache.data() : nullptr, base ? base->l1_cache.size() : 0);
-  return out;
-}
-
-bool ReplayCache::UnflattenAndXor(const std::vector<u8>& flat, u32 state_size, u32 mem1_size,
-                                  u32 mem2_size, u32 l1_size, const Rollback::MachineImage* base,
-                                  Rollback::MachineImage* out)
-{
-  const u64 total = static_cast<u64>(state_size) + mem1_size + mem2_size + l1_size;
-  if (flat.size() != total)
-    return false;
-  out->state.resize(state_size);
-  out->mem1.resize(mem1_size);
-  out->mem2.resize(mem2_size);
-  out->l1_cache.resize(l1_size);
-  const u8* cursor = flat.data();
-  XorSection(out->state.data(), cursor, state_size,
-             base ? base->state.data() : nullptr, base ? base->state.size() : 0);
-  cursor += state_size;
-  XorSection(out->mem1.data(), cursor, mem1_size,
-             base ? base->mem1.data() : nullptr, base ? base->mem1.size() : 0);
-  cursor += mem1_size;
-  XorSection(out->mem2.data(), cursor, mem2_size,
-             base ? base->mem2.data() : nullptr, base ? base->mem2.size() : 0);
-  cursor += mem2_size;
-  XorSection(out->l1_cache.data(), cursor, l1_size,
-             base ? base->l1_cache.data() : nullptr, base ? base->l1_cache.size() : 0);
-  return true;
-}
-
 u64 ReplayCache::HashImage(const Rollback::MachineImage& image)
 {
   XXH3_state_t* state = XXH3_createState();
@@ -529,7 +692,8 @@ u64 ReplayCache::HashImage(const Rollback::MachineImage& image)
   return hash;
 }
 
-void ReplayCache::RememberRawKeyframeLocked(int frame, const Rollback::MachineImage& image)
+void ReplayCache::RememberRawKeyframeLocked(int frame,
+                                            std::shared_ptr<const Rollback::MachineImage> image)
 {
   ++m_use_clock;
   for (auto& kf : m_raw_keyframes)
@@ -548,82 +712,65 @@ void ReplayCache::RememberRawKeyframeLocked(int frame, const Rollback::MachineIm
                                    });
     m_raw_keyframes.erase(oldest);
   }
-  m_raw_keyframes.push_back({frame, image, m_use_clock});
+  m_raw_keyframes.push_back({frame, std::move(image), m_use_clock});
 }
 
-bool ReplayCache::ReadBlobFromDisk(const std::string& path, u64 offset, u32 size,
-                                   std::vector<u8>* out)
+bool ReplayCache::ReadBlobFromDisk(u64 offset, u32 size, std::vector<u8>* out)
 {
-  File::IOFile file(path, "rb");
+  std::lock_guard disk_lock(m_disk_mutex);
+  File::IOFile file(m_cache_path, "rb");
   if (!file.IsOpen() || !file.Seek(static_cast<s64>(offset), File::SeekOrigin::Begin))
     return false;
   out->resize(size);
   return file.ReadBytes(out->data(), size);
 }
 
-bool ReplayCache::LoadRawKeyframeLocked(int frame, Rollback::MachineImage* out)
+std::shared_ptr<const Rollback::MachineImage> ReplayCache::LoadRawKeyframeLocked(int frame)
 {
   for (auto& kf : m_raw_keyframes)
   {
     if (kf.frame == frame)
     {
       kf.last_used = ++m_use_clock;
-      *out = kf.image;
-      return true;
+      return kf.image;
     }
   }
   auto it = m_entries.find(frame);
   if (it == m_entries.end() || it->second.base_frame >= 0)
-    return false;
-  if (!DecompressEntryLocked(it->second, out))
-    return false;
-  RememberRawKeyframeLocked(frame, *out);
-  return true;
+    return nullptr;
+  auto image = std::make_shared<Rollback::MachineImage>();
+  if (!DecompressEntryLocked(it->second, nullptr, image.get()))
+    return nullptr;
+  RememberRawKeyframeLocked(frame, image);
+  return image;
 }
 
-bool ReplayCache::DecompressEntryLocked(Entry& entry, Rollback::MachineImage* out)
+bool ReplayCache::DecompressEntryLocked(Entry& entry, const Rollback::MachineImage* base,
+                                        Rollback::MachineImage* out)
 {
-  entry.last_used = ++m_use_clock;
   std::vector<u8> disk_blob;
   const std::vector<u8>* blob = &entry.compressed;
   if (blob->empty())
   {
     if (entry.disk_offset == 0 || entry.disk_size == 0 ||
-        !ReadBlobFromDisk(m_cache_path, entry.disk_offset, entry.disk_size, &disk_blob))
+        !ReadBlobFromDisk(entry.disk_offset, entry.disk_size, &disk_blob))
     {
       return false;
     }
     blob = &disk_blob;
   }
 
-  Rollback::MachineImage base_image;
-  const Rollback::MachineImage* base_ptr = nullptr;
-  if (entry.base_frame >= 0)
-  {
-    if (!LoadRawKeyframeLocked(entry.base_frame, &base_image))
-      return false;
-    base_ptr = &base_image;
-  }
-
   const u64 raw_total =
       static_cast<u64>(entry.state_size) + entry.mem1_size + entry.mem2_size + entry.l1_size;
   if (raw_total == 0 || raw_total > kMaxImageBytes)
     return false;
-  std::vector<u8> flat(static_cast<size_t>(raw_total));
-  const size_t decoded =
-      ZSTD_decompress(flat.data(), flat.size(), blob->data(), blob->size());
-  if (ZSTD_isError(decoded) || decoded != flat.size())
-    return false;
-  if (!UnflattenAndXor(flat, entry.state_size, entry.mem1_size, entry.mem2_size, entry.l1_size,
-                       base_ptr, out))
-  {
-    return false;
-  }
-  if (HashImage(*out) != entry.raw_hash)
-    return false;
-  if (entry.base_frame < 0)
-    RememberRawKeyframeLocked(entry.frame, *out);
-  return true;
+  out->state.resize(entry.state_size);
+  out->mem1.resize(entry.mem1_size);
+  out->mem2.resize(entry.mem2_size);
+  out->l1_cache.resize(entry.l1_size);
+  if (!m_load_dctx)
+    m_load_dctx.reset(ZSTD_createDCtx());
+  return DecompressImage(m_load_dctx.get(), *blob, base, out) && HashImage(*out) == entry.raw_hash;
 }
 
 bool ReplayCache::Load(int frame, Rollback::MachineImage* out)
@@ -636,7 +783,15 @@ bool ReplayCache::Load(int frame, Rollback::MachineImage* out)
   auto it = m_entries.find(frame);
   if (it == m_entries.end())
     return false;
-  return DecompressEntryLocked(it->second, out);
+  Entry& entry = it->second;
+  entry.last_used = ++m_use_clock;
+  const auto keyframe = LoadRawKeyframeLocked(entry.base_frame >= 0 ? entry.base_frame : frame);
+  if (!keyframe)
+    return false;
+  if (entry.base_frame >= 0)
+    return DecompressEntryLocked(entry, keyframe.get(), out);
+  *out = *keyframe;
+  return true;
 }
 
 void ReplayCache::EvictRamLocked()
@@ -714,6 +869,7 @@ void ReplayCache::WorkerLoop()
 
     if (item.kind == WorkItem::Kind::Marker)
     {
+      std::lock_guard disk_lock(m_disk_mutex);
       if (EnsureDiskFileOpen())
       {
         File::IOFile file(m_cache_path, "ab");
@@ -736,7 +892,7 @@ void ReplayCache::WorkerLoop()
 
     // Find a base keyframe in the raw keyframe LRU if storing a delta.
     int base_frame = -1;
-    Rollback::MachineImage base_copy;
+    std::shared_ptr<const Rollback::MachineImage> base;
     if (!item.is_keyframe)
     {
       std::lock_guard lock(m_mutex);
@@ -753,7 +909,7 @@ void ReplayCache::WorkerLoop()
           if (kf.frame == best_kf)
           {
             base_frame = best_kf;
-            base_copy = kf.image;
+            base = kf.image;
             break;
           }
         }
@@ -761,14 +917,14 @@ void ReplayCache::WorkerLoop()
     }
 
     const u64 raw_hash = HashImage(item.image);
-    const std::vector<u8> flat =
-        FlattenAndXor(item.image, base_frame >= 0 ? &base_copy : nullptr);
+    if (!m_worker_cctx)
+      m_worker_cctx.reset(ZSTD_createCCtx());
     std::vector<u8> compressed;
-    const bool ok = CompressFast(flat, &compressed);
+    const bool ok = CompressImage(m_worker_cctx.get(), item.image, base.get(), &compressed);
 
     u64 disk_offset = 0;
     u32 disk_size = 0;
-    if (ok && EnsureDiskFileOpen())
+    if (std::lock_guard disk_lock(m_disk_mutex); ok && EnsureDiskFileOpen())
     {
       File::IOFile file(m_cache_path, "ab");
       if (file.IsOpen())
@@ -817,7 +973,10 @@ void ReplayCache::WorkerLoop()
         m_entries[item.frame] = std::move(e);
         m_max_cached_frame = std::max(m_max_cached_frame, item.frame);
         if (base_frame < 0)
-          RememberRawKeyframeLocked(item.frame, item.image);
+        {
+          RememberRawKeyframeLocked(
+              item.frame, std::make_shared<const Rollback::MachineImage>(std::move(item.image)));
+        }
         EvictRamLocked();
       }
       auto qit = m_queued_frames.find(item.frame);
@@ -829,6 +988,52 @@ void ReplayCache::WorkerLoop()
     }
     m_done_cv.notify_all();
   }
+}
+
+ReplayCache::StepSection ReplayCache::DiffStepSection(const std::vector<u8>& image,
+                                                      const std::vector<u8>& anchor, bool can_shift)
+{
+  StepSection section;
+  section.size = image.size();
+  const s32 tail_shift =
+      static_cast<s32>(static_cast<s64>(anchor.size()) - static_cast<s64>(image.size()));
+  s32 shift = 0;
+  int failed_searches = 0;
+  for (size_t offset = 0; offset < image.size(); offset += kStepPageSize)
+  {
+    const std::span<const u8> page(image.data() + offset,
+                                   std::min(kStepPageSize, image.size() - offset));
+    const s64 pos = static_cast<s64>(offset);
+    bool dirty = !MatchesAnchor(page, anchor, pos + shift);
+    if (dirty && can_shift)
+    {
+      std::optional<s32> found;
+      if (MatchesAnchor(page, anchor, pos))
+        found = 0;
+      else if (MatchesAnchor(page, anchor, pos + tail_shift))
+        found = tail_shift;
+      else if (failed_searches < kMaxFailedShiftSearches)
+        found = FindShift(page, anchor, offset);
+
+      if (found.has_value())
+      {
+        shift = *found;
+        dirty = false;
+        failed_searches = 0;
+      }
+      else
+      {
+        ++failed_searches;
+      }
+    }
+    if (section.runs.empty() || section.runs.back().shift != shift ||
+        section.runs.back().dirty != dirty)
+    {
+      section.runs.push_back({0, shift, dirty});
+    }
+    ++section.runs.back().pages;
+  }
+  return section;
 }
 
 void ReplayCache::StoreStepFrame(int frame, const Rollback::MachineImage& image)
@@ -845,15 +1050,46 @@ void ReplayCache::StoreStepFrame(int frame, const Rollback::MachineImage& image)
     if (e.frame == frame)
       return;
   }
-  const std::vector<u8> flat = FlattenAndXor(image, &m_step_anchor);
+
   StepEntry entry;
   entry.frame = frame;
-  entry.state_size = static_cast<u32>(image.state.size());
-  entry.mem1_size = static_cast<u32>(image.mem1.size());
-  entry.mem2_size = static_cast<u32>(image.mem2.size());
-  entry.l1_size = static_cast<u32>(image.l1_cache.size());
-  if (!CompressFast(flat, &entry.compressed))
-    return;
+  const auto sections = Sections(image);
+  const auto anchors = Sections(std::as_const(m_step_anchor));
+  u64 dirty_bytes = 0;
+  // Calls `fn(section, offset, size, shift)` for every dirty page.
+  const auto for_each_dirty_page = [&](const auto& fn) {
+    for (size_t s = 0; s < sections.size(); ++s)
+    {
+      size_t offset = 0;
+      for (const StepRun& run : entry.sections[s].runs)
+      {
+        const size_t end =
+            std::min(offset + size_t{run.pages} * kStepPageSize, sections[s]->size());
+        for (; run.dirty && offset < end; offset += kStepPageSize)
+          fn(s, offset, std::min(kStepPageSize, end - offset), run.shift);
+        offset = end;
+      }
+    }
+  };
+  // Only the savestate has variable-length parts that move what follows them. RAM stays put.
+  for (size_t s = 0; s < sections.size(); ++s)
+    entry.sections[s] = DiffStepSection(*sections[s], *anchors[s], s == 0);
+  for_each_dirty_page([&](size_t, size_t, size_t size, s32) { dirty_bytes += size; });
+
+  if (dirty_bytes > 0)
+  {
+    if (!m_step_cctx)
+      m_step_cctx.reset(ZSTD_createCCtx());
+    ZstdWriter writer(m_step_cctx.get(), dirty_bytes, &entry.compressed);
+    std::array<u8, kStepPageSize> page;
+    for_each_dirty_page([&](size_t s, size_t offset, size_t size, s32 shift) {
+      const auto ref = AnchorFrom(*anchors[s], static_cast<s64>(offset) + shift);
+      XorSection(page.data(), sections[s]->data() + offset, size, ref.data(), ref.size());
+      writer.Write(page.data(), size);
+    });
+    if (!writer.Finish())
+      return;
+  }
   m_step_entries.push_back(std::move(entry));
   while (m_step_entries.size() > kMaxStepFrames)
     m_step_entries.pop_front();
@@ -873,21 +1109,45 @@ bool ReplayCache::HasStepFrame(int frame) const
 bool ReplayCache::LoadStepFrame(int frame, Rollback::MachineImage* out) const
 {
   std::lock_guard lock(m_step_mutex);
-  for (const auto& e : m_step_entries)
+  const auto it = std::ranges::find(m_step_entries, frame, &StepEntry::frame);
+  if (it == m_step_entries.end())
+    return false;
+
+  if (!m_step_dctx)
+    m_step_dctx.reset(ZSTD_createDCtx());
+  ZstdReader reader(m_step_dctx.get(), it->compressed);
+  const auto anchors = Sections(m_step_anchor);
+  const auto outs = Sections(*out);
+  std::array<u8, kStepPageSize> diff;
+  std::array<u8, kStepPageSize> page;
+  for (size_t s = 0; s < outs.size(); ++s)
   {
-    if (e.frame != frame)
-      continue;
-    const u64 total =
-        static_cast<u64>(e.state_size) + e.mem1_size + e.mem2_size + e.l1_size;
-    std::vector<u8> flat(static_cast<size_t>(total));
-    const size_t decoded =
-        ZSTD_decompress(flat.data(), flat.size(), e.compressed.data(), e.compressed.size());
-    if (ZSTD_isError(decoded) || decoded != flat.size())
-      return false;
-    return UnflattenAndXor(flat, e.state_size, e.mem1_size, e.mem2_size, e.l1_size,
-                           &m_step_anchor, out);
+    const StepSection& section = it->sections[s];
+    std::vector<u8>& dst = *outs[s];
+    // Append instead of resizing first, which would clear the whole section to write it again.
+    dst.clear();
+    dst.reserve(section.size);
+    for (const StepRun& run : section.runs)
+    {
+      const size_t end = std::min(dst.size() + size_t{run.pages} * kStepPageSize, section.size);
+      if (!run.dirty)
+      {
+        const auto ref = AnchorFrom(*anchors[s], static_cast<s64>(dst.size()) + run.shift);
+        dst.insert(dst.end(), ref.begin(), ref.begin() + (end - dst.size()));
+        continue;
+      }
+      while (dst.size() < end)
+      {
+        const size_t size = std::min(kStepPageSize, end - dst.size());
+        if (!reader.Read(diff.data(), size))
+          return false;
+        const auto ref = AnchorFrom(*anchors[s], static_cast<s64>(dst.size()) + run.shift);
+        XorSection(page.data(), diff.data(), size, ref.data(), ref.size());
+        dst.insert(dst.end(), page.begin(), page.begin() + size);
+      }
+    }
   }
-  return false;
+  return it->compressed.empty() || reader.Finish();
 }
 
 void ReplayCache::ClearStepFrames()
@@ -896,5 +1156,7 @@ void ReplayCache::ClearStepFrames()
   m_step_anchor_frame = -1;
   m_step_anchor = {};
   m_step_entries.clear();
+  m_step_cctx.reset();
+  m_step_dctx.reset();
 }
 }  // namespace Rollback::LinkReplay
