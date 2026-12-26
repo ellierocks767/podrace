@@ -20,6 +20,7 @@ static const float STICK_X = 72, START_X = 114, BUTTONS_X = 164, CENTRE_Y = 419;
 static const float RING = 0.16f; // The size of a portrait's ring.
 static const float TRAVEL = 13, REACH = 72; // The game holds the stick to 72.
 static const uint32_t REST = MOD_RGB(140, 140, 140), HELD = MOD_RGB(255, 255, 255);
+static const uint32_t REST_RED = MOD_RGB(105, 105, 105); // B stands out more at rest than the rest.
 
 // An object the HUD has loaded, facing the screen.
 static void icon(int index, float x, float y, float size, float away) {
@@ -35,38 +36,57 @@ static void icon(int index, float x, float y, float size, float away) {
 }
 
 // Centred on both axes. A held one is bright and a little larger.
-static void key(float x, float y, float size, const char *text, int held) {
+static void key(float x, float y, float size, const char *text, uint32_t rest, int held) {
     if (held)
         size *= 1.25f;
-    mod_text(x, y - 27 * size, size, held ? HELD : REST, MOD_ALIGN_CENTRE, text);
+    mod_text(x, y - 27 * size, size, held ? HELD : rest, MOD_ALIGN_CENTRE, text);
 }
 
-static float root(float square) {
-    float root = square > 1 ? square / 2 : 1;
-    for (int i = 0; i < 6; ++i)
-        root = (root + square / root) / 2;
-    return root;
+static uint32_t grey(float level, float opacity) {
+    unsigned part = (unsigned)level;
+    return (unsigned)(128 * opacity) << 24 | part << 16 | part << 8 | part; // Opacity is doubled later.
 }
 
-static uint32_t mix(int from, int to, float along) {
-    int grey = from + (int)((to - from) * along);
-    return MOD_RGB(grey, grey, grey);
+static void corner(float x, float y, uint32_t colour) {
+    MOD_GAME(void, 0x80037788, (uint32_t))(colour);
+    MOD_GAME(void, 0x800377ac, (float, float, float))(x, y * 224 / 480, 0);
 }
 
-// A disc, or with extra width a pill, shaded from its top to its bottom. The faint rows around it
-// soften its edge as the font's is.
-static void round(float x, float y, float radius, float extra, int top, int bottom, float opacity) {
-    for (int edge = 1; edge >= 0; --edge) {
-        float size = radius + 0.5f * edge;
-        for (float row = -size; row < size; row += 1) {
-            float middle = row + 0.5f, square = size * size - middle * middle;
-            if (square <= 0)
-                continue;
-            float half = root(square) + extra;
-            mod_box(x - half, y + row, 2 * half, 1, mix(top, bottom, (row + size) / (2 * size)),
-                    edge ? opacity * 0.4f : opacity);
-        }
+static void begin(void) {
+    uint8_t *material = MOD_VALUE(uint8_t *, 0x8040a638); // What mod_box draws with.
+    if (material[0xc0] != 1) {
+        material[0xc0] = 1;
+        MOD_GAME(void, 0x80024cd4, (void *))(material);
     }
+    MOD_GAME(void, 0x800374c8, (int, int, void *))(1, 7, material); // A strip of triangles.
+    MOD_GAME(void, 0x8003777c, (float, float))(0, 0);
+}
+
+// A disc, or with extra width a pill, shaded from its top to its bottom, with a soft edge. Boxes in
+// rows look the same, but every row costs as much as a whole strip.
+static void round(float x, float y, float radius, float extra, float top, float bottom, float opacity) {
+    enum { STEPS = 12 };
+    static const float SINE[STEPS + 1] = {0,         0.258819f, 0.5f,      0.707107f, 0.866025f, 0.965926f, 1,
+                                          0.965926f, 0.866025f, 0.707107f, 0.5f,      0.258819f, 0};
+    float inner = radius - 0.5f, outer = radius + 0.5f;
+    begin();
+    for (int i = 0; i <= STEPS; ++i) {
+        float down = i < 6 ? -SINE[6 - i] : SINE[i - 6];
+        uint32_t colour = grey(top + (bottom - top) * (1 + down) / 2, opacity);
+        corner(x - extra - SINE[i] * inner, y + down * inner, colour);
+        corner(x + extra + SINE[i] * inner, y + down * inner, colour);
+    }
+    MOD_GAME(void, 0x80037864, (void))();
+    begin();
+    for (int i = 0; i <= 2 * STEPS; ++i) {
+        int half = i <= STEPS ? i : 2 * STEPS - i;
+        float down = half < 6 ? -SINE[6 - half] : SINE[half - 6];
+        float across = i <= STEPS ? SINE[half] : -SINE[half], middle = i <= STEPS ? x + extra : x - extra;
+        float level = top + (bottom - top) * (1 + down) / 2;
+        corner(middle + across * inner, y + down * inner, grey(level, opacity));
+        corner(middle + across * outer, y + down * outer, grey(level, 0));
+    }
+    MOD_GAME(void, 0x80037864, (void))();
 }
 
 // Start, L, R and Z have no prompts, so these match the grey X and Y.
@@ -79,7 +99,7 @@ static void button(float x, float y, float radius, float extra, int held) {
 
 static void shoulder(float x, float y, const char *text, int held) {
     button(x, y, 5.5f, 6, held);
-    key(x, y, 0.26f, text, held);
+    key(x, y, 0.26f, text, REST, held);
 }
 
 static void controller(int player) {
@@ -102,10 +122,10 @@ static void controller(int player) {
     mod_box(start + 1, CENTRE_Y - 4, 2.5f, 8, bars, 1);
 
     float buttons = 320 + side * (BUTTONS_X - 320);
-    key(buttons, CENTRE_Y + 4, 0.7f, MOD_GLYPH_A, pad->buttons & A);
-    key(buttons - 24, CENTRE_Y + 14, 0.5f, MOD_GLYPH_B, pad->buttons & B);
-    key(buttons + 25, CENTRE_Y, 0.55f, MOD_GLYPH_X, pad->buttons & X);
-    key(buttons - 5, CENTRE_Y - 23, 0.55f, MOD_GLYPH_Y, pad->buttons & Y);
+    key(buttons, CENTRE_Y + 4, 0.7f, MOD_GLYPH_A, REST, pad->buttons & A);
+    key(buttons - 24, CENTRE_Y + 14, 0.5f, MOD_GLYPH_B, REST_RED, pad->buttons & B);
+    key(buttons + 25, CENTRE_Y, 0.55f, MOD_GLYPH_X, REST, pad->buttons & X);
+    key(buttons - 5, CENTRE_Y - 23, 0.55f, MOD_GLYPH_Y, REST, pad->buttons & Y);
     shoulder(stick, CENTRE_Y - 38, "L", pad->buttons & L);
     shoulder(buttons - 5, CENTRE_Y - 45, "Z", pad->buttons & Z);
     shoulder(buttons + 25, CENTRE_Y - 38, "R", pad->buttons & R);
@@ -123,6 +143,11 @@ static void step(const ModStep *now) {
 }
 
 static void draw(void) {
+    // The HUD is away in scenes and fades, and in levels that aren't played. So is this.
+    const uint8_t *level = MOD_VALUE(const uint8_t *, 0x80409410);
+    if (MOD_VALUE(int, 0x8040afac) || MOD_VALUE(float, 0x80408f00) != -0.1f || !level ||
+        (MOD_VALUE(uint32_t, MOD_VALUE(uint32_t, level + 0x1a8) + 4) & 0x4002) != 2)
+        return;
     for (int player = 0; player < 2; ++player) {
         const uint8_t *object = MOD_VALUE(const uint8_t *, 0x801d5338 + 4 * player);
         if (object && (MOD_VALUE(uint32_t, object + 0x20c) & 0x01000000))

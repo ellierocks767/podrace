@@ -12,6 +12,11 @@ is bright and larger.
 | --- | --- | --- | --- |
 | `gPlayer1Pointer`, `gPlayerPointers` | `0x801d5338`, `0x801d533c` | confirmed | Player objects, four bytes apart, or null. Bit `0x01000000` of the word at `+0x20c` means the player is in. See `fn_8009ED84` and `fn_800B203C`. |
 | `fn_800D8038` | `0x800d8038` | confirmed | Draws the HUD. The portraits are 72 from the sides, with a blue ring for Player 1 and a green one for Player 2. |
+| `lbl_8040AFAC` | `0x8040afac` | confirmed | Whether a scene is holding up the game. `fn_800D8038` leaves out the HUD then, at `0x800d8060`, and so does the mod. |
+| `fn_800D756C`, `lbl_80408F00` | `0x800d756c`, `0x80408f00` | confirmed | Draws the portraits, hearts and studs. It does nothing unless the fade is at its rest of -0.1, or when the flags at `+4` of the level's info (`+0x1a8` of the level) have `0x4000` or lack `2`. |
+| `fn_80025C38`, `lbl_8040A638` | `0x80025c38`, `0x8040a638` | confirmed | Draws a flat box with the menu's material, setting the material up at `0x80024cd4` when its byte at `+0xc0` isn't 1. The next five are the calls it makes. |
+| `fn_800374C8`, `fn_80037864` | `0x800374c8`, `0x80037864` | confirmed | Start and end a shape. The first argument is the kind, and 1 is a strip of triangles (GX `0x98`). The second is what each corner has: 7 is colour and texture place. |
+| `fn_8003777C`, `fn_80037788`, `fn_800377AC` | `0x8003777c`, `0x80037788`, `0x800377ac` | confirmed | The texture place, colour (ABGR) and position of a corner. The position adds the corner. |
 | `lbl_80409410` | `0x80409410` | confirmed | The level being played. Its loaded HUD objects are at `+0x76c`, 16 bytes each, in the order of the names at `lbl_801D5AA0`: 200 is `icon_back_green`, 201 `icon_back_blue`, 202 `icon_back_neutral`. See `fn_800D6968`. |
 | `fn_800D6968` | `0x800d6968` | confirmed | Draws a portrait: the ring, then the face. The mod makes the same calls for a ring of its own. |
 | `fn_800130F4` | `0x800130f4` | confirmed | Whether an object was found in the level. |

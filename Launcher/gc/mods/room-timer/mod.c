@@ -203,7 +203,7 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
     char text[24];
     unsigned ms = steps % 60 * 1000 / 60;
     snprintf(text, sizeof(text), "%u:%02u.%03u", steps / 3600, steps / 60 % 60, ms);
-    float cell = 0, x = 624;
+    float cell = 0, x = 592;
     for (char digit[2] = "0"; digit[0] <= '9'; ++digit[0]) {
         float width = mod_text_width(size, digit);
         cell = width > cell ? width : cell;
