@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Shows a small controller for each player, with what the game got in the step on screen.
-// docs/practice-tools.md has the layout, which the GameCube code keeps too.
+// Shows each player's stick and buttons in the bottom corners, matching the game's HUD and
+// GameCube input display, using the game's own portrait rings and smooth shaded round buttons.
 #include "mod.h"
 
 typedef struct {
@@ -8,61 +8,239 @@ typedef struct {
 } State;
 MOD_KEEP(State, state);
 
-// Player 1's is at the bottom left and Player 2's at the bottom right, like their hearts at the top.
-enum { WIDTH = 140, HEIGHT = 52, MARGIN = 16, TOP = 480 - MARGIN - HEIGHT, REACH = 22 };
+// Mirrors the game's top HUD: portrait rings sit at x = 72 and 568. Player 2 mirrors Player 1.
+enum { REACH = 22 };
 
-static const uint32_t DARK = MOD_RGB(0, 0, 0), OFF = MOD_RGB(74, 78, 88), LINE = MOD_RGB(120, 126, 140),
-                      REST = MOD_RGB(165, 170, 180), WHITE = MOD_RGB(255, 255, 255);
+static const float STICK_X = 72.0f, START_X = 112.5f, BUTTONS_X = 167.0f, CENTRE_Y = 428.0f;
+static const float RING = 0.16f; // Same size as the portrait rings above.
+static const float TRAVEL = 10.5f;
+
+typedef struct {
+    uint8_t r, g, b;
+} Rgb;
+
+typedef struct {
+    Rgb top, mid, bottom;
+} Ramp;
+
+static const Ramp PAUSE_REST = {{132, 138, 150}, {88, 94, 106}, {46, 50, 58}};
+static const Ramp PAUSE_HELD = {{255, 255, 255}, {214, 220, 232}, {132, 138, 152}};
 
 static const struct {
     unsigned button;
     const char *letter;
-    float x, y, radius; // Of the middle, from the panel's corner.
-    uint32_t colour;
+    float dx, dy, radius, text; // From the cluster's centre (dx mirrored on Player 2 only for T).
+    int mirror_dx;
+    Ramp rest, held;
+    uint32_t rest_letter;
 } buttons[] = {
-    // Where they are on a pad, by what they do: on a GameCube pad these are A, B, X and Y.
-    {MOD_JUMP, "J", 112, 39, 9, MOD_RGB(60, 214, 92)},
-    {MOD_ATTACK, "A", 95, 26, 9, MOD_RGB(255, 72, 72)},
-    {MOD_SPECIAL, "S", 129, 26, 9, MOD_RGB(80, 160, 255)},
-    {MOD_TAG, "T", 112, 13, 9, MOD_RGB(255, 210, 0)},
+    // Big Jump button with Attack, Tag and Special clustered around it, coloured by action.
+    {MOD_JUMP, "J", 0.0f, 6.0f, 13.0f, 0.48f, 0,
+     {{78, 174, 96}, {32, 114, 52}, {12, 54, 24}},
+     {{176, 255, 192}, {48, 224, 92}, {12, 128, 42}},
+     MOD_RGB(205, 248, 212)},
+    {MOD_ATTACK, "A", -29.0f, 13.0f, 9.5f, 0.36f, 0,
+     {{186, 78, 78}, {124, 30, 32}, {58, 10, 12}},
+     {{255, 178, 178}, {244, 52, 52}, {138, 14, 16}},
+     MOD_RGB(252, 200, 200)},
+    {MOD_TAG, "T", -3.0f, -24.5f, 9.5f, 0.36f, 1,
+     {{184, 156, 58}, {118, 92, 18}, {54, 40, 6}},
+     {{255, 244, 164}, {252, 204, 18}, {148, 98, 0}},
+     MOD_RGB(254, 240, 176)},
+    {MOD_SPECIAL, "S", 29.0f, -1.0f, 9.5f, 0.36f, 0,
+     {{84, 140, 206}, {34, 78, 140}, {12, 34, 72}},
+     {{182, 226, 255}, {58, 152, 255}, {16, 72, 168}},
+     MOD_RGB(204, 230, 255)},
 };
 
-// A filled circle, in rows of flat boxes.
-static void disc(float x, float y, float radius, uint32_t colour, float opacity) {
-    float row = 1, half = 0;
-    for (float up = -radius; up < radius; up += row) {
-        float middle = up + row / 2, left = radius * radius - middle * middle;
-        // The square root, near enough after a few steps from the row before.
-        half = half > 1 ? half : radius / 2;
-        for (int i = 0; i < 5; ++i)
-            half = (half + left / half) / 2;
-        mod_box(x - half, y + up, 2 * half, row, colour, opacity);
+// Centered rectangle half-extents (w, h) whose union approximates an opaque disc with minimal radial error.
+// Each pair draws both (w, h) and (h, w), keeping silhouettes round at 640x480 and higher resolutions cheaply.
+static const float disc10[5][2] = {
+    {0.97618f, 0.30869f}, {0.92608f, 0.43656f}, {0.87312f, 0.53467f}, {0.81673f, 0.61739f}, {0.75614f, 0.69026f},
+};
+static const float disc12[6][2] = {
+    {0.97999f, 0.28290f}, {0.93827f, 0.40008f}, {0.89461f, 0.49000f},
+    {0.84870f, 0.56580f}, {0.80016f, 0.63258f}, {0.74848f, 0.69296f},
+};
+static const float disc16[8][2] = {
+    {0.98485f, 0.24621f}, {0.95357f, 0.34820f}, {0.92124f, 0.42645f}, {0.88773f, 0.49242f},
+    {0.85290f, 0.55055f}, {0.81659f, 0.60309f}, {0.77859f, 0.65141f}, {0.73863f, 0.69639f},
+};
+
+static float root(float square) {
+    float r = square > 1 ? square / 2 : 1;
+    for (int i = 0; i < 6; ++i)
+        r = (r + square / r) / 2;
+    return r;
+}
+
+static uint32_t lerp_rgb(Rgb a, Rgb b, float t) {
+    int r = a.r + (int)((b.r - a.r) * t);
+    int g = a.g + (int)((b.g - a.g) * t);
+    int bl = a.b + (int)((b.b - a.b) * t);
+    return MOD_RGB(r, g, bl);
+}
+
+static uint32_t sample_ramp(const Ramp *ramp, float along) {
+    if (along < 0.38f)
+        return lerp_rgb(ramp->top, ramp->mid, along / 0.38f);
+    return lerp_rgb(ramp->mid, ramp->bottom, (along - 0.38f) / 0.62f);
+}
+
+// Seamless horizontal strip height in mod_box's 1/16th-of-224 vertical coordinates.
+static void strip(float x, float y0, float y1, float w, uint32_t colour, float opacity) {
+    const float down = 16.0f * 224.0f / 480.0f;
+    int sy0 = (int)(y0 * down), sy1 = (int)(y1 * down);
+    if (sy1 <= sy0)
+        return;
+    mod_box(x, y0, w, (float)(sy1 - sy0 + 0.5f) / down, colour, opacity);
+}
+
+static void solid_disc(float x, float y, float radius, uint32_t colour, const float (*pairs)[2], unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+        float w = radius * pairs[i][0], h = radius * pairs[i][1];
+        mod_box(x - w, y - h, 2.0f * w, 2.0f * h, colour, 1.0f);
+        mod_box(x - h, y - w, 2.0f * h, 2.0f * w, colour, 1.0f);
     }
 }
 
-static void controller(int player, float left) {
-    static const uint32_t colours[2] = {MOD_RGB(0x3f, 0x7f, 0xff), MOD_RGB(0, 0xff, 0)}; // As in the game's panel.
+// Non-overlapping merged strips for a translucent circle (no double-blending).
+static void soft_disc(float x, float y, float radius, uint32_t colour, float opacity) {
+    float row = -radius;
+    while (row < radius) {
+        float y0 = row, w_min = -1.0f, w_max = -1.0f;
+        while (row < radius) {
+            float mid = row + 0.5f, sq = radius * radius - mid * mid;
+            if (sq <= 0) {
+                row += 1.0f;
+                if (w_min >= 0)
+                    break;
+                y0 = row;
+                continue;
+            }
+            float half = root(sq);
+            if (w_min < 0) {
+                w_min = w_max = half;
+            } else {
+                float lo = half < w_min ? half : w_min, hi = half > w_max ? half : w_max;
+                if (hi - lo > 0.7f)
+                    break;
+                w_min = lo;
+                w_max = hi;
+            }
+            row += 1.0f;
+        }
+        if (w_min >= 0) {
+            float half = 0.5f * (w_min + w_max);
+            strip(x - half, y + y0, y + row, 2.0f * half, colour, opacity);
+        }
+    }
+}
+
+// A smooth, true circle shaded from top to bottom in 2px strips.
+static void round_ramp(float x, float y, float radius, const Ramp *ramp) {
+    const float step = 2.0f;
+    for (float row = -radius; row < radius; row += step) {
+        float y1 = row + step < radius ? row + step : radius;
+        float middle = 0.5f * (row + y1), square = radius * radius - middle * middle;
+        if (square <= 0)
+            continue;
+        float half = root(square);
+        float along = (middle + radius) / (2.0f * radius);
+        strip(x - half, y + row, y + y1, 2.0f * half, sample_ramp(ramp, along), 1.0f);
+    }
+}
+
+static void round_grey(float x, float y, float radius, int top, int bottom) {
+    Ramp r = {{(uint8_t)top, (uint8_t)top, (uint8_t)top},
+              {(uint8_t)((top + bottom) / 2), (uint8_t)((top + bottom) / 2), (uint8_t)((top + bottom) / 2)},
+              {(uint8_t)bottom, (uint8_t)bottom, (uint8_t)bottom}};
+    round_ramp(x, y, radius, &r);
+}
+
+// Draws one of the HUD's own loaded 3D icons (201 = icon_back_blue, 200 = icon_back_green).
+static int hud_icon(int index, float x, float y, float size, float away) {
+    const uint8_t *level = MOD_VALUE(const uint8_t *, 0x7731fc);
+    if (!level)
+        return 0;
+    const void *object = level + 0x76c + 16 * index;
+    if (!MOD_GAME(int, 0x4bd2f0, (const void *))(object))
+        return 0;
+    float place[16] = {size, 0, 0, 0, 0, size, 0, 0, 0, 0, size, 0,
+                       (x / 320.0f - 1.0f) * MOD_VALUE(float, 0x32913e0),
+                       (1.0f - y / 240.0f) * MOD_VALUE(float, 0x3293b20), away, 1.0f};
+    MOD_GAME(void, 0x4965f0, (float *, const float *, const void *))(place, place, (const void *)0x338f7e0);
+    MOD_GAME(int, 0x4b6040, (const void *, const float *, float))(object, place, 1.0f);
+    return 1;
+}
+
+static void fallback_ring(int player, float x, float y) {
+    static const uint32_t rings[2] = {MOD_RGB(0, 76, 253), MOD_RGB(22, 196, 0)};
+    static const Ramp wells[2] = {
+        {{36, 44, 82}, {30, 36, 68}, {22, 28, 54}},
+        {{28, 60, 36}, {22, 50, 30}, {16, 38, 22}},
+    };
+    solid_disc(x, y, 23.5f, MOD_RGB(0, 0, 0), disc16, 8);
+    solid_disc(x, y, 22.0f, rings[player], disc16, 8);
+    solid_disc(x, y, 19.2f, MOD_RGB(0, 0, 0), disc16, 8);
+    round_ramp(x, y, 17.8f, &wells[player]);
+}
+
+static void controller(int player) {
     const ModPad *pad = &state->pads[player];
-    mod_box(left, TOP, WIDTH, HEIGHT, DARK, 0.5f);
-    mod_box(left, TOP + HEIGHT, WIDTH, 2, colours[player], 1);
+    float side = player ? -1.0f : 1.0f;
+    float stick = 320.0f + side * (STICK_X - 320.0f);
 
-    // The stick in its gate.
-    float x = left + 27, y = TOP + 26;
-    disc(x, y, 22, LINE, 0.9f);
-    disc(x, y, 20.5f, MOD_RGB(22, 24, 30), 1);
-    mod_box(x - 20, y - 0.5f, 40, 1, LINE, 0.5f);
-    mod_box(x - 0.5f, y - 20, 1, 40, LINE, 0.5f);
-    int moved = pad->x || pad->y;
-    disc(x + pad->x * 14.0f / REACH, y + pad->y * 14.0f / REACH, 7, moved ? WHITE : REST, 1);
+    if (!hud_icon(player ? 200 : 201, stick, CENTRE_Y, RING, 1.001f))
+        fallback_ring(player, stick, CENTRE_Y);
+    // Soft darkened socket inside the portrait ring so the shaded cap sits in a recessed well.
+    soft_disc(stick, CENTRE_Y, 17.5f, MOD_RGB(0, 0, 0), 0.38f);
 
+    // Map the game's square-shaped stick [-22, 22] back onto the round gate at the same angle.
+    float dx = 0, dy = 0;
+    int tilted = pad->x || pad->y;
+    if (tilted) {
+        float px = (float)pad->x, py = (float)pad->y;
+        float ax = __builtin_fabsf(px), ay = __builtin_fabsf(py);
+        float larger = ax > ay ? ax : ay;
+        float len = __builtin_sqrtf(px * px + py * py);
+        float travel = larger * TRAVEL / REACH;
+        dx = px / len * travel;
+        dy = py / len * travel;
+    }
+    float kx = stick + dx, ky = CENTRE_Y + dy;
+    // Shaded concave thumbstick cap with cast shadow and crisp round outline (brightens when tilted).
+    solid_disc(kx, ky + 1.0f, 11.5f, MOD_RGB(0, 0, 0), disc10, 5);
+    round_grey(kx, ky, 10.0f, tilted ? 255 : 172, tilted ? 160 : 90);
+    round_grey(kx, ky, 6.8f, tilted ? 150 : 80, tilted ? 240 : 152);
+    round_grey(kx, ky, 5.2f, tilted ? 238 : 154, tilted ? 206 : 126);
+
+    // Pause button: face button's little sibling between the stick and the action cluster.
+    float start = 320.0f + side * (START_X - 320.0f);
     int paused = (pad->buttons & MOD_PAUSE) != 0;
-    mod_box(left + 62, TOP + 23, 14, 6, paused ? WHITE : OFF, 1);
+    float pr = paused ? 9.8f : 8.5f;
+    solid_disc(start, CENTRE_Y + 0.8f, pr + 2.0f, MOD_RGB(0, 0, 0), disc10, 5);
+    round_ramp(start, CENTRE_Y, pr, paused ? &PAUSE_HELD : &PAUSE_REST);
+    uint32_t bars = paused ? MOD_RGB(20, 20, 20) : MOD_RGB(204, 210, 222);
+    mod_box(start - 3.5f, CENTRE_Y - 4.0f, 2.5f, 8.0f, bars, 1);
+    mod_box(start + 1.0f, CENTRE_Y - 4.0f, 2.5f, 8.0f, bars, 1);
 
+    // Glossy round action buttons: dim-but-solid at rest, grow and brighten when pressed.
+    float bx_base = 320.0f + side * (BUTTONS_X - 320.0f);
     for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); ++i) {
         int held = (pad->buttons & buttons[i].button) != 0;
-        float at = left + buttons[i].x, down = TOP + buttons[i].y;
-        disc(at, down, buttons[i].radius, held ? buttons[i].colour : OFF, 1);
-        mod_text(at, down - 8, 0.3f, held ? DARK : buttons[i].colour, MOD_ALIGN_CENTRE, buttons[i].letter);
+        float bx = bx_base + (buttons[i].mirror_dx ? side * buttons[i].dx : buttons[i].dx);
+        float by = CENTRE_Y + buttons[i].dy;
+        float r = buttons[i].radius * (held ? 1.15f : 1.0f);
+        float tsize = buttons[i].text * (held ? 1.15f : 1.0f);
+        const float (*pairs)[2] = i == 0 ? disc12 : disc10;
+        unsigned count = i == 0 ? 6 : 5;
+        solid_disc(bx, by + 0.8f, r + 2.0f, MOD_RGB(0, 0, 0), pairs, count);
+        if (held)
+            solid_disc(bx, by, r + 0.7f, MOD_RGB(255, 255, 255), pairs, count);
+        round_ramp(bx, by, r - (held ? 0.5f : 0.0f), held ? &buttons[i].held : &buttons[i].rest);
+        mod_text(bx, by - 27.5f * tsize, tsize, held ? MOD_RGB(255, 255, 255) : buttons[i].rest_letter,
+                 MOD_ALIGN_CENTRE, buttons[i].letter);
     }
 }
 
@@ -74,9 +252,13 @@ static int playing(int player) {
 static void step(const ModStep *now) { memcpy(state->pads, now->pads, sizeof(state->pads)); }
 
 static void draw(void) {
-    controller(0, MARGIN);
-    if (playing(1))
-        controller(1, 640 - MARGIN - WIDTH);
+    if (MOD_VALUE(uint32_t, 0x32a02e8))
+        return;
+    int p1 = playing(0), p2 = playing(1);
+    if (p1 || !p2)
+        controller(0);
+    if (p2)
+        controller(1);
 }
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_MEMORY(state), .step = step, .draw = draw};
