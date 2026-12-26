@@ -160,7 +160,7 @@ typedef struct {
 } State;
 
 static uint8_t *file_data;
-static uint16_t (*pads)[2];
+static PadWord (*pads)[2];
 static Check *checks;
 static State *states;
 static const uint8_t **rooms;
@@ -219,7 +219,7 @@ static BOOL load_frames(const PodpChunk *c) {
         return FALSE;
     const uint8_t *p = c->data + 8;
     for (uint32_t i = 0; i < frames; ++i, p += 4) {
-        uint16_t *pad = pads[frame_count + i];
+        PadWord *pad = pads[frame_count + i];
         pad[0] = get_u16(p);
         pad[1] = get_u16(p + 2);
         if (!pad_valid(pad[0]) || !pad_valid(pad[1]))
@@ -231,6 +231,17 @@ static BOOL load_frames(const PodpChunk *c) {
         if (f >= first && f <= frame_count &&
             (!check_count || f > checks[check_count - 1].frame))
             checks[check_count++] = (Check){f, get_u32(p + 4), NULL};
+    }
+    return TRUE;
+}
+
+static BOOL load_switches(const PodpChunk *c) {
+    for (uint32_t i = 0; i + 5 <= c->size; i += 5) {
+        uint32_t f = get_u32(c->data + i), held = c->data[i + 4];
+        if (!f || f > frame_count || held > 15)
+            return FALSE;
+        pads[f - 1][0] |= (held & 3) << 16;
+        pads[f - 1][1] |= held >> 2 << 16;
     }
     return TRUE;
 }
@@ -267,6 +278,9 @@ static int load_chunks(PodpReader *r) {
             return c.size >= 4 && get_u32(c.data) == frame_count ? WHOLE : DAMAGED;
         if (c.tag == PODP_FRAMES) {
             if (!load_frames(&c))
+                return DAMAGED;
+        } else if (c.tag == PODP_SWITCHES) {
+            if (!load_switches(&c))
                 return DAMAGED;
         } else if (c.tag == PODP_SUMMARY) {
             load_summary(&c);
@@ -800,7 +814,7 @@ static void test_apart(void) {
     }
 }
 
-void replay_play_frame(WORD out[2]) {
+void replay_play_frame(PadWord out[2]) {
     if (!playing)
         return;
 

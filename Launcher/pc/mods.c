@@ -17,7 +17,7 @@ enum { HISTORY = 64 }; // No repair goes further back than this many frames.
 // What a set of mods keeps from one step to the next: this, then each one's own memory.
 typedef struct {
     DWORD started;
-    WORD before[2]; // The pads of the last step, for what is newly pressed.
+    PadWord before[2]; // The pads of the last step, for what is newly pressed.
     DWORD unused[2]; // The memory after it is aligned to 16 bytes.
 } Kept;
 typedef struct {
@@ -237,16 +237,20 @@ void mods_load(unsigned frame) {
 
 BOOL mods_step_wanted(void) { return shared.size || own.size; }
 
-static ModPad read(WORD pad, WORD before) {
-    ModPad p = {.buttons = pad & PAD_BUTTONS, .pressed = pad & ~before & PAD_BUTTONS};
+static unsigned buttons(PadWord pad) {
+    return (pad & PAD_BUTTONS & ~PAD_SWITCHES) | (pad & PAD_LEFT ? MOD_L : 0) | (pad & PAD_RIGHT ? MOD_R : 0);
+}
+
+static ModPad read(PadWord pad, PadWord before) {
+    ModPad p = {.buttons = buttons(pad), .pressed = buttons(pad & ~before)};
     if (!pad_stick(pad, &p.x, &p.y)) {
-        p.x = STICK_STEPS * ((pad >> 1 & 1) - (pad & 1));
-        p.y = STICK_STEPS * ((pad >> 3 & 1) - (pad >> 2 & 1));
+        p.x = STICK_STEPS * ((int)(pad >> 1 & 1) - (int)(pad & 1));
+        p.y = STICK_STEPS * ((int)(pad >> 3 & 1) - (int)(pad >> 2 & 1));
     }
     return p;
 }
 
-static void step_set(const Set *set, unsigned first, unsigned end, unsigned frame, const WORD pads[2]) {
+static void step_set(const Set *set, unsigned first, unsigned end, unsigned frame, const PadWord pads[2]) {
     if (!set->size)
         return;
     Kept *kept = (Kept *)set->data;
@@ -262,7 +266,7 @@ static void step_set(const Set *set, unsigned first, unsigned end, unsigned fram
             on[i]->mod->step(&step);
 }
 
-void mods_step(unsigned frame, const WORD pads[2]) {
+void mods_step(unsigned frame, const PadWord pads[2]) {
     step_set(&shared, 0, changing, frame, pads);
     step_set(&own, changing, on_count, frame, pads);
 }

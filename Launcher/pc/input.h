@@ -3,7 +3,9 @@
 #include "devices.h"
 #include "pad-word.h"
 
-enum { LEFT, RIGHT, UP, DOWN, JUMP, ATTACK, SPECIAL, TAG, START, ACTIONS };
+enum { LEFT, RIGHT, UP, DOWN, JUMP, ATTACK, SPECIAL, TAG, START, SWITCH_LEFT, SWITCH_RIGHT, ACTIONS };
+// Where an action is in the frame's word (pad-word.h).
+static PadWord action_bit(int i) { return i < SWITCH_LEFT ? 1u << i : (PadWord)PAD_LEFT << (i - SWITCH_LEFT); }
 typedef struct {
     BYTE device, code[ACTIONS];
 } Bindings;
@@ -11,7 +13,7 @@ static Bindings players[2];
 
 // The frame payload is just one word per port (pad-word.h). Never put device
 // indices, key codes, or host timestamps in a replay or synchronized input.
-static WORD frame_input[2];
+static PadWord frame_input[2];
 static BOOL sampled;
 
 static BYTE decode_byte(const char *text) {
@@ -20,7 +22,8 @@ static BYTE decode_byte(const char *text) {
 }
 
 static BOOL parse_input(const char *text) {
-    if (strlen(text) != 40 || strspn(text, "0123456789abcdef") != 40)
+    if (strlen(text) != 4 * (1 + ACTIONS) ||
+        strspn(text, "0123456789abcdef") != 4 * (1 + ACTIONS))
         return FALSE;
     for (int p = 0; p < 2; ++p) {
         Bindings *b = &players[p];
@@ -37,12 +40,12 @@ static BOOL parse_input(const char *text) {
     return TRUE;
 }
 
-static WORD actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
-    WORD mask = 0;
+static PadWord actions(const Bindings *b, DWORD bits, const BYTE keys[256]) {
+    PadWord mask = 0;
     for (int i = 0; i < ACTIONS; ++i) {
         BYTE code = b->code[i];
         if (b->device ? (bits & (1u << code)) : (keys[code] & 0x80))
-            mask |= 1u << i;
+            mask |= action_bit(i);
     }
     if ((mask & 3) == 3)
         mask &= ~3;
@@ -90,7 +93,7 @@ static int settle(float value, int before) {
     return fabsf(value - before) < 0.75f ? before : (int)lroundf(value);
 }
 
-static WORD stick_direction(const Bindings *b, const Pad *pad, DWORD bits, int before[2]) {
+static PadWord stick_direction(const Bindings *b, const Pad *pad, DWORD bits, int before[2]) {
     float stick[4];
     shape_stick(pad->axis, stick);
     shape_stick(pad->axis + 2, stick + 2);
@@ -193,11 +196,11 @@ static void sample(void) {
                 bits = pad_bits(&pad);
             }
         }
-        WORD mask = actions(b, bits, keys);
+        PadWord mask = actions(b, bits, keys);
         if (b->device)
             mask = (mask & PAD_BUTTONS) | stick_direction(b, &pad, bits, stick[p]);
         if (trace && mask != frame_input[p])
-            fprintf(stderr, "Podrace PC: P%d actions %03x\n", p + 1, mask);
+            fprintf(stderr, "Podrace PC: P%d actions %05x\n", p + 1, mask);
         frame_input[p] = mask;
     }
     memset(pressed, 0, sizeof(pressed));
@@ -206,7 +209,7 @@ static void sample(void) {
 // Feed JP 1.0's own pad mapper virtual scan codes. It handles menu changes,
 // pressure, stick conversion and button edges from the game's previous pad.
 // Temporarily hide physical DirectInput devices and the user's in-game map.
-static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
+static void apply_actions(BYTE *pad, DWORD port, PadWord mask) {
     DWORD *map = (DWORD *)0x77ad40 + port * 24;
     DWORD saved[24];
     DWORD *count = (DWORD *)0x3016dfc, *latch = (DWORD *)0x2f52484;
@@ -214,8 +217,8 @@ static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
     DWORD old_count = *count, old_latch = *latch;
     BYTE *old_keyboard = *keyboard, *old_active = *active;
     BYTE keys[256] = {0};
-    // Movement, cross, square, circle, triangle and start.
-    static const BYTE slots[ACTIONS] = {0, 1, 2, 3, 10, 11, 9, 8, 20};
+    // Movement, cross, square, circle, triangle, start, L1 and R1.
+    static const BYTE slots[ACTIONS] = {0, 1, 2, 3, 10, 11, 9, 8, 20, 16, 18};
     static const BYTE menu[] = {0xcb, 0xcd, 0xc8, 0xd0, 0x1c};
     int stick[2];
     BOOL analog = pad_stick(mask, &stick[0], &stick[1]);
@@ -230,7 +233,7 @@ static void apply_actions(BYTE *pad, DWORD port, WORD mask) {
     for (int i = 0; i < ACTIONS; ++i) {
         if (!analog || i >= JUMP)
             map[slots[i]] = 0x60 + i;
-        if (mask & (1u << i)) {
+        if (mask & action_bit(i)) {
             keys[0x60 + i] = 0x80;
             if (i <= JUMP)
                 keys[menu[i]] = 0x80;

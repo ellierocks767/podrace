@@ -11,9 +11,8 @@ impl App {
         linux_blocker: bool,
         linux_gc_adapter: bool,
     ) {
-        use crate::pc_input::{defaults, keys_held, ACTIONS};
+        use crate::pc_input::{defaults, keys_held, ACTIONS, START};
         const ESC: u8 = 27;
-        const START: usize = ACTIONS.len() - 1;
         self.pc_controls_shown = true;
         if busy {
             self.pc_pads = None;
@@ -51,7 +50,7 @@ impl App {
                 None
             } else if let Some(code) = pressed {
                 player.bind(waiting.action, code);
-                (waiting.all && waiting.action < START).then_some(PcBinding {
+                (waiting.all && waiting.action + 1 < ACTIONS.len()).then_some(PcBinding {
                     action: waiting.action + 1,
                     before: held,
                     ..waiting
@@ -1061,6 +1060,8 @@ fn pc_bindings(ui: &mut egui::Ui, view: &PcControls, action: &mut Option<PcContr
         group(ui, "Movement", 0..4, action);
         group(ui, "Actions", 4..ACTIONS.len(), action);
     });
+    ui.add_space(4.0);
+    ui.label(RichText::new("Switch left and right change characters in Free Play.").small().color(WEAK));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let waiting = view.waiting.is_some_and(|(p, _)| p == port);

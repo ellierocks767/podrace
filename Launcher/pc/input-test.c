@@ -51,16 +51,17 @@ static void test_stock_timing(void) {
 static void test_words(void) {
     for (int x = -STICK_STEPS; x <= STICK_STEPS; ++x)
         for (int y = -STICK_STEPS; y <= STICK_STEPS; ++y) {
-            WORD word = pad_direction(x, y) | PAD_BUTTONS;
+            PadWord word = pad_direction(x, y) | PAD_BUTTONS;
             int back[2] = {99, 99};
             assert(pad_valid(word));
             if (x % STICK_STEPS || y % STICK_STEPS)
                 assert(pad_stick(word, &back[0], &back[1]) && back[0] == x && back[1] == y);
             else
-                assert(!pad_stick(word, &back[0], &back[1]) && word < 512);
+                assert(!pad_stick(word, &back[0], &back[1]) && (word & 0xffff) < 512);
         }
     assert(pad_direction(STICK_STEPS, -STICK_STEPS) == (1 << RIGHT | 1 << UP));
     assert(!pad_valid(0xfe0f));
+    assert(!pad_valid(1u << 18));
 }
 
 static void test_sticks(void) {
@@ -88,7 +89,7 @@ static void test_sticks(void) {
     Pad pad = {.axis = {23170, 23170}};
     assert(stick_direction(&stick, &pad, pad_bits(&pad), before) == (1 << RIGHT | 1 << UP));
     pad = (Pad){.axis = {32767, 9000}};
-    WORD word = stick_direction(&stick, &pad, pad_bits(&pad), before);
+    PadWord word = stick_direction(&stick, &pad, pad_bits(&pad), before);
     assert(pad_stick(word, &x, &y) && x == STICK_STEPS && y == -6);
     // Noise doesn't change it, letting go does.
     pad.axis[1] += 500;
@@ -394,9 +395,9 @@ int main(void) {
     assert(take_reset(TRUE, TRUE));
 
     assert(!parse_input("00"));
-    assert(!parse_input("00414457534a4b4c491b0d101112130c0e0d0f04"));
-    assert(!parse_input("00414457534a4b4c491b011a1112130c0e0d0f04"));
-    assert(parse_input("00414457534a4b4c491b01101112130c0e0d0f04"));
+    assert(!parse_input("00414457534a4b4c491b51450d101112130c0e0d0f040809"));
+    assert(!parse_input("00414457534a4b4c491b5145011a1112130c0e0d0f040809"));
+    assert(parse_input("00414457534a4b4c491b514501101112130c0e0d0f040809"));
 
     BYTE keys[256] = {0};
     keys['D'] = keys['K'] = 0x80;
@@ -409,12 +410,18 @@ int main(void) {
     // The triggers and the right stick bind too.
     pad = (Pad){.buttons = 1u << CODE_LEFT_TRIGGER, .axis = {0, 0, -32768, 32767}};
     assert(pad_bits(&pad) == (1u << 20 | 1u << 22 | 1u << 24));
-    assert(parse_input("00414457534a4b4c491b0c101112130c14150f19"));
-    assert(!parse_input("00414457534a4b4c491b0d101112130c14150f19"));
+    assert(parse_input("00414457534a4b4c491b51450c101112130c14150f190809"));
+    assert(!parse_input("00414457534a4b4c491b51450d101112130c14150f190809"));
     assert(actions(&players[1], pad_bits(&pad), keys) == 1 << ATTACK);
 
     keys['A'] = 0x80;
     assert(actions(&players[0], 0, keys) == (1 << ATTACK));
+
+    // Free Play's switches, past the stick's bits.
+    keys['Q'] = 0x80;
+    assert(actions(&players[0], 0, keys) == ((1 << ATTACK) | PAD_LEFT));
+    pad = (Pad){.buttons = XINPUT_GAMEPAD_RIGHT_SHOULDER};
+    assert(actions(&players[1], pad_bits(&pad), keys) == PAD_RIGHT);
 
     test_words();
     test_sticks();

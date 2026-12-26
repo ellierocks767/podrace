@@ -59,7 +59,7 @@ void tour_door(unsigned frame, int late) {
     open_door(frame == chapter1 ? 2 : 8);
 }
 
-BOOL tour_script(unsigned frame, WORD *mask) {
+BOOL tour_script(unsigned frame, PadWord *mask) {
     static FILE *file;
     static unsigned next, value, current;
     if (frame == 1 && getenv("PODRACE_PC_SCRIPT")) {
@@ -76,9 +76,9 @@ BOOL tour_script(unsigned frame, WORD *mask) {
             next = UINT32_MAX;
             break;
         }
-        if (fields != 2 || value > 0xffff || !pad_valid((uint16_t)value))
+        if (fields != 2 || !pad_valid(value))
             return FALSE;
     }
-    *mask = (WORD)current;
+    *mask = current;
     return TRUE;
 }
