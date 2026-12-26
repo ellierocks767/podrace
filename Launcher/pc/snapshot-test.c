@@ -7,7 +7,8 @@ static unsigned char data[0x33b2000 - 0x740000];
 
 BOOL link_predicting(void) { return TRUE; }
 BOOL replay_playing(void) { return FALSE; }
-BOOL replay_recording_alone(void) { return FALSE; }
+static BOOL recording;
+BOOL replay_recording_alone(void) { return recording; }
 // A mod that changes the game keeps one page, after the four of the game's own.
 unsigned mods_shared_size(void) { return PAGE; }
 static BYTE *mod_memory;
@@ -111,6 +112,37 @@ int main(void) {
     DWORD *rng = (DWORD *)JP_DATA(0x76b024), *pad = (DWORD *)JP_DATA(0x2f52340);
     DWORD *audio = (DWORD *)JP_DATA(0x2c1c028), *worker = (DWORD *)JP_DATA(0x78afcc);
     DWORD *device = (DWORD *)JP_DATA(0x2f52484);
+    DWORD *surface = (DWORD *)JP_DATA(0x2c1b5e8);
+    // A solo room exit uses the last pre-step image even after the game changes
+    // the arena, shared mod state and globals. No undo buffers should be needed.
+    snapshot_reset();
+    recording = TRUE;
+    heap[0] = 12;
+    *surface = 0x1000;
+    for (unsigned f = 100; f <= 140; ++f) {
+        *rng = mod_memory[7] = f;
+        if (f > 100)
+            heap[0] = f;
+        assert(snapshot_save(f, f));
+        assert(snapshot_has(f) && !snapshot_has(f - 1));
+        assert(!ring[f % SLOTS].capacity);
+    }
+    heap[0] = mod_memory[7] = *rng = 0;
+    snapshot_device_reset(FALSE);
+    *surface = 0x2000;
+    snapshot_device_reset(TRUE);
+    const BYTE *view[ARRAYSIZE(kept)];
+    assert(snapshot_view(140, view) == 140);
+    assert(view[0][0] == 140 && kept[0][0] == 12 && view[4][7] == 140);
+    for (unsigned i = 0; i < block_count; ++i) {
+        const BYTE *page = view[snapshot_arena_pages() + i];
+        if (blocks[i].base == (BYTE *)surface)
+            assert(*(const DWORD *)page == 0x2000);
+        if ((BYTE *)rng >= blocks[i].base && (BYTE *)rng < blocks[i].base + blocks[i].size)
+            assert(*(const DWORD *)(page + ((BYTE *)rng - blocks[i].base)) == 140);
+    }
+    recording = FALSE;
+    snapshot_reset();
     for (unsigned f = 1; f <= 40; ++f) {
         *rng = *pad = *audio = *worker = *device = f;
         heap[0] = mod_memory[7] = f;
@@ -154,7 +186,6 @@ int main(void) {
     assert(heap[0] == 7 && heap[PAGE] == 61);
     // A device reset replaces a surface. Every kept frame that held the old one gets the new
     // one, and a frame from before the surface existed keeps its own value.
-    DWORD *surface = (DWORD *)JP_DATA(0x2c1b5e8);
     snapshot_reset();
     for (unsigned f = 70; f <= 76; ++f) {
         *rng = f;

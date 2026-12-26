@@ -57,7 +57,7 @@ static LONGLONG saving, loading, total;
 static BYTE *arena, **shadow;
 static void **dirty;
 static unsigned length;
-static BOOL watch_failed, loaded;
+static BOOL watch_failed, loaded, solo;
 static Range terrain[4];
 
 // Undo pages are numbered through the arena first, then through the globals, which are cut into
@@ -238,6 +238,7 @@ BOOL snapshot_save(unsigned frame, int flag) {
     if (!latest) {
         if (!layout())
             return FALSE;
+        solo = replay_recording_alone();
         repair_history(frame);
     }
     ULONG_PTR count;
@@ -249,7 +250,10 @@ BOOL snapshot_save(unsigned frame, int flag) {
     cost_mark(COST_WATCH);
     Snapshot *s = &ring[latest % SLOTS];
     s->count = 0;
-    if (latest && count + block_count > s->capacity) {
+    // Solo can leave the room during Update. Keep the last pre-step shadow for
+    // STATE_LEAVING and the room baseline for repair_touch, but no undo chain.
+    BOOL undo = latest && !solo;
+    if (undo && count + block_count > s->capacity) {
         // Room for every global block, so nothing can fail once the shadow starts changing.
         if (!reserve(s, count + 32 + block_count)) {
             // The watch may already have been reset. Restore from the whole shadow.
@@ -262,7 +266,7 @@ BOOL snapshot_save(unsigned frame, int flag) {
         unsigned page = (live - arena) / PAGE;
         if (latest)
             repair_touch(page, shadow[page]);
-        if (latest)
+        if (undo)
             swap_page(&s->pages[s->count++], page);
         memcpy(shadow[page], live, PAGE);
     }
@@ -271,7 +275,8 @@ BOOL snapshot_save(unsigned frame, int flag) {
         unsigned page = length / PAGE + i;
         if (same(blocks[i].base, shadow[page], blocks[i].size))
             continue;
-        swap_page(&s->pages[s->count++], page);
+        if (undo)
+            swap_page(&s->pages[s->count++], page);
         memcpy(shadow[page], blocks[i].base, blocks[i].size);
     }
     cost_mark(COST_COMPARED);
@@ -279,7 +284,8 @@ BOOL snapshot_save(unsigned frame, int flag) {
     s = &ring[frame % SLOTS];
     s->frame = latest = frame;
     s->flag = flag;
-    mods_save(frame);
+    if (!solo)
+        mods_save(frame);
     saving += clock_ticks() - start;
     ++saves;
     return TRUE;
@@ -293,6 +299,8 @@ BOOL snapshot_undoable(const int *flag) {
 BOOL snapshot_allowed(const int *flag) { return arena && snapshot_undoable(flag); }
 
 BOOL snapshot_has(unsigned frame) {
+    if (solo)
+        return frame && frame == latest;
     return frame && latest >= frame && latest - frame < SLOTS && ring[frame % SLOTS].frame == frame;
 }
 
@@ -365,6 +373,8 @@ void snapshot_device_reset(BOOL done) {
             DWORD *kept = (DWORD *)shadow[length / PAGE + b] + word;
             if (*kept == before[word])
                 *kept = live[word];
+            if (solo)
+                continue;
             for (unsigned f = latest >= SLOTS ? latest - SLOTS + 1 : 1; f < latest; ++f) {
                 Snapshot *s = &ring[f % SLOTS];
                 for (unsigned i = 0; s->frame == f && i < s->count; ++i) {
