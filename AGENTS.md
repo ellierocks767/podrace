@@ -45,8 +45,9 @@ build anything.
 - **Look with `agent-computer`.** To see or drive the launcher or the emulator, use the
   computer-use skill's `agent-computer` on its hidden desktop. Don't build sway, grim,
   xdotool or Xvfb rigs.
-- **One thread per pull request.** After a merge, start the next change in a new thread from
-  `main`. Hand over state in the PR and issues, not a long-running conversation.
+- **One thread per pull request.** After a merge, launch one new thread from `main` for the
+  next requested change, following "Threads and children" in the shared agent defaults, and
+  stop. Hand over state in the PR and issues, not a long-running conversation.
 
 ## CI
 
