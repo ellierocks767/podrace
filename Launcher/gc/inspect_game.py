@@ -130,7 +130,7 @@ def instructions(data):
 def code(game, what, near):
     address = address_of(what)
     if address % 4 or not any(x and b <= address < b + len(d) for b, d, x in game.sections):
-        raise ValueError(f"{address:#x} isn't the start of an instruction")
+        raise ValueError(f"{address:#x} isn't the start of an instruction. For a table or constant, use modkit.py data.")
     start, end = bounds(address)
     raw = game.read(start, end - start)
     print(f"{start:#x} {name(start)}, {len(raw):#x} bytes")

@@ -18,8 +18,9 @@ INPUT = ROOT / "Tools/orca/inputs/lsw1-diner-coop.txt"
 def options(parser):
     parser.add_argument("ids", nargs="+", metavar="ID")
     parser.add_argument("--emulator", type=Path, default=os.getenv("PODRACE_GC_EMULATOR") or
-                        ROOT / ("build/Binaries/dolphin-emu-nogui.exe" if os.name == "nt"
-                                else "build/Binaries/dolphin-emu-nogui"), help="Podrace's dolphin-emu-nogui")
+                        ROOT / ("build/Binaries/DolphinNoGUI.exe" if os.name == "nt"
+                                else "build/Binaries/dolphin-emu-nogui"),
+                        help="podrace-emu from a release, or dolphin-emu-nogui from a build")
     parser.add_argument("--input", type=Path, default=INPUT, help="scripted pads (default: diner co-op)")
     parser.add_argument("--frames", type=int, default=2400, help="last frame (default: %(default)s)")
     parser.add_argument("--shots", default="1500,2000,2250", help="frames for pictures, or none (default: %(default)s)")
@@ -42,7 +43,8 @@ def handover(built, path):
 
 def verify(folder, log, shots, modded=True):
     if modded and "GameCube mods: installed" not in log:
-        raise ValueError(f"No mod installation in {folder}. Check that this is Podrace's emulator.")
+        raise ValueError(f"No mod installation in {folder}. Check that this is Podrace's emulator, "
+                         "from a version with GameCube mods.")
     for frame in shots:
         if not any(p.stat().st_size for p in folder.rglob(f"f{frame:06d}*.png")):
             raise ValueError(f"Missing picture at frame {frame} in {folder}. Check the video backend or use --shots none.")
@@ -89,7 +91,8 @@ def test(args, game, built):
     if not game or game.path.suffix.lower() == ".dol":
         raise ValueError("Testing needs the disc. Name it with --game or PODRACE_GC_GAME.")
     if not args.emulator.is_file():
-        raise ValueError("Name Podrace's dolphin-emu-nogui with --emulator or PODRACE_GC_EMULATOR.")
+        raise ValueError(f"No emulator at {args.emulator}. Name Podrace's podrace-emu or dolphin-emu-nogui with "
+                         "--emulator or PODRACE_GC_EMULATOR.")
     if not args.input.is_file():
         raise ValueError(f"No pad script at {args.input}")
     if args.frames < 120:

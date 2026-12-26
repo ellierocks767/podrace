@@ -31,17 +31,21 @@ commands.
   The first build downloads a pinned `ziglang` 0.14.1 compiler wheel into `Launcher/target` and checks its
   SHA-256. The same source produces the exact same bytes on every platform and in any folder.
 - Your own copy of the stock US GameCube game (`GL5E4F`), as a disc image (`.iso` or `.rvz`) or an
-  extracted `main.dol`. A compressed disc (`.rvz`) needs `DolphinTool` on `PATH`, or `DOLPHIN_TOOL` set to
-  its path, once to extract `main.dol` into a local cache under `Launcher/target/gc-mods`. `modkit.py`
-  checks `main.dol`'s SHA-256 and never changes your disc.
+  extracted `main.dol`; `modkit.py test` needs the disc image. A compressed disc (`.rvz`) needs
+  `DolphinTool`, which comes with [Dolphin](https://dolphin-emu.org/download/) and is called `dolphin-tool`
+  on Linux. Put it on `PATH` or set `DOLPHIN_TOOL` to its path. It runs once, with 1 GB of temporary space,
+  to extract `main.dol` into a local cache under `Launcher/target/gc-mods`. `modkit.py` checks `main.dol`'s
+  SHA-256 and never changes your disc.
 - LLVM's `llvm-mc` on `PATH`, only for `modkit.py code` (PowerPC disassembly).
-- Podrace's headless emulator (`dolphin-emu-nogui`), only for `modkit.py test`. Point `--emulator` or
-  `PODRACE_GC_EMULATOR` at it (see [Launcher/README.md](../Launcher/README.md) if you need to build it).
+- Podrace's emulator, only for `modkit.py test`: `podrace-emu`, beside the launcher in a
+  [release](https://github.com/ellierocks767/podrace/releases) that has GameCube mods, or
+  `dolphin-emu-nogui` from [your own build](../Launcher/README.md#building). Point `--emulator` or
+  `PODRACE_GC_EMULATOR` at it.
   Tests run headless and play no sound (`Dolphin.DSP.Backend=No Audio Output`).
 
 ```sh
 export PODRACE_GC_GAME="/path/to/LEGO Star Wars - The Video Game (USA).rvz"
-export PODRACE_GC_EMULATOR="/path/to/dolphin-emu-nogui"
+export PODRACE_GC_EMULATOR="/path/to/podrace-emu"
 cd Launcher/gc
 python3 modkit.py build
 ```
@@ -58,7 +62,7 @@ Take the first one that fits.
 | Point a game table entry at data in your mod | `MOD_POINTER` | `mod.h` |
 
 Prefer real C code wrapping a named function over raw `MOD_WORDS`. C can be read, reviewed and changed
-later. GameCube mods cannot replace textures yet.
+later. To build or change an example, [copy it](#write-it) first.
 
 ## Find the place in the game
 
@@ -84,6 +88,8 @@ If nothing has the name you want:
 - Look for its text with `modkit.py text`, then follow `uses` on that address. Most on-screen text comes
   from files on the disc rather than `main.dol`.
 - Read the matching source in `lsw1-decomp`, which uses the same `GL5E4F` addresses.
+- Read the Evidence tables of the mods in [`Launcher/gc/mods`](../Launcher/gc/mods). They cover the HUD,
+  menus, fades and room changes.
 - Look at what Podrace already uses in `Launcher/gc/runtime/runtime.c`,
   `Source/Core/Core/Orca/Games/Lsw1/DropOut.cpp` and `Tools/podrace/lsw1-nametags/nametags.c`.
 - `uses` finds direct branches, small-data accesses through `r2` and `r13`, nearby `lis` + low-half pairs,
@@ -97,6 +103,8 @@ These are the values most mods start from. All of them have been checked in `GL5
 | Players who are in | `0x80409004`, `0x80409008` | Pointers to the objects of players who have joined, the first of them first. **If only Player 2 has joined, `0x80409004` is Player 2's.** Null when nobody is in or between rooms. |
 | Player 1 and Player 2 | `0x801d5338`, `0x801d533c` | `gPlayer1Pointer[2]`, always in that order. Each can exist without having joined: bit `0x01000000` of the `uint32_t` at `+0x20c` says who has. Use these when it matters which player it is. |
 | An object | | Position at `+0x6c`, three floats with height in the middle. Upward speed at `+0x7c`. |
+| A player's hearts | | On the player's object: a signed byte at `+0x1085`, and the most they can have at `+0x1084`. |
+| The room asked for | `0x804093b0` | A room number, or -1. Writing one here goes to that room. |
 | The open menu | `0x80408a24`, `0x803d906c` | `gMenuDepth` (index into `gMenuStack`, entry size `0xe0`). The `int16_t` at `+0x14` is `-1` when no menu is open. |
 | Paused | `0x8040912c` | 0 when it isn't. |
 | Cutscene | `0x8040afac` | 0 when there is none. |
@@ -132,8 +140,8 @@ Fill in `mod.json`:
 }
 ```
 
-Set `changes_game` to `false` only if the mod does not change gameplay. Even when `changes_game` is
-`false`, GameCube rooms require both players to enable the same mods (see [How GameCube co-op works](#how-gamecube-co-op-works)).
+Set `changes_game` to `false` only if the mod does not change gameplay. In a room it runs for both players
+either way (see [How GameCube co-op works](#how-gamecube-co-op-works)).
 
 The build checks each folder and explains what is wrong:
 
@@ -174,6 +182,9 @@ The build checks each folder and explains what is wrong:
   As a pause starts, the game keeps one picture as the menu's backdrop, and `0x80407f5c` is nonzero while
   it draws that one. Return from `draw` then if your mod shows something that moves or counts, or the old
   picture shows through behind it.
+  Something beside the portraits should come and go with them. The float at `0x8040a6bc` goes from 0 to 1
+  as they slide in, and [input-display](../Launcher/gc/mods/input-display)'s Evidence table says when the
+  game draws them.
 - **`mod_player_name`** returns the players' room names (0 for Player 1, 1 for Player 2), or `"P1"` and
   `"P2"` without names.
 - **`mod_log`** writes a line to Podrace's rollback log (`GameCube mod: ...`). Lines written during a
@@ -189,9 +200,8 @@ The build checks each folder and explains what is wrong:
 In a GameCube room, Podrace runs the full emulated console on both sides and checks all of RAM against
 checksums.
 
-- **Everyone in a room runs the same mods.** Unlike the PC version, where look-only mods can stay local to
-  one player, both players in a GameCube room must enable the exact same set of GameCube mods, even those
-  with `changes_game` set to `false`.
+- **Both players run the mods the host has on,** even those with `changes_game` set to `false`. On PC,
+  look-only mods are each player's own choice. The guest ticks nothing but needs the same build of each mod.
 - Everything a mod remembers must live in its `MOD_KEEP` struct. Podrace snapshots and restores it with
   every rollback, save state and replay. `modkit.py` refuses mutable globals (`.data` and `.bss`).
   Read-only tables can be `static const`.
@@ -229,7 +239,7 @@ What changes when porting:
   the single 4-byte stock instruction word instead of a byte count and byte list, and cannot wrap a function
   whose first instruction is a branch (use `MOD_CALL` at its callers instead).
 - **Drawing and rooms:** `mod_drawn_at` is provided as a no-op on GameCube so shared drawing code compiles.
-  In a GameCube room, both players always run the exact same mods, even when `changes_game` is `false`.
+  In a GameCube room, both players run the host's mods, even when `changes_game` is `false`.
   GameCube mods do not support `textures/` yet.
 
 ## Test it
@@ -255,9 +265,11 @@ That builds the named mod (or several mods named together), writes a private `OR
    `Tools/podrace/rollback-benchmark.py` with the same mods, verifying both players stay in sync on every
    confirmed frame and RAM checksum.
 
-By default `--mode both` runs both checks, using `Tools/orca/inputs/lsw1-diner-coop.txt` for 2,400 frames
-(booting into Dexter's Diner around frame 1,350, then fuzzing both pads from frame 1,800) and saving
-screenshots at frames 1,500, 2,000 and 2,250.
+By default `--mode both` runs one after the other. To save time, run `--mode solo` and `--mode pair` at once
+in two terminals. Both use `Tools/orca/inputs/lsw1-diner-coop.txt` for 2,400 frames (booting into Dexter's
+Diner around frame 1,350, then pressing random buttons from frame 1,800) and save screenshots at frames
+1,500, 2,000 and 2,250. **Player 2 never joins in it.** If your mod shows or changes anything for Player 2,
+or matters outside the diner, [write your own pads](#play-your-own-pads).
 
 Useful options:
 
@@ -266,6 +278,29 @@ Useful options:
 - `--input path/to/pads.txt`: run your own scripted pad file to reach a specific room or action.
 - `--frames 3000`: extend or shorten the run (at least 120 frames).
 - `--backend Null`: use the Null video backend with `--shots none` on a headless machine without Vulkan.
+
+### Play your own pads
+
+Copy `Tools/orca/inputs/lsw1-diner-coop.txt`, add lines, and name the copy with `--input`. This line has
+Player 2 join in the diner:
+
+```text
+1900 1903 2 START          # frames 1900 to 1903, port 2
+```
+
+These go to room 4, in *Negotiations*, where both players soon lose hearts. Use `--frames 3900` and
+`--shots 3380,3500,3700`:
+
+```text
+poke 1550 0x804093b0 4     # ask for room 4
+mash 2900 3130 1 40 START  # leave the opening crawl
+3400 3403 2 START          # Player 2 joins
+peek 3400 99999 0x801d533c # log this word in run.log whenever it changes
+```
+
+The PC guide [lists the room numbers](pc-modding.md#test-it). `poke` and `peek` take a word's address, and
+`poke` is a quick way to set up what you want to test. The top of
+[`Harness.h`](../Source/Core/Core/Rollback/Harness.h) explains every kind of line.
 
 ### Prove that it works
 
@@ -286,13 +321,14 @@ python3 modkit.py pack low-gravity
 That writes `Launcher/target/gc-mods/low-gravity.zip` (or the file named by `-o`), containing
 `low-gravity/{mod.json,mod.c,<headers>,README.md,mod.gcm}`.
 
-Players import the `.zip` on the launcher's **Mods** page (the same GameCube **Mods** page that lists
-shipped mods and Gecko codes).
+Players add the `.zip` on the [launcher](https://github.com/ellierocks767/podrace/releases)'s GameCube
+**Mods** page, with **Add → Full mod from a file…**. Do that yourself before you share it: check the name and
+description, tick the mod and play. It must be off until ticked.
 
 - **Reproducible builds:** `modkit.py pack` writes an uncompressed ZIP with fixed timestamps and normalized
   line endings, built by the pinned compiler. Two people packing the same source get the exact same `.zip`
   and `mod.gcm` SHA-256.
-- **Rooms:** Everyone in a room must enable the exact same GameCube mods (matching id and `mod.gcm`
+- **Rooms:** The host ticks the mod, and the guest needs the same build added (matching id and `mod.gcm`
   SHA-256). Send your `.zip` to the other player, or let them pack the same source.
 - Podrace never sends mods to other players or downloads them.
 - The `.zip` includes `mod.c` and `README.md`, so anyone can read what a mod does before importing it.
@@ -303,7 +339,7 @@ shipped mods and Gecko codes).
 
 ## Send it
 
-To add a mod to Podrace itself:
+To add a mod to Podrace itself, work on a branch, in your own fork if you can't push here:
 
 1. Check stock words and cross-mod conflicts against your disc, and pack every shipped mod:
 
@@ -322,10 +358,11 @@ To add a mod to Podrace itself:
 
 3. Run `python3 modkit.py test <id>` (both solo and two-player pair) and verify the screenshots or
    measurements.
-4. Check whether `LINK_COMPAT` needs a bump with `Tools/podrace/check-link-compat.sh`, and follow
-   [AGENTS.md](../AGENTS.md) if it does.
-5. Commit your folder in `Launcher/gc/mods/<id>/` and its packed file `Data/Sys/Orca/Mods/GL5E4F/<id>.zip`
+4. Commit your folder in `Launcher/gc/mods/<id>/` and its packed file `Data/Sys/Orca/Mods/GL5E4F/<id>.zip`
    as `feat(gc): add the NAME mod`. Put nothing of the game's in the commit.
+5. Run `Tools/podrace/check-link-compat.sh` from the top of the repository. It only sees what is committed,
+   and a packed mod counts as a co-op change. If it asks, raise `LINK_COMPAT` in `Launcher/proto/src/lib.rs`
+   by one and commit that too.
 6. Open a pull request against `main` containing:
    - what the mod does and who it is for;
    - the `modkit.py test` output (solo re-run frames matched and two-player confirmed frames in sync).

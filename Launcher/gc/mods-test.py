@@ -59,6 +59,10 @@ class Kit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             modkit.new("fresh", "moon-gravity")
 
+    def test_example_named(self):
+        with self.assertRaisesRegex(ValueError, "new YOUR-ID --from practice-hud"):
+            modkit.build(["practice-hud"], None)
+
     def test_manifest(self):
         good = json.loads(mods.read(self.make())["mod.json"])
         for invalid in ({"name": "x" * 41}, {"author": ""}, {"version": "v2"}, {"changes_game": 1},
@@ -74,6 +78,8 @@ class Kit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "0x804093ac"):
             mods.read(self.make(**{"local.h": literal}))
         mods.read(self.make(code=CODE + literal, notes="## Evidence\n\n| 0x804093ac | level |"))
+        with self.assertRaisesRegex(ValueError, "0x80408e9c, 0x804093ac"):
+            mods.read(self.make(code=CODE + literal + "enum { STEP = 0x80408e9c };\n"))
         for directive in ('#include "../outside.h"', '#   include <stdlib.h>', '#include HEADER',
                           '#/**/include "/etc/outside.h"', '#embed "other.c"', '#inc\\\nlude "more.h"'):
             with self.assertRaisesRegex(ValueError, "include only"):

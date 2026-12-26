@@ -60,9 +60,10 @@ def source(name, code, headers, explained):
                 raise ValueError(f"{name}: include only mod.h, the kit's C headers and .h files in this folder")
     if re.search(r"\b(?:__has_include\w*|__has_embed|asm|__asm__?|__DATE__|__TIME__|__TIMESTAMP__)\b|\?\?=", code):
         raise ValueError(f"{name}: use plain C without assembly, header probes, dates or times")
-    for address in sorted({int(a, 0) for a in ADDRESS.findall(code)} - explained):
-        if 0x80000000 <= address < 0x81800000:
-            raise ValueError(f"README.md's Evidence table doesn't say what {address:#x} is")
+    missing = [f"{a:#x}" for a in sorted({int(a, 0) for a in ADDRESS.findall(code)} - explained)
+               if 0x80000000 <= a < 0x81800000]
+    if missing:
+        raise ValueError(f"README.md's Evidence table doesn't explain {', '.join(missing)}")
 
 
 def read(folder):
