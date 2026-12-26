@@ -11,11 +11,11 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 
 ## Room timer
 
-- At the right, above the input display: the current room's time, and above it, smaller, the time of the
-  room before. `M:SS.mmm`.
+- At the right, under Player 2's portrait and hearts: the current room's time in gold, and below it, smaller
+  and white, the time of the room before. `M:SS.mmm`. It is there with or without the input display.
 - It counts the game's steps, 60 a second. A load that stops the game takes no steps, so it isn't
   counted. A level that loads while you walk is, and so is a pause.
-- `rooms.h` says where rooms begin. A split puts the current time in the upper line and starts over.
+- `rooms.h` says where rooms begin. A split puts the current time in the lower line and starts over.
 - The new time starts at 0 on the first frame where no level (`804093B0`) and no restart (`8040913C`)
   is asked for. So a retry compares with walking in. Where a room begins without a load, it starts at once.
 - Asking for an outro or status level ends the chapter: split, then stop until a level of another
@@ -23,10 +23,11 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
 - Coming into a chapter any other way starts at 0 with nothing to split. Rooms can be reached again
   after the chapter changes.
 - Restart in the pause menu (`8040913C` set while `80409158`, "fresh", is set) starts the time over and
-  leaves the upper line. Losing a vehicle or an escort restarts the room too, with bits 0x70 of
+  leaves the lower line. Losing a vehicle or an escort restarts the room too, with bits 0x70 of
   `8040915C` set, and there the time runs on. A normal door inside a level leaves "fresh" at 0 and
   changes nothing.
-- In the diner, outros and status screens only the upper line shows. The title clears everything.
+- In the diner, outros and status screens only the lower line shows. The title clears everything.
+- The game's hints at the bottom of the screen are hidden while it is on. Their state, time and sounds stay.
 - It changes nothing in the game.
 
 ## Room retry
@@ -55,8 +56,11 @@ comes with use 3,248 of them, so the GameCube game has mods of its own now.
   other buttons, dim until held. Player 2's order from the edge is Player 1's mirrored, but the buttons
   keep the places they have on a controller.
 - PC shows the game's own five buttons by a letter, since players choose their own keys: Jump, Attack,
-  Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and Start, L, R
-  and Z.
+  Special, Tag and Pause. GameCube shows A, B, X and Y with the game's own button prompts, and L, R, Z and a
+  plain Start drawn to match.
+- A press is at full brightness on its first frame. Only its size moves after that: it pops, then settles.
+  Letting go fades it out, so that a tap of one frame can be seen.
+- It slides in with the portraits, and when a player joins.
 - It shows what the game got that frame and changes nothing about how it plays.
 - On GameCube, the game's hints at the bottom of the screen are hidden while it is on, as they cover the
   same place.

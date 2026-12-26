@@ -1,5 +1,9 @@
-Times each room in minutes, seconds and milliseconds. The current room is gold on the right, with
-the previous split above it. A retry starts the current time over and keeps the previous split.
+Times each room in minutes, seconds and milliseconds. The current room is gold, under Player 2's
+portrait and hearts, with the previous split below it, smaller and white. A retry starts the current time
+over and keeps the previous split.
+
+The game's hints at the bottom of the screen are hidden while this mod is on. The line on the save screen
+after a chapter still shows.
 
 The timer counts game steps at 60 per second. Pauses and walking while the next level streams count.
 Loading screens have no steps. The first two crossings of `door_B` split the podrace into laps.
@@ -16,6 +20,8 @@ Loading screens have no steps. The first two crossings of `door_B` split the pod
 | `lbl_8040AFAC`, `lbl_8040AFB0` | `0x8040afac`, `0x8040afb0` | confirmed | Playing flag and most recent scene. The scene points at a header at `+8`. Its signed short at `+4` is the music track, -1 for none. See `fn_8011D6A4` and `fn_8006CF50`. |
 | `lbl_80409158`, `lbl_8040915C` | `0x80409158`, `0x8040915c` | confirmed | Whether a restart resets the whole room, and what it resets. The pause menu's Restart sets 1 and bit 1 at `0x800b30e0`. A lost vehicle or escort sets 1 and `0x77` at `0x800d363c`. |
 | `Menu_FullReset` call to `fn_8009E620` | `0x800a1618`, `0x8009e620` | confirmed | Runs once as each level load or restart begins, before the door, requested level and restart are cleared. A load of the level already loaded is a retry, as doors within a level ask for a restart. |
+| `fn_800D8B70` | `0x800d8b70` | confirmed | Draws the hint at the bottom of the screen, if there is one. It changes nothing that the game reads elsewhere: `fn_800D88B8` keeps the hint's time and fade, and `fn_800D875C` starts it and marks it as shown. |
+| `fn_800D8038` after its call to `fn_800D8B70` | `0x800d85c8` | confirmed | Where the function returns to when the HUD draws the hint. The only other caller, at `0x800dd088`, writes line `0x2aa` on the save screen after a chapter. |
 | `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
 
 ## Checked
@@ -42,6 +48,11 @@ was compared with the loader's count of game steps, and none was a step over or 
 - Two linked players at about 130 ms round trip with all three practice mods, Nocuts Noships, Fast loads
   and nametags, including a retry by Player 2: 4,400 frames, 73 matching checksums and identical
   screenshots from both sides.
-- Clear of two of the game's tallest hints, which have three lines, with only this mod on.
+- Clear of the rest of the HUD, including the podrace's laps and the bosses, in levels 27, 40, 49, 76, 81
+  and 120.
+- The podrace's hint at the start (level 27) with this mod, with input-display and with both: hidden each
+  time. The hint, its time, its fade, its wait to show again and its shown mark were read on every frame,
+  and match a run without mods. A forced hint of three lines is hidden too, and still shows when asked for
+  from any other place in the game. The save screen itself wasn't seen.
 
 Not run on a GameCube, or through a whole story.

@@ -259,12 +259,25 @@ static void show(unsigned steps, float y, float size, uint32_t colour) {
 static void draw(void) {
     if (KEPT_AS_STILL)
         return;
-    if (state->has_previous)
-        show(state->previous, 295, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
+    // Under Player 2's portrait and hearts, and as wide as they are.
     if (state->seen && !state->ended)
-        show(state->time, 315, 0.6f, MOD_RGB(255, 210, 0));
+        show(state->time, 95, 0.6f, MOD_RGB(255, 210, 0));
+    if (state->has_previous)
+        show(state->previous, 124, 0.4f, MOD_FADE(MOD_RGB(255, 255, 255), 0.7f));
 }
 
-static const ModChange changes[] = {MOD_CALL(0x800a1618, 0x8009e620, leaving)};
+// The hint at the bottom of the screen isn't drawn, but it keeps its state, time and sounds, as the game sees to
+// those elsewhere. The other caller writes a line on the save screen, which stays. input-display skips the call
+// itself, and two mods can't change the same place, so this one is in the function.
+MOD_ORIGINAL(void, draw_hint, (void));
+static void no_hint(void) {
+    if ((uint32_t)__builtin_return_address(0) != 0x800d85c8)
+        draw_hint();
+}
+
+static const ModChange changes[] = {
+    MOD_CALL(0x800a1618, 0x8009e620, leaving),
+    MOD_WRAP(0x800d8b70, no_hint, &draw_hint, 0x9421fb50),
+};
 
 const Mod mod = {.made_for = MOD_INTERFACE, MOD_CHANGES(changes), MOD_MEMORY(state), .step = step, .draw = draw};
