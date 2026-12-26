@@ -591,6 +591,10 @@ impl LinkedGame {
 
     /// Leave the child available to the exit reporter throughout Stop.
     pub fn stop(&self, reason: &str) {
+        self.stop_with_sleep(reason, std::thread::sleep);
+    }
+
+    fn stop_with_sleep(&self, reason: &str, sleep: impl Fn(Duration) + Send + 'static) {
         let line = format!("lk {}\n", serde_json::json!({ "stop": reason }));
         let mut input = self.stdin.lock().unwrap();
         if let Some(stdin) = input.as_mut() {
@@ -601,7 +605,7 @@ impl LinkedGame {
             input.take(); // EOF backs up Stop even if the command wasn't delivered.
         }
         let child = self.child.clone();
-        std::thread::spawn(move || wait_for_stop(&child));
+        std::thread::spawn(move || wait_for_stop(&child, sleep));
     }
 
     /// At launcher shutdown the background threads are about to go away.
@@ -621,12 +625,12 @@ fn wait_for_runner(child: &Mutex<Child>) -> Option<ExitStatus> {
     }
 }
 
-fn wait_for_stop(child: &Mutex<Child>) {
+fn wait_for_stop(child: &Mutex<Child>, sleep: impl Fn(Duration)) {
     for _ in 0..50 {
         if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        sleep(Duration::from_millis(100));
     }
     let mut child = child.lock().unwrap();
     let _ = child.kill();
@@ -1507,9 +1511,12 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(2));
             std::thread::sleep(Duration::from_millis(10));
         }
-        game.stop("stopped");
+        // Check the full grace period without making the hung child wait it out.
+        let (ticks, waits) = mpsc::channel();
+        game.stop_with_sleep("stopped", move |duration| ticks.send(duration).unwrap());
         let result = rx.recv_timeout(Duration::from_secs(7));
         assert!(matches!(result, Ok(Event::GameExited(game::Kind::Link(3), None))));
+        assert!(waits.try_iter().eq([Duration::from_millis(100); 50]));
     }
 
     // The path is one only Linux has.

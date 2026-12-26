@@ -1,7 +1,35 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import contextlib
+import io
+import os
 import unittest
+from unittest.mock import patch
 
 from pair import NatProxy, build_parser, needs_net_proxy, validate_args
+
+
+class FastPairTests(unittest.TestCase):
+    @patch.dict(os.environ, clear=True)
+    def test_fast_is_opt_in_and_keeps_the_full_tour(self):
+        parser = build_parser()
+        base = ["game.exe", "build", "--tour", "--synctest", "8"]
+        normal = validate_args(parser, parser.parse_args(base))
+        fast = validate_args(parser, parser.parse_args(base + ["--fast"]))
+        self.assertFalse(normal.fast)
+        self.assertTrue(fast.fast)
+        self.assertEqual(vars(normal) | {"fast": True}, vars(fast))
+
+    @patch.dict(os.environ, clear=True)
+    def test_timing_tests_stay_paced(self):
+        parser = build_parser()
+        for flags in ("--latency 10", "--loss 1", "--jitter 5", "--timeout-test", "--blackout-secs 2",
+                      "--soak 0", "--shots 300", "--fullscreen", "--lose-device 900", "--gait",
+                      "--seat 0 --relay-listen localhost:4200"):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as errors:
+                args = parser.parse_args(["game.exe", "build", "--fast", *flags.split()])
+                with self.assertRaises(SystemExit):
+                    validate_args(parser, args)
+                self.assertIn("--fast requires", errors.getvalue())
 
 
 class ProxyTests(unittest.TestCase):

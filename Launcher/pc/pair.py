@@ -286,6 +286,7 @@ def launch_seat(args, root, seat, run, me, peer, base_env, extra_env=None):
         PODRACE_PC_SEAT=str(seat),
         PODRACE_PC_DELAY=str(args.delay),
         PODRACE_PC_SCRIPT="input.txt",
+        PODRACE_PC_TEST_FAST=str(int(args.fast)),
         PODRACE_PC_INPUT="00414457534a4b4c491b5145002527262861626365716466",
         PODRACE_PC_ROOMS=",".join(map(str, args.rooms or ())),
         PODRACE_PC_ROOM_FRAMES=str(args.room_frames),
@@ -1157,6 +1158,8 @@ def build_parser():
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--delay", type=int, choices=range(7), default=0)
     parser.add_argument("--frames", type=int)
+    parser.add_argument("--fast", action="store_true",
+                        help="unpaced local simulation check, never for timing or display tests")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--seat", type=int, choices=(0, 1))
     parser.add_argument("--relay-listen")
@@ -1259,6 +1262,13 @@ def validate_args(parser, args):
         or args.jitter < 0
     ):
         parser.error("Expected finite nonnegative latency and jitter, and loss below 100 percent")
+    if args.fast and (
+        args.seat is not None or args.solo or args.play or args.connect_test or needs_net_proxy(args)
+        or args.blackout_secs or args.address_change or args.timeout_test or args.soak is not None
+        or args.lose_device or args.fullscreen or args.shots or args.gait
+        or os.getenv("PODRACE_PC_TEST_HITCH") or os.getenv("PODRACE_PC_TEST_VBLANK_HZ")
+    ):
+        parser.error("--fast requires a local pair without timing, soak or display tests")
     if args.solo and not args.record:
         parser.error("--solo needs --record")
     if args.frames is None:

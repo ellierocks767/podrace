@@ -317,6 +317,11 @@ and checks both players move in Episode I's first level with matching hashes. Pa
 `--jitter 5 --jitter-seed 171` varies each one-way delay by up to 5 ms with independent
 random streams in each direction. Run `python3 pc/pair-test.py` to check the proxy options.
 
+For local simulation checks, add `--fast` to run without frame pacing and show two pictures per second.
+For example, `--fast --tour --synctest 8` keeps every scripted step, rollback check and save
+assertion. Use regular speed for network, display, timing and soak tests. A fast tour does
+not replace the two network runs below.
+
 For the rollback test, use the stock Japanese 1.0 executable. The tour starts a new game,
 joins Player 2 and uses scripted room requests to reach Negotiations and Invasion of Naboo
 from the diner. It checks movement and confirmed hashes in all three areas, and that the run
