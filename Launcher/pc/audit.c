@@ -49,6 +49,13 @@ BOOL audit_counter(DWORD address) {
     return FALSE;
 }
 
+BOOL audit_counter_overlaps(DWORD start, DWORD end) {
+    for (unsigned i = 0; i < ARRAYSIZE(counters); ++i)
+        if (end > counters[i].start && start < counters[i].end)
+            return TRUE;
+    return FALSE;
+}
+
 const char *audit_name(unsigned frame) { return names[frame % AUDIT_GROUPS]; }
 
 static uint32_t mix(uint32_t hash, DWORD value) {

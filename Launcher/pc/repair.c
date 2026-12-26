@@ -154,37 +154,55 @@ static uint32_t layout_hash(void) {
 
 // --- Addresses ----------------------------------------------------------------
 
+static DWORD arena_start;
+
 // Whether a word can be the address of something that only this process has. What the game points
 // to there starts on eight bytes. Plenty of numbers pass too: 1.0 is 3f800000, and this DLL's own
 // buffers can sit there.
 static BOOL own_address(DWORD value) {
     if (value < 0x10000 || value % 8 || (value >= IMAGE_START && value < IMAGE_END) ||
-        value - page_start(0) <= arena_pages * PAGE)
+        value - arena_start <= arena_pages * PAGE)
         return FALSE;
     find_region(value);
     return region.readable;
 }
 
-// The collision block that holds an address, or 0.
+// Coalesced non-image collision blocks (typically <= 4 terrain allocations).
+typedef struct {
+    DWORD start, end;
+    unsigned first_page;
+} CollisionBlock;
+static CollisionBlock collision_blocks[MAX_BLOCKS];
+static unsigned collision_count;
+
+// The collision block page that holds an address, or 0.
 static unsigned find_block(DWORD value) {
-    for (unsigned page = arena_pages; page < base_pages; ++page) {
-        DWORD start = page_start(page);
-        if ((start < IMAGE_START || start >= IMAGE_END) && value - start < page_size(page))
-            return page;
-    }
+    for (unsigned i = 0; i < collision_count; ++i)
+        if (value >= collision_blocks[i].start && value < collision_blocks[i].end)
+            return collision_blocks[i].first_page + (value - collision_blocks[i].start) / PAGE;
     return 0;
 }
 
 // Words that may be addresses, and where the room's beginning already held each. Comparing images
 // showed that every address the game writes in play is one of those or in a collision block, so
 // anything else is a number, unless it leads to a system object.
-enum { SUSPECTS = 1 << 14 };
+enum { SUSPECTS = 1 << 14, SUSPECT_BITS = 1 << 15 };
 static struct {
     DWORD value; // 0 for none.
     uint32_t from;
     BOOL found;
 } suspects[SUSPECTS];
+static uint32_t suspect_bits[SUSPECT_BITS / 32]; // 4 KiB L1 prefilter before probing suspects[].
 static unsigned suspect_count;
+static DWORD suspect_min, suspect_max;
+static BOOL suspects_dirty;
+
+static inline unsigned suspect_bit(DWORD value) { return ((uint32_t)value * 2654435769u) >> 17; }
+
+static inline BOOL suspect_maybe(DWORD value) {
+    unsigned b = suspect_bit(value);
+    return (suspect_bits[b >> 5] >> (b & 31)) & 1u;
+}
 
 static unsigned suspect_slot(DWORD value) {
     unsigned slot = value * 2654435769u >> 18;
@@ -200,26 +218,70 @@ static BOOL suspect(DWORD value) {
         if (++suspect_count > SUSPECTS / 2)
             return FALSE;
         suspects[slot].value = value;
+        suspects_dirty = TRUE;
+        unsigned b = suspect_bit(value);
+        suspect_bits[b >> 5] |= 1u << (b & 31);
+        if (value < suspect_min)
+            suspect_min = value;
+        if (value > suspect_max)
+            suspect_max = value;
     }
     return TRUE;
+}
+
+static BOOL page_has_console(DWORD start, unsigned size) {
+    return start < CONSOLE_END && start + size > CONSOLE;
+}
+
+static BOOL page_has_carried(DWORD start, unsigned size) {
+    if (start >= IMAGE_END || start + size <= IMAGE_START)
+        return FALSE;
+    DWORD end = start + size;
+    for (unsigned i = 0; i < ROOM_SEEDS; ++i)
+        if (replay_seeds[i] >= start && replay_seeds[i] < end)
+            return TRUE;
+    return audit_counter_overlaps(start, end);
 }
 
 // One pass over the globals and the pages touched since. Both games hold the same value at a place
 // found here, or their own address of the same thing.
 static void find_suspects(void) {
+    unsigned remaining = suspect_count;
+    if (!remaining)
+        return;
+    DWORD min_v = suspect_min, range = suspect_max - suspect_min;
     for (unsigned page = base_pages; page--;) {
         const DWORD *then = (const DWORD *)base[page];
         if (!then)
             continue;
-        DWORD start = page_start(page);
-        unsigned words = page_size(page) / 4;
-        for (unsigned word = 0; word < words; ++word) {
-            if (then[word] < 0x10000 || then[word] % 8 || console(start + word * 4))
-                continue;
-            unsigned slot = suspect_slot(then[word]);
-            if (suspects[slot].value && !suspects[slot].found) {
-                suspects[slot].found = TRUE;
-                suspects[slot].from = page * REPAIR_WORDS + word;
+        unsigned size;
+        DWORD start = (DWORD)snapshot_place(page, &size);
+        unsigned words = size / 4;
+        if (page < arena_pages || !page_has_console(start, size)) {
+            for (unsigned word = 0; word < words; ++word) {
+                DWORD v = then[word];
+                if (v - min_v > range || (v & 7u) || !suspect_maybe(v))
+                    continue;
+                unsigned slot = suspect_slot(v);
+                if (suspects[slot].value && !suspects[slot].found) {
+                    suspects[slot].found = TRUE;
+                    suspects[slot].from = page * REPAIR_WORDS + word;
+                    if (!--remaining)
+                        return;
+                }
+            }
+        } else {
+            for (unsigned word = 0; word < words; ++word) {
+                DWORD v = then[word];
+                if (v - min_v > range || (v & 7u) || !suspect_maybe(v) || console(start + word * 4))
+                    continue;
+                unsigned slot = suspect_slot(v);
+                if (suspects[slot].value && !suspects[slot].found) {
+                    suspects[slot].found = TRUE;
+                    suspects[slot].from = page * REPAIR_WORDS + word;
+                    if (!--remaining)
+                        return;
+                }
             }
         }
     }
@@ -253,31 +315,90 @@ static BOOL carried(DWORD address) {
     return audit_counter(address);
 }
 
-// Calls visit() for every word that differs between the frame and the room's beginning.
-static BOOL changes(const BYTE **view, BOOL (*visit)(uint32_t place, DWORD value)) {
+static RepairWords run_words, fix_words;
+static uint32_t open_run;
+static DWORD blocks_start, blocks_end; // Around the collision blocks, which sit close together.
+
+// Maximum changed words that can ever fit in run_words (REPAIR_MAX/4) + fix_words (REPAIR_MAX/16).
+enum { MAX_CHANGED = REPAIR_MAX / 4 + REPAIR_MAX / 16 };
+typedef struct {
+    uint32_t place;
+    DWORD value;
+} ChangedWord;
+typedef struct {
+    ChangedWord *items;
+    uint32_t count, room;
+} ChangeList;
+
+static BOOL note_word(uint32_t place, DWORD value) {
+    (void)place;
+    if (value >= blocks_start && value < blocks_end && find_block(value))
+        return TRUE;
+    return !own_address(value) || suspect(value);
+}
+
+static BOOL record_change(ChangeList *list, uint32_t place, DWORD value) {
+    if (list->count == list->room) {
+        if (list->count >= MAX_CHANGED)
+            return FALSE;
+        uint32_t room = list->room ? list->room * 2 : 16384;
+        if (room > MAX_CHANGED)
+            room = MAX_CHANGED;
+        ChangedWord *items = realloc(list->items, room * sizeof(*items));
+        if (!items)
+            return FALSE;
+        list->items = items;
+        list->room = room;
+    }
+    list->items[list->count++] = (ChangedWord){place, value};
+    return note_word(place, value);
+}
+
+// Collects every word that differs between the frame and the room's beginning in one pass,
+// recording suspects inline so the second pass doesn't rescan untouched memory.
+static BOOL collect_changes(const BYTE **view, ChangeList *list) {
     BOOL all = building_state || uneven();
     for (unsigned page = 0; page < base_pages; ++page) {
         const DWORD *now = (const DWORD *)view[page], *then = (const DWORD *)base[page];
         if (!then)
             continue;
-        DWORD start = page_start(page);
-        unsigned words = page_size(page) / 4;
-        for (unsigned word = 0; word < words; ++word)
-            if ((now[word] != then[word] || (all && carried(start + word * 4))) &&
-                !console(start + word * 4) &&
-                !visit(page * REPAIR_WORDS + word, now[word]))
-                return FALSE;
+        unsigned size;
+        DWORD start = (DWORD)snapshot_place(page, &size);
+        unsigned words = size / 4;
+        uint32_t page_base = page * REPAIR_WORDS;
+        BOOL has_carried = all && page >= arena_pages && page_has_carried(start, size);
+        BOOL has_con = page >= arena_pages && page_has_console(start, size);
+        if (!has_carried && !has_con) {
+            unsigned word = 0;
+            for (; word + 8 <= words; word += 8) {
+                uint32_t diff = (now[word] ^ then[word]) | (now[word + 1] ^ then[word + 1]) |
+                                (now[word + 2] ^ then[word + 2]) | (now[word + 3] ^ then[word + 3]) |
+                                (now[word + 4] ^ then[word + 4]) | (now[word + 5] ^ then[word + 5]) |
+                                (now[word + 6] ^ then[word + 6]) | (now[word + 7] ^ then[word + 7]);
+                if (!diff)
+                    continue;
+                for (unsigned k = 0; k < 8; ++k) {
+                    DWORD v = now[word + k];
+                    if (v != then[word + k] && !record_change(list, page_base + word + k, v))
+                        return FALSE;
+                }
+            }
+            for (; word < words; ++word) {
+                DWORD v = now[word];
+                if (v != then[word] && !record_change(list, page_base + word, v))
+                    return FALSE;
+            }
+        } else {
+            for (unsigned word = 0; word < words; ++word) {
+                DWORD addr = start + word * 4;
+                if ((now[word] != then[word] || (has_carried && carried(addr))) &&
+                    (!has_con || !console(addr)) &&
+                    !record_change(list, page_base + word, now[word]))
+                    return FALSE;
+            }
+        }
     }
     return TRUE;
-}
-
-static RepairWords run_words, fix_words;
-static uint32_t open_run;
-static DWORD blocks_start, blocks_end; // Around the collision blocks, which sit close together.
-
-static BOOL note_word(uint32_t place, DWORD value) {
-    (void)place;
-    return !own_address(value) || suspect(value);
 }
 
 static BOOL send_word(uint32_t place, DWORD value) {
@@ -286,16 +407,21 @@ static BOOL send_word(uint32_t place, DWORD value) {
         ++built.pages;
     last_page = place / REPAIR_WORDS;
     unsigned block = value >= blocks_start && value < blocks_end ? find_block(value) : 0;
-    unsigned slot = suspect_slot(value);
-    if (block)
+    if (block) {
         put_fix(&fix_words, place, FIX_BLOCK, block, value - page_start(block));
-    else if (value && suspects[slot].value && suspects[slot].found)
-        put_fix(&fix_words, place, FIX_ALIAS, suspects[slot].from, 0);
-    else if (value && suspects[slot].value && system_object(value)) {
-        put_fix(&fix_words, place, FIX_OWN, 0, 0);
-        DWORD at = page_start(place / REPAIR_WORDS) + place % REPAIR_WORDS * 4;
-        if (trace && (at < PIECES || at >= PIECES_END))
-            fprintf(stderr, "PC repair %u: %08lx holds a system object, %08lx\n", seq, at, value);
+    } else if (suspect_count && value >= suspect_min && value <= suspect_max && !(value & 7u) &&
+               suspect_maybe(value)) {
+        unsigned slot = suspect_slot(value);
+        if (suspects[slot].value && suspects[slot].found) {
+            put_fix(&fix_words, place, FIX_ALIAS, suspects[slot].from, 0);
+        } else if (suspects[slot].value && system_object(value)) {
+            put_fix(&fix_words, place, FIX_OWN, 0, 0);
+            DWORD at = page_start(place / REPAIR_WORDS) + place % REPAIR_WORDS * 4;
+            if (trace && (at < PIECES || at >= PIECES_END))
+                fprintf(stderr, "PC repair %u: %08lx holds a system object, %08lx\n", seq, at, value);
+        } else {
+            repair_change(&run_words, &open_run, place, value);
+        }
     } else {
         repair_change(&run_words, &open_run, place, value);
     }
@@ -313,24 +439,49 @@ static unsigned gather(unsigned frame, int *flag) {
     if (!view)
         return WHY_SIZE;
     *flag = snapshot_view(frame, view);
+    arena_start = arena_pages ? page_start(0) : 0;
     blocks_start = 0xffffffff;
     blocks_end = 0;
+    collision_count = 0;
+    unsigned prev_page = 0, prev_size = 0;
     for (unsigned page = arena_pages; page < base_pages; ++page) {
-        DWORD start = page_start(page), end = start + page_size(page);
+        unsigned size;
+        DWORD start = (DWORD)snapshot_place(page, &size);
         if (start >= IMAGE_START && start < IMAGE_END)
             continue;
+        DWORD end = start + size;
         blocks_start = start < blocks_start ? start : blocks_start;
         blocks_end = end > blocks_end ? end : blocks_end;
+        if (collision_count && prev_size == PAGE && page == prev_page + 1 &&
+            start == collision_blocks[collision_count - 1].end) {
+            collision_blocks[collision_count - 1].end = end;
+        } else {
+            collision_blocks[collision_count++] = (CollisionBlock){start, end, page};
+        }
+        prev_page = page;
+        prev_size = size;
     }
     memset(&region, 0, sizeof(region));
-    memset(suspects, 0, sizeof(suspects));
+    if (suspects_dirty) {
+        memset(suspects, 0, sizeof(suspects));
+        memset(suspect_bits, 0, sizeof(suspect_bits));
+        suspects_dirty = FALSE;
+    }
     memset(&built, 0, sizeof(built));
     suspect_count = open_run = 0;
-    BOOL fits = changes(view, note_word);
+    suspect_min = 0xffffffffu;
+    suspect_max = 0;
+    ChangeList list = {0};
+    BOOL fits = collect_changes(view, &list);
     if (fits) {
         find_suspects();
-        fits = changes(view, send_word);
+        for (uint32_t i = 0; i < list.count; ++i)
+            if (!send_word(list.items[i].place, list.items[i].value)) {
+                fits = FALSE;
+                break;
+            }
     }
+    free(list.items);
     free(view);
     return fits ? WHY_NOTHING : WHY_SIZE;
 }
@@ -411,6 +562,7 @@ static BOOL own_value(const RepairFix *f, DWORD *value) {
 }
 
 static BOOL match_fixes(const RepairFix *fixes, uint32_t count, DWORD *values) {
+    arena_start = arena_pages ? page_start(0) : 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (own_value(&fixes[i], &values[i]))
             continue;
