@@ -157,7 +157,7 @@ The build checks each folder and explains what is wrong:
 - Available C routines (declared in [`Launcher/gc/include`](../Launcher/gc/include) and linked in from
   `lib.c` only when used): `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strcmp`,
   `strncmp`, `strncpy`, and `snprintf` (`%d %i %u %x %X %c %s %f %%` with width, precision, `-` and `0`).
-  For maths, use compiler built-ins such as `__builtin_sqrtf` and `__builtin_fabsf`.
+  For maths, `__builtin_fabsf` works. `__builtin_sqrtf` does not, as there is no `sqrtf` to link; write your own as input-display does.
 
 [`Launcher/gc/mod.h`](../Launcher/gc/mod.h) is the whole interface, with a comment on each part. In short:
 
