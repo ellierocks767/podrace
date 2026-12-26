@@ -16,8 +16,8 @@ use crate::{
 };
 
 mod backdrop;
-mod codes_page;
 mod controls_page;
+mod gecko_codes;
 mod mods_page;
 mod pc_display;
 mod play;
@@ -92,10 +92,6 @@ impl App {
         if let Some(lobby) = &self.lobby {
             self.settings.play_pc = lobby.mode == RoomMode::Pc;
         }
-        // Gecko codes are for the GameCube game.
-        if self.page == Page::Codes && self.settings.play_pc {
-            self.page = Page::Mods;
-        }
         if self.mods(self.shown_game()).found.is_none() {
             self.load_mods(self.shown_game());
         }
@@ -132,7 +128,6 @@ impl App {
             .show(ui, |ui| {
                 match self.page {
                     Page::Play => self.play_page(ui),
-                    Page::Codes => self.codes_page(ui),
                     Page::Mods => self.mods_page(ui),
                     Page::Replays => self.replays_page(ui),
                     Page::Settings => self.settings_page(ui),

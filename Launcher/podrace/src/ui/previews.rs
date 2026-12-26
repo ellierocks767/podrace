@@ -96,6 +96,19 @@ fn add_mods(app: &mut App, game: RoomMode) {
     *app.settings.mods_mut(game) = vec!["moon-gravity".into()];
 }
 
+/// The codes that come with Podrace, and one of the player's own that doesn't run.
+fn add_codes(app: &mut App) {
+    app.codes = codes::Codes::bundled();
+    app.codes.list[0].enabled = true;
+    app.codes.add(vec![Code {
+        name: "Infinite studs".into(),
+        creator: "Another runner".into(),
+        notes: "Keeps your studs at max.".into(),
+        lines: "04001234".into(),
+        enabled: true,
+    }]);
+}
+
 fn replay_list() -> Vec<replays::Replay> {
     (0..4u32)
         .map(|i| replays::Replay {
@@ -225,15 +238,31 @@ fn render_page_previews() {
     let shots: &[(&str, fn(&mut App, RoomMode))] = &[
         ("play", |a, _| a.settings.emulator = std::env::current_exe().ok()),
         ("first-run", |_, _| {}),
-        ("codes", |a, _| {
-            a.page = Page::Codes;
-            a.codes = codes::Codes::bundled();
-            a.codes.list[0].enabled = true;
+        ("codes-edit", |a, _| {
+            a.page = Page::Mods;
+            add_codes(a);
             a.code_open = Some(1);
         }),
-        ("codes-empty", |a, _| a.page = Page::Codes),
+        ("codes-paste", |a, _| {
+            a.page = Page::Mods;
+            add_codes(a);
+            a.paste = Some("$Infinite studs [someone]\n04001234 05F5E0FF".into());
+        }),
+        ("codes-guest", |a, mode| {
+            add_codes(a);
+            enter_room(a, mode, 1, true);
+            a.page = Page::Mods;
+            a.lobby.as_mut().unwrap().room_settings.code_names = vec!["Only Barrel".into(), "Big feet".into()];
+        }),
+        ("mods-empty", |a, mode| {
+            a.page = Page::Mods;
+            a.mods_mut(mode).found = Some(Ok(Vec::new()));
+        }),
         ("mods", |a, mode| {
             a.page = Page::Mods;
+            if mode == RoomMode::GameCube {
+                add_codes(a);
+            }
             let mut on: Vec<_> = a.mod_list(mode).iter().map(|m| m.id.clone()).collect();
             on.push("old-mod".into());
             *a.settings.mods_mut(mode) = on;

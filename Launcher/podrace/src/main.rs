@@ -471,7 +471,6 @@ struct PcPlayback {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Play,
-    Codes,
     Mods,
     Replays,
     Settings,
@@ -2699,8 +2698,8 @@ fn compatible_players(
             },
         };
         return Err(format!(
-            "Your Gecko codes differ: {} has {} on, you have {}. Turn on the same codes, \
-             or the games would play differently.",
+            "Your Gecko codes differ: {} has {} on, you have {}. Turn on the same codes \
+             on the Mods page, or the games would play differently.",
             peer.name,
             count(&peer.codes),
             count(&mine.codes)

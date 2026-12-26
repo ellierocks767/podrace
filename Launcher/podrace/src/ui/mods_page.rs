@@ -1,4 +1,5 @@
-//! The Mods page, for the version of the game that Podrace shows.
+//! The Mods page, for the version of the game that Podrace shows. The GameCube game's has its Gecko
+//! codes too (gecko_codes.rs).
 
 use super::*;
 use crate::mod_files::{self, Package};
@@ -103,30 +104,44 @@ impl App {
         rows
     }
 
-    /// The names of the mods the next run has on.
+    /// The names of what the next run has on: mods, then Gecko codes.
     pub(super) fn mods_on(&self) -> Vec<String> {
-        self.mod_rows().into_iter().filter(|r| r.on).map(|r| r.name).collect()
+        let mods = self.mod_rows().into_iter().filter(|r| r.on).map(|r| r.name);
+        let codes = match self.shown_game() {
+            RoomMode::GameCube => self.codes_on(),
+            RoomMode::Pc => Vec::new(),
+        };
+        mods.chain(codes).collect()
     }
 
     pub(super) fn mods_page(&mut self, ui: &mut egui::Ui) {
         let game = self.shown_game();
         let in_run = self.run.as_ref().is_some_and(|r| r.mode == game);
-        let (about, guest) = match game {
+        let gc = game == RoomMode::GameCube;
+        let (about, locked) = match game {
             RoomMode::GameCube => (
-                "Mods you turn on run in every game. In a room, both players run the ones that the host has on.",
-                "You're a guest in a room: the host picks the mods.",
+                "Full mods and Gecko codes both work here. What you turn on runs in every game. In a room, \
+                 both players run what the host has on.",
+                self.codes_locked(),
             ),
             RoomMode::Pc => (
                 "Mods you turn on run in every game. In a room, the host picks the ones that change the game.",
-                "You're a guest in a room: the host's choice applies to mods that change the game.",
+                self.host_mods()
+                    .map(|_| "You're a guest in a room: the host's choice applies to mods that change the game."),
             ),
         };
+        let codes_before = gc.then(|| self.codes.list.clone());
         let mut rows = self.mod_rows();
         let before: Vec<bool> = rows.iter().map(|r| r.on).collect();
         let mut action = None;
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if let Some(path) = dropped.filter(|_| !in_run) {
-            self.open_mod_file(&path);
+            let codes = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini") || e.eq_ignore_ascii_case("txt"));
+            match self.codes_locked() {
+                Some(why) if gc && codes => self.error = Some(why.into()),
+                None if gc && codes => self.import_codes_file(&path, &path.display().to_string()),
+                _ => self.open_mod_file(&path),
+            }
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             page_body(ui, |ui| {
@@ -139,40 +154,29 @@ impl App {
                 self.banners(ui);
                 if in_run {
                     banner_fixed(ui, "Stop the game first to change your mods.", ACCENT);
-                } else if self.host_mods().is_some() {
-                    banner_fixed(ui, guest, ACCENT);
+                } else if let Some(why) = locked {
+                    banner_fixed(ui, why, ACCENT);
                 }
                 if let Some(Err(why)) = &self.mods(game).found {
                     banner_fixed(ui, why, BAD);
                 }
                 ui.horizontal(|ui| {
                     ui.set_min_height(34.0);
-                    let on = rows.iter().filter(|r| r.on).count();
-                    if !rows.is_empty() {
+                    let all = rows.len() + if gc { self.code_count() } else { 0 };
+                    let on = self.mods_on().len();
+                    if all > 0 {
                         let color = if on > 0 { TEXT } else { WEAK };
-                        ui.label(RichText::new(format!("{on} of {} on", rows.len())).color(color));
+                        ui.label(RichText::new(format!("{on} of {all} on")).color(color));
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let add = big_button("Add a mod", true).min_size(Vec2::new(0.0, 34.0));
-                        let picked = ui
-                            .add_enabled(!in_run, add)
-                            .on_hover_text("Pick a mod's .zip file that you made or got from another player.")
-                            .on_disabled_hover_text("Stop the game first.")
-                            .clicked()
-                            .then(|| {
-                                rfd::FileDialog::new()
-                                    .set_title("Add a mod")
-                                    .add_filter("Mod", &["zip"])
-                                    .pick_file()
-                            });
-                        if let Some(path) = picked.flatten() {
-                            self.open_mod_file(&path);
-                        }
-                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.add_button(ui, in_run));
                 });
+                if gc && !in_run {
+                    self.paste_codes(ui);
+                }
                 self.adding_mod(ui, in_run);
-                if !rows.is_empty() {
-                    let removing = self.mods(game).removing.as_deref();
+                let codes = if gc { self.code_count() } else { 0 };
+                if rows.len() + codes > 0 {
+                    let removing = self.mods(game).removing.clone();
                     card(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 6.0;
@@ -180,8 +184,22 @@ impl App {
                             if i > 0 {
                                 ui.add(egui::Separator::default().spacing(10.0));
                             }
-                            ui.push_id(i, |ui| mod_row(ui, row, in_run, removing, &mut action));
+                            ui.push_id(i, |ui| mod_row(ui, row, gc, in_run, removing.as_deref(), &mut action));
                         }
+                        if codes > 0 {
+                            self.code_rows(ui, rows.len());
+                        }
+                    });
+                } else if gc {
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(22.0);
+                            ui.label(RichText::new("Nothing added yet").font(display(22.0)).color(TEXT));
+                            let how = "Add a full mod from its .zip file, or write, paste or import Gecko codes.";
+                            ui.label(RichText::new(how).color(WEAK));
+                            ui.add_space(22.0);
+                        });
                     });
                 }
                 if !self.mods(game).broken.is_empty() {
@@ -205,11 +223,20 @@ impl App {
                         }
                     });
                 }
-                ui.label(
-                    RichText::new("Replays list the mods that were on, for both players.")
-                        .small()
-                        .color(WEAK),
-                );
+                let mut notes = vec![if gc {
+                    "Replays list the mods and Gecko codes that were on, for both players."
+                } else {
+                    "Replays list the mods that were on, for both players."
+                }];
+                if codes > 0 {
+                    notes.push(
+                        "Gecko codes that set values (studs, characters, unlocks) are the safe kind. One that \
+                         rewrites the game's own code while you play can desync a room.",
+                    );
+                }
+                for note in notes {
+                    ui.label(RichText::new(note).small().color(WEAK));
+                }
             });
         });
         // Only what the player clicked: a file added above can have changed the rest.
@@ -226,11 +253,46 @@ impl App {
             self.sync_host_room_settings();
             self.tell_mods();
         }
+        if codes_before.is_some_and(|before| before != self.codes.list) {
+            self.codes.save(&self.dirs);
+            self.sync_host_room_settings();
+        }
         match action {
             Some(Action::Folder(path)) => crate::open_path(&path),
             Some(Action::AskRemove(path)) => self.mods_mut(game).removing = path,
             Some(Action::Remove(path)) => self.remove_mod(&path),
             None => {}
+        }
+    }
+
+    /// The page's one button to add something: a mod's file, or on GameCube also Gecko codes.
+    fn add_button(&mut self, ui: &mut egui::Ui, in_run: bool) {
+        const TIP: &str = "Pick a mod's .zip file that you made or got from another player.";
+        let gc = self.shown_game() == RoomMode::GameCube;
+        let text = if gc { "Add" } else { "Add a mod" };
+        let button = big_button(text, true).min_size(Vec2::new(0.0, 34.0));
+        let clicked = if gc {
+            ui.add_enabled_ui(!in_run, |ui| {
+                let menu = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                    let clicked = ui.button("Full mod from a file…").on_hover_text(TIP).clicked();
+                    ui.separator();
+                    self.add_codes_menu(ui);
+                    clicked
+                });
+                menu.1.is_some_and(|shown| shown.inner)
+            })
+            .inner
+        } else {
+            ui.add_enabled(!in_run, button)
+                .on_hover_text(TIP)
+                .on_disabled_hover_text("Stop the game first.")
+                .clicked()
+        };
+        if clicked {
+            let picked = rfd::FileDialog::new().set_title("Add a mod").add_filter("Mod", &["zip"]).pick_file();
+            if let Some(path) = picked {
+                self.open_mod_file(&path);
+            }
         }
     }
 
@@ -379,6 +441,8 @@ fn file_buttons(
 fn mod_row(
     ui: &mut egui::Ui,
     row: &mut Row,
+    // The list has Gecko codes too, so say which this is.
+    mixed: bool,
     locked: bool,
     removing: Option<&Path>,
     action: &mut Option<Action>,
@@ -414,9 +478,10 @@ fn mod_row(
                     } else {
                         "Add its file again, or turn it off to play."
                     };
-                    (format!("You don't have it. {fix}"), BAD)
+                    (format!("{}You don't have it. {fix}", if mixed { "Full mod. " } else { "" }), BAD)
                 } else {
-                    (format!("by {} · {}", row.author, row.about), WEAK)
+                    let by = if mixed { "Full mod by" } else { "by" };
+                    (format!("{by} {} · {}", row.author, row.about), WEAK)
                 };
                 ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
                 if let Some((file, hash)) = &row.file {
@@ -438,7 +503,7 @@ fn mod_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::previews;
+    use crate::ui::{previews, tests::shape_texts};
 
     fn app(dir: &Path, game: RoomMode) -> App {
         let mut app = previews::app(dir, true);
@@ -495,6 +560,106 @@ mod tests {
         assert_eq!(app.mods_on(), ["Room timer"]);
         assert!(app.mod_rows().iter().all(|r| r.shared));
         assert_eq!(app.settings.gc_mods, [timer, "gone"], "their own choice stays");
+    }
+
+    /// What the page says, in the window's smallest width.
+    fn page(app: &mut App, dropped: Option<PathBuf>) -> String {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        app.page = Page::Mods;
+        let input = |dropped: Option<PathBuf>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1500.0))),
+            dropped_files: dropped.into_iter().map(|p| std::sync::Arc::new(Dropped(p)) as _).collect(),
+            ..Default::default()
+        };
+        ctx.run_ui(input(dropped), |ui| app.draw(ui)).textures_delta.clear();
+        let mut out = ctx.run_ui(input(None), |ui| app.draw(ui));
+        out.textures_delta.clear();
+        let texts = shape_texts(&out.shapes);
+        for (text, rect) in &texts {
+            assert!(rect.right() <= 821.0, "overflow: {text} {rect:?}");
+        }
+        texts.into_iter().map(|(text, _)| text + "\n").collect()
+    }
+
+    #[test]
+    fn codes_from_before_the_joined_page_stay_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = settings::Dirs {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+            user: dir.path().join("data/User"),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        // As 0.9 saved them: one of the player's own on, one off, and a bundled one on. They had deleted
+        // the other bundled ones.
+        let saved = r#"{"list": [
+            {"name": "My studs", "creator": "Ada", "notes": "Mine.", "lines": "04001234 05F5E0FF", "enabled": true},
+            {"name": "My other", "creator": "", "notes": "", "lines": "04001238 00000001", "enabled": false},
+            {"name": "Only Barrel", "creator": "ellie", "notes": "", "lines": "0400123C 00000002", "enabled": true}
+        ], "offered": ["No Title Movie"]}"#;
+        std::fs::write(dirs.config.join("codes.json"), saved).unwrap();
+        std::fs::write(dirs.config.join("settings.json"), r#"{"name": "Runner"}"#).unwrap();
+        let codes = codes::Codes::load(&dirs);
+        let list = codes.list.clone();
+        let on = ["My studs", "Only Barrel"];
+        assert_eq!((list.len(), codes.active_names()), (3, on.map(String::from).to_vec()));
+
+        let settings = settings::Settings::load(&dirs);
+        let mut app = App::assemble(
+            dirs,
+            settings,
+            codes,
+            None,
+            update::Install::Zip("/nowhere".into()),
+            std::sync::mpsc::channel(),
+            egui::Context::default(),
+        );
+        app.gc_mods.found = Some(Ok(vec![Mod { id: "hud".into(), name: "HUD".into(), ..Default::default() }]));
+        app.settings.gc_mods = vec!["hud".into()];
+        let text = page(&mut app, None);
+        for part in ["3 of 4 on", "Full mod by", "My studs", "Gecko code by Ada · Mine.", "My other", "Only Barrel"] {
+            assert!(text.contains(part), "missing {part} in {text}");
+        }
+        assert_eq!(app.mods_on(), ["HUD", "My studs", "Only Barrel"]);
+        assert_eq!(app.codes.list, list, "showing them changes nothing");
+        app.codes.save(&app.dirs);
+        assert_eq!(codes::Codes::load(&app.dirs).list, list);
+        // The PC game has no codes.
+        app.settings.play_pc = true;
+        app.pc_mods.found = Some(Ok(Vec::new()));
+        assert!(!page(&mut app, None).contains("My studs") && app.mods_on().is_empty());
+    }
+
+    #[test]
+    fn a_guest_sees_the_hosts_codes_and_keeps_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), RoomMode::GameCube);
+        app.codes.add(codes::parse("$Mine\n04001234 00000001\n$Both\n04001238 00000001"));
+        app.codes.list[1].enabled = false;
+        assert_eq!((app.codes_locked(), app.mods_on()), (None, vec!["Mine".to_string()]));
+        previews::enter_room(&mut app, RoomMode::GameCube, 1, true);
+        app.lobby.as_mut().unwrap().room_settings.code_names = vec!["Both".into(), "Theirs".into()];
+        let before = app.codes.list.clone();
+        let text = page(&mut app, None);
+        assert!(text.contains("2 of 5 on") && text.contains("Gecko code from the host"), "{text}");
+        assert_eq!(app.mods_on(), ["Both", "Theirs"]);
+        assert!(app.codes_locked().unwrap().contains("the host picks"));
+
+        let file = dir.path().join("codes.txt");
+        std::fs::write(&file, "$New\n0400123C 00000001").unwrap();
+        page(&mut app, Some(file.clone()));
+        assert!(app.error.take().unwrap().contains("the host picks"));
+        assert_eq!(app.codes.list, before);
+
+        // The host's page is as open as with no room.
+        previews::enter_room(&mut app, RoomMode::GameCube, 0, true);
+        page(&mut app, Some(file));
+        assert_eq!(app.codes.list.len(), 3);
+        assert_eq!(app.lobby.as_ref().unwrap().room_settings.code_names, ["Mine", "New"]);
+        // A room server that doesn't pass them on.
+        app.lobby.as_mut().unwrap().room_settings_sync = false;
+        assert!(app.codes_locked().unwrap().contains("leave it to change your Gecko codes"));
     }
 
     #[test]

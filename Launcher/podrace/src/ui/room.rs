@@ -65,32 +65,30 @@ impl App {
                 }
                 let lobby = self.lobby.as_mut().unwrap();
                 // Draw in controller port order, with each player's room role on their card.
-                let synced_codes_badge = if synced_settings {
-                    let n = lobby.room_settings.code_names.len();
-                    (n > 0).then(|| format!("{n}:synced"))
-                } else {
-                    None
+                // Both run what the host has on. Without shared settings, each has their own codes.
+                let settings = &lobby.room_settings;
+                let running = |codes: &Option<String>| {
+                    if is_pc {
+                        None
+                    } else if synced_settings {
+                        Some(count(settings.mods.len() + settings.code_names.len(), "mod"))
+                    } else {
+                        let codes = codes.as_ref().and_then(|c| c.split(':').next()?.parse().ok());
+                        Some(count(codes.unwrap_or(0), "Gecko code"))
+                    }
                 };
                 let me = (
                     lobby.seat,
                     self.settings.name.trim().to_string(),
                     lobby.ready,
-                    if synced_settings {
-                        synced_codes_badge.clone()
-                    } else {
-                        my_codes.clone()
-                    },
+                    running(&my_codes),
                 );
                 let theirs = lobby.peer.as_ref().map(|p| {
                     (
                         p.seat,
                         p.player.name.clone(),
                         p.ready,
-                        if synced_settings {
-                            synced_codes_badge.clone()
-                        } else {
-                            p.player.codes.clone()
-                        },
+                        running(&p.player.codes),
                     )
                 });
                 let mut seats: [Option<(bool, Seat)>; 2] = [None, None];
@@ -101,7 +99,7 @@ impl App {
                     seats[i] = Some((false, t));
                 }
                 let draw = |ui: &mut egui::Ui, i: usize, seat: Option<(bool, Seat)>| match seat {
-                    Some((you, (seat, name, ready, codes))) => {
+                    Some((you, (seat, name, ready, running))) => {
                         let watching = spectate && i == 1;
                         let status = if in_run && watching && watcher_left {
                             ("Stopped watching", false)
@@ -117,7 +115,7 @@ impl App {
                             (true, _) => Ports::Watching,
                             (false, i) => Ports::One(i as u8),
                         };
-                        player_card(ui, ports, seat, &name, you, status, codes.as_deref(), !is_pc);
+                        player_card(ui, ports, seat, &name, you, status, running.as_deref());
                     }
                     None => empty_seat_card(
                         ui,
@@ -446,8 +444,17 @@ fn swap_ports(ui: &mut egui::Ui, lobby: &crate::Lobby, send: &mut Vec<ClientMsg>
     }
 }
 
-/// A lobby seat: seat number, name, ready, codes.
+/// A lobby seat: seat number, name, ready, how many mods or codes they run.
 type Seat = (u8, String, bool, Option<String>);
+
+/// "no mods", "1 mod" or "2 mods".
+fn count(n: usize, what: &str) -> String {
+    match n {
+        0 => format!("no {what}s"),
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
+}
 
 /// The controller ports a room card's player plays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -529,7 +536,6 @@ fn seat_badge(ui: &mut egui::Ui, ports: Ports, taken: bool) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn player_card(
     ui: &mut egui::Ui,
     ports: Ports,
@@ -537,8 +543,7 @@ fn player_card(
     name: &str,
     you: bool,
     status: (&str, bool),
-    codes: Option<&str>,
-    show_codes: bool,
+    running: Option<&str>,
 ) {
     room_card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -571,13 +576,8 @@ fn player_card(
                     let (text, ok) = status;
                     dot(ui, if ok { GOOD } else { FAINT });
                     ui.label(RichText::new(text).color(if ok { GOOD } else { WEAK }));
-                    if show_codes {
-                        let codes = match codes.and_then(|c| c.split(':').next()) {
-                            None => "no codes".to_string(),
-                            Some("1") => "1 code".to_string(),
-                            Some(n) => format!("{n} codes"),
-                        };
-                        ui.label(RichText::new(format!("·  {codes}")).small().color(WEAK));
+                    if let Some(running) = running {
+                        ui.label(RichText::new(format!("·  {running}")).small().color(WEAK));
                     }
                 });
             });

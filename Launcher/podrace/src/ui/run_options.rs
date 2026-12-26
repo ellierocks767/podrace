@@ -53,10 +53,6 @@ impl App {
             "The game draws each name in that player's color. Replays keep the choice made for the run.",
         );
         let fast_supported = room.is_none_or(|l| synced && l.fast_loads_supported);
-        let names = room
-            .filter(|_| synced)
-            .map(|l| l.room_settings.code_names.clone())
-            .unwrap_or_else(|| self.codes.active_names());
         let host_fast = shared.map(|r| r.fast_loads);
         let host_spectator = shared.map(|r| r.spectator);
         let host_dual = shared.map(|r| r.dual_core);
@@ -79,9 +75,6 @@ impl App {
         }
         if picked_row(ui, "Mods", &on, !guest) {
             self.page = Page::Mods;
-        }
-        if picked_row(ui, "Gecko codes", &names, !guest) {
-            self.page = Page::Codes;
         }
         egui::CollapsingHeader::new("Advanced")
             .id_salt(("run_options", self.lobby.is_some()))
@@ -325,8 +318,7 @@ mod tests {
             "Player names",
             "Fast loads",
             "Spectator mode",
-            "Nocuts Noships 3.9",
-            "Room retry",
+            "Room retry, Nocuts Noships 3.9",
             "Spectator mode has no rollback.",
             "The host picks these for both players.",
         ] {
@@ -355,6 +347,6 @@ mod tests {
         }
         assert!(!pc
             .iter()
-            .any(|(s, _)| s == "Player names" || s == "Gecko codes" || s == "Windowed"));
+            .any(|(s, _)| s == "Player names" || s == "Windowed"));
     }
 }
