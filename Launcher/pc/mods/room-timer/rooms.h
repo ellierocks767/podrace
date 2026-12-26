@@ -2,7 +2,7 @@
 // Where each chapter's rooms begin, as the GameCube autosplitter has them. The PC mod and the GameCube
 // code (Tools/podrace/lsw1-codes) both use this list, so a change here changes both.
 //
-// CHAPTER(first level, last level). The last is its status screen, except where a chapter has none.
+// CHAPTER(first level, last level). The last is its status screen.
 #define CHAPTERS(CHAPTER)                                                                              \
     CHAPTER(0, 6)     /* Negotiations */                                                               \
     CHAPTER(7, 13)    /* Invasion of Naboo */                                                          \

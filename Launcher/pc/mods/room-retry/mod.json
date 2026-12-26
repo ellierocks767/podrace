@@ -1,0 +1,7 @@
+{
+  "name": "Room retry",
+  "author": "ellierocks",
+  "version": "1.0",
+  "about": "For practice: hold Tag and press Pause to start the room again, from the door you came in by.",
+  "changes_game": true
+}
