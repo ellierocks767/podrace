@@ -16,8 +16,8 @@ use crate::{
 };
 
 mod backdrop;
-mod codes_page;
 mod controls_page;
+mod gecko_codes;
 mod mods_page;
 mod pc_display;
 mod play;
@@ -29,7 +29,7 @@ mod shell;
 mod theme;
 mod widgets;
 #[cfg(test)]
-mod previews;
+pub(crate) mod previews;
 #[cfg(test)]
 mod tests;
 
@@ -92,14 +92,8 @@ impl App {
         if let Some(lobby) = &self.lobby {
             self.settings.play_pc = lobby.mode == RoomMode::Pc;
         }
-        // Gecko codes are for the GameCube game and mods for the PC game.
-        self.page = match self.page {
-            Page::Codes if self.settings.play_pc => Page::Mods,
-            Page::Mods if !self.settings.play_pc => Page::Codes,
-            page => page,
-        };
-        if self.settings.play_pc && self.pc_mods.is_none() {
-            self.load_pc_mods();
+        if self.mods(self.shown_game()).found.is_none() {
+            self.load_mods(self.shown_game());
         }
         egui::Panel::left("nav")
             .exact_size(212.0)
@@ -112,14 +106,16 @@ impl App {
                 bottom: 12,
             }))
             .show(ui, |ui| {
-                let before = self.page;
+                let (before, game) = (self.page, self.shown_game());
                 self.sidebar(ui);
                 let opened = self.page == Page::Play && before != Page::Play;
-                if self.page == Page::Mods && before != Page::Mods {
-                    self.load_pc_mods();
-                    (self.adding_pc_mod, self.removing_pc_mod) = (None, None);
+                let (now, switched) = (self.shown_game(), self.shown_game() != game);
+                if self.page == Page::Mods && (before != Page::Mods || switched) {
+                    self.load_mods(now);
+                    let list = self.mods_mut(now);
+                    (list.adding, list.removing) = (None, None);
                 }
-                if before == Page::Mods && self.page != Page::Mods {
+                if before == Page::Mods && (self.page != Page::Mods || switched) {
                     self.notice = None;
                 }
                 if opened || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
@@ -132,7 +128,6 @@ impl App {
             .show(ui, |ui| {
                 match self.page {
                     Page::Play => self.play_page(ui),
-                    Page::Codes => self.codes_page(ui),
                     Page::Mods => self.mods_page(ui),
                     Page::Replays => self.replays_page(ui),
                     Page::Settings => self.settings_page(ui),

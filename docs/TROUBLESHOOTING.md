@@ -30,7 +30,7 @@ The zip contains:
 | `Logs/` | The emulator's logs (`podrace-run.log`, `podrace-solo.log`, `podrace-replay.log`) and, if present, the PC game's logs (`pc-game.log`, `pc-run.log`, `pc-replay.log`), those of up to ten earlier runs of each (`pc-game.N.log`) and any small minidumps from a crash or freeze (`.dmp`). A log over 8 MB keeps its last 8 MB, since the end of a run explains how it ended. |
 | `Config/Dolphin.ini`, `Config/GFX.ini` | The emulator options the run used. No other config files are included, because some hold logins. |
 
-The zip does not include your disc image, your replays, your Gecko codes or your memory cards.
+The zip does not include your disc image, your replays, your Gecko codes, the files of mods you added or your memory cards.
 Your player name is in `settings.json` and in the logs.
 
 ### Reading a run log
@@ -154,8 +154,14 @@ compiling shaders after an update. Check that both players can start a solo run.
 
 The two games stopped matching, so the run ends rather than carrying on as two different
 games. Desyncs haven't been seen in normal play. The usual cause is a Gecko code that rewrites
-the game's code while it runs. Try the run with custom Gecko codes off. If it happens without
-custom codes, export logs from both sides and open an issue.
+the game's code while it runs, or a mod you added. Try the run with custom Gecko codes and added mods
+off. If it still happens, export logs from both sides and open an issue.
+
+**the emulator couldn't start the mods**
+
+A mod that is on can't run, so the game didn't start. On the computer where it happened, the message goes on to say
+which mod and why. Turn that mod off on the **Mods** page, or get its file again. For a mod that comes with Podrace,
+update or reinstall Podrace.
 
 **the emulator stopped (code N)** or **the emulator crashed**
 
