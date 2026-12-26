@@ -1,6 +1,6 @@
 Starts the room again, for practice: hold Tag and press Pause, with Jump, Attack and Special up. Either player can.
 You come back at the door you came in by, and the room and the players are as they were when you did: pickups and
-minikits, studs, hearts, who you were, and the opening scene. The load takes about a tenth of a second on a fast PC. The rules are in
+minikits, studs, hearts, who you were, and the opening scene. The load takes about a tenth or two of a second on a fast PC. The rules are in
 [`docs/practice-tools.md`](../../../../docs/practice-tools.md).
 
 It works wherever the game would pause, in the levels of a chapter. Anywhere else, Tag and Pause does what it always did.
@@ -48,3 +48,14 @@ match there, so the code was read in the PC version.
 | Lap | `0x3299994` | read | The podrace's lap, from 1. |
 | Part of the race | `0x3291268` | read | 1 to 9. |
 | Chapter state | `0x3295a50`, `0x3299990`, `0x799394`, `0x792c00` | read | Reset with the four above as a chapter starts (`0x450d5f` to `0x450de1`), and never as a level loads, so the mod keeps them too. |
+
+## Checked
+
+Retried twice each in rooms 4, 10, 27, 28, 29, 45, 46, 47, 48, 49, 73, 76, 81, 89, 92, 101, 108 and 114, and compared
+with the way the room was first: the level, where you stand, characters, hearts, studs, minikits and the game's record
+of the room. Nine of those were after a door inside the level, and it came back to that door each time. In four of them
+a test mod had also given a minikit and True Jedi and changed the record, and the retry took all of it back. Also with
+the next level already loaded behind, after a change of level, with Nocuts Noships, and in rooms of two with a slow or
+lossy connection, retried by either player and by both at once.
+
+It does nothing while the game wouldn't pause, such as in an opening scene or in the first seconds of a boss.

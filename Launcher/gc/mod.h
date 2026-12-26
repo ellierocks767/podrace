@@ -73,8 +73,8 @@ typedef struct {
 
 // --- While the game runs ----------------------------------------------------------------------------
 
-enum { MOD_JUMP = 0x10, MOD_ATTACK = 0x20, MOD_SPECIAL = 0x40, MOD_TAG = 0x80, MOD_PAUSE = 0x100 };
 // On a GameCube controller: A, X, B, Y and Start, as the game has them.
+enum { MOD_JUMP = 0x10, MOD_ATTACK = 0x20, MOD_SPECIAL = 0x40, MOD_TAG = 0x80, MOD_PAUSE = 0x100 };
 typedef struct {
     unsigned buttons, pressed; // MOD_JUMP and so on: held, and new since the step before.
     int x, y;                  // The direction, -22 to 22 with right and down positive.
