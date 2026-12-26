@@ -1,6 +1,11 @@
-Times each room in minutes, seconds and milliseconds. The current room is gold, under Player 2's
-portrait and hearts, with the previous split below it, smaller and white. A retry starts the current time
-over and keeps the previous split.
+Times the level and each room in minutes, seconds and milliseconds. The level is on the left in gold, under
+Player 1's portrait and hearts. The current room is in line with it on the right, under Player 2's, with
+the previous split below it, smaller and white. A retry starts the room's time over and keeps the previous
+split.
+
+The level's time runs from the first room until the outro or status screen starts, through every room,
+door, death and retry. Only a restart before the first door starts it over. Then it stays up until the next
+level or the title.
 
 The game's hints at the bottom of the screen are hidden while this mod is on. The line on the save screen
 after a chapter still shows.
@@ -25,6 +30,25 @@ Loading screens have no steps. The first two crossings of `door_B` split the pod
 | `lbl_80407F5C` | `0x80407f5c` | confirmed | The picture being drawn will be kept as the still behind the pause menu. `fn_80037170` sets it as a pause starts, and `fn_80036858` copies the picture and clears it. |
 
 ## Checked
+
+The level's time, compared with the loader's count of game steps:
+
+- Negotiations through the hangar to its outro: 965 steps, the same as the count.
+- Pause menu restart and room-retry in the first room: both times start over. In the hangar only the
+  room's does, and the level's ends at 1263 and 1556 steps, the same as the count.
+- A lost vehicle's restart, in the first room and in a later one, changes neither time.
+- The end scenes of levels 49, 114 and 120 stop the room's time. The level's runs on to the status screen,
+  the same as the count.
+- It stays as it was through the status screen and the diner, starts at 0 in the next level, and the title
+  clears it. Leaving for the diner without finishing hides it.
+- A New Hope, from level 120 through a door that doesn't split to 121: there both restarts start only the
+  room's time over. In 120, before the door, they start both over, also the second time in a row.
+- Clear of the HUD at native resolution in levels 2, 27, 40, 49, 76, 81 and 120, with one player and
+  with two, and as wide as 600 minutes. A minikit being picked up wasn't seen.
+- Two linked players with all three practice mods, Nocuts Noships, Fast loads and nametags: 4,000 frames, 66
+  matching checksums and identical screenshots from both sides.
+
+The rooms' times:
 
 Run in Podrace's headless emulator on the USA disc, silent, reading the timer's memory every frame. Most
 rooms were started and ended by writing the game's own door, level, restart or scene request. Each split

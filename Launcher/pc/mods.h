@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <windows.h>
 #include "mod.h"
+#include "pad-word.h"
 #include "textures.h"
 
 // mods.py writes this list from mods/ when it builds them. It ends with an entry without a mod.
@@ -27,7 +28,7 @@ extern const ModCall mod_calls[];
 // Last of all the changes to the game. FALSE if it must not run, once the launcher has been told why.
 BOOL mods_install(void);
 BOOL mods_step_wanted(void); // Whether any that is on needs mods_step().
-void mods_step(unsigned frame, const WORD pads[2]);
+void mods_step(unsigned frame, const PadWord pads[2]);
 
 // The mods that change the game keep their memory at the end of the game's own, so whatever saves,
 // compares, repairs or restores that covers them too. 0 when none of them keeps any.

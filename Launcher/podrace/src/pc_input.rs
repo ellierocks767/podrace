@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use serde::{Deserialize, Serialize};
 
-pub const ACTIONS: [&str; 9] = [
+/// New ones go at the end: settings and the game (Launcher/pc/input.h) count from the start.
+pub const ACTIONS: [&str; 11] = [
     "Left",
     "Right",
     "Up",
@@ -11,34 +12,76 @@ pub const ACTIONS: [&str; 9] = [
     "Force / Special",
     "Tag",
     "Start / Pause",
+    "Switch left",
+    "Switch right",
 ];
+
+/// The last action settings had before Free Play's two switches.
+pub const START: usize = 8;
+
+type Codes = [u8; ACTIONS.len()];
 
 // Local codes only. Keyboard uses Windows virtual keys, controllers use
 // XInput button bit indices, then the sticks and triggers (Launcher/pc/pads.h).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Saved")]
 pub struct Player {
     pub controller: Option<u8>,
-    pub keys: [u8; 9],
-    pub buttons: [u8; 9],
+    pub keys: Codes,
+    pub buttons: Codes,
+}
+
+/// Bindings as the settings file has them. Before the two switches there were nine of each.
+#[derive(Deserialize)]
+struct Saved {
+    controller: Option<u8>,
+    keys: Vec<u8>,
+    buttons: Vec<u8>,
+}
+
+impl TryFrom<Saved> for Player {
+    type Error = String;
+    fn try_from(saved: Saved) -> Result<Self, String> {
+        let defaults = default_buttons(device(saved.controller).0);
+        let buttons = [[defaults[9], defaults[10]], [20, 21], [22, 23], [24, 25], [2, 3], [0, 1]];
+        let keys = [*b"QE", [100, 102], *b"12", *b"34", *b"56", *b"78", *b"90", *b"ZX", *b"CV", *b"BN"];
+        Ok(Self {
+            controller: saved.controller,
+            keys: with_switches(&saved.keys, &keys)?,
+            buttons: with_switches(&saved.buttons, &buttons)?,
+        })
+    }
+}
+
+/// Gives bindings from before the switches the first of `pairs` they don't use.
+fn with_switches(saved: &[u8], pairs: &[[u8; 2]]) -> Result<Codes, String> {
+    if saved.len() != START + 1 {
+        return Codes::try_from(saved).map_err(|_| format!("{} bindings", saved.len()));
+    }
+    let free = pairs.iter().find(|pair| !pair.iter().any(|code| saved.contains(code)));
+    let mut codes = Codes::default();
+    codes[..=START].copy_from_slice(saved);
+    codes[START + 1..].copy_from_slice(free.unwrap_or(&pairs[0]));
+    Ok(codes)
 }
 
 pub fn defaults(port: usize) -> Player {
     Player {
         controller: None,
         keys: if port == 0 {
-            [b'A', b'D', b'W', b'S', b'J', b'K', b'L', b'I', 27]
+            [b'A', b'D', b'W', b'S', b'J', b'K', b'L', b'I', 27, b'Q', b'E']
         } else {
-            [37, 39, 38, 40, 97, 98, 99, 101, 113]
+            [37, 39, 38, 40, 97, 98, 99, 101, 113, 100, 102]
         },
         buttons: default_buttons(Kind::Xbox),
     }
 }
 
-/// Jump, attack, the Force and tag, where the game puts them on each console's controller.
-pub fn default_buttons(kind: Kind) -> [u8; 9] {
+/// Jump, attack, the Force, tag and the switches, where the game puts them on each console's controller.
+pub fn default_buttons(kind: Kind) -> Codes {
     match kind {
-        Kind::GameCube => [16, 17, 18, 19, 12, 13, 14, 15, 4],
-        _ => [16, 17, 18, 19, 12, 14, 13, 15, 4],
+        Kind::GameCube => [16, 17, 18, 19, 12, 13, 14, 15, 4, 20, 21],
+        _ => [16, 17, 18, 19, 12, 14, 13, 15, 4, 8, 9],
     }
 }
 
@@ -319,7 +362,7 @@ impl Player {
     }
 
     /// The bindings for the device in use.
-    pub fn codes(&self) -> &[u8; 9] {
+    pub fn codes(&self) -> &Codes {
         if self.controller.is_some() {
             &self.buttons
         } else {
@@ -327,7 +370,7 @@ impl Player {
         }
     }
 
-    pub fn codes_mut(&mut self) -> &mut [u8; 9] {
+    pub fn codes_mut(&mut self) -> &mut Codes {
         if self.controller.is_some() {
             &mut self.buttons
         } else {
@@ -362,16 +405,32 @@ mod tests {
     #[test]
     fn bindings_survive_device_changes_and_reload() {
         let mut s: crate::settings::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s.pc_players[0].encode(), "00414457534a4b4c491b");
+        assert_eq!(s.pc_players[0].encode(), "00414457534a4b4c491b5145");
         s.pc_players[1].keys[0] = b'Q';
         s.pc_players[1].controller = Some(2);
         s.pc_players[1].buttons.swap(4, 5);
         let mut loaded: crate::settings::Settings =
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(loaded.pc_players[1].encode(), "02101112130e0c0d0f04");
+        assert_eq!(loaded.pc_players[1].encode(), "02101112130e0c0d0f040809");
         loaded.pc_players[1].controller = None;
         assert_eq!(loaded.pc_players[1].keys[0], b'Q');
         assert_eq!(loaded.pc_players[0], defaults(0));
+    }
+
+    #[test]
+    fn bindings_from_before_the_switches_keep_their_bindings() {
+        let load = |keys: [u8; 9], buttons: [u8; 9]| -> Player {
+            serde_json::from_value(serde_json::json!({"controller": 6, "keys": keys, "buttons": buttons})).unwrap()
+        };
+        let old = load([65, 68, 87, 83, 74, 75, 76, 73, 27], [16, 17, 18, 19, 12, 13, 14, 15, 4]);
+        assert_eq!(old.keys, defaults(0).keys);
+        assert_eq!(old.buttons, default_buttons(Kind::GameCube));
+        // Whoever already uses those keeps them, and gets the next free pair.
+        let mine = load([65, 68, 87, 83, 74, 81, 76, 73, 27], [16, 17, 18, 19, 12, 9, 14, 21, 4]);
+        assert_eq!((mine.keys[5], &mine.keys[9..]), (81, &[100, 102][..]));
+        assert_eq!((mine.buttons[5], &mine.buttons[9..]), (9, &[22, 23][..]));
+        let short = serde_json::json!({"controller": null, "keys": [1, 2], "buttons": [1, 2]});
+        assert!(serde_json::from_value::<Player>(short).is_err());
     }
 
     #[test]
@@ -408,7 +467,7 @@ mod tests {
         let mine = player.buttons;
         player.choose(Some(5));
         assert_eq!(player.buttons, mine);
-        assert_eq!(player.encode(), "05101112130" .to_owned() + "90e0d0f04");
+        assert_eq!(player.encode(), "05101112130" .to_owned() + "90e0d0f04080c");
         assert_eq!(device(Some(DEVICES)), (Kind::PlayStation, 4));
     }
 

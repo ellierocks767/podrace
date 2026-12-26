@@ -67,6 +67,7 @@ typedef struct {
 // --- While the game runs ----------------------------------------------------------------------------
 
 enum { MOD_JUMP = 0x10, MOD_ATTACK = 0x20, MOD_SPECIAL = 0x40, MOD_TAG = 0x80, MOD_PAUSE = 0x100 };
+enum { MOD_L = 0x200, MOD_R = 0x400 }; // Free Play's switch left and right, L and R on GameCube.
 typedef struct {
     unsigned buttons, pressed; // MOD_JUMP and so on: held, and new since the step before.
     int x, y;                  // The direction, -22 to 22 with right and down positive.

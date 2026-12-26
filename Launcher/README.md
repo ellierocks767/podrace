@@ -110,7 +110,8 @@ square the game expects and keeps the angle, so the same push gives the same spe
 direction, no faster than the keyboard's. No Steam Input or DS4Windows gate setting is needed.
 By default Player 1 moves with WASD, jumps and confirms with J, attacks with K, uses the
 Force with L, tags with I and pauses with Esc. Player 2 uses the arrow keys and numpad
-1, 2, 3 and 5. Press F2 or the second controller's Start button to join during play.
+1, 2, 3 and 5. In Free Play, **Switch left** and **Switch right** change characters: Q and E for
+Player 1, numpad 4 and 6 for Player 2, and the shoulder buttons on a controller. Press F2 or the second controller's Start button to join during play.
 These local controls are independent of Dolphin and the game's own binding menu.
 
 In a PC room both players must select the Japanese 1.0 PC install on **Play** (a room

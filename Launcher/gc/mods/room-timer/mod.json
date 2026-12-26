@@ -2,6 +2,6 @@
   "name": "Room timer",
   "author": "ellierocks",
   "version": "1.0",
-  "about": "Times each room of a chapter, with the time of the room before below it. Hides the game's hints.",
+  "about": "Times the level on the left and the room on the right, with the time of the room before below it. Hides the game's hints.",
   "changes_game": false
 }

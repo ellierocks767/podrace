@@ -12,7 +12,7 @@ enum {
     MAX_DELAY = 6,
     MAX_HOLD = 12,
     HISTORY = 64,
-    PACKET_MAGIC = 0x35435050,
+    PACKET_MAGIC = 0x36435050,
     PKT_FLAG_RECONNECT = 1,
 };
 typedef struct Packet {
@@ -21,11 +21,11 @@ typedef struct Packet {
     uint32_t token[2];
     uint32_t sent, echo, last, delay, hold, rollback, confirmed, checked, observed;
     uint32_t path_id, flags;
-    uint16_t input[HISTORY];
+    PadWord input[HISTORY];
     uint32_t hash[HISTORY];
     uint16_t audit[HISTORY];
 } Packet;
-_Static_assert(sizeof(Packet) == 584, "Packet layout must stay packed across platforms");
+_Static_assert(sizeof(Packet) == 712, "Packet layout must stay packed across platforms");
 
 static unsigned choose_delay(unsigned requested, uint32_t rtt) {
     if (requested)
@@ -101,14 +101,14 @@ static int can_advance(const Packet *local, const Packet *peer, uint32_t index, 
 
 // Leaving a held stretch skips the pads the shorter delay jumps over. Their
 // buttons still count, so a short tap there isn't lost; directions don't.
-static uint16_t pad_at(const Packet *p, uint32_t previous, uint32_t index) {
-    uint16_t mask = index ? p->input[index % HISTORY] : 0;
+static PadWord pad_at(const Packet *p, uint32_t previous, uint32_t index) {
+    PadWord mask = index ? p->input[index % HISTORY] : 0;
     for (uint32_t i = previous + 1; i < index; ++i)
         mask |= p->input[i % HISTORY] & PAD_BUTTONS;
     return mask;
 }
 
-static uint16_t predict(const Packet *p, uint32_t previous, uint32_t index) {
+static PadWord predict(const Packet *p, uint32_t previous, uint32_t index) {
     return ready(p, index) ? pad_at(p, previous, index) : pad_at(p, p->last, p->last);
 }
 
