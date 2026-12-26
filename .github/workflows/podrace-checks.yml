@@ -271,32 +271,52 @@ jobs:
 
       - name: Unit tests
         run: |
-          shards=8
-          mkdir -p "$RUNNER_TEMP/gtest"
-          pids=()
-          for ((i = 0; i < shards; i++)); do
-            sdir="$RUNNER_TEMP/gtest/shard-$i"
-            mkdir -p "$sdir/home" "$sdir/config" "$sdir/data" "$sdir/cache" "$sdir/tmp"
-            (
-              HOME="$sdir/home" \
-              XDG_CONFIG_HOME="$sdir/config" \
-              XDG_DATA_HOME="$sdir/data" \
-              XDG_CACHE_HOME="$sdir/cache" \
-              TMPDIR="$sdir/tmp" \
-              GTEST_TOTAL_SHARDS="$shards" GTEST_SHARD_INDEX="$i" \
-                build/Binaries/Tests/tests --gtest_brief=1 >"$RUNNER_TEMP/gtest/shard-$i.log" 2>&1
-            ) &
-            pids+=($!)
-          done
-          failed=0
-          for ((i = 0; i < shards; i++)); do
-            if ! wait "${pids[$i]}"; then
-              echo "=== Shard $i/$shards FAILED ==="
-              cat "$RUNNER_TEMP/gtest/shard-$i.log"
-              failed=1
-            fi
-          done
-          if [ "$failed" -ne 0 ]; then
-            exit 1
-          fi
-          grep -h '\[==========\]\|\[  PASSED  \]' "$RUNNER_TEMP"/gtest/shard-*.log || true
+          # Shard by test suite (not individual test) so intra-suite state dependencies
+          # such as CoreTiming.BasicOrder -> CoreTiming.SharedSlot stay in one process.
+          python3 - <<'PY'
+          import os, subprocess, sys, concurrent.futures
+
+          exe = "build/Binaries/Tests/tests"
+          out = subprocess.check_output([exe, "--gtest_list_tests"], text=True)
+          suites = [line[:-1] for line in out.splitlines() if line and not line.startswith(" ") and line.endswith(".")]
+          shards = min(8, max(1, len(suites)))
+          buckets = [suites[i::shards] for i in range(shards)]
+          root = os.path.join(os.environ["RUNNER_TEMP"], "gtest")
+
+          def run_shard(idx: int, shard_suites: list[str]) -> tuple[int, int, str]:
+              sdir = os.path.join(root, f"shard-{idx}")
+              for sub in ("home", "config", "data", "cache", "tmp"):
+                  os.makedirs(os.path.join(sdir, sub), exist_ok=True)
+              env = dict(
+                  os.environ,
+                  HOME=os.path.join(sdir, "home"),
+                  XDG_CONFIG_HOME=os.path.join(sdir, "config"),
+                  XDG_DATA_HOME=os.path.join(sdir, "data"),
+                  XDG_CACHE_HOME=os.path.join(sdir, "cache"),
+                  TMPDIR=os.path.join(sdir, "tmp"),
+              )
+              filt = ":".join(f"{s}.*" for s in shard_suites)
+              proc = subprocess.run(
+                  [exe, "--gtest_brief=1", f"--gtest_filter={filt}"],
+                  env=env,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              return idx, proc.returncode, proc.stdout
+
+          failed = False
+          with concurrent.futures.ThreadPoolExecutor(max_workers=shards) as pool:
+              futs = [pool.submit(run_shard, i, b) for i, b in enumerate(buckets) if b]
+              for fut in concurrent.futures.as_completed(futs):
+                  idx, rc, log = fut.result()
+                  if rc != 0:
+                      print(f"=== Shard {idx}/{shards} FAILED (exit {rc}) ===", flush=True)
+                      print(log, flush=True)
+                      failed = True
+                  else:
+                      for line in log.splitlines():
+                          if "[==========]" in line or "[  PASSED  ]" in line:
+                              print(f"[shard {idx}] {line}", flush=True)
+          sys.exit(1 if failed else 0)
+          PY
