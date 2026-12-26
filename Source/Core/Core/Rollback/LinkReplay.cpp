@@ -28,6 +28,7 @@
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/Memmap.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Profile.h"
 #include "Core/Orca/Session/Session.h"
 #include "Core/Rollback/Loopback.h"
@@ -395,9 +396,10 @@ Player& ThePlayer()
 u64 CacheCompatHash(Core::System& system, bool has_initial_state)
 {
   const std::string key =
-      fmt::format("v1|{}|dc={}|fl={}|init={}", Common::GetScmRevGitStr(),
+      fmt::format("v1|{}|dc={}|fl={}|init={}{}", Common::GetScmRevGitStr(),
                   system.IsDualCoreMode() ? 1 : 0,
-                  Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, has_initial_state ? 1 : 0);
+                  Config::Get(Config::MAIN_FAST_DISC_SPEED) ? 1 : 0, has_initial_state ? 1 : 0,
+                  Orca::Lsw1::GameMods::Key());
   return XXH3_64bits(key.data(), key.size());
 }
 

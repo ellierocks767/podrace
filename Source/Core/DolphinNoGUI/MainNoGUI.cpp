@@ -50,11 +50,11 @@
 #include "Core/Orca/Disc.h"
 #include "Core/Orca/DiscReport.h"
 #include "Core/Orca/DiscVerify.h"
+#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Launch.h"
 #include "Core/Orca/Mod.h"
 #include "Core/Orca/Perf.h"
 #include "Core/Orca/Profile.h"
-#include "Core/Orca/Games/Lsw1/GameMods.h"
 #include "Core/Orca/Sandbox.h"
 #include "Core/Orca/Session/Online.h"
 #include "Core/Orca/Status.h"
@@ -676,6 +676,18 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
   UICommon::SetUserDirectory(user_directory);
   UICommon::CreateDirectories();
   UICommon::Init();
+  if (Orca::SessionActive())
+  {
+    const auto* disc = boot ? std::get_if<BootParameters::Disc>(&boot->parameters) : nullptr;
+    const std::string error = Orca::Lsw1::GameMods::Prepare(disc ? disc->volume.get() : nullptr);
+    if (!error.empty())
+    {
+      Orca::Status::Error("mods", error);
+      UICommon::Shutdown();
+      return Orca::Status::Finish();
+    }
+  }
+
   // ICE runs while shaders, the apploader and the rest of boot do. The session still starts at
   // the first frame.
   Rollback::LinkMatch::Prestart();
@@ -748,17 +760,6 @@ static int Run(const int argc, char* argv[], const Embed::Options& embed)
     UICommon::ShutdownControllers();
     UICommon::Shutdown();
   });
-
-  if (Orca::SessionActive())
-  {
-    const auto* disc = boot ? std::get_if<BootParameters::Disc>(&boot->parameters) : nullptr;
-    const std::string error = Orca::Lsw1::GameMods::Prepare(disc ? disc->volume.get() : nullptr);
-    if (!error.empty())
-    {
-      Orca::Status::Error("mods", error);
-      return Orca::Status::Finish();
-    }
-  }
 
   if (save_state_path && !game_specified)
   {
