@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Packs the file of moments that lets a PC replay go anywhere at once (pc/replay-cache.c). The hidden game writes it
-//! in a hurry. Once it's done, this makes one of a quarter of the size from it, which the game reads as quickly
+//! in a hurry. Once it's done, this makes one of an eighth of the size from it, which the game reads as quickly
 //! (pc/replay-packed.h). What the game's own files have is only referred to, pages are kept as how they differ from the
 //! moment before, and the rest is packed better and more of it together.
 //!
@@ -13,7 +13,7 @@ mod packed;
 #[cfg(test)]
 pub mod tests;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 
 use blocks::{bad, predict, xor, PAGE, ROWS};
 use game_files::{GameFiles, Index, Noted, Run};
-use old::{Blob, Content, Moment, Old, Page, PLACES, ZERO};
+use old::{Blob, Content, Moment, Old, Page, PICTURE, PLACES, ZERO};
 use packed::{Packed, What, Writer, KEY, PAGES, WIDEST};
 
 use crate::update;
@@ -157,7 +157,7 @@ fn folder(moments: &Path) -> &Path {
 
 /// Makes the packed one beside it, and looks at all of that. The caller removes the other. Returns how large they are.
 pub fn pack(moments: &Path, game: &Path) -> io::Result<(u64, u64)> {
-    let mut old = Old::open(moments)?;
+    let mut old = Old::to_pack(moments)?;
     let mut noted = Noted::new();
     each(&mut old, |data| {
         noted.note(data);
@@ -213,7 +213,7 @@ fn places(moment: &Moment) -> impl Iterator<Item = u32> + '_ {
 
 /// Everything that the game's files can have, each part once, in the order that `write` comes to it.
 fn each(old: &mut Old, mut of: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
-    let mut seen = HashSet::new();
+    let mut seen = old.left_out.clone();
     let mut pages = Vec::new();
     old.rewind();
     while let Some(moment) = old.moment()? {
@@ -273,6 +273,9 @@ fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: Fi
     let mut pages = Pages::new(old.pages);
     let (mut wholes, mut contents) = (HashMap::new(), HashMap::new());
     let mut batch = Vec::with_capacity(PAGES * PAGE);
+    // Of the pictures with each place, the last one's step and number. The game can freeze the same at several steps.
+    let mut latest: HashMap<u32, (u32, u32)> = HashMap::new();
+    let (left_out, mut frozen) = (old.left_out.clone(), 0);
     while let Some(moment) = old.moment()? {
         let key = writer.directory.states.len() % KEY == 0;
         let (mut changes, mut step) = (Vec::with_capacity(moment.pages.len()), Vec::new());
@@ -318,6 +321,9 @@ fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: Fi
             writer.pack(part, true, Vec::new())?;
         }
         let mut number = |at: u32| -> io::Result<u32> {
+            if at == 0 {
+                return Ok(0);
+            }
             if let Some(number) = contents.get(&at) {
                 return Ok(*number);
             }
@@ -325,13 +331,18 @@ fn write(old: &mut Old, game: &GameFiles, mut runs: VecDeque<Vec<Run>>, file: Fi
             contents.insert(at, number);
             Ok(number)
         };
-        let mut list = |from: &[(u32, u32)]| from.iter().map(|(what, at)| Ok((*what, number(*at)?))).collect::<io::Result<Vec<_>>>();
-        let (assets, pictures) = (list(&moment.assets)?, list(&moment.pictures)?);
+        for (step, at) in &moment.pictures {
+            let last = latest.entry(*at).or_default();
+            *last = (*last).max((*step, frozen));
+            frozen += 1;
+        }
+        let mut list = |from: &[(u32, u32)], instead: &dyn Fn(u32) -> u32| -> io::Result<Vec<_>> {
+            from.iter().map(|(what, at)| Ok((*what, if left_out.contains(at) { instead(*at) } else { number(*at)? }))).collect()
+        };
+        let (assets, pictures) = (list(&moment.assets, &|at| PICTURE | latest[&at].1)?, list(&moment.pictures, &|_| 0)?);
         let mut state = moment.state;
         for place in &PLACES {
-            if state[*place] != 0 {
-                state[*place] = number(state[*place])?;
-            }
+            state[*place] = number(state[*place])?;
         }
         writer.directory.changes.push(changes);
         writer.directory.assets.push(assets);
@@ -388,6 +399,7 @@ fn check(old: &mut Old, path: &Path, game: &Path) -> io::Result<()> {
     let (mut runs, mut content_runs) = directory.runs.split_at_checked(of_packs).ok_or(bad(DIFFERENT))?;
     let mut pages = Pages::new(old.pages);
     let (mut wholes, mut contents) = (HashMap::new(), HashMap::new());
+    let (left_out, mut frozen) = (old.left_out.clone(), Vec::new());
     let (mut pack, mut whole_pages, mut whole_at) = (0, Vec::new(), 0);
     for m in 0.. {
         let Some(moment) = old.moment()? else {
@@ -443,6 +455,9 @@ fn check(old: &mut Old, path: &Path, game: &Path) -> io::Result<()> {
             }
         }
         let mut compare = |at: u32, number: u32| -> io::Result<()> {
+            if at == 0 {
+                return same(number == 0);
+            }
             let next = contents.len() as u32 + 1;
             let known = *contents.entry(at).or_insert(number);
             same(known == number)?;
@@ -457,15 +472,24 @@ fn check(old: &mut Old, path: &Path, game: &Path) -> io::Result<()> {
             }
             Ok(())
         };
-        for (theirs, its) in [(&moment.assets, &directory.assets[m]), (&moment.pictures, &directory.pictures[m])] {
+        frozen.extend(&moment.pictures);
+        for (theirs, its, pictures) in [(&moment.assets, &directory.assets[m], false), (&moment.pictures, &directory.pictures[m], true)] {
             same(theirs.len() == its.len())?;
             for (&(what, at), &(same_what, number)) in theirs.iter().zip(its) {
                 same(what == same_what)?;
-                compare(at, number)?;
+                if !left_out.contains(&at) {
+                    compare(at, number)?;
+                } else if pictures {
+                    same(number == 0)?;
+                } else {
+                    // It's the last one of those that were the same.
+                    let latest = frozen.iter().filter(|(_, other)| *other == at).max().ok_or(bad(DIFFERENT))?;
+                    same(number & PICTURE != 0 && frozen.get((number ^ PICTURE) as usize) == Some(latest))?;
+                }
             }
         }
         for (place, (&word, &its)) in moment.state.iter().zip(&directory.states[m]).enumerate() {
-            if PLACES.contains(&place) && word != 0 {
+            if PLACES.contains(&place) {
                 compare(word, its)?;
             } else {
                 same(word == its)?;

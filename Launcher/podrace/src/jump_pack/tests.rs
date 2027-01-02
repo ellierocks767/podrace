@@ -133,12 +133,12 @@ pub fn make(folder: &Path, seed: u32) -> PathBuf {
 
     let mut game = Game { now: vec![vec![0; PAGE]; COUNT], full: vec![0; COUNT], was: vec![ZERO; COUNT], ..Default::default() };
     let mut header = old::MAGIC.to_vec();
-    for word in [6, 0x2c00_0000, 0x2000_0000, 0x2800_0000, COUNT as u32, MOMENTS as u32 * 60] {
+    for word in [8, 0x2c00_0000, 0x2000_0000, 0x2800_0000, COUNT as u32, MOMENTS as u32 * 60] {
         header.extend((word as u32).to_le_bytes());
     }
     header.resize(64, 0);
     game.file = header;
-    let mut asset = 0;
+    let (mut asset, mut exposures) = (0, 0);
     for m in 0..MOMENTS {
         game.part = vec![0; 16];
         let mut list: Vec<(u32, u32)> = Vec::new();
@@ -186,6 +186,10 @@ pub fn make(folder: &Path, seed: u32) -> PathBuf {
             assets.push((asset, game.content([1 | 1 << 8, size as u32, 0, 0, 0x112], &room[from..from + size])));
             let shown = picture(&mut random, 80, 80);
             assets.push((asset + 1, game.content([2 << 8 | 1 << 16, 0, 0, 21, 0], &shown)));
+            // Frozen at two steps, and listed like the game does.
+            if m == 18 {
+                pictures.push((m as u32 * 60 + 31, assets[1].1));
+            }
             pictures.push((m as u32 * 60 + 30, assets[1].1));
         }
         let mirror = if m % 5 == 0 { let small = picture(&mut random, 32, 24); game.content([2 << 8 | 1 << 16, 0, 0, 22, 0], &small) } else { 0 };
@@ -193,9 +197,16 @@ pub fn make(folder: &Path, seed: u32) -> PathBuf {
         let sound = game.content([0; 5], &sound);
         let everything: Vec<u8> = game.now.concat();
         let mut state = vec![m as u32 * 60 + 60, blocks::hash(&everything) as u32, list.len() as u32, assets.len() as u32, pictures.len() as u32];
-        state.extend([m as u32 / 5 * 300, mirror, 0, sound, random.below(2) as u32]);
+        // One of the pauses is in a room with HDR.
+        if m == 36 {
+            exposures = game.content([2 << 8 | 1 << 16, 0, 0, 114, 0], &[9; 256]);
+        }
+        state.extend([m as u32 / 5 * 300, mirror, exposures, sound, u32::from(m % 9 == 0)]);
+        // What was in view before it.
+        state.extend([[u32::MAX >> 10, 0, 0, 0], [0; 4]][usize::from(m % 9 != 0)]);
+        state.push(random.below(2) as u32);
         state.extend((0..36).map(|i| if i % 9 == 0 { random.next() % 50 } else { i }));
-        assert_eq!(state.len(), 46);
+        assert_eq!(state.len(), 51);
         let bytes: Vec<u8> = state.iter().copied().chain(list.iter().chain(&assets).chain(&pictures).flat_map(|(a, b)| [*a, *b])).flat_map(u32::to_le_bytes).collect();
         let at = game.add(&bytes) - (game.file.len() / 16) as u32;
         game.part.resize(game.part.len().next_multiple_of(16), 0);
@@ -229,6 +240,48 @@ fn a_packed_file_has_all_of_the_other() {
         let files = packed::game_files(&packed_path(&moments)).unwrap();
         assert_eq!(files.iter().map(|file| &file.name[..]).collect::<Vec<_>>(), ["lego_data/Levels/room.nup"]);
     }
+}
+
+/// The pictures that the game can make again, and that what shows one of them knows which it is.
+#[test]
+fn a_picture_is_left_out_where_the_game_can_make_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let moments = make(folder.path(), 8);
+    pack(&moments, folder.path()).unwrap();
+    let directory = Packed::open(&packed_path(&moments)).unwrap().directory;
+    let shown = directory.assets.iter().flatten().filter(|(_, at)| at & PICTURE != 0).map(|(_, at)| at ^ PICTURE);
+    let gone = directory.pictures.iter().flatten().zip(0..).filter(|((_, at), _)| *at == 0).map(|(_, number)| number);
+    // The first is from before the first moment, and the sixth from a room with HDR. The third and fourth are the same, and
+    // the third is from the later step.
+    assert_eq!(shown.collect::<Vec<u32>>(), [1, 2, 4, 6, 7, 8]);
+    assert_eq!(gone.collect::<Vec<u32>>(), [1, 2, 3, 4, 6, 7, 8]);
+
+    let moment = |frame: u32, exposures: u32, assets: &[(u32, u32)], pictures: &[(u32, u32)]| {
+        let mut state = vec![0; old::WORDS];
+        (state[old::FRAME], state[old::EXPOSURES]) = (frame, exposures);
+        Moment { state, assets: assets.to_vec(), pictures: pictures.to_vec(), ..Default::default() }
+    };
+    let out = |all: &[Moment]| {
+        let mut places: Vec<_> = old::left_out(all).into_iter().collect();
+        places.sort();
+        places
+    };
+    let pause = |exposures| [moment(120, 5, &[], &[]), moment(240, exposures, &[(9, 7)], &[(130, 7)]), moment(360, exposures, &[], &[])];
+    assert_eq!(out(&pause(5)), [7]);
+    assert_eq!(out(&pause(6)), [0; 0]);
+    assert_eq!(out(&pause(5)[1..]), [0; 0]);
+    // The moment before it is a long way off.
+    let mut far = pause(5);
+    far.iter_mut().skip(1).for_each(|moment| moment.state[old::FRAME] += 480);
+    far[1].pictures[0].0 += 480;
+    assert_eq!(out(&far), [0; 0]);
+    // Something else looked the same before, or another one of them stays, and so the contents are there anyway.
+    let mut before = pause(5);
+    before[0].assets.push((3, 7));
+    assert_eq!(out(&before), [0; 0]);
+    let mut twice = Vec::from(pause(5));
+    twice.extend([moment(480, 6, &[(11, 7)], &[(370, 7)]), moment(600, 6, &[(13, 8)], &[(490, 8)])]);
+    assert_eq!(out(&twice), [8]);
 }
 
 /// The disc's names are in upper case, and Linux is strict.
@@ -271,7 +324,7 @@ fn damage_in_a_packed_file_is_noticed() {
     let path = packed_path(&moments);
     let whole = fs::read(&path).unwrap();
     let mut random = Random(5);
-    let mut looked = Old::open(&moments).unwrap();
+    let mut looked = Old::to_pack(&moments).unwrap();
     check(&mut looked, &path, folder.path()).unwrap();
     for _ in 0..60 {
         let at = 64 + random.below(whole.len() - 64);
@@ -315,7 +368,7 @@ fn the_one_for_the_game_is_as_this_makes_it() {
         fs::copy(packed_path(&moments), golden.join("run.packed")).unwrap();
         fs::copy(folder.path().join("lego_data/Levels/room.nup"), golden.join("lego_data/Levels/room.nup")).unwrap();
     }
-    check(&mut Old::open(&moments).unwrap(), &golden.join("run.packed"), golden).unwrap();
+    check(&mut Old::to_pack(&moments).unwrap(), &golden.join("run.packed"), golden).unwrap();
 }
 
 #[test]

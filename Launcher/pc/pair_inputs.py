@@ -80,6 +80,12 @@ def tour(seat):
             yield from pause(start)
             yield from menu(start + 26)
             yield from pause(start + 60)
+        # Three menus, each so soon after the one before that it's still in the picture behind the next.
+        for start in (2985, 2997, 3126, 3193):
+            yield from pause(start)
+    else:
+        yield from pause(3000)
+        yield from pause(3123)
     for start in (3200, 3500, 3800):
         for i in range(6):
             frame = start + 42 * i + seat * 5

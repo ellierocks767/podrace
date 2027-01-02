@@ -399,11 +399,11 @@ pub fn play_live(
     )
 }
 
-/// Half an hour takes about 100 MB once it's packed.
-const MOST_BYTES: u64 = 1536 << 20;
+/// Half an hour takes about 50 MB once it's packed.
+const MOST_BYTES: u64 = 768 << 20;
 /// How many times larger one is that hasn't been packed. It counts as if it had been: a run that is watched as soon
 /// as it ends may have several, and none of it should go for that.
-const UNPACKED: u64 = 4;
+const UNPACKED: u64 = 8;
 
 /// `prune` goes by when it was used.
 fn used(moments: &Path) {
@@ -1110,7 +1110,7 @@ mod tests {
             file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - age)).unwrap();
             path
         };
-        let new = [file(name(0, EXTENSION), 400, 0), file(name(1, EXTENSION), 400, 1)];
+        let new = [0, 1].map(|i| file(name(i, EXTENSION), 100 * UNPACKED as usize, u64::from(i)));
         let packed = [file(name(2, jump_pack::EXTENSION), 100, 2), file(name(3, jump_pack::EXTENSION), 100, 3)];
         prune(dir.path(), 300);
         assert_eq!([&new[0], &new[1], &packed[0], &packed[1]].map(|path| path.exists()), [true, true, true, false]);

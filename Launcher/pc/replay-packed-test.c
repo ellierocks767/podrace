@@ -7,7 +7,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-enum { PAGES = 200, MOMENTS = 70, HASH = 1, MIRROR = 3, SOUND = 5 };
+enum { PAGES = 200, MOMENTS = 70, MADE_AGAIN = 7, HASH = 1, MIRROR = 3, SOUND = 5 };
 static uint8_t *file, *room, work[PACKED_PAGES * PACKED_PAGE], now[PAGES * PACKED_PAGE];
 static uint32_t file_size, room_size;
 static ZSTD_DCtx *z;
@@ -133,6 +133,16 @@ int main(void) {
             assert(p->states[m * PACKED_STATE + SOUND] <= p->contents && p->states[m * PACKED_STATE + MIRROR] <= p->contents);
         }
     contents(p);
+    // What shows a picture that isn't there says which it is.
+    unsigned none = 0, shown = 0;
+    for (uint32_t i = 0; i < p->pictures; ++i)
+        none += !p->picture_content[i];
+    for (uint32_t i = 0; i < p->assets; ++i)
+        if (p->asset_content[i] > p->contents) {
+            assert(!p->picture_content[p->asset_content[i] - p->contents - 1]);
+            ++shown;
+        }
+    assert(none == MADE_AGAIN && shown == MADE_AGAIN - 1 && p->pictures > MADE_AGAIN); // Two of them are the same.
 
     // A game file that is another one now, or gone. No page of it may be taken for the right one.
     unsigned refused = 0;

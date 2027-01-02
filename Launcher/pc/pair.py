@@ -834,24 +834,42 @@ def pack(args, root):
     return {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.packed")}
 
 
+def frozen_places(path):
+    """Steps that show what the game froze for a pause or a wipe, from a file that a hidden game made (replay-cache.c). The
+    launcher leaves those pictures out, so the game makes them again, and it keeps the last few. So first come the last
+    steps that show each, from the latest on back, then the first ones."""
+    data, at, frozen, in_view = path.read_bytes(), 4, [], set()
+    while at < struct.unpack_from("<I", data, 32)[0]:
+        _, units, state, _ = struct.unpack_from("<4I", data, at * 16)
+        words = struct.unpack_from("<51I", data, (at + state) * 16)
+        pictures = (at + state) * 16 + 51 * 4 + (words[2] + words[3]) * 8
+        frozen += [struct.unpack_from("<I", data, pictures + i * 8)[0] for i in range(words[4])]
+        in_view.update(words[0] - i for i in range(128) if words[10 + i // 32] >> i % 32 & 1)
+        at += units
+    frozen.sort(reverse=True)
+    until = [next(step for step in itertools.count(at + 1) if step + 1 not in in_view or step in frozen) for at in frozen]
+    return until + [at + 1 for at in frozen]
+
+
 def same_pictures(args, root):
     """Go to places in a replay as someone watching does, once a hidden game has prepared it. Each has to show what it
     does when the replay is played to there."""
     straight = {"PODRACE_PC_REPLAY_FAST": "1", "PODRACE_PC_REPLAY_FROM": "", "PODRACE_PC_TEST_SEEKS": ""}
     cache = {"PODRACE_PC_REPLAY_CACHE": str(root / "cache.seek")}
     landings = {"PODRACE_PC_TEST_SHOTS": "landings"}
-    jumps = ["jumped"]
-    for name, more, expect in (
-        ("played", straight | {"PODRACE_PC_TEST_SHOTS": ",".join(map(str, sorted(set(args.seeks))))}, 0),
-        ("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0),
-        ("jumped", cache | landings, args.expect),
-    ):
+
+    def go(name, more, expect):
         (root / name).mkdir()
         play(args, root / name, more, expect)
+
+    go("prepared", straight | cache | {"PODRACE_PC_REPLAY_PREPARE": "1"}, 0)
+    args.seeks += [place for place in frozen_places(root / "cache.seek") if place not in args.seeks]
+    go("played", straight | {"PODRACE_PC_TEST_SHOTS": ",".join(map(str, sorted(set(args.seeks))))}, 0)
+    go("jumped", cache | landings, args.expect)
+    jumps = ["jumped"]
     if packed := pack(args, root):
         jumps.append("packed")
-        (root / "packed").mkdir()
-        play(args, root / "packed", packed | landings, args.expect)
+        go("packed", packed | landings, args.expect)
     wrong = []
     for name, frame in itertools.product(jumps, args.seeks):
         played, jumped = (root / name / "0" / f"shot-{frame}.bmp" for name in ("played", name))

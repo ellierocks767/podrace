@@ -156,7 +156,8 @@ typedef struct {
 } Header;
 _Static_assert(sizeof(Header) == FIRST * UNIT, "The first part follows the header");
 static const char magic[] = "PODRSEEK";
-enum { VERSION = 6, PART = 0x54524150 };
+enum { VERSION = 8, PART = 0x54524150 };
+enum { KNOWN = 128 }; // Before how many steps what was in view is known. More than from one moment to the next.
 extern IMAGE_DOS_HEADER __ImageBase;
 
 typedef struct {
@@ -175,13 +176,18 @@ typedef struct {
 typedef struct {
     uint32_t frame, hash, pages, assets, pictures; // hash: the game's state, as a recording has it.
     uint32_t mirrored, mirror, exposures, sound; // The step that the mirror is for, and where the contents are, or 0.
+    uint32_t why;                                // See below.
+    uint32_t in_view[KNOWN / 32];                // One bit for this step and each before it, from the lowest: see below.
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
 } State; // Then a Change for each page, asset and frozen picture.
 _Static_assert(sizeof(State) == (PACKED_STATE + 3) * 4 && offsetof(State, mirrored) == 5 * 4, "The launcher takes it apart");
+// The moment is there for more than quicker jumps, as where a room starts.
+enum { WHY_NEEDED = 1 };
+// A step's bit is set if the game may show something that it froze then. It can show that again long after.
 typedef struct {
-    uint32_t what, at; // what: a picture's step.
+    uint32_t what, at; // what: a picture's step. at: 0 for a picture that the game has to make again.
 } Change;
 
 typedef struct {
@@ -193,7 +199,7 @@ typedef struct {
     uint32_t count, room;
 } Versions;
 typedef struct {
-    uint32_t frame, hash, mirrored, mirror, exposures, sound;
+    uint32_t frame, hash, mirrored, mirror, exposures, sound, why, in_view[KNOWN / 32];
     int32_t flag;
     ReplayAudio audio;
     ReplayText text;
@@ -360,6 +366,12 @@ static uint32_t latest(unsigned page) {
     return v->count ? v->list[v->count - 1].blob : ZERO_PAGE;
 }
 
+static Moment moment_of(const State *s) {
+    Moment m = {s->frame, s->hash, s->mirrored, s->mirror, s->exposures, s->sound, s->why, {0}, s->flag, s->audio, s->text};
+    memcpy(m.in_view, s->in_view, sizeof(m.in_view));
+    return m;
+}
+
 static BOOL add_state(const State *s, uint32_t size) {
     const Change *change = (const Change *)(s + 1);
     if (size < sizeof(*s) || s->pages > count ||
@@ -381,7 +393,7 @@ static BOOL add_state(const State *s, uint32_t size) {
     }
     for (unsigned i = 0; i < s->pictures; ++i, ++change)
         store->pictures[store->picture_count++] = *change;
-    store->moments[store->moment_count++] = (Moment){s->frame, s->hash, s->mirrored, s->mirror, s->exposures, s->sound, s->flag, s->audio, s->text};
+    store->moments[store->moment_count++] = moment_of(s);
     return TRUE;
 }
 
@@ -642,9 +654,43 @@ static BOOL find_content(uint32_t at, GraphicsContent *out, BOOL data) {
     return TRUE;
 }
 
+// Pictures that the game froze and that aren't in the file, which it has made again on the way to a place that shows
+// them. Each is a megabyte, and only needed until the next one that it's in.
+typedef struct {
+    const Store *of;
+    unsigned step; // 0 for none.
+    GraphicsContent content; // Without data if it couldn't be made.
+} Again;
+static Again again[8];
+
+static const Again *made_again(const Store *of, unsigned step) {
+    for (unsigned i = 0; i < ARRAYSIZE(again); ++i)
+        if (again[i].step == step && again[i].of == of)
+            return &again[i];
+    return NULL;
+}
+
+void replay_cache_made(unsigned step, const GraphicsContent *c) {
+    static unsigned next;
+    if (made_again(store, step))
+        return;
+    BYTE *copy = c ? malloc(c->size) : NULL;
+    Again *a = &again[next++ % ARRAYSIZE(again)];
+    free((void *)a->content.data);
+    *a = (Again){store, step, copy ? *c : (GraphicsContent){0}};
+    a->content.data = copy ? memcpy(copy, c->data, c->size) : NULL;
+}
+
 static BOOL find_asset(unsigned asset, GraphicsContent *out, BOOL data) {
     if (asset >= store->asset_room || !store->asset_at[asset])
         return FALSE;
+    if (store->packed && store->asset_at[asset] > store->packed->contents) {
+        const Again *a = made_again(store, store->pictures[store->asset_at[asset] - store->packed->contents - 1].what);
+        if (!a || !a->content.data)
+            return FALSE;
+        *out = a->content;
+        return TRUE;
+    }
     BOOL good = find_content(store->asset_at[asset], out, data);
     if (!good)
         discard();
@@ -858,6 +904,9 @@ static void learn_own(unsigned page, unsigned word, uint32_t was, uint32_t is) {
 void replay_cache_device_reset(BOOL done) {
     static BYTE *before;
     enum { ADDRESSES = 0x10000 }; // They start here.
+    for (unsigned i = 0; i < ARRAYSIZE(again); ++i)
+        if (!again[i].content.data)
+            again[i].step = 0; // It may only have failed because the device was lost.
     if ((!opening.frame && !own_file) || (!before && !(before = malloc((globals - arena) * PAGE))))
         return;
     for (unsigned i = arena; i < globals; ++i) {
@@ -1066,16 +1115,52 @@ void replay_cache_freeze(unsigned step, const GraphicsContent *c) {
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *c) {
     for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
         if (store->pictures[i].what == step)
-            return find_content(store->pictures[i].at, c, TRUE);
+            return store->pictures[i].at && find_content(store->pictures[i].at, c, TRUE);
     return FALSE;
 }
 
-unsigned replay_cache_froze(unsigned step) {
-    unsigned last = 0;
-    for (unsigned i = 0; store && store->fit == FITS && i < store->picture_count; ++i)
-        if (store->pictures[i].what <= step)
-            last = max(last, store->pictures[i].what);
+// The last picture from before this step.
+static const Change *frozen_before(const Store *of, unsigned step) {
+    const Change *last = NULL;
+    for (unsigned i = 0; of->fit == FITS && i < of->picture_count; ++i)
+        if (of->pictures[i].what < step && (!last || of->pictures[i].what > last->what))
+            last = &of->pictures[i];
     return last;
+}
+
+// Whether the game may show something that it froze at any of these steps.
+static BOOL in_view(const Store *of, unsigned from, unsigned until) {
+    for (unsigned m = 0; from <= until; ++from) {
+        while (m < of->moment_count && of->moments[m].frame < from)
+            ++m;
+        const unsigned ago = m < of->moment_count ? of->moments[m].frame - from : KNOWN;
+        if (ago >= KNOWN || of->moments[m].in_view[ago / 32] >> ago % 32 & 1)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+// The first step from this one on at which the game froze something, or `last`.
+static unsigned next_frozen(const Store *of, unsigned step, unsigned last) {
+    for (unsigned i = 0; i < of->picture_count; ++i)
+        if (of->pictures[i].what >= step)
+            last = min(last, of->pictures[i].what);
+    return last;
+}
+
+unsigned replay_cache_lacks(unsigned part, unsigned step) {
+    const Store *of = part < store_count && stores[part].packed ? &stores[part] : NULL;
+    const Change *froze = of ? frozen_before(of, step) : NULL;
+    if (!froze || froze->at || made_again(of, froze->what))
+        return 0;
+    // The game may show it later on too, until it freezes something else.
+    const unsigned until = next_frozen(of, step, max(step + 1, of->moments[of->moment_count - 1].frame));
+    return in_view(of, max(froze->what + 1, step - min(step, REPLAY_REFLECTED)), until) ? froze->what : 0;
+}
+
+unsigned replay_cache_shows(unsigned from, unsigned until) {
+    const Change *froze = store ? frozen_before(store, from) : NULL;
+    return froze && in_view(store, from, next_frozen(store, from, until)) ? froze->what : 0;
 }
 
 static BOOL write_at(uint32_t at, const void *data, unsigned size) {
@@ -1106,7 +1191,19 @@ static BOOL disk_is_full(void) {
     return GetDiskFreeSpaceExW(folder, &left, NULL, NULL) && left.QuadPart < 2ull << 30;
 }
 
-static void save(unsigned frame, int flag, uint32_t hash) {
+static uint32_t views[KNOWN / 32];
+
+// Steps that this doesn't get to see count as if something was in view.
+static void note_view(unsigned frame) {
+    static unsigned last;
+    for (last = max(last, frame - min(frame, KNOWN)); last < frame; ++last) {
+        for (unsigned i = ARRAYSIZE(views); --i;)
+            views[i] = views[i] << 1 | views[i - 1] >> 31;
+        views[0] = views[0] << 1 | (last + 1 < frame || replay_graphics_frozen());
+    }
+}
+
+static void save(unsigned frame, int flag, uint32_t hash, BOOL needed) {
     static Change *changed;
     BYTE *changes = snapshot_changes(), page[PAGE];
     if (!changes || (!changed && !(changed = malloc(count * sizeof(*changed)))))
@@ -1160,8 +1257,9 @@ static void save(unsigned frame, int flag, uint32_t hash) {
         stop_writing("out of memory");
         return;
     }
-    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound, flag,
+    *s = (State){frame, hash, n, assets, kept_count - assets, mirrored, mirror, exposures, sound, needed ? WHY_NEEDED : 0, {0}, flag,
                  replay_audio, replay_text};
+    memcpy(s->in_view, views, sizeof(views));
     memcpy(s + 1, changed, n * sizeof(Change));
     memcpy((Change *)(s + 1) + n, kept, kept_count * sizeof(Change));
     unsigned state = at, state_size = part_size - (at - store->end) * UNIT;
@@ -1335,7 +1433,7 @@ static BOOL read_packed(void) {
         memcpy(&s.mirrored, state + 2, sizeof(s) - offsetof(State, mirrored));
         if (m && s.frame <= store->moments[m - 1].frame)
             return FALSE;
-        store->moments[m] = (Moment){s.frame, s.hash, s.mirrored, s.mirror, s.exposures, s.sound, s.flag, s.audio, s.text};
+        store->moments[m] = moment_of(&s);
     }
     for (uint32_t i = 0; i < p->pictures; ++i)
         store->pictures[i] = (Change){p->picture[i], p->picture_content[i]};
@@ -1547,6 +1645,7 @@ unsigned replay_cache_nearest_in(unsigned part, unsigned target) {
 }
 
 void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
+    note_view(frame);
     if (!start() || !(needed || frame % REPLAY_CACHE_EVERY == 0))
         return;
     if ((writing && !store->given_up) || !opening.frame || use == CACHE_PREPARE)
@@ -1582,7 +1681,7 @@ void replay_cache_step(unsigned frame, int flag, uint32_t hash, BOOL needed) {
     }
     replay_cache_poll();
     if (writing && !store->given_up && frame > replay_cache_last())
-        save(frame, flag, hash);
+        save(frame, flag, hash, needed);
 }
 
 // What the threads that go to a moment share.
@@ -1765,6 +1864,14 @@ static unsigned moment_from(unsigned frame) {
             high = mid;
     }
     return low;
+}
+
+BOOL replay_cache_starts(unsigned part, unsigned after, unsigned until) {
+    const Store *of = part < store_count ? &stores[part] : NULL;
+    for (unsigned m = 0; of && of->fit == FITS && m < of->moment_count; ++m)
+        if (of->moments[m].frame > after && of->moments[m].frame <= until && of->moments[m].why & WHY_NEEDED)
+            return TRUE;
+    return FALSE;
 }
 
 BOOL replay_cache_exposures(unsigned frame, GraphicsContent *c) {

@@ -309,7 +309,7 @@ game ever reads back a smoothed position.
 | `--mods IDS`, `--guest-mods IDS` | Those mods in both games, or only in Player 2's. For testing a mod, `modkit.py` runs all this ([guide](../../docs/pc-modding.md)) |
 | `--shots 1400,3300 --shots-to DIR` | Pictures of both games at those frames |
 | `--play FILE` | Plays a recording from `--record FILE` to its end and checks it. `--expect` is the exit code it must end with, and `--untrusted` leaves out its states |
-| `--play FILE --seeks 3000,500 --pictures` | Jumps to those frames and compares each picture with the one from playing to there |
+| `--play FILE --seeks 3000,500 --pictures` | Jumps to those frames, and to some behind each pause menu and in each wipe, and compares each picture with the one from playing to there |
 | `--play FILE --films 1100-1140,2710-2750` | Makes those parts of a video with games that start at a stored moment, and compares each picture and all sound with a video that is played from the start |
 | `--play FILE --profile 10-16` | Prints what the game spends its time on between those seconds, with Podrace's own functions by name. Needs `perf` and `llvm-symbolizer` |
 | `--play FILE --watch --repair-test 1000,3000` | Changes the game at those frames while it's watched, which the recording has to put right |

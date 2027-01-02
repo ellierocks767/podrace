@@ -583,6 +583,8 @@ static void picture(void) {
         replay_cache_freeze(replay_current(), &c);
     else if (p && replay_skip_render() && replay_cache_frozen(replay_current(), &c))
         copy_contents(p, real_of(p), &c, TRUE);
+    else if (p && replay_makes_picture() && copy_contents(p, real_of(p), &c, FALSE))
+        replay_cache_made(replay_current(), &c);
 }
 
 // Behind a menu, as it wipes from there to the next room, or in between.
@@ -624,7 +626,7 @@ BOOL replay_graphics_shiny(unsigned step) {
 // In rooms with HDR, such as the podrace's, the game adapts to the light like an eye does: it shows each picture with
 // an exposure between the last one's and what this one needs (4cd720). So each comes from all before it, and only the
 // graphics card has it. The latest stay in a strip, for going back a few steps, and moments keep that.
-enum { EXPOSURES = 64 }; // More than there are steps from one moment to the next.
+enum { EXPOSURES = 128 }; // More than there are steps from one moment to the next.
 static struct {
     IDirect3DTexture9 *texture;
     unsigned last, count; // Each has its number, counted from the start, and is at that in the strip.

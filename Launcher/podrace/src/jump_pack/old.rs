@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Reads the file of moments that the game writes (pc/replay-cache.c), from its start to its end.
+//!
+//! The picture that the game froze for each pause and wipe is left out, as it takes as much as ten moments. On the way to
+//! a place that shows one, the game makes it again.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -10,17 +14,23 @@ use super::blocks::{bad, hash, long, read_at, unpack, word, xor, PAGE};
 pub const UNIT: usize = 16;
 pub const HEADER: usize = 64;
 pub const MAGIC: &[u8; 8] = b"PODRSEEK";
-const VERSION: u32 = 6;
+const VERSION: u32 = 8;
 /// A page that is all zeros has this place.
 pub const ZERO: u32 = 1;
 const PART: u32 = 0x5452_4150;
 /// A State's words, and which three of them count what follows it.
-const STATE: usize = 46;
+const STATE: usize = 51;
 const COUNTS: std::ops::Range<usize> = 2..5;
 /// Without the counts.
 pub const WORDS: usize = STATE - 3;
 /// Where the contents of the last reflection, the exposures and the sound are in those.
 pub const PLACES: [usize; 3] = [3, 4, 5];
+pub const FRAME: usize = 0;
+pub const EXPOSURES: usize = 4;
+/// In a packed file an asset with this is the picture of that number, counted from 0, which isn't there.
+pub const PICTURE: u32 = 1 << 31;
+/// How far before a picture's step the game may have to start to make it.
+const FAR: u32 = 360;
 /// The most that one content has, and that one moment adds to the file.
 const MOST_CONTENT: usize = 128 << 20;
 const MOST_PART: u64 = 1 << 30;
@@ -50,6 +60,7 @@ pub struct Moment {
     /// Pages, and the place of what each has become.
     pub pages: Vec<(u32, u32)>,
     pub assets: Vec<(u32, u32)>,
+    /// The steps at which the game froze the screen, in no order.
     pub pictures: Vec<(u32, u32)>,
 }
 
@@ -62,6 +73,27 @@ pub struct Old {
     part: Vec<u8>,
     part_at: u32,
     kept: Vec<Option<(u32, Box<Page>)>>,
+    /// The places of pictures that aren't packed.
+    pub left_out: HashSet<u32>,
+}
+
+/// The places of the pictures that the game can make again and that nothing else needs.
+pub fn left_out(all: &[Moment]) -> HashSet<u32> {
+    let frame = |m: usize| all[m].state[FRAME];
+    let (mut out, mut stays) = (HashSet::new(), HashSet::new());
+    for moment in all {
+        for (step, at) in &moment.pictures {
+            // A moment is from before its step.
+            let after = all.partition_point(|moment| moment.state[FRAME] <= *step);
+            let near = after > 0 && after < all.len() && step - frame(after - 1) <= FAR;
+            // In a room with HDR, each picture comes from all before it.
+            let adapts = near && all[after].state[EXPOSURES] != all[after - 1].state[EXPOSURES];
+            if near && !adapts { out.insert(*at) } else { stays.insert(*at) };
+        }
+        stays.extend(moment.assets.iter().map(|(_, at)| *at).filter(|at| !out.contains(at)));
+        stays.extend(PLACES.iter().map(|place| moment.state[*place]));
+    }
+    &out - &stays
 }
 
 impl Old {
@@ -76,8 +108,15 @@ impl Old {
         if file.metadata()?.len() < u64::from(end) * UNIT as u64 {
             return Err(bad("it is cut off"));
         }
-        let kept = (0..KEPT).map(|_| None).collect();
-        Ok(Self { file, header, pages, end, next: (HEADER / UNIT) as u32, part: Vec::new(), part_at: 0, kept })
+        let (kept, next) = ((0..KEPT).map(|_| None).collect(), (HEADER / UNIT) as u32);
+        Ok(Self { file, header, pages, end, next, part: Vec::new(), part_at: 0, kept, left_out: HashSet::new() })
+    }
+
+    /// Also finds what of it isn't packed, which takes a look at all moments.
+    pub fn to_pack(path: &Path) -> io::Result<Self> {
+        let mut old = Self::open(path)?;
+        old.left_out = left_out(&old.briefly()?);
+        Ok(old)
     }
 
     pub fn rewind(&mut self) {
@@ -101,22 +140,52 @@ impl Old {
         read_at(&self.file, out, u64::from(at) * UNIT as u64)
     }
 
+    /// How many units the next one has, and where its state is and how long.
+    fn head(&self) -> io::Result<(u32, u32, usize)> {
+        let mut head = [0; UNIT];
+        self.read(self.next, &mut head)?;
+        let (units, state, size) = (word(&head, 4), word(&head, 8), word(&head, 12) as usize);
+        let fits = units != 0 && units <= self.end - self.next && u64::from(units) * UNIT as u64 <= MOST_PART && state < units;
+        if word(&head, 0) != PART || !fits || size < STATE * 4 || size > (units - state) as usize * UNIT {
+            return Err(bad("a moment is damaged"));
+        }
+        Ok((units, state, size))
+    }
+
+    /// All of them without the pages.
+    fn briefly(&mut self) -> io::Result<Vec<Moment>> {
+        let mut all = Vec::new();
+        while self.next < self.end {
+            let (units, state, size) = self.head()?;
+            let mut bytes = vec![0; size];
+            self.read(self.next + state, &mut bytes)?;
+            let moment = Moment { pages: Vec::new(), ..self.listed(&bytes)? };
+            if all.last().is_some_and(|last: &Moment| moment.state[FRAME] <= last.state[FRAME]) {
+                return Err(bad("the moments are out of order"));
+            }
+            all.push(moment);
+            self.next += units;
+        }
+        self.rewind();
+        Ok(all)
+    }
+
     pub fn moment(&mut self) -> io::Result<Option<Moment>> {
         if self.next >= self.end {
             return Ok(None);
         }
-        let mut head = [0; UNIT];
         self.part.clear();
-        self.read(self.next, &mut head)?;
-        let (units, state, size) = (word(&head, 4), word(&head, 8), word(&head, 12) as usize);
-        let length = u64::from(units) * UNIT as u64;
-        if word(&head, 0) != PART || units == 0 || units > self.end - self.next || length > MOST_PART || state >= units {
-            return Err(bad("a moment is damaged"));
-        }
-        let mut part = vec![0; length as usize];
+        let (units, state, size) = self.head()?;
+        let mut part = vec![0; units as usize * UNIT];
         self.read(self.next, &mut part)?;
         let from = state as usize * UNIT;
-        let state = part.get(from..from + size).filter(|_| size >= STATE * 4).ok_or(bad("a moment is damaged"))?;
+        let moment = self.listed(&part[from..from + size])?;
+        (self.part, self.part_at) = (part, self.next);
+        self.next += units;
+        Ok(Some(moment))
+    }
+
+    fn listed(&self, state: &[u8]) -> io::Result<Moment> {
         let words: Vec<u32> = (0..STATE).map(|i| word(state, i * 4)).collect();
         let mut changes = state[STATE * 4..].chunks_exact(8).map(|change| (word(change, 0), word(change, 4)));
         let mut take = |count: u32| -> io::Result<Vec<_>> {
@@ -128,10 +197,11 @@ impl Old {
         if !in_order {
             return Err(bad("a moment's pages are out of order"));
         }
+        if assets.iter().chain(&pictures).any(|(_, at)| *at == 0) {
+            return Err(bad("a moment refers to nothing"));
+        }
         let state = words.iter().enumerate().filter(|(i, _)| !COUNTS.contains(i)).map(|(_, word)| *word).collect();
-        (self.part, self.part_at) = (part, self.next);
-        self.next += units;
-        Ok(Some(Moment { state, pages, assets, pictures }))
+        Ok(Moment { state, pages, assets, pictures })
     }
 
     /// One that isn't zeros.

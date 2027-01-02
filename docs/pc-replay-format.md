@@ -436,7 +436,7 @@ The result also says when the recording stopped early, is damaged, or had a desy
 
 ## Seeking and continuing a run
 
-A second, hidden game plays each recording unseen and keeps moments of it in a file: one every 60
+A second, hidden game plays each recording unseen and keeps moments of it in a file: one every 120
 frames, one as each room starts and one right after each correction. Each precedes its numbered
 input. A jump in either direction goes to the last moment before the requested frame, in any room,
 and plays the remaining inputs unseen. A short jump forward continues from the current picture.
@@ -454,13 +454,17 @@ A game that makes a part of a video starts at one of these moments too, with the
 as an exact play: every hash in its part still has to match, or the video is given up.
 
 The hidden game writes the file in a hurry, as the viewer reads along. Once it's complete and nobody watches or plays, the
-launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about a quarter in a process of its own at the lowest priority:
+launcher [packs it](../Launcher/podrace/src/jump_pack.rs) to about an eighth in a process of its own at the lowest priority:
 
 - What is in the game's own files is only referred to, by file and place, where at least 128 KB of a file is used together. A
   hard disk would need too long to go to hundreds of smaller places. Those files have to keep their size and time, or the
   moments are made again.
 - Pages that change are kept as the difference from the moment before, and in full for that at every 32nd moment.
-- Pictures of the screen are kept as the difference from a guess by the pixels around each.
+- Other pictures, such as what shiny characters reflect, are kept as the difference from a guess by the pixels around each.
+- The picture that the game froze for a pause or a wipe takes as much as ten moments, so it isn't kept. The file only says at which
+  frame that was, and at which frames something frozen may be in view. A jump to one of those first goes to the last moment before
+  the picture's frame, where the game makes it again, and then on to the place. In a room with HDR, where each picture depends on
+  all before it, they're kept.
 - All of that is in zstd, up to 64 pages together.
 
 On a slow disk the game reads what a jump needs in the order that it has there. Where the disk is slow it also reads, once and with

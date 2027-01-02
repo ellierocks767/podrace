@@ -102,8 +102,8 @@ line is New Game, gold the end of the run, white a restart and red a desync.
 **Jumping** is instant on PC and takes about a tenth of a second on GameCube, wherever the timeline is filled in. Podrace fills
 it in by playing the recording unseen after a run, after an import or while you watch. An hour of a PC run takes a minute or two
 and an hour of a GameCube run six to eight. An update to Podrace starts that over. On PC it then begins when you open **Replays**,
-with your best run and the newest ones. This uses up to half a gigabyte of disk for GameCube and 1.5 GB for PC, and makes room by itself.
-Half an hour of a PC run takes about 400 MB at first. Once you close the replay, Podrace packs that to about 100 MB, which
+with your best run and the newest ones. This uses up to half a gigabyte of disk for GameCube and 800 MB for PC, and makes room by itself.
+Half an hour of a PC run takes about 400 MB at first. Once you close the replay, Podrace packs that to about 50 MB, which
 takes half a minute.
 When Podrace starts, it deletes what other versions of it stored, and with a recording goes what was stored for that. On PC
 a recording keeps this for one resolution and one version of its mods: after a change there, it plays unseen once more. Your recordings

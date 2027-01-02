@@ -181,6 +181,8 @@ static volatile LONG paused_flag;
 static volatile LONG speed_idx = DEFAULT_SPEED_INDEX;
 static BOOL seeked;                  // TRUE if any seek/jump or non-1 starting frame happened
 static uint32_t seek_target;         // 0 when not actively seeking
+// On the way there, the steps that freeze pictures which no moment has. After them only the last one is shown.
+static struct { uint32_t first, last; } making;
 static unsigned req_part, seek_part; // Whose frames those are.
 static BOOL advancing;               // To the next part, as this one has ended.
 static double next_progress_ms;
@@ -216,7 +218,8 @@ enum { ADAPTED = 720 };
 // needs none of them (replayed.c).
 enum { VIDEO_LEAD = 60 };
 static uint32_t video_first = 1, video_end = UINT32_MAX;
-static uint32_t video_pause; // The last pause from before then, or 0. Its picture stays behind the menu.
+// The steps before then at which the game froze what the part shows, such as the picture behind a menu. 0 for none.
+static uint32_t video_froze[8];
 static BOOL video_waits;     // It may still go to a moment before that.
 static unsigned own_part; // The one this game started with.
 static BOOL started; // Past its first screens, to where playback can go.
@@ -347,7 +350,7 @@ static BOOL init_playback(const WCHAR *path) {
         for (uint32_t i = 0; i < marker_count; ++i)
             if (markers[i].kind == REPLAY_MARKER_PAUSE && markers[i].frame > rec->offset &&
                 markers[i].frame < rec->offset + video_first)
-                video_pause = markers[i].frame - rec->offset;
+                video_froze[0] = markers[i].frame - rec->offset;
         video_from(replay_time(rec->offset + video_first));
         video_waits = parts[part].cache && *parts[part].cache;
     }
@@ -672,7 +675,7 @@ static BOOL can_undo(uint32_t target) {
 static unsigned reflections(unsigned at) {
     BOOL before, after;
     replay_cache_shiny(at, &before, &after);
-    return before || after || replay_graphics_shiny(at) ? 4 : 1;
+    return before || after || replay_graphics_shiny(at) ? REPLAY_REFLECTED : 1;
 }
 
 enum { MAX_PAST_END = 3600 };
@@ -815,6 +818,7 @@ static void show_opening(unsigned *part, uint32_t *target, BOOL after_last) {
 // A saved state precedes its numbered input. A scan from the current picture
 // instead starts with the next input.
 static BOOL handle_seek_request(unsigned part, uint32_t target) {
+    making.first = making.last = 0;
     if (target != seek_target || part != seek_part) {
         seek_started = pacing_now_ms();
         seek_from = on_the_way = 0;
@@ -870,7 +874,16 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
         best = replay_cache_first();
     if (best > target)
         seek_target = target = best;
-    BOOL jump = best && (!here || target <= frame || spoiled || best > frame + 30);
+    // What the game froze is in no moment that shows it. So it first goes to where it froze that, and then on from there.
+    // To draw that, it may need what it had frozen before. It can freeze something at each of several steps.
+    uint32_t first = 0, last = 0;
+    for (uint32_t froze, at = target; (froze = replay_cache_lacks(part, at)); at = first = froze)
+        if (!first || first - froze > 30 || replay_cache_starts(part, froze, first))
+            last = froze;
+    if (first)
+        best = replay_cache_nearest_in(part, first);
+    BOOL jump = best && (!here || target <= frame || spoiled || best > frame + 30 || (first && first <= frame) ||
+                         replay_cache_starts(part, frame, best));
     if (jump && !movable() && (frame < rec->frame_count || ++steps_past_end < MAX_PAST_END)) {
         // Loading screens sample input outside Update. Finish that loop unseen, past the recording's end if
         // it stops there.
@@ -887,14 +900,19 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
     if (jump && movable() && (here || enter_part(part)) && load_moment(best, room_flag)) {
         step_flag = replay_text.on ? NULL : room_flag;
         advancing = FALSE;
+        making.first = first;
+        making.last = last;
         frame = best;
         reset_cursors_to(frame);
         return TRUE;
     }
     if (!here)
         leave_for(part, target);
-    if (target > frame)
+    if (target > frame) {
+        making.first = first;
+        making.last = last;
         return FALSE;
+    }
 
     // Outside the live history, restart from recorded inputs
     // with PODRACE_PC_REPLAY_FROM=target, preserving pause state and playback speed.
@@ -905,6 +923,13 @@ static BOOL handle_seek_request(unsigned part, uint32_t target) {
 // Whether the picture of step `at` needs this step's.
 static BOOL leads_to(uint32_t at) {
     return frame <= at && frame + (replay_graphics_adapts() ? ADAPTED : VIDEO_LEAD) >= at;
+}
+
+static BOOL leads_to_video(void) {
+    for (unsigned i = 0; i < ARRAYSIZE(video_froze); ++i)
+        if (leads_to(video_froze[i]))
+            return TRUE;
+    return leads_to(video_first);
 }
 
 // Where the steps that step `at` needs begin. Moments have the pictures from before, but of the size that the replay
@@ -924,8 +949,14 @@ static BOOL skip_to_video(void) {
     while (best != at && (at || best > frame + 30) && replay_cache_whole(best) && load_moment(best, room_flag)) {
         at = best;
         uint32_t from = lead_to(video_first);
-        if (replay_graphics_frozen() && (video_pause = replay_cache_froze(at)))
-            from = min(from, lead_to(video_pause));
+        // What the game froze before that and shows in the video is made again, in the video's size. So is what it froze
+        // earlier and that is in one of those.
+        memset(video_froze, 0, sizeof(video_froze));
+        uint32_t until = min(video_end, rec->frame_count);
+        for (unsigned i = 0; i < ARRAYSIZE(video_froze) && (video_froze[i] = replay_cache_shows(from, until)); ++i) {
+            until = video_froze[i];
+            from = min(from, lead_to(until));
+        }
         best = min(best, replay_cache_nearest(from));
     }
     GraphicsContent sound;
@@ -966,11 +997,17 @@ void replay_play_frame(PadWord out[2]) {
     unsigned part = req_part;
     if (live.on)
         live_step();
-    if (!live.on && !pending_seek && &parts[seek_part] == rec && seek_target > frame + 120) {
+    if (!live.on && !pending_seek && !making.last && &parts[seek_part] == rec && seek_target > frame + 120) {
         // Another game may have got closer by now than this one has.
         replay_cache_poll();
         if (replay_cache_nearest(seek_target) > frame + 120)
             pending_seek = (LONG)seek_target, part = seek_part;
+    }
+    if (making.last && frame >= making.last && !pending_seek && seek_target > frame) {
+        // The picture is there now, or can't be made.
+        replay_cache_made(making.last, NULL);
+        pending_seek = (LONG)seek_target;
+        part = seek_part;
     }
     unsigned next = next_part(rec - parts);
     // A video has a game for each part.
@@ -1049,7 +1086,7 @@ void replay_play_frame(PadWord out[2]) {
             crash_other_picture();
         // A movie is read a picture at a time, so it is drawn.
         if (video_on())
-            skip_render = frame < video_first && !leads_to(video_first) && !leads_to(video_pause) && !movie_on();
+            skip_render = frame < video_first && !leads_to_video() && !movie_on();
         if (video_on() || preparing)
             video_step(replay_time(rec->offset + frame), frame_until(frame));
         // The picture of a place that was jumped to comes first.
@@ -1242,12 +1279,16 @@ BOOL replay_fast(void) { return playing && (fast || video_on() || seek_target > 
 BOOL replay_preparing(void) { return playing && preparing; }
 BOOL replay_unseen(void) { return playing && (preparing || video_on()); }
 BOOL replay_skip_render(void) { return playing && skip_render; }
+BOOL replay_makes_picture(void) { return playing && seek_target && frame == making.last; }
 BOOL replay_reflected(void) {
     if (!playing || !skip_render)
         return FALSE;
     for (unsigned i = reflections(frame); i; --i)
         if (seek_target == frame + i || on_the_way == frame + i || replay_cache_due(frame + i))
             return TRUE;
+    // A pause may begin with something shiny in view that no moment around it has.
+    if (seek_target && frame < making.last && frame + REPLAY_REFLECTED >= making.first)
+        return TRUE;
     // The next may be one whose picture the game keeps, and that isn't known before it.
     if (preparing && replay_graphics_mirrored() == frame)
         return TRUE;

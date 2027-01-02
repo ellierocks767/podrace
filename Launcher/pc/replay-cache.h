@@ -6,7 +6,9 @@
 #include "replay-graphics.h"
 #include <windows.h>
 
-enum { REPLAY_CACHE_EVERY = 60 };
+enum { REPLAY_CACHE_EVERY = 120 };
+// How many of the steps before one that is shown are drawn at most, for what shines in it.
+enum { REPLAY_REFLECTED = 4 };
 // A game that makes a video only goes to the moment that its part starts after. It adds nothing to the file, and plays
 // from the start if there is none or it doesn't fit.
 typedef enum { CACHE_WATCH, CACHE_PREPARE, CACHE_FILM } CacheUse;
@@ -37,7 +39,12 @@ BOOL replay_cache_sound(GraphicsContent *content);
 // What the game froze at a step to show from then on, for a pause or a wipe. Lasts until the next call.
 void replay_cache_freeze(unsigned step, const GraphicsContent *content);
 BOOL replay_cache_frozen(unsigned step, GraphicsContent *content);
-unsigned replay_cache_froze(unsigned step); // The last one up to this step at which it did, or 0.
+// A packed file has no picture of it. Then the game makes it again on the way to a place that shows it.
+unsigned replay_cache_lacks(unsigned part, unsigned step); // The step that froze what has to be made for this one, or 0.
+void replay_cache_made(unsigned step, const GraphicsContent *content); // NULL if that can't be.
+BOOL replay_cache_starts(unsigned part, unsigned after, unsigned until); // A room, or something put right.
+// The last step before `from` at which it did, if it may show that at any step from there to `until`. 0 if not.
+unsigned replay_cache_shows(unsigned from, unsigned until);
 // What replay_graphics_exposures() had at the first moment from this step on, or at the last one.
 BOOL replay_cache_exposures(unsigned step, GraphicsContent *content);
 void replay_cache_shiny(unsigned step, BOOL *before, BOOL *after); // Something was in view at the moments around it.

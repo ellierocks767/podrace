@@ -7,9 +7,9 @@ use std::path::Path;
 
 use super::blocks::{bad, hash, long, read_at, restore, word, PAGE, ROWS};
 use super::game_files::{GameFile, Run, BLOCK};
-use super::old::{HEADER, MAGIC, UNIT, WORDS};
+use super::old::{HEADER, MAGIC, PICTURE, UNIT, WORDS};
 
-const VERSION: u32 = 7;
+const VERSION: u32 = 9;
 /// Pages that are packed together.
 pub const PAGES: usize = 64;
 /// Every so many moments, a step has all that changed since a page was a whole one.
@@ -61,7 +61,7 @@ pub struct Directory {
     /// For each moment.
     pub states: Vec<Vec<u32>>,
     pub changes: Vec<Vec<(u32, What)>>,
-    /// Contents count from 1.
+    /// Contents count from 1, and a picture that is left out has none.
     pub assets: Vec<Vec<(u32, u32)>>,
     pub pictures: Vec<Vec<(u32, u32)>>,
 }
@@ -144,8 +144,10 @@ impl Directory {
         }));
         for lists in [&self.assets, &self.pictures] {
             words.extend(lists.iter().flatten().map(|(what, _)| *what));
+            // The pictures count on from the contents.
+            let numbers = lists.iter().flatten().map(|(_, at)| if at & PICTURE == 0 { *at } else { self.contents.len() as u32 + 1 + (at ^ PICTURE) });
             let mut last = 0;
-            words.extend(lists.iter().flatten().map(|(_, content)| content.wrapping_sub(std::mem::replace(&mut last, *content))));
+            words.extend(numbers.map(|number| number.wrapping_sub(std::mem::replace(&mut last, number))));
         }
         words.iter().flat_map(|word| word.to_le_bytes()).collect()
     }
@@ -183,6 +185,7 @@ impl Directory {
             at: c[10][i], packed: c[11][i], row: c[12][i], runs: c[13][i],
         });
         let contents: Vec<_> = contents.collect();
+        let all_contents = contents.len() as u32;
         let r = words.columns::<4>(runs)?;
         let (mut at, mut file, mut offset, mut all) = (0, 0u32, 0u32, Vec::new());
         for count in packs.iter().map(|p| p.runs).chain(contents.iter().map(|c| c.runs)) {
@@ -232,7 +235,7 @@ impl Directory {
             let mut last = 0u32;
             Ok(pairs(count)?.into_iter().map(|(what, more)| {
                 last = last.wrapping_add(more);
-                (what, last)
+                (what, last.checked_sub(all_contents + 1).map_or(last, |picture| PICTURE | picture))
             }).collect())
         };
         let assets = split(&counts[1], numbers(assets)?)?;
